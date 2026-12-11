@@ -11,6 +11,8 @@
 
 mod activities;
 
+mod scenario;
+
 use vimp_proto::blob;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
@@ -75,7 +77,8 @@ fn usage() -> ! {
          \x20        [--scripts] [--event name:hex] [--latent name:bytes[:rate]]\n\
          \x20        [--drops [--gun 0x362C337E]]   (drop a weapon every 15 s, pick up the others')\n\
          \x20        [--ghost <player name> [--delay 3] [--offset 1.5,0]]   (one bot that repeats that player)
-\n                  [--replay vimp-rec-<name>.csv [--offset 1.5,0]]   (one bot that plays a recording, in a loop)"
+\n                  [--replay vimp-rec-<name>.csv [--offset 1.5,0]]   (one bot that plays a recording, in a loop)\n\
+         \x20        --scenario car --for <player> [--name botcar] [--path line|circle] [--drive 30] [--car-model 0x..] [--wait 300]"
     );
     std::process::exit(2)
 }
@@ -248,7 +251,52 @@ fn gait(vel: [f32; 3]) -> u8 {
     if speed < 0.3 { 0 } else if speed < 2.2 { 1 } else if speed < 4.5 { 2 } else { 3 }
 }
 
+/// `--scenario car --for <player> [--name botcar] [--path line|circle] [--drive 30] [--car-model 0x..] [--wait 300]`
+/// (and `--server`): one scripted bot (scenario.rs) instead of the walking ones.
+fn scenario_args() -> Option<scenario::Scenario> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let i = args.iter().position(|a| a == "--scenario")?;
+    if args.get(i + 1).map(String::as_str) != Some("car") {
+        eprintln!("--scenario: only \"car\" is known");
+        std::process::exit(2)
+    }
+    let mut s = scenario::Scenario {
+        server: format!("127.0.0.1:{DEFAULT_PORT}").parse().unwrap(),
+        name: "botcar".into(),
+        target: String::new(),
+        path: "line".into(),
+        drive_s: 30,
+        ped_model: DEFAULT_MODEL,
+        car_model: 0xAB8A_9425_D879_B1C4,
+        wait_s: 300,
+    };
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        let v = it.next().unwrap_or_else(|| usage());
+        match a.as_str() {
+            "--scenario" => {}
+            "--server" => s.server = v.to_socket_addrs().ok().and_then(|mut i| i.next()).unwrap_or_else(|| usage()),
+            "--name" => s.name = v,
+            "--for" => s.target = v,
+            "--path" if v == "line" || v == "circle" => s.path = v,
+            "--drive" => s.drive_s = v.parse().unwrap_or_else(|_| usage()),
+            "--wait" => s.wait_s = v.parse().unwrap_or_else(|_| usage()),
+            "--car-model" => s.car_model = u64::from_str_radix(v.trim_start_matches("0x"), 16).unwrap_or_else(|_| usage()),
+            "--model" => s.ped_model = u64::from_str_radix(v.trim_start_matches("0x"), 16).unwrap_or_else(|_| usage()),
+            _ => usage(),
+        }
+    }
+    if s.target.is_empty() {
+        eprintln!("--scenario car needs --for <player name>");
+        std::process::exit(2)
+    }
+    Some(s)
+}
+
 fn main() {
+    if let Some(s) = scenario_args() {
+        std::process::exit(scenario::run(s));
+    }
     let mut c = cfg();
     let recording = c.replay.as_deref().map(|path| {
         let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
