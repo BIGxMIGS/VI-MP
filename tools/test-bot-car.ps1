@@ -248,9 +248,11 @@ try {
         Check 'car made (model loaded first)' ($made -match 'made in') ("{0}; model: {1}; {2:N1} s from the command" -f $made, $(if ($load) { $load.Matches[0].Value } else { 'already loaded' }), $secs)
         Start-Sleep 5
         # car 2 (0xC90B5928E300DA7F, refused in ronda 2): a model that is usually not loaded, for the wait on its load.
+        # /car refuses while we sit in a car ("get out of this one first"): Y on larp's pad gets us out of the first.
+        if (-not $NoPad) { Add-Content -Encoding ascii $pad '+0s press Y'; Say 'pad: Y, out of the car'; Start-Sleep 5 }
         $n = @(GameLog).Count
         SendChat 'car 2'
-        $made2 = WaitLine 'car command: (0x[0-9A-F]+ made in \d+ ms|spawnVehicle .* refused)|car command: model 0x[0-9A-F]+ still not loaded' 80 $n
+        $made2 = WaitLine 'car command: (0x[0-9A-F]+ made in \d+ ms|spawnVehicle .* refused)|car command: model 0x[0-9A-F]+ still not loaded|ui: /car ' 80 $n
         $l = Since $n
         $asked = $l | Select-String 'car command: model 0x[0-9A-F]+ not loaded yet: asked for it' | Select-Object -First 1
         $load2 = $l | Select-String 'car command: model 0x[0-9A-F]+ (loaded after \d+ ms|still not loaded.*)' | Select-Object -First 1
