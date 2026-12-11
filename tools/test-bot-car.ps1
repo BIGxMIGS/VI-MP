@@ -182,17 +182,20 @@ try {
     if ($log.Count -eq 0) { Say 'no game log to check' }
     else {
         # The copy of the bot's car: announced -> made, and how long it took.
-        $made = $log | Select-String 'entity (\d+) \(car\): creating \(try \d+\) -> made' | Select-Object -First 1
-        $ann = $log | Select-String '^\[(\d\d):(\d\d):(\d\d)\.(\d+).*entity (\d+) \(car\): announced -> creating' | Select-Object -First 1
-        $took = ''; $secs = -1
+        # This client says "vehicle N (owner M): 0x... created in X ms"; older ones "entity N (car): creating (try T) -> made".
+        $made = $log | Select-String 'vehicle (\d+) \(owner \d+\): 0x[0-9A-F]+ created in (\d+) ms|entity (\d+) \(car\): creating \(try \d+\) -> made' | Select-Object -First 1
+        $id = if ($made) { $g = $made.Matches[0].Groups; if ($g[1].Success) { $g[1].Value } else { $g[3].Value } }
+        $ann = if ($id) { $log | Select-String "^\[(\d\d):(\d\d):(\d\d)\.(\d+).*(owner: vehicle $id -> |entity $id \(car\): announced -> creating)" | Select-Object -First 1 }
+        $took = 'no copy'; $secs = -1
         if ($made -and $ann -and $made.Line -match '^\[(\d\d):(\d\d):(\d\d)\.(\d+)') {
             $t1 = [TimeSpan]::new(0, [int]$Matches[1], [int]$Matches[2], [int]$Matches[3], [int]$Matches[4])
             $g = $ann.Matches[0].Groups
             $t0 = [TimeSpan]::new(0, [int]$g[1].Value, [int]$g[2].Value, [int]$g[3].Value, [int]$g[4].Value)
-            $secs = ($t1 - $t0).TotalSeconds; $took = '{0:N1} s' -f $secs
+            $secs = ($t1 - $t0).TotalSeconds
+            $took = '{0:N1} s from its announcement{1}' -f $secs, $(if ($made.Matches[0].Groups[2].Success) { " (the game made it in $($made.Matches[0].Groups[2].Value) ms)" })
         }
         $fails = ($log | Select-String 'entity \d+ \(car\): creating \(try \d+\) -> failed').Count
-        Check 'copy of the car made' ([bool]$made -and $secs -le 30) "in $took, $fails failed tries before"
+        Check 'copy of the car made' ([bool]$made -and $secs -ge 0 -and $secs -le 30) "$took, $fails failed tries before"
         $loaded = $log | Select-String 'model 0x[0-9A-F]+ (loaded after \d+ ms|still not loaded.*)' | ForEach-Object { $_.Matches[0].Value }
         if ($loaded) { Say "  models: $($loaded -join '; ')" }
         # Pitch and roll: shown within 0.05 rad of sent.
