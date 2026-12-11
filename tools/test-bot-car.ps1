@@ -16,7 +16,7 @@
 #
 # -Kit: a folder with vimp.exe, vimp-server.exe, vimp-bot.exe, vimp.asi, ViceHook.dll, vimp.ini.example, config.ini.
 # -Chat: the game runs with VIMP_DEV=1 and, after the bot, gets chat commands through mods\vimp-chat-<player>.txt
-#   (a vimp.asi that reads it: test/ronda3): car, clearworld peds, clearworld cars, tasks 10; then 30 s to see the
+#   (a vimp.asi that reads it: test/ronda3): car, car 2 (a model to load), clearworld peds, clearworld cars, tasks 10; then 30 s to see the
 #   game is still up. Checks: the model's load and the car's making with their times, clearworld's start and done
 #   with what it deleted, tasks' start and end, the game alive.
 # -NoGame: no lock, no mods, no game: the server, a walking bot named Jugador1 in place of the game and the scenario
@@ -246,6 +246,18 @@ try {
         $t1 = if ($made) { LineTime $made }
         $secs = if ($t0 -and $t1) { ($t1 - $t0).TotalSeconds } else { -1 }
         Check 'car made (model loaded first)' ($made -match 'made in') ("{0}; model: {1}; {2:N1} s from the command" -f $made, $(if ($load) { $load.Matches[0].Value } else { 'already loaded' }), $secs)
+        Start-Sleep 5
+        # car 2 (0xC90B5928E300DA7F, refused in ronda 2): a model that is usually not loaded, for the wait on its load.
+        $n = @(GameLog).Count
+        SendChat 'car 2'
+        $made2 = WaitLine 'car command: (0x[0-9A-F]+ made in \d+ ms|spawnVehicle .* refused)|car command: model 0x[0-9A-F]+ still not loaded' 80 $n
+        $l = Since $n
+        $asked = $l | Select-String 'car command: model 0x[0-9A-F]+ not loaded yet: asked for it' | Select-Object -First 1
+        $load2 = $l | Select-String 'car command: model 0x[0-9A-F]+ (loaded after \d+ ms|still not loaded.*)' | Select-Object -First 1
+        $t0 = LineTime ($l | Select-String 'dev chat: car 2' | Select-Object -First 1).Line
+        $t1 = if ($made2) { LineTime $made2 }
+        $secs2 = if ($t0 -and $t1) { ($t1 - $t0).TotalSeconds } else { -1 }
+        Check 'car 2 made (a model to load)' ($made2 -match 'made in') ("{0}; model: {1}; {2:N1} s from the command" -f $made2, $(if ($load2) { $load2.Matches[0].Value } elseif ($asked) { 'asked, no answer' } else { 'already loaded (no wait to see)' }), $secs2)
         Start-Sleep 5
         foreach ($what in 'peds', 'cars') {
             $n = @(GameLog).Count
