@@ -13,6 +13,10 @@
 #   powershell -ExecutionPolicy Bypass -File tools\test-bot-car.ps1 -NoGame [-SampleLog <a vimp-*.log>]
 #
 # -Kit: a folder with vimp.exe, vimp-server.exe, vimp-bot.exe, vimp.asi, ViceHook.dll, vimp.ini.example, config.ini.
+# -Chat: the game runs with VIMP_DEV=1 and, after the bot, gets chat commands through mods\vimp-chat-<player>.txt
+#   (a vimp.asi that reads it: test/ronda3): car, clearworld peds, clearworld cars, tasks 10; then 30 s to see the
+#   game is still up. Checks: the model's load and the car's making with their times, clearworld's start and done
+#   with what it deleted, tasks' start and end, the game alive.
 # -NoGame: no lock, no mods, no game: the server, a walking bot named Jugador1 in place of the game and the scenario
 #   bot; the checks then run on -SampleLog (if given), to try the reading of a log.
 param(
@@ -23,6 +27,7 @@ param(
     [int]$StreamMB = 2560,
     [int]$WelcomeMinutes = 15,
     [switch]$NoGame,
+    [switch]$Chat,
     [string]$SampleLog = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -53,6 +58,28 @@ foreach ($f in 'vimp.exe', 'vimp-server.exe', 'vimp-bot.exe', 'vimp.asi', 'ViceH
 $server = $null; $gamePid = $null; $tookLock = $false; $modsSwapped = $false; $fake = $null
 $logFile = "$Mods\vimp-$Player.log"
 $logFrom = 0
+$chatFile = "$Mods\vimp-chat-$Player.txt"
+$chatMade = $false
+# The game's log from where it stood at the start (read while the game writes it).
+function GameLog {
+    if (-not (Test-Path $logFile)) { return @() }
+    $fs = [IO.File]::Open($logFile, 'Open', 'Read', 'ReadWrite')
+    try { $fs.Seek($logFrom, 'Begin') | Out-Null; return (New-Object IO.StreamReader($fs)).ReadToEnd() -split "`r?`n" } finally { $fs.Close() }
+}
+# Waits up to $sec seconds for a line matching $pattern in the game's log after line $after; the matching line or $null.
+function WaitLine($pattern, $sec, $after) {
+    $until = (Get-Date).AddSeconds($sec)
+    do {
+        $l = @(GameLog)
+        if ($l.Count -gt $after) { $m = $l[$after..($l.Count - 1)] | Select-String $pattern | Select-Object -First 1; if ($m) { return $m.Line } }
+        if ($gamePid -and -not (Get-Process -Id $gamePid -ErrorAction SilentlyContinue)) { return $null }
+        Start-Sleep 1
+    } while ((Get-Date) -lt $until)
+    return $null
+}
+function Since($n) { $l = @(GameLog); if ($l.Count -gt $n) { $l[$n..($l.Count - 1)] } else { @() } }
+function SendChat($line) { Add-Content -Encoding ascii $chatFile $line; $script:chatMade = $true; Say "chat file: $line" }
+function LineTime($line) { if ($line -match '^\[(\d\d):(\d\d):(\d\d)\.(\d+)') { [TimeSpan]::new(0, [int]$Matches[1], [int]$Matches[2], [int]$Matches[3], [int]$Matches[4]) } }
 try {
     if (-not $NoGame) {
         # 1. The lock.
@@ -85,6 +112,7 @@ try {
         Say "no game: a walking bot named $Player (pid $($fake.Id)) stands in for it"
     } else {
         if (Test-Path $logFile) { $logFrom = (Get-Item $logFile).Length }
+        if ($Chat) { if (Test-Path $chatFile) { Remove-Item -Force $chatFile }; $env:VIMP_DEV = '1' }
         $env:VIMP_CONFIG = "$Kit\config.ini"
         $ups = 'off'
         $sl = 'C:\Projects\_respaldo-codigo-2026-12-10\streamline-x64'
@@ -94,6 +122,7 @@ try {
             '--set', 'LARP_TEXTURE_DETAIL=2 levels down', '--set', 'LARP_PRELOAD_THREADS=low', '--set', 'LARP_DSTORAGE_WORKERS=4',
             '--set', 'LARP_KEPT_MIPS_MB=128', '--set', 'LARP_PERF_OVERLAY=0', '--set', 'LARP_FIRST_PERSON=off')
         if ($ups -eq 'dlss') { $a += '--quality', 'ultra-performance' }
+        if ($Chat) { $a += '--set', 'VIMP_DEV=1' }
         $a += '--', '--card-budget', '4096', '--stream-budget', "$StreamMB"
         $before = @(Games | ForEach-Object Id)
         & "$Kit\vimp.exe" @a
@@ -188,6 +217,47 @@ try {
         $took = @($log | Select-String 'phone: our ped took out the phone').Count
         Check 'phone kept away' ($off -gt 0 -and $took -eq 0) "disabled lines $off, taken out $took"
     }
+    # The chat commands (-Chat, with the game).
+    if ($Chat -and $NoGame) { Say 'no game: -Chat skipped' }
+    elseif ($Chat) {
+        $n = @(GameLog).Count
+        SendChat 'car'
+        $seen = WaitLine 'dev chat: car' 10 $n
+        Check 'chat file read (dev=1)' ([bool]$seen) $(if ($seen) { $seen } else { 'no "dev chat: car" in 10 s: an old vimp.asi or dev off' })
+        $made = WaitLine 'car command: (0x[0-9A-F]+ made in \d+ ms|spawnVehicle .* refused)|ui: /car' 80 $n
+        $l = (Since $n)
+        $chosen = $l | Select-String 'car command: 0x[0-9A-F]+ chosen: .*' | Select-Object -First 1
+        $load = $l | Select-String 'car command: model 0x[0-9A-F]+ (loaded after \d+ ms|still not loaded.*)' | Select-Object -First 1
+        if ($chosen) { Say "  $($chosen.Matches[0].Value)" }
+        $t0 = LineTime ($l | Select-String 'dev chat: car' | Select-Object -First 1).Line
+        $t1 = if ($made) { LineTime $made }
+        $secs = if ($t0 -and $t1) { ($t1 - $t0).TotalSeconds } else { -1 }
+        Check 'car made (model loaded first)' ($made -match 'made in') ("{0}; model: {1}; {2:N1} s from the command" -f $made, $(if ($load) { $load.Matches[0].Value } else { 'already loaded' }), $secs)
+        Start-Sleep 5
+        foreach ($what in 'peds', 'cars') {
+            $n = @(GameLog).Count
+            SendChat "clearworld $what"
+            $start = WaitLine 'clearworld: start' 15 $n
+            $done = WaitLine 'clearworld: done' 90 $n
+            $l = (Since $n)
+            $plan = $l | Select-String 'clearworld: \d+ to delete.*' | Select-Object -First 1
+            $after = WaitLine 'clearworld: 1 s after' 5 $n
+            $gone = ($l | Select-String 'clearworld: deleted').Count
+            Say "  $(if ($plan) { $plan.Matches[0].Value })"
+            if ($after) { Say "  $after" }
+            Check "clearworld $what" ([bool]$start -and [bool]$done) ("start {0}, {1}; {2} 'deleted' lines" -f [bool]$start, $(if ($done) { $done -replace '^\[[^\]]*\] ', '' } else { 'no done line' }), $gone)
+        }
+        $n = @(GameLog).Count
+        SendChat 'tasks 10'
+        $ts = WaitLine 'tasks: start' 10 $n
+        $te = WaitLine 'tasks: end after' 30 $n
+        Check 'tasks 10' ([bool]$ts -and [bool]$te) $(if ($te) { $te -replace '^\[[^\]]*\] ', '' } else { 'no end line' })
+        Say 'game: 30 s more to see it stays up'
+        Start-Sleep 30
+        $alive = [bool](Get-Process -Id $gamePid -ErrorAction SilentlyContinue)
+        Check 'game alive 30 s after the commands' $alive $(if ($alive) { "pid $gamePid" } else { 'it closed; last line: ' + (@(GameLog) | Where-Object { $_ } | Select-Object -Last 1) })
+        @(GameLog) | Set-Content "$Out\vimp-$Player.log"
+    }
 } catch {
     Say "stopped: $($_.Exception.Message)"
     $results.Add("FAIL  run: $($_.Exception.Message)")
@@ -199,6 +269,7 @@ try {
         for ($i = 0; $i -lt 30 -and (Get-Process -Id $gamePid -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
     }
     if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue; Say "server pid $($server.Id) closed" }
+    if ($chatMade -and (Test-Path $chatFile)) { Remove-Item -Force $chatFile }
     if ($modsSwapped) {
         foreach ($f in $Files) {
             if (Test-Path "$Resp\$f") { Copy-Item -Force "$Resp\$f" "$Mods\$f" }
