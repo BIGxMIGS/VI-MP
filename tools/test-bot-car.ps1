@@ -5,7 +5,9 @@
 #      is open;
 #   2. backs up larp-runtime\mods\vimp.asi, vimp.ini and ViceHook.dll and puts the kit's there;
 #   3. starts its own vimp-server on a free port (7811-7830) and one game, Jugador1, with the ultra-low profile;
-#   4. waits for "welcome: we are player" in mods\vimp-Jugador1.log and 20 s more for the world;
+#   4. waits for "welcome: we are player" in mods\vimp-Jugador1.log and 20 s more for the world; nobody plays,
+#      so larp's scripted pad (LARP_INPUT_SCRIPT, LARP_INPUT_LIVE) presses A every 5 s until the welcome, to get
+#      past the start screen and the menus (-NoPad: no presses);
 #   5. runs the bot; reads the game's log from where it stood at the start and writes PASS or FAIL per check;
 #   6. closes ITS game and ITS server by their PIDs, puts the mods back and lets the lock go.
 #
@@ -28,6 +30,7 @@ param(
     [int]$WelcomeMinutes = 15,
     [switch]$NoGame,
     [switch]$Chat,
+    [switch]$NoPad,
     [string]$SampleLog = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -123,6 +126,11 @@ try {
             '--set', 'LARP_KEPT_MIPS_MB=128', '--set', 'LARP_PERF_OVERLAY=0', '--set', 'LARP_FIRST_PERSON=off')
         if ($ups -eq 'dlss') { $a += '--quality', 'ultra-performance' }
         if ($Chat) { $a += '--set', 'VIMP_DEV=1' }
+        $pad = "$Out\pad.txt"
+        if (-not $NoPad) {
+            "# test-bot-car: A every 5 s until the welcome (lines added while the game runs)" | Set-Content -Encoding ascii $pad
+            $a += '--set', "LARP_INPUT_SCRIPT=$pad", '--set', 'LARP_INPUT_LIVE=1'
+        }
         $a += '--', '--card-budget', '4096', '--stream-budget', "$StreamMB"
         $before = @(Games | ForEach-Object Id)
         & "$Kit\vimp.exe" @a
@@ -136,9 +144,11 @@ try {
         # 4. Welcome.
         $deadline = (Get-Date).AddMinutes($WelcomeMinutes)
         $welcome = $false
+        $presses = 0
         while (-not $welcome -and (Get-Date) -lt $deadline) {
             Start-Sleep 5
             if (-not (Get-Process -Id $gamePid -ErrorAction SilentlyContinue)) { throw 'the game closed before the welcome' }
+            if (-not $NoPad) { Add-Content -Encoding ascii $pad '+0s press A'; $presses++ }
             if (Test-Path $logFile) {
                 $fs = [IO.File]::Open($logFile, 'Open', 'Read', 'ReadWrite')
                 try { if ($fs.Length -lt $logFrom) { $logFrom = 0 }; $fs.Seek($logFrom, 'Begin') | Out-Null; $txt = (New-Object IO.StreamReader($fs)).ReadToEnd() } finally { $fs.Close() }
@@ -146,7 +156,7 @@ try {
             }
         }
         if (-not $welcome) { throw "no 'welcome: we are player' in $WelcomeMinutes min" }
-        Say 'welcome seen; 20 s for the world'
+        Say "welcome seen$(if (-not $NoPad) { " after $presses presses of A" }); 20 s for the world"
         Start-Sleep 20
     }
     # 5. The bot.
