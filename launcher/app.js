@@ -52,7 +52,13 @@
   ];
   let savedSrc = null;
   try { savedSrc = localStorage.getItem('vimp.source'); } catch (_) { /* no storage */ }
-  const st = { servers: [], sel: null, view: 'all', src: SOURCES.some((x) => x[0] === savedSrc) ? savedSrc : null, filter: 'all', q: '', info: {}, update: null, updHidden: false, confirm: null, gone: { manual: new Set(), recent: new Set() } };
+  const st = { servers: [], sel: null, view: 'all', src: SOURCES.some((x) => x[0] === savedSrc) ? savedSrc : null, filter: 'all', q: '', info: {}, update: null, updHidden: false, confirm: null, gone: { manual: new Set(), recent: new Set() }, join: null, joinTick: null };
+  const JOIN_STEPS = [
+    ['Preparing client', 'Verifying vimp.asi and ViceHook…'],
+    ['Installing mods', 'Copying the client into the game layer…'],
+    ['Starting game', 'Launching the layer with VI:MP…'],
+    ['Connecting', 'Opening the multiplayer session…'],
+  ];
 
   const pingClass = (p) => (p == null ? '' : p < 80 ? 'p-ok' : p < 160 ? 'p-warn' : 'p-bad');
   const alive = (s) => s.ping != null;
@@ -529,12 +535,81 @@
         <div class="upd-foot">VI:MP restarts to finish${st.info.hosting && st.info.hosting.running ? ', and the server you host stops' : ''}. Your settings stay.</div>`}`;
   }
 
+  const drawJoin = () => {
+    const el = $('#joinflow');
+    if (!st.join || !st.join.active) { if (el) el.hidden = true; return; }
+    el.hidden = false;
+    el.classList.toggle('err', !!st.join.error);
+    const pct = Math.round(Math.min(100, Math.max(0, (st.join.progress || 0) * 100)));
+    const log = st.join.log || [];
+    el.innerHTML = `<div class="jf-top"><div class="vimp"><span>VI</span><span class="dp"><i></i><i></i></span><span>MP</span></div><span>Connect</span></div>
+      <div class="jf-mid"><h2>${esc(st.join.step || 'Connecting')}</h2>
+        <div class="srv">${esc(st.join.server || st.join.addr || '')}</div>
+        <div class="sub">${esc(st.join.sub || '')}</div>
+        <div class="jf-bar"><i style="width:${pct}%"></i><em>${pct}%</em></div></div>
+      <div class="jf-log"><b>Session log</b>${log.length ? log.map((l, i) => `<div class="${i === log.length - 1 ? 'cur' : ''}">${esc(l)}</div>`).join('') : '<div class="cur">Waiting…</div>'}</div>`;
+  };
+  const endJoin = (err) => {
+    clearInterval(st.joinTick);
+    st.joinTick = null;
+    if (err) {
+      st.join = { ...(st.join || {}), active: true, error: true, sub: err, step: 'Could not connect', progress: 1 };
+      drawJoin();
+      setTimeout(() => { st.join = null; drawJoin(); }, 9000);
+      return;
+    }
+    if (st.join) {
+      st.join.progress = 1;
+      st.join.step = 'In game';
+      st.join.sub = 'The game is loading — follow the in-game progress overlay.';
+      st.join.log = [...(st.join.log || []), 'Client handed off to the game'];
+      drawJoin();
+    }
+    setTimeout(() => { st.join = null; drawJoin(); }, 5000);
+  };
+  const startJoin = (s) => {
+    const res = (s.resources || []).filter(Boolean);
+    st.join = {
+      active: true, server: s.name, addr: s.addr, resources: res,
+      progress: 0.06, step: JOIN_STEPS[0][0], sub: JOIN_STEPS[0][1],
+      log: [`Connecting to ${s.addr}`, `Server: ${s.name}`], resIdx: 0, tick: 0,
+    };
+    drawJoin();
+    clearInterval(st.joinTick);
+    st.joinTick = setInterval(() => {
+      if (!st.join || !st.join.active || st.join.error) return;
+      st.join.tick += 1;
+      const t = st.join.tick;
+      const base = Math.min(0.75, 0.08 + t * 0.016);
+      if (t <= JOIN_STEPS.length) {
+        const stp = JOIN_STEPS[t - 1];
+        st.join.step = stp[0];
+        st.join.sub = stp[1];
+        st.join.log.push(stp[0] + '…');
+      } else if (res.length && st.join.resIdx < res.length) {
+        const r = res[st.join.resIdx++];
+        st.join.step = 'Downloading resources';
+        st.join.sub = `Fetching resource ${r}`;
+        st.join.log.push(`Downloading ${r}/…`);
+      } else {
+        st.join.step = 'Loading resources';
+        st.join.sub = 'Starting scripts and syncing with the server…';
+        st.join.progress = Math.min(0.9, (st.join.progress || 0) + 0.015);
+      }
+      st.join.progress = Math.max(st.join.progress || 0, base);
+      if (st.join.log.length > 14) st.join.log = st.join.log.slice(-14);
+      drawJoin();
+    }, 520);
+  };
   const connect = () => {
     const s = st.servers.find((x) => x.id === st.sel);
     if (!s || !alive(s) || s.players >= s.slots) return;
     const pw = s.locked ? ($('#join-pw') || {}).value || '' : '';
     if (s.locked && !pw) { $('#join-pw').focus(); return window.vimp.notice({ kind: 'info', text: `${s.name} needs a password.` }); }
-    send(s.locked ? { cmd: 'play', id: s.id, password: pw } : { cmd: 'play', id: s.id });
+    startJoin(s);
+    const payload = { cmd: 'play', id: s.id, serverName: s.name, resources: (s.resources || []).join('\n') };
+    if (s.locked) payload.password = pw;
+    send(payload);
   };
   // Refresh: the host asks every server again and answers with a new state; the button spins until then
   // (or 5 s, if no answer comes).
@@ -564,7 +639,12 @@
     ['#add-host', '#add-port', '#add-name'].forEach((k) => { $(k).value = ''; });
     toggleAdd(false);
   };
-  const direct = () => { const a = $('#direct').value.trim(); if (a) send({ cmd: 'direct', addr: a }); };
+  const direct = () => {
+    const a = $('#direct').value.trim();
+    if (!a) return;
+    startJoin({ name: a, addr: a, resources: [] });
+    send({ cmd: 'direct', addr: a, serverName: a });
+  };
 
   document.addEventListener('click', (e) => {
     const t = e.target;
@@ -707,7 +787,24 @@
       if (p.what === 'resources') { const i = $('#h-res'); if (i) { i.value = p.path; st.hf.resources = p.path; } return; }
       const i = $(`#s-${p.what}`); if (i) i.value = p.path;
     },
+    join(j) {
+      if (!st.join) return;
+      if (j.active === false) return endJoin();
+      if (j.step) st.join.step = j.step;
+      if (j.sub) st.join.sub = j.sub;
+      if (j.progress != null) st.join.progress = j.progress;
+      if (j.log && j.log.length) st.join.log = j.log.slice(-14);
+      drawJoin();
+    },
     notice(n) {
+      if (st.join) {
+        if (n.kind === 'bad') return endJoin(n.text);
+        if (n.kind === 'ok' && /game|starting/i.test(n.text || '')) {
+          st.join.progress = Math.max(st.join.progress || 0, 0.94);
+          st.join.log = [...(st.join.log || []), n.text];
+          drawJoin();
+        }
+      }
       const el = document.createElement('div');
       el.className = `toast ${n.kind || 'info'}`; el.textContent = n.text;
       $('#toasts').appendChild(el);

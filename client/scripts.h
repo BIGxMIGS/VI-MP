@@ -59,4 +59,17 @@ std::string lastError();
 // A convar the server replicated (setr in its server.cfg), or empty. Read by the sync code (vimp_pose_hz, vimp_delay_ms).
 std::string serverConvar(const std::string& name);
 
+// Join / load screen (FiveM-style): files from the server and resources starting.
+struct JoinProgress {
+    size_t bytes = 0;
+    size_t fileCount = 0;
+    size_t resourceCount = 0;   // resources that have at least one file
+    size_t startedCount = 0;    // resources that got START
+    std::string current;        // last "res/path" or "Starting res"
+    std::vector<std::string> log;
+};
+JoinProgress joinProgress();
+// Still receiving or starting server resources (after WELCOME).
+bool joinBusy();
+
 }  // namespace scripts

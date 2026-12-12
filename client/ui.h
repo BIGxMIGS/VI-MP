@@ -296,6 +296,92 @@ void askServerVersion() {
     }).detach();
 }
 
+// ---- join / load screen (FiveM-style, full screen) ---------------------------------------------------
+uint64_t g_joinHideAfter = 0;
+
+bool worldReady(Ped me, bool meValid) {
+    return meValid && !DLC::GET_IS_LOADING_SCREEN_ACTIVE() && CAM::IS_SCREEN_FADED_IN();
+}
+
+bool joinScreenOpen(Ped me, bool meValid, uint64_t now) {
+    if (g_lost.lostSince && !g_lost.dropped) return false;  // connection-lost box instead
+    if (!g_refused.empty()) return true;
+    if (g_myId < 0 && !g_lost.dropped) {
+        g_joinHideAfter = 0;
+        return true;
+    }
+    if (g_myId >= 0) {
+        if (g_cfg.scripts && scripts::joinBusy()) {
+            g_joinHideAfter = 0;
+            return true;
+        }
+        if (!worldReady(me, meValid)) {
+            g_joinHideAfter = 0;
+            return true;
+        }
+        if (!g_joinHideAfter) g_joinHideAfter = now + 800;
+        return now < g_joinHideAfter;
+    }
+    return false;
+}
+
+void drawJoinScreen(Ped me, bool meValid, uint64_t now) {
+    kit::JoinScreenView j;
+    j.server = g_cfg.server;
+    j.player = g_cfg.name;
+    scripts::JoinProgress jp;
+    if (g_cfg.scripts) jp = scripts::joinProgress();
+    j.log = jp.log;
+
+    if (!g_refused.empty()) {
+        j.phase = 5;
+        j.headline = "CONNECTION REFUSED";
+        j.detail = g_refused;
+        j.progress = 1.0f;
+        if (j.log.empty()) j.log = {"The server refused the connection"};
+    } else if (g_myId < 0) {
+        if (j.log.empty()) {
+            j.log.push_back("Connecting to " + g_cfg.server);
+            j.log.push_back("Sending handshake...");
+        }
+        if (!g_connecting.empty()) {
+            j.phase = 1;
+            j.headline = "CONNECTING";
+            j.detail = g_connecting;
+            j.progress = 0.18f + 0.07f * (0.5f + 0.5f * std::sin(static_cast<float>(now % 2400) / 2400.f * 3.14159f));
+            j.log.push_back(g_connecting);
+        } else {
+            j.phase = 0;
+            j.headline = "FETCHING SERVER";
+            j.detail = "Contacting the server and waiting for a slot...";
+            j.progress = 0.1f + 0.06f * (0.5f + 0.5f * std::sin(static_cast<float>(now % 1800) / 1800.f * 3.14159f));
+        }
+    } else if (g_cfg.scripts && scripts::joinBusy()) {
+        const size_t resN = std::max<size_t>(jp.resourceCount, 1);
+        const float dl = std::min(1.0f, static_cast<float>(jp.fileCount) / static_cast<float>(resN * 3 + 1));
+        const float st = static_cast<float>(jp.startedCount) / static_cast<float>(resN);
+        j.progress = 0.22f + 0.48f * dl + 0.28f * st;
+        if (jp.startedCount < jp.resourceCount) {
+            j.phase = jp.fileCount > 0 ? 2 : 2;
+            j.headline = jp.startedCount == 0 ? "DOWNLOADING RESOURCES" : "LOADING RESOURCES";
+            if (!jp.current.empty()) j.detail = jp.current;
+            else j.detail = std::to_string(jp.fileCount) + " files from " + std::to_string(jp.resourceCount) + " resources";
+        } else {
+            j.phase = 3;
+            j.headline = "STARTING RESOURCES";
+            j.detail = std::to_string(jp.startedCount) + " / " + std::to_string(jp.resourceCount) + " resources";
+        }
+        if (j.log.empty()) j.log.push_back("Requesting resources...");
+    } else {
+        j.phase = 4;
+        j.headline = "ENTERING WORLD";
+        j.detail = worldReady(me, meValid) ? "Almost there..." : "Loading map and assets...";
+        j.progress = worldReady(me, meValid) ? 0.97f : 0.88f;
+        if (j.log.empty()) j.log.push_back("Handshake complete");
+    }
+    kit::joinScreen(j);
+}
+
 // ---- connection badge (bottom left) -------------------------------------------------------------------
 void badge(uint64_t now) {
     int link = g_lost.dropped ? 4 : !g_refused.empty() ? 3 : (g_myId < 0 ? 0 : (g_lastPong && now - g_lastPong > 6000 ? 2 : 1));
@@ -637,7 +723,8 @@ int draw(Ped me, bool meValid, uint64_t now) {
         lv.quitting = g_cfg.connLostQuit;
         kit::lostBox(lv);
     }
-    badge(now);
+    if (joinScreenOpen(me, meValid, now)) drawJoinScreen(me, meValid, now);
+    else badge(now);
     return shown;
 }
 

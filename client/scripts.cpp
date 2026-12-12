@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -91,6 +92,18 @@ struct KeyMap {
 std::vector<KeyMap> g_keys;
 std::string g_lastError;
 uint64_t g_start = GetTickCount64();
+std::deque<std::string> g_joinLog;
+size_t g_resourcesStarted = 0;
+std::string g_currentFile;
+uint64_t g_lastFileAt = 0;
+uint64_t g_scriptsHelloAt = 0;
+
+void joinLog(const std::string& line) {
+    if (line.empty()) return;
+    if (!g_joinLog.empty() && g_joinLog.back() == line) return;
+    g_joinLog.push_back(line);
+    while (g_joinLog.size() > 14) g_joinLog.pop_front();
+}
 
 // Entities are 16-byte references in GTA VI; scripts get small numbers for them, as in FiveM.
 std::vector<Entity> g_ents{Entity{}};  // 0: none
@@ -1792,6 +1805,9 @@ void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {
         }
         g_fileBudget.kept(n, old);
         g_files[res][path] = std::string(reinterpret_cast<const char*>(p), n);
+        g_currentFile = res + "/" + path;
+        g_lastFileAt = GetTickCount64();
+        joinLog("Downloading " + res + "/" + path);
         break;
     }
     case KIND_START: {
@@ -1803,6 +1819,10 @@ void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {
             break;
         }
         while (n && takeStr(p, n, s)) list.push_back(s);
+        joinLog("Starting " + res);
+        ++g_resourcesStarted;
+        g_currentFile = res;
+        g_lastFileAt = GetTickCount64();
         if (!startResource(res, list)) logLine("scripts: could not start " + res);
         break;
     }
@@ -1824,6 +1844,8 @@ void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {
     }
     case KIND_HELLO_LATENT:
         g_latent = true;
+        g_scriptsHelloAt = GetTickCount64();
+        joinLog("Requesting resources...");
         break;
     case KIND_LATENT: {
         // A latent event: an ordinary one once it is whole.
@@ -1900,6 +1922,11 @@ void reset() {
     g_latent = false;
     g_latentOut.clear();
     g_latentIn.clear();
+    g_joinLog.clear();
+    g_resourcesStarted = 0;
+    g_currentFile.clear();
+    g_lastFileAt = 0;
+    g_scriptsHelloAt = 0;
 }
 
 size_t running() { return g_vms.size(); }
@@ -1908,6 +1935,31 @@ std::string lastError() { return g_lastError; }
 std::string serverConvar(const std::string& name) {
     auto f = g_convars.find(name);
     return f == g_convars.end() ? std::string() : f->second;
+}
+
+JoinProgress joinProgress() {
+    JoinProgress j;
+    j.bytes = g_fileBudget.bytes;
+    for (auto& [res, files] : g_files) {
+        ++j.resourceCount;
+        j.fileCount += files.size();
+    }
+    j.startedCount = g_resourcesStarted;
+    j.current = g_currentFile;
+    j.log.assign(g_joinLog.begin(), g_joinLog.end());
+    return j;
+}
+
+bool joinBusy() {
+    if (!g_enabled) return false;
+    const uint64_t now = GetTickCount64();
+    const size_t resN = g_files.size();
+    if (g_scriptsHelloAt && now - g_scriptsHelloAt < 60000) {
+        if (resN == 0) return true;
+        if (g_resourcesStarted < resN) return true;
+        if (g_lastFileAt && now - g_lastFileAt < 500) return true;
+    }
+    return false;
 }
 
 }  // namespace scripts

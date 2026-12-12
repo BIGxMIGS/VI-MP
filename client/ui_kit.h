@@ -592,6 +592,81 @@ inline std::vector<std::string> wrap(const std::string& s, float size, Font f, f
     return out;
 }
 
+// Full-screen join / load flow (FiveM-style): dark veil, headline, bar, console log.
+struct JoinScreenView {
+    int phase = 0;  // 0 connecting, 1 deferral, 2 downloading, 3 starting, 4 spawning, 5 refused
+    std::string server;
+    std::string player;
+    std::string headline;
+    std::string detail;
+    float progress = 0.f;
+    std::vector<std::string> log;
+};
+
+inline std::string shortJoinPath(const std::string& s, size_t max = 72) {
+    if (s.size() <= max) return s;
+    return "..." + s.substr(s.size() - max + 3);
+}
+
+inline void joinScreen(const JoinScreenView& v) {
+    rect(0, 0, W, H, kNight0, 0.9f);
+    const float pad = u(36);
+    const float barW = std::min(W - 2 * pad, u(920));
+    const float barX = (W - barW) / 2;
+    const float spin = static_cast<float>(g_now % 2000) / 2000.f * 6.28318f;
+    // Wordmark, top left
+    const float logoH = u(38);
+    plate(pad, pad, u(14) + logoWidth(u(28)) + u(14) + lean(logoH), logoH, kSand, 1);
+    logo(pad + u(10), pad + (logoH - u(28) * 1.2f) / 2, u(28), kNight0, true);
+    // Centre column
+    const float midY = H * 0.38f;
+    const uint32_t accent = v.phase == 5 ? kDanger : kFlamingo;
+    text(v.headline.empty() ? "CONNECTING" : v.headline, W / 2, midY, u(46), BLACK_IT, kSand, 1, 1, true, 24);
+    if (!v.server.empty())
+        text(v.server, W / 2, midY + u(54), u(24), SEMI, kMist, 1, 1, false, 20);
+    if (!v.player.empty())
+        text(v.player, W / 2, midY + u(84), u(20), SEMI, kMist2, 1, 1, false, 30);
+    if (!v.detail.empty()) {
+        auto lines = wrap(v.detail, u(19), SEMI, barW, 4);
+        float ly = midY + u(118);
+        for (const auto& l : lines) {
+            text(l, W / 2, ly, u(19), SEMI, v.phase == 5 ? kDanger : kAqua, 1, 1, false, 18);
+            ly += u(26);
+        }
+    }
+    // Spinner + progress
+    const float spinR = u(11);
+    const float spinX = barX - u(34);
+    const float spinY = midY + u(172);
+    dot(spinX, spinY, spinR, accent, 0.35f + 0.65f * (0.5f + 0.5f * std::sin(spin)));
+    const float progY = midY + u(164);
+    rect(barX, progY, barW, u(8), kNight2, 1);
+    const float fill = std::clamp(v.progress, 0.02f, 1.f);
+    rect(barX, progY, barW * fill, u(8), accent, 1);
+    slant(barX + barW * fill - lean(u(8)) * 0.5f, progY, lean(u(8)), u(8), accent, 1);
+    char pct[16];
+    snprintf(pct, sizeof pct, "%d%%", static_cast<int>(std::round(v.progress * 100)));
+    text(pct, barX + barW + u(14), progY - u(2), u(20), BOLD, kSand, 1, 0, false, 10);
+    // Console log, bottom
+    const float logH = u(210);
+    const float logY = H - pad - logH;
+    const float logW = W - 2 * pad;
+    plate(pad, logY, logW, logH, kNight0, 0.96f);
+    slant(pad - lean(logH) * 0.35f, logY, u(6) + lean(logH), logH, accent, 1);
+    text("SESSION LOG", pad + u(18), logY + u(12), u(16), BOLD, kMist2, 1, 0, false, 40);
+    float ly = logY + u(40);
+    const size_t n = v.log.size();
+    const size_t start = n > 7 ? n - 7 : 0;
+    for (size_t i = start; i < n; ++i) {
+        const std::string line = shortJoinPath(v.log[i], 90);
+        const bool cur = i + 1 == n;
+        text(line, pad + u(18), ly, u(17), SEMI, cur ? kSand : kMist, 1, 0, false, 12);
+        ly += u(23);
+    }
+    if (v.log.empty())
+        text("Waiting for the server...", pad + u(18), ly, u(17), SEMI, kMist2, 1, 0, false, 12);
+}
+
 // The connection badge, bottom left: the wordmark on a light block, then the server.
 struct BadgeView {
     int link = 1;                // 0 joining, 1 connected, 2 no answer, 3 refused, 4 left (the server stopped answering)

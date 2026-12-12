@@ -762,6 +762,16 @@ impl Host {
         self.eval(format!("window.vimp.notice&&window.vimp.notice({{kind:{},text:{}}})", jstr(kind), jstr(text)));
     }
 
+    fn join_progress(&self, step: &str, sub: &str, progress: f64, log: &[String]) {
+        let lines: String = log.iter().map(|l| jstr(l).to_string()).collect::<Vec<_>>().join(",");
+        let log_js = if lines.is_empty() { "[]".into() } else { format!("[{lines}]") };
+        self.eval(format!(
+            "window.vimp.join&&window.vimp.join({{active:true,step:{},sub:{},progress:{progress:.3},log:{log_js}}})",
+            jstr(step),
+            jstr(sub),
+        ));
+    }
+
     fn on_message(self: &Arc<Self>, msg: &str) {
         let cmd = field(msg, "cmd").unwrap_or_default();
         match cmd.as_str() {
@@ -791,7 +801,8 @@ impl Host {
                     return self.notice("bad", &format!("{addr} is not an address (IP or name, and :port)"));
                 }
                 let addr = if addr.contains(':') { addr } else { format!("{addr}:{DEFAULT_PORT}") };
-                self.play(addr, field(msg, "password").filter(|p| !p.is_empty()));
+                let label = field(msg, "serverName").filter(|s| !s.is_empty());
+                self.play(addr, field(msg, "password").filter(|p| !p.is_empty()), label);
             }
             "fav" => {
                 let (Some(id), on) = (field(msg, "id"), field(msg, "on").as_deref() == Some("true")) else { return };
@@ -1228,14 +1239,19 @@ impl Host {
 
     /// `vimp play <addr> --name <profile>`: our own CLI, so the window and the command line start the game
     /// the same way. It returns once the game is on its way.
-    fn play(self: &Arc<Self>, addr: String, password: Option<String>) {
+    fn play(self: &Arc<Self>, addr: String, password: Option<String>, server_label: Option<String>) {
         let me = self.clone();
         std::thread::spawn(move || {
             let mut ctx = Ctx::load();
             ctx.cfg.set(RECENT, &addr, &now_ms().to_string());
             let _ = ctx.save();
             let name = profile_name(&ctx);
+            let label = server_label.as_deref().unwrap_or(&addr);
+            let mut log = vec![format!("Connecting to {addr}"), format!("Profile: {name}")];
+            me.join_progress("Preparing client", "Checking client files beside vimp.exe…", 0.12, &log);
             me.notice("info", &format!("Starting the game on {addr} as {name}..."));
+            log.push("Starting vimp play…".into());
+            me.join_progress("Installing mods", &format!("Joining {label}"), 0.28, &log);
             let out = Command::new(std::env::current_exe().unwrap_or_else(|_| exe_dir().join("vimp.exe")))
                 .args(["play", &addr, "--name", &name])
                 .args(password.iter().flat_map(|p| ["--password".to_string(), p.clone()]))
@@ -1245,7 +1261,10 @@ impl Host {
                 .output();
             match out {
                 Ok(o) if o.status.success() => {
-                    me.notice("ok", "The game is starting: it takes a minute or two to reach the street.")
+                    log.push("Game process started".into());
+                    me.join_progress("Starting game", "The in-game load screen takes over from here.", 0.96, &log);
+                    me.notice("ok", "The game is starting: it takes a minute or two to reach the street.");
+                    me.eval("window.vimp.join&&window.vimp.join({active:false})".into());
                 }
                 Ok(o) => {
                     let err = String::from_utf8_lossy(&o.stderr);

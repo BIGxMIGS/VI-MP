@@ -195,6 +195,10 @@ int wmain(int argc, wchar_t** argv) {
                       {N, "Close the game", "", "", 0}};
             v.sel = 26;
             menu(v);
+        } else if (scene == 11) {
+            joinScreen({2, "Leonida Roleplay · 190.12.44.7:7788", "Alex", "DOWNLOADING RESOURCES", "sessionmanager/shared.lua", 0.54f,
+                        {"Connecting to 190.12.44.7:7788", "Sending handshake...", "Requesting resources...", "Downloading sessionmanager/fxmanifest.lua",
+                         "Downloading sessionmanager/shared.lua", "Downloading hardcap/server.lua"}});
         } else if (scene == 8) {
             badge({0, "Leonida Roleplay", "Alex", "queue: You are number 3 of 12 in the queue.\nallowlist: Checking your account...", 0});
         } else if (scene == 9) {
