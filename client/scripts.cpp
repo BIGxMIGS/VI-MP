@@ -1778,6 +1778,7 @@ void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {
     size_t n = body.size();
     switch (kind) {
     case KIND_FILE: {
+        if (!g_scriptsHelloAt) g_scriptsHelloAt = GetTickCount64();
         std::string res, path;
         if (!takeStr(p, n, res) || !takeStr(p, n, path)) break;
         if (!script_guard::validResourceName(res)) {
