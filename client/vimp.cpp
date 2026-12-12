@@ -1202,6 +1202,7 @@ int g_poseMs = 50;
 int g_iniDelayMs = -1;    // vimp.ini's delay_ms, kept while a server's vimp_delay_ms is in force
 float g_iniCatchup = -1;  // vimp.ini's catchup_rate, kept while a server's vimp_catchup_rate is in force
 float g_iniTrim = -1;     // vimp.ini's trim_max_m, kept while a server's vimp_trim_max_m is in force
+int g_iniBlend = -1;      // vimp.ini's blend_as (1 speed, 0 gait), kept while a server's vimp_blend_as is in force
 uint64_t g_syncReadAt = 0;
 // This start's session number, in HELLO and repeated in WELCOME: a new one each time we start over (our reliable
 // lanes begin again), so the server opens a new session, and a WELCOME of an earlier start is not taken.
@@ -1334,6 +1335,21 @@ void applyServerSync(uint64_t now) {
         logf("sync: trim_max_m back to vimp.ini's %.3f", g_iniTrim);
         g_cfg.trimMaxM = g_iniTrim;
         g_iniTrim = -1;
+    }
+    // vimp_blend_as speed|gait: what the walk order's speed argument carries (blend_as). 13-12 ghost test: a copy sent
+    // gait 3 (sprint) was shown at ~2.6 m/s and gait 2 at ~2.3, as if the game read it as metres a second.
+    std::string ba = scripts::serverConvar("vimp_blend_as");
+    if (ba == "speed" || ba == "gait") {
+        if (g_iniBlend < 0) g_iniBlend = g_cfg.blendAsSpeed ? 1 : 0;
+        bool want = ba == "speed";
+        if (g_cfg.blendAsSpeed != want) {
+            logf("sync: blend_as %s (server's vimp_blend_as; vimp.ini says %s)", ba.c_str(), g_iniBlend ? "speed" : "gait");
+            g_cfg.blendAsSpeed = want;
+        }
+    } else if (g_iniBlend >= 0) {
+        logf("sync: blend_as back to vimp.ini's %s", g_iniBlend ? "speed" : "gait");
+        g_cfg.blendAsSpeed = g_iniBlend != 0;
+        g_iniBlend = -1;
     }
 }
 
@@ -4016,7 +4032,11 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             for (int i = 0; i < 3; ++i) tg.ahead[i] = pa.pos[i];
         }
     }
-    float curA[3] = {cur.x, cur.y, cur.z}, curV[3] = {0, 0, zVel};
+    // The copy's own horizontal speed, from the game (not from its moves: a trim would count as walking), along its
+    // heading: trim_max_m trims only a copy that really moves (follow.h). Before, this was 0, so the trim never ran.
+    float ownSpeed = g_cfg.trimMaxM > 0 ? ENTITY::GET_ENTITY_SPEED(rm.ped) : 0.0f;
+    float ownHead = ownSpeed > 0 ? ENTITY::GET_ENTITY_HEADING(rm.ped) * 0.01745329252f : 0.0f;
+    float curA[3] = {cur.x, cur.y, cur.z}, curV[3] = {-std::sin(ownHead) * ownSpeed, std::cos(ownHead) * ownSpeed, zVel};
     follow::Step o = follow::step(g_cfg.move, fk, rm.follow, tg, curA, curV, now);
     {
         Remote::MoveStats& ms = rm.diagMove;
