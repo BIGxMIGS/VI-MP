@@ -36,7 +36,7 @@ fn usage() -> ! {
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
-         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_pvp_commands, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_death_messages, vimp_client_logs and vimp_resources); resources come from
+         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_pvp_commands, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_death_messages, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to).
@@ -156,6 +156,42 @@ fn config() -> (String, Config, Opts) {
                         "on" | "1" | "true" | "yes" => c.client_logs = true,
                         "off" | "0" | "false" | "no" => c.client_logs = false,
                         _ => log(&format!("server.cfg: vimp_client_logs {d} is not on or off: keeping {}", if c.client_logs { "on" } else { "off" })),
+                    }
+                }
+                if let Some(d) = cfg.var("vimp_npc_sync").filter(|s| !s.trim().is_empty()) {
+                    match d.trim().to_ascii_lowercase().as_str() {
+                        "on" | "1" | "true" | "yes" => c.npc_sync = true,
+                        "off" | "0" | "false" | "no" => c.npc_sync = false,
+                        _ => log(&format!("server.cfg: vimp_npc_sync {d} is not on or off: keeping {}", if c.npc_sync { "on" } else { "off" })),
+                    }
+                }
+                if let Some(d) = cfg.var("vimp_npc_damage").filter(|s| !s.trim().is_empty()) {
+                    match d.trim().to_ascii_lowercase().as_str() {
+                        "on" | "1" | "true" | "yes" => c.npc_damage = true,
+                        "off" | "0" | "false" | "no" => c.npc_damage = false,
+                        _ => log(&format!("server.cfg: vimp_npc_damage {d} is not on or off: keeping {}", if c.npc_damage { "on" } else { "off" })),
+                    }
+                }
+                if let Some(v) = cfg.var("vimp_npc_max").filter(|s| !s.trim().is_empty()) {
+                    match v.trim().parse::<usize>() {
+                        Ok(n) if (1..=vimp_server::MAX_NPC_CLAIMS).contains(&n) => c.npc_max = n,
+                        _ => log(&format!("server.cfg: vimp_npc_max {v} is not 1 to {}: keeping {}", vimp_server::MAX_NPC_CLAIMS, c.npc_max)),
+                    }
+                }
+                if let Some(d) = cfg.var("vimp_server_log").filter(|s| !s.trim().is_empty()) {
+                    match d.trim().to_ascii_lowercase().as_str() {
+                        "on" | "1" | "true" | "yes" => c.server_log = true,
+                        "off" | "0" | "false" | "no" => c.server_log = false,
+                        _ => log(&format!("server.cfg: vimp_server_log {d} is not on or off: keeping {}", if c.server_log { "on" } else { "off" })),
+                    }
+                }
+                if let Some(d) = cfg.var("vimp_server_log_dir").filter(|s| !s.trim().is_empty()) {
+                    c.server_log_dir = d.trim().to_string();
+                }
+                if let Some(v) = cfg.var("vimp_server_log_total_mb").filter(|s| !s.trim().is_empty()) {
+                    match v.trim().parse::<u64>() {
+                        Ok(n) if n >= 1 => c.server_log_total_mb = n,
+                        _ => log(&format!("server.cfg: vimp_server_log_total_mb {v} is not a number of MB: keeping {}", c.server_log_total_mb)),
                     }
                 }
                 if let Some(d) = cfg.var("vimp_client_logs_dir").filter(|s| !s.trim().is_empty()) {
@@ -524,7 +560,109 @@ impl ClientLogs {
 
 fn log(s: &str) {
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
-    println!("[{:02}:{:02}:{:02}] {s}", (t / 3600) % 24, (t / 60) % 60, t % 60);
+    let line = format!("[{:02}:{:02}:{:02}] {s}", (t / 3600) % 24, (t / 60) % 60, t % 60);
+    println!("{line}");
+    let said = CONSOLE.lock().map(|mut c| c.line(&line)).unwrap_or(None);
+    if let Some(m) = said {
+        println!("[{:02}:{:02}:{:02}] {m}", (t / 3600) % 24, (t / 60) % 60, t % 60);
+    }
+}
+
+/// vimp_server_log: the console also goes to a file, one per start. Lines logged before the cfg was read wait in
+/// `early` (up to EARLY_LINES) and go first, so the file has the whole start.
+struct ConsoleFile {
+    early: Vec<String>,
+    decided: bool,
+    file: Option<std::fs::File>,
+    /// Bytes that may still be written before the folder holds vimp_server_log_total_mb.
+    left: u64,
+}
+
+const EARLY_LINES: usize = 500;
+
+static CONSOLE: std::sync::Mutex<ConsoleFile> =
+    std::sync::Mutex::new(ConsoleFile { early: Vec::new(), decided: false, file: None, left: 0 });
+
+impl ConsoleFile {
+    /// Keeps or writes one console line; a line for the console when the file stops (full, or a write failed).
+    fn line(&mut self, line: &str) -> Option<String> {
+        use std::io::Write;
+        if !self.decided {
+            if self.early.len() < EARLY_LINES {
+                self.early.push(line.to_string());
+            }
+            return None;
+        }
+        let f = self.file.as_mut()?;
+        let n = line.len() as u64 + 1;
+        if n > self.left {
+            self.file = None;
+            return Some("server log: the folder reached vimp_server_log_total_mb: the rest of this run is not written".into());
+        }
+        if let Err(e) = writeln!(f, "{line}") {
+            self.file = None;
+            return Some(format!("server log: cannot write: {e}: the rest of this run is not written"));
+        }
+        self.left -= n;
+        None
+    }
+
+    /// After the cfg: the file of this start (when vimp_server_log is on) with the lines kept so far, or none.
+    /// Returns what to say on the console.
+    fn open(&mut self, dir: Option<(&std::path::Path, u64, u64)>) -> Option<String> {
+        use std::io::Write;
+        self.decided = true;
+        let early = std::mem::take(&mut self.early);
+        let (dir, max_total, unix) = dir?;
+        let held = dir_size(dir);
+        if held >= max_total {
+            return Some(format!(
+                "server log: {} holds {} MB, vimp_server_log_total_mb {}: this run is not written",
+                dir.display(),
+                held >> 20,
+                max_total >> 20
+            ));
+        }
+        let (y, mo, d, h, mi, s) = vimp_server::utc(unix);
+        let path = dir.join(format!("{y:04}-{mo:02}-{d:02}_{h:02}-{mi:02}-{s:02}.log"));
+        let file = std::fs::create_dir_all(dir).and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(&path));
+        match file {
+            Ok(mut f) => {
+                let mut left = max_total - held;
+                for l in &early {
+                    let n = l.len() as u64 + 1;
+                    if n > left || writeln!(f, "{l}").is_err() {
+                        break;
+                    }
+                    left -= n;
+                }
+                self.file = Some(f);
+                self.left = left;
+                Some(format!(
+                    "server log: on: this console also goes to {} (UTC name; {} MB there of {}, vimp_server_log_total_mb)",
+                    path.display(),
+                    held >> 20,
+                    max_total >> 20
+                ))
+            }
+            Err(e) => Some(format!("server log: cannot write {}: {e}: the console is not kept", path.display())),
+        }
+    }
+}
+
+/// The bytes of the files in a folder and its folders.
+fn dir_size(d: &std::path::Path) -> u64 {
+    std::fs::read_dir(d)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| match e.file_type() {
+                    Ok(t) if t.is_dir() => dir_size(&e.path()),
+                    Ok(_) => e.metadata().map(|m| m.len()).unwrap_or(0),
+                    Err(_) => 0,
+                })
+                .sum()
+        })
+        .unwrap_or(0)
 }
 
 fn main() {
@@ -558,6 +696,17 @@ fn main() {
     let locked = cfg.password.is_some();
     let port = bind.parse::<std::net::SocketAddr>().map(|a| a.port()).unwrap_or(DEFAULT_PORT);
     let tick_hz = cfg.tick_hz;
+    // vimp_server_log: this console to a file too, beside server.cfg unless the path is absolute.
+    {
+        let base = opts.cfg_path.as_ref().and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf())).unwrap_or_default();
+        let dir = base.join(&cfg.server_log_dir);
+        let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        let on = cfg.server_log.then_some((dir.as_path(), cfg.server_log_total_mb << 20, unix));
+        let said = CONSOLE.lock().map(|mut c| c.open(on)).unwrap_or(None);
+        if let Some(m) = said {
+            log(&m);
+        }
+    }
     // vimp_client_logs: the players' log files, beside server.cfg unless the path is absolute.
     let mut client_logs = cfg.client_logs.then(|| {
         let base = opts.cfg_path.as_ref().and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf())).unwrap_or_default();
@@ -771,6 +920,50 @@ mod client_logs_tests {
         assert!(said.is_some_and(|l| l.contains("vimp_client_logs_total_mb")));
         assert!(w.append("2026-12-12/10-00-05-Bruno-id2.log", &[b'y'; 90]).is_none());
         assert_eq!(std::fs::read_to_string(dir.join("2026-12-12/10-00-05-Bruno-id2.log")).unwrap(), "two\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod server_log_tests {
+    use super::ConsoleFile;
+
+    fn fresh() -> ConsoleFile {
+        ConsoleFile { early: Vec::new(), decided: false, file: None, left: 0 }
+    }
+
+    #[test]
+    fn the_start_waits_then_goes_first_and_the_folder_has_a_limit() {
+        let dir = std::env::temp_dir().join(format!("vimp-server-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // 2026-12-12 15:30:00 UTC.
+        let unix = 1_797_089_400;
+        let mut c = fresh();
+        assert!(c.line("[15:30:00] server.cfg: something early").is_none());
+        assert!(c.line("[15:30:00] VI:MP server up").is_none());
+        let said = c.open(Some((dir.as_path(), 200, unix))).unwrap();
+        assert!(said.starts_with("server log: on:"), "{said}");
+        assert!(c.line("[15:30:01] Ana joined").is_none());
+        let path = dir.join("2026-12-12_15-30-00.log");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "[15:30:00] server.cfg: something early\n[15:30:00] VI:MP server up\n[15:30:01] Ana joined\n");
+        // Past the folder's limit: said once, then nothing more.
+        let long = "x".repeat(150);
+        let said = c.line(&long);
+        assert!(said.is_some_and(|m| m.contains("vimp_server_log_total_mb")));
+        assert!(c.line("[15:30:02] after").is_none());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        // A new start with the folder full: not written, and said.
+        let mut c2 = fresh();
+        let said = c2.open(Some((dir.as_path(), 50, unix + 60))).unwrap();
+        assert!(said.contains("this run is not written"), "{said}");
+        assert!(c2.line("[15:31:00] nothing").is_none());
+        assert!(!dir.join("2026-12-12_15-31-00.log").exists());
+        // Off: the early lines are dropped, nothing is written.
+        let mut off = fresh();
+        assert!(off.line("[15:32:00] early").is_none());
+        assert!(off.open(None).is_none());
+        assert!(off.early.is_empty() && off.line("[15:32:01] later").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

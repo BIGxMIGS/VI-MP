@@ -48,6 +48,8 @@
 #include "speclists.h"
 #include "aim.h"
 #include "logup.h"
+#include "crashlog.h"
+#include "pausecalc.h"
 
 #pragma comment(lib, "ws2_32.lib")
 
@@ -144,6 +146,9 @@ struct Settings {
     int taskMs = 0;                          // task_ms: a new walk order this often (0: follow.h's 200 ms)
     float minRate = 0.8f;                    // min_rate: lead's slowest walk animation while ahead
     float retaskDeg = 0.0f;                  // retask_deg: lead gives a new walk order only past this turn (0: every 200 ms)
+    float catchupRate = 1.5f;                // catchup_rate: lead slides a copy well behind this part of its gap a second (0: off, 0.2.7's half-way placing)
+    float catchupFromM = 1.0f;               // catchup_from_m: from this far behind
+    float catchupToM = 0.4f;                 // catchup_to_m: until this near
     float maxRate = 1.4f;                    // max_rate: lead's fastest walk animation while catching up (1.6 crashed the game while sprinting)
     bool blendAsSpeed = false;               // blend_as=speed (see drive)
     bool forceGait = true;                   // force_gait: lead holds the sender's gait every frame
@@ -225,6 +230,35 @@ struct Settings {
     int meleeReact = 1;                      // melee_react=1: a blow taken is felt (a cry, a small push); 0 nothing
     // Weapons on the ground (drops.h).
     bool logUpload = true;                   // log_upload=0: our log is not offered to servers that keep them
+    // A game that crashes or stands still (crashwatch.h), and the last session's log (logsend below).
+    bool crashLog = true;                    // crash_log=0: a crash is not written into our log
+    int hangLogMs = 5000;                    // hang_log_ms: our pass stopped this long is written (0: off)
+    bool logUploadPrevious = true;           // log_upload_previous=0: a last session that did not close is not sent
+    int logPreviousKb = 256;                 // log_previous_kb: how much of its end is sent (16 to 4096)
+    bool chatFontWarm = true;                // chat_font_warm=0: the chat's font loads at the first line, as before
+    // First person (firstperson.h).
+    bool firstPerson = true;                 // first_person=0: no key, no camera
+    int firstPersonKey = 'V';                // first_person_key: turns it on and off
+    float firstPersonHeight = 0.65f;         // first_person_height: the eye over our position when no head bone is found
+    float firstPersonForward = 0.12f;        // first_person_forward: the eye this far ahead of the head
+    float firstPersonFov = 70.0f;            // first_person_fov: degrees
+    bool firstPersonHint = true;             // first_person_hint=0: its key is not shown beside the badge
+    // The game's pause (pausekeep.h). pause_keep_running=0: our pass stops with the game, as before.
+    bool pauseKeepRunning = true;
+    bool pauseWorldRuns = true;              // pause_world_runs=0: the world stays paused under the menu, as before
+    // world_sweep (seconds, 0: off), with players_only=1 and empty_world=1: the game's own people and cars still there
+    // are deleted around us (clearworld.h), quietly, so every player sees the same world: players and their cars.
+    int worldSweep = 2;
+    float worldSweepRadius = 300.0f;         // world_sweep_radius: metres around us
+    // npc_sync=1 (npcsync.h), with a server that says HELLO_NPCS: the game's own people near us are shared, and the
+    // others' shown. 0: each game keeps its people, as before.
+    bool npcSync = true;
+    bool npcDamage = true;                   // npc_damage=0: copies of shared people stay invincible, as before
+    int npcMax = 24;                         // npc_max: the most we share at once (the server may allow fewer)
+    float npcRadius = 120.0f;                // npc_radius: metres around us
+    int npcRate = 10;                        // npc_rate: poses a second of each
+    int npcShowMax = 64;                     // npc_show_max: the most copies of others' people we show
+    float npcDensity = 0.5f;                 // npc_density: with players_only=1 and sharing, this share of the game's usual people
     bool weaponDropSync = true;              // weapon_drop_sync=0: no weapons dropped or picked up between players
     bool weaponDropOnDeath = true;           // weapon_drop_on_death=0: dying drops nothing
     int weaponDropKey = 0;                   // weapon_drop_key: lets the weapon in hand go (none by default)
@@ -273,6 +307,17 @@ void reset();
 bool onBlob(uint8_t kind, const std::vector<uint8_t>& b, uint64_t now);
 void step(Ped me, uint64_t now);
 }
+namespace npcsync {  // below, after clearworld.h
+void hello();
+bool damage();
+bool onBlob(uint8_t kind, const std::vector<uint8_t>& b);
+bool onEntity(uint16_t net, uint16_t local);
+bool active();
+bool shares(uintptr_t p);
+bool full();
+float radius();
+void step(Ped me, uint64_t now);
+}
 namespace logsend {  // below, after drops.h
 void hello();
 void reset();
@@ -301,7 +346,7 @@ void hello();
 }
 
 FILE* g_log = nullptr;
-const char* g_step = "";   // what tick() is doing now, for the "pause:" line
+const char* g_step = "";   // what tick() is doing now, for the "pause:", "hang:" and "crash:" lines
 // vimp.log, or VIMP_LOG / log= (several games of one folder each keep their own, e.g. vimp-Larp 2.log).
 std::string g_logName = "vimp.log";
 
@@ -389,6 +434,54 @@ void loadInstallKey() {
     }
 }
 
+// The last session's log, kept before this one's is opened anew ("w"): vimp-<name>.log becomes
+// vimp-<name>-anterior.log (and its -cajanegra.log the same). A file vimp-<name>-sesion.txt says a session is
+// running; it goes when the game closes cleanly (DllMain). Found at the start, the last session did not close
+// cleanly (a crash, a hang ended by hand, the power): logsend sends the end of its log first to a server that keeps
+// its players' logs (log_upload_previous).
+std::string g_prevLog;         // the kept log's name, beside ours ("" when there was none)
+bool g_prevUnclean = false;    // the last session did not close cleanly
+std::string g_sessionMark;     // vimp-<name>-sesion.txt, full path
+
+std::string logBase(const std::string& name) {
+    size_t dot = name.rfind('.');
+    return dot == std::string::npos ? name : name.substr(0, dot);
+}
+
+void keepPreviousLog() {
+    static bool done = false;  // once a game: the log in use is never moved
+    if (done) return;
+    done = true;
+    std::string base = logBase(g_logName);
+    g_sessionMark = g_dir + base + "-sesion.txt";
+    g_prevUnclean = GetFileAttributesA(g_sessionMark.c_str()) != INVALID_FILE_ATTRIBUTES;
+    std::string from = g_dir + g_logName, to = g_dir + base + "-anterior.log";
+    if (GetFileAttributesA(from.c_str()) != INVALID_FILE_ATTRIBUTES && MoveFileExA(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING))
+        g_prevLog = base + "-anterior.log";
+    std::string box = g_dir + base + "-cajanegra.log";
+    if (GetFileAttributesA(box.c_str()) != INVALID_FILE_ATTRIBUTES)
+        MoveFileExA(box.c_str(), (g_dir + base + "-cajanegra-anterior.log").c_str(), MOVEFILE_REPLACE_EXISTING);
+    if (FILE* f = _fsopen(g_sessionMark.c_str(), "w", _SH_DENYNO)) {
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        std::fprintf(f, "VI:MP is running since %04d-%02d-%02d %02d:%02d:%02d (pid %lu). Deleted when the game closes cleanly.\n",
+                     t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, GetCurrentProcessId());
+        std::fclose(f);
+    }
+}
+
+// The whole of a file, or "" (the kept log, read once).
+std::string readWhole(const std::string& path) {
+    std::string out;
+    if (FILE* f = _fsopen(path.c_str(), "rb", _SH_DENYNO)) {
+        char buf[65536];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) out.append(buf, n);
+        std::fclose(f);
+    }
+    return out;
+}
+
 void loadSettings() {
     char path[MAX_PATH] = {};
     GetModuleFileNameA(g_self, path, MAX_PATH);
@@ -408,6 +501,7 @@ void loadSettings() {
             if (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') who += c;
         g_logName = iniString("log", who.empty() ? "vimp.log" : "vimp-" + who + ".log");
     }
+    keepPreviousLog();  // before the first line opens the log anew
     g_cfg.password = iniString("password", "");
     // model = auto (our own ped's model, the default) or a key; fallback_model = what to show when a model can't be made.
     std::string model = iniString("model", "auto");
@@ -531,6 +625,11 @@ void loadSettings() {
     g_cfg.placeClear = iniString("place_clear", "0") == "1";
     g_cfg.blendAsSpeed = iniString("blend_as", "gait") == "speed";
     g_cfg.maxRate = static_cast<float>(std::atof(iniString("max_rate", "1.4").c_str()));
+    // catchup_rate 1.5 by default (12-12 test, 0.2.7): without it a running copy fell 0.9-1.3 m behind and was placed half
+    // way past 3 m 1.2-1.3 times a second, seen as running in place and jumping.
+    g_cfg.catchupRate = std::max(0.0f, std::min(10.0f, static_cast<float>(std::atof(iniString("catchup_rate", "1.5").c_str()))));
+    g_cfg.catchupFromM = std::max(0.1f, static_cast<float>(std::atof(iniString("catchup_from_m", "1.0").c_str())));
+    g_cfg.catchupToM = std::max(0.0f, std::min(g_cfg.catchupFromM, static_cast<float>(std::atof(iniString("catchup_to_m", "0.4").c_str()))));
     {
         std::string k = iniString("debug_key", "F11");
         int fnum = (k.size() > 1 && (k[0] == 'F' || k[0] == 'f')) ? std::atoi(k.c_str() + 1) : 0;
@@ -571,6 +670,32 @@ void loadSettings() {
     g_cfg.meleeReact = iniString("melee_react", "1") == "0" ? 0 : 1;
     g_cfg.weaponDropSync = iniString("weapon_drop_sync", "1") != "0";
     g_cfg.logUpload = iniString("log_upload", "1") != "0";
+    g_cfg.crashLog = iniString("crash_log", "1") != "0";
+    g_cfg.hangLogMs = std::max(0, std::min(600000, std::atoi(iniString("hang_log_ms", "5000").c_str())));
+    if (g_cfg.hangLogMs > 0 && g_cfg.hangLogMs < 1000) g_cfg.hangLogMs = 1000;
+    g_cfg.logUploadPrevious = iniString("log_upload_previous", "1") != "0";
+    g_cfg.logPreviousKb = std::max(16, std::min(4096, std::atoi(iniString("log_previous_kb", "256").c_str())));
+    g_cfg.chatFontWarm = iniString("chat_font_warm", "1") != "0";
+    g_cfg.firstPerson = iniString("first_person", "1") != "0";
+    {
+        int k = keyByName(iniString("first_person_key", "V"));
+        g_cfg.firstPersonKey = k ? k : 'V';
+    }
+    g_cfg.firstPersonHeight = std::max(0.0f, std::min(2.0f, static_cast<float>(std::atof(iniString("first_person_height", "0.65").c_str()))));
+    g_cfg.firstPersonForward = std::max(0.0f, std::min(0.5f, static_cast<float>(std::atof(iniString("first_person_forward", "0.12").c_str()))));
+    g_cfg.firstPersonFov = std::max(30.0f, std::min(120.0f, static_cast<float>(std::atof(iniString("first_person_fov", "70").c_str()))));
+    g_cfg.firstPersonHint = iniString("first_person_hint", "1") != "0";
+    g_cfg.pauseKeepRunning = iniString("pause_keep_running", "1") != "0";
+    g_cfg.npcSync = iniString("npc_sync", "1") != "0";
+    g_cfg.npcDamage = iniString("npc_damage", "1") != "0";
+    g_cfg.npcMax = std::max(1, std::min(64, std::atoi(iniString("npc_max", "24").c_str())));
+    g_cfg.npcRadius = std::max(20.0f, std::min(300.0f, static_cast<float>(std::atof(iniString("npc_radius", "120").c_str()))));
+    g_cfg.npcRate = std::max(1, std::min(20, std::atoi(iniString("npc_rate", "10").c_str())));
+    g_cfg.npcShowMax = std::max(0, std::min(256, std::atoi(iniString("npc_show_max", "64").c_str())));
+    g_cfg.npcDensity = std::max(0.0f, std::min(1.0f, static_cast<float>(std::atof(iniString("npc_density", "0.5").c_str()))));
+    g_cfg.pauseWorldRuns = iniString("pause_world_runs", "1") != "0";
+    g_cfg.worldSweep = std::max(0, std::atoi(iniString("world_sweep", "2").c_str()));
+    g_cfg.worldSweepRadius = std::max(50.0f, std::min(1000.0f, static_cast<float>(std::atof(iniString("world_sweep_radius", "300").c_str()))));
     g_cfg.weaponDropOnDeath = iniString("weapon_drop_on_death", "1") != "0";
     g_cfg.weaponDropKey = keyByName(iniString("weapon_drop_key", "none"));
     g_cfg.weaponPickupKey = keyByName(iniString("weapon_pickup_key", "E"));
@@ -659,6 +784,13 @@ void loadSettings() {
          "ahead_ms %d, lead_ms %d, voice %d, debug %d, dev %d",
          (int)g_cfg.playersOnly, (int)g_cfg.carCommand, (unsigned long long)g_cfg.carFallback, g_cfg.carClear, g_cfg.carSnap,
          g_cfg.carPull, g_cfg.aheadMs, g_cfg.leadMs, (int)g_cfg.voice, (int)g_cfg.debug, (int)g_cfg.dev);
+    logf("pause: pause_keep_running %d, pause_world_runs %d; world: world_sweep %d s within %.0f m (players_only %d, "
+         "empty_world %d)", (int)g_cfg.pauseKeepRunning, (int)g_cfg.pauseWorldRuns, g_cfg.worldSweep, g_cfg.worldSweepRadius,
+         (int)g_cfg.playersOnly, (int)g_cfg.emptyWorld);
+    logf("npcs: npc_sync %d, npc_damage %d, npc_max %d, npc_radius %.0f m, npc_rate %d, npc_show_max %d, npc_density %.2f", (int)g_cfg.npcSync,
+         (int)g_cfg.npcDamage, g_cfg.npcMax, g_cfg.npcRadius, g_cfg.npcRate, g_cfg.npcShowMax, g_cfg.npcDensity);
+    logf("catch-up: catchup_rate %.2f, from %.2f m to %.2f m (0: off, the half-way placing past 3 m)", g_cfg.catchupRate,
+         g_cfg.catchupFromM, g_cfg.catchupToM);
     logf("placing: place_offset %d, car_snap_lift %.2f, car_snap_lift_moving %.2f", (int)g_cfg.placeOffset, g_cfg.carSnapLift,
          g_cfg.carSnapLiftMoving);
     logf("anim options: ped_guard %d, enter_anim %d, enter_keep %d, leave_flags %d, jump_mode %d, jump_vz %.1f, jump_hold_ms %d, "
@@ -826,7 +958,7 @@ struct Remote {
     // - ahead) and beside it, how often it was placed part of the way, and the walk animation's rate. Says whether
     // a copy that is "off" lags, runs ahead or cuts corners.
     struct MoveStats {
-        int n = 0, places = 0, rateN = 0;
+        int n = 0, places = 0, rateN = 0, caught = 0;  // caught: frames slid by catchup_rate
         double behindSum = 0, besideSum = 0, rateSum = 0;
     } diagMove;
     bool keptIn = false;                  // enter_keep: seated before its sender, left in (logged once)
@@ -1601,6 +1733,7 @@ void onItem(const Item& it, uint64_t now) {
         vsync::forget(it.net);
         g_controlsVersion.erase(it.net);  // its nodes follow
         if (it.owner == g_myId && it.local) {
+            if (npcsync::onEntity(it.net, it.local)) break;  // one of the people we share
             auto mv = g_myVehicles.find(it.local);
             if (mv != g_myVehicles.end()) {
                 mv->second.net = it.net;
@@ -1626,6 +1759,10 @@ void onItem(const Item& it, uint64_t now) {
         rm.left = false;
         if (!rm.firstSeen) rm.firstSeen = now;
         rm.lastSeen = now;
+        if (it.entityKind == ENTITY_PED) {
+            if (rm.name.empty()) rm.name = "npc";  // a person someone shares (npcsync.h): no line each
+            break;
+        }
         logf("entity %u: kind %u, owner %u", it.net, it.entityKind, it.owner);
         break;
     }
@@ -1686,6 +1823,8 @@ void onItem(const Item& it, uint64_t now) {
             else if (drops::onBlob(it.blobKind, body, now)) {
             }
             else if (logsend::onBlob(it.blobKind, now)) {
+            }
+            else if (npcsync::onBlob(it.blobKind, body)) {
             }
             else if (g_cfg.scripts) scripts::onBlob(it.blobKind, body);  // scripts=0: none of their blobs
         }
@@ -1877,6 +2016,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             csync::hello();                      // KIND_HELLO_COMBAT: we report hits and take hurts
             drops::hello();                      // KIND_HELLO_DROPS: weapons on the ground
             logsend::hello();                    // KIND_HELLO_LOGS: we can send our log
+            npcsync::hello();                    // KIND_HELLO_NPCS: we share the people near us
             if (!g_clock.have) {
                 g_clock.offset = static_cast<int64_t>(serverMs) - static_cast<int64_t>(now);
                 g_clock.have = true;
@@ -3046,10 +3186,18 @@ void applyWeapon(uint16_t id, Remote& rm) {
 // At most one creation per frame: spawnPed waits a few frames itself.
 namespace csync { void tame(uint16_t id, Remote& rm); }  // combatsync.h
 
+namespace npcsync {  // npcsync.h
+bool mayMake(const Remote& rm);
+bool holdDead(Remote& rm);
+}
+
 bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
     if (rm.spawned) return false;
     if (rm.kind == ENTITY_VEHICLE) return now >= rm.nextSpawnTry || g_job.id == id ? trySpawnVehicle(id, rm, now) : false;
-    if (rm.kind != ENTITY_PLAYER) return false;
+    if (rm.kind == ENTITY_PED) {
+        // A person someone shares: players' copies first, its own model only (no fallback: a crowd of our model).
+        if (!g_job.state && !npcsync::mayMake(rm)) return false;
+    } else if (rm.kind != ENTITY_PLAYER) return false;
     SpawnJob got;
     if (!spawnResult(id, rm, got)) {
         if (now < rm.nextSpawnTry || g_job.state) return false;  // one being made: one at a time
@@ -3267,6 +3415,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         return;
     }
     if (csync::holdDead(id, rm)) return;  // death_sync: a dead player's copy lies where it fell
+    if (rm.kind == ENTITY_PED && npcsync::holdDead(rm)) return;  // a person that died in its owner's game
     // death_sync: a copy dead here while its player lives is made again soon (respawn_ms); a dead ped is not moved by
     // placing it, and was "placed" every frame meanwhile (41 lines at 300 m off, 12-12 11:34).
     if (g_cfg.deathSync && id != kMirrorId && rm.kind == ENTITY_PLAYER && ENTITY::IS_ENTITY_DEAD(rm.ped)) return;
@@ -3468,6 +3617,9 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     fk.minRate = g_cfg.minRate;
     if (g_cfg.taskMs > 0) fk.taskEveryMs = static_cast<uint32_t>(g_cfg.taskMs);
     fk.retaskTurnDeg = g_cfg.retaskDeg;
+    fk.catchupRate = g_cfg.catchupRate;
+    fk.catchupFromM = g_cfg.catchupFromM;
+    fk.catchupToM = g_cfg.catchupToM;
     follow::Target tg{};
     for (int i = 0; i < 3; ++i) {
         tg.pos[i] = p.pos[i];
@@ -3485,7 +3637,10 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     }
     float curA[3] = {cur.x, cur.y, cur.z}, curV[3] = {0, 0, zVel};
     follow::Step o = follow::step(g_cfg.move, fk, rm.follow, tg, curA, curV, now);
-    if (o.place) {
+    if (o.place && o.caught) {  // catch-up: a few cm, no black-box line (every frame while it lasts)
+        ++rm.diagMove.caught;
+        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(o.placePos[0], o.placePos[1], o.placePos[2]), FALSE, FALSE, FALSE, -1.0f);
+    } else if (o.place) {
         ++rm.diagMove.places;
         bool full = o.err > fk.teleportM || g_cfg.move == follow::SET;
         bool fromFar = o.err > fk.teleportM;
@@ -3753,6 +3908,7 @@ void drawDebug(Ped me, uint64_t now) {
     }
     line(y, g_mirrorLine.c_str(), 0xA0FFA0FFu);
     for (auto& [id, rm] : g_remotes) {
+        if (rm.kind == ENTITY_PED) continue;  // shared people: too many for the panel
         Pose p;
         bool have = poseAt(rm, renderTime(rm, now), p);
         int32_t age = rm.samples.empty() ? -1 : tdiff(rm.localClock ? static_cast<uint32_t>(now) : sharedNow(now), rm.samples.back().first);
@@ -3782,6 +3938,32 @@ void drawDebug(Ped me, uint64_t now) {
 namespace logsend {
 logup::Sender g_up;
 FILE* g_read = nullptr;  // our own log, read from where it was sent up to
+// The end of the last session's log when it did not close cleanly (keepPreviousLog), sent before ours once: fed
+// ahead of our log, so the file's place is the sender's readTo less what was fed of it (g_fedAhead).
+std::string g_prevExcerpt;
+uint64_t g_fedAhead = 0;
+bool g_prevSent = false;
+
+// At the start: what the kept log of the last session says, and its end ready to send.
+void previous() {
+    if (g_prevLog.empty()) {
+        if (g_prevUnclean) logf("log: the last session did not close cleanly, and its log was not found");
+        return;
+    }
+    std::string text = readWhole(g_dir + g_prevLog);
+    std::string last = crashlog::lastLine(text);
+    if (last.size() > 300) last = last.substr(0, 300) + "...";
+    logf("log: the last session's log is kept as %s (%zu KB); it %s; its last line: %s", g_prevLog.c_str(), text.size() / 1024,
+         g_prevUnclean ? "did NOT close cleanly (a crash, a hang, or the game killed)" : "closed cleanly", last.c_str());
+    if (!g_prevUnclean || !g_cfg.logUploadPrevious) return;
+    std::string cut = crashlog::previousExcerpt(text, static_cast<size_t>(g_cfg.logPreviousKb) * 1024);
+    if (cut.empty()) return;
+    char head[256], tail[160];
+    snprintf(head, sizeof head, "----- the last session of this game (%s), which did not close cleanly: its last %zu KB -----\r\n",
+             g_prevLog.c_str(), cut.size() / 1024);
+    snprintf(tail, sizeof tail, "----- end of the last session; this session's log from here -----\r\n");
+    g_prevExcerpt = head + cut + tail;
+}
 
 void hello() {
     g_up = logup::Sender{};
@@ -3804,6 +3986,14 @@ bool onBlob(uint8_t kind, uint64_t now) {
         return true;
     }
     g_up.start(now);
+    g_fedAhead = 0;
+    if (!g_prevSent && !g_prevExcerpt.empty()) {  // the last session's end first, once a game
+        g_up.feed(g_prevExcerpt.data(), g_prevExcerpt.size());
+        g_fedAhead = g_prevExcerpt.size();
+        g_prevSent = true;
+        logf("log: the end of the last session's log (%zu KB, it did not close cleanly) goes first (log_upload_previous=0: not)",
+             g_prevExcerpt.size() / 1024);
+    }
     logf("log: this server keeps its players' logs: %s is sent to it from its first line (log_upload=0: not)",
          g_logName.c_str());
     return true;
@@ -3813,7 +4003,7 @@ void step(uint64_t now) {
     if (!g_up.asked || !g_read) return;
     if (g_up.wantsMore()) {
         char buf[logup::kReadAhead];
-        _fseeki64(g_read, static_cast<int64_t>(g_up.readTo), SEEK_SET);
+        _fseeki64(g_read, static_cast<int64_t>(g_up.readTo - g_fedAhead), SEEK_SET);
         size_t n = fread(buf, 1, sizeof buf, g_read);
         if (n) g_up.feed(buf, n);
         clearerr(g_read);  // at its end now; more is written later
@@ -3825,8 +4015,10 @@ void step(uint64_t now) {
     });
 }
 }  // namespace logsend
+#include "crashwatch.h"
 #include "settings.h"
 #include "voice_ui.h"
+#include "firstperson.h"
 
 // /car [1-4 | 0x<model key>]: a car in front of us, with us at the wheel (car_command=0 turns it off). With
 // players_only there is no traffic, so this is how a player gets one. Made in tick() (spawnVehicle waits frames).
@@ -4089,9 +4281,9 @@ uint32_t g_resentSeen = 0;
 // "moving: 1.20 m behind, 0.30 m beside, placed 2, rate 1.35": where a moving copy is against its pose this second.
 std::string moveText(const Remote::MoveStats& m) {
     if (!m.n) return "";
-    char b[160];
-    std::snprintf(b, sizeof b, " | moving: %.2f m behind, %.2f m beside, placed %d, rate %.2f", m.behindSum / m.n,
-                  m.besideSum / m.n, m.places, m.rateN ? m.rateSum / m.rateN : 0.0);
+    char b[200];
+    std::snprintf(b, sizeof b, " | moving: %.2f m behind, %.2f m beside, placed %d, caught up %d frames, rate %.2f",
+                  m.behindSum / m.n, m.besideSum / m.n, m.places, m.caught, m.rateN ? m.rateSum / m.rateN : 0.0);
     return b;
 }
 
@@ -4117,7 +4309,7 @@ void diagFrame(Ped me, uint64_t now) {
         g_mePrev[0] = at.x, g_mePrev[1] = at.y, g_mePrev[2] = at.z;
     }
     for (auto& [id, rm] : g_remotes) {
-        if (id == kMirrorId || rm.kind == ENTITY_VEHICLE) continue;
+        if (id == kMirrorId || rm.kind == ENTITY_VEHICLE || rm.kind == ENTITY_PED) continue;  // people: "npcs:" each minute
         Pose p;
         bool have = poseAt(rm, renderTime(rm, now), p);
         float shown = -1, agl = -1;
@@ -5462,6 +5654,8 @@ void observeStep(Ped me, uint64_t now) {
 #include "freeroam.h"
 #include "population.h"
 #include "clearworld.h"
+#include "pausekeep.h"
+#include "npcsync.h"
 #include "actionprobe.h"
 #include "phone.h"
 
@@ -5490,6 +5684,7 @@ void netDisconnect(uint64_t now) {
     g_lostAt = now;
     if (g_cfg.connLostQuit) {
         logf("net: closing the game");
+        if (!g_sessionMark.empty()) DeleteFileA(g_sessionMark.c_str());  // our own close, not a crash
         TerminateProcess(GetCurrentProcess(), 0);
     }
 }
@@ -5502,6 +5697,7 @@ void tick() {
     g_passGap = lastStart ? t0 - lastStart : 0;
     lastStart = t0;
     g_step = "";
+    crashwatch::beat(t0);  // the hang watch (crashwatch.h)
     tickBody();
     uint64_t took = nowMs() - t0;
     if (took > 500) logf("pause: our pass took %llu ms (%s)", (unsigned long long)took, *g_step ? g_step : "-");
@@ -5511,18 +5707,26 @@ void tick() {
 void tickBody() {
     uint64_t now = nowMs();
     Ped me = PLAYER::PLAYER_PED_ID();
+    g_step = "pause";
+    pausekeep::step(me, now);
+    g_step = "receive";
     receiveAll(now);
     if (g_clock.have) g_shownClock.step(g_clock.offset, now);
+    g_step = "chat";
     chatQueueStep();  // lines typed since the last tick (natives only work here)
+    g_step = "freeroam";
     freeroam::step(me, now);
     phone::step(me, now);
     population::step(me, now);
     clearworld::step(me, now);
+    npcsync::step(me, now);
     actionprobe::step(me, now);
     gamescripts::step(me, now);
     g_carMe = me;  // spawnWorker makes the car
+    g_step = "scripts";
     scripts::tick();
     native_prompts::tick();
+    g_step = "voice";
     voiceFrame(me, now, gameInFront());
 
     // The server dropped us (a long stall: a ped being made waits up to 300 frames) or restarted: join again.
@@ -5576,6 +5780,7 @@ void tickBody() {
         sendMsg(w);
         g_lastHello = now;
     }
+    g_step = "our pose";
     if (me.valid() && now >= g_nextPose) {
         // 20 Hz on average: at 60 fps every third frame (50 ms); at 45 fps 44 then 66 ms, not 66 every time (15 Hz).
         g_nextPose = std::max(g_nextPose + 50, now + 25);
@@ -5676,6 +5881,7 @@ void tickBody() {
         }
     }
 
+    g_step = "remotes";
     spawnOrphans();
     if (me.valid()) {
         bool spawnedOne = false;
@@ -5690,6 +5896,7 @@ void tickBody() {
         }
     }
 
+    g_step = "blips";
     pblips::step(now);
     newcars::step(now);
     vsync::step(me, now);
@@ -5719,7 +5926,7 @@ void tickBody() {
              (int)ENTITY::IS_ENTITY_VISIBLE(me), (int)ENTITY::IS_ENTITY_ON_SCREEN(me), ENTITY::GET_ENTITY_ALPHA(me),
              cam.x, cam.y, cam.z);
         for (auto& [id, rm] : g_remotes) {
-            if (!rm.spawned) continue;
+            if (!rm.spawned || rm.kind == ENTITY_PED) continue;  // shared people: "npcs:" each minute
             Vector3 pp = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
             float dx = pp.x - mp.x, dy = pp.y - mp.y, dz = pp.z - mp.z;
             float sx = -1, sy = -1;
@@ -5742,17 +5949,22 @@ void tickBody() {
         if (!PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) calibrate(me, now);
         drawDebug(me, now);
     }
+    g_step = "entities";
     entsStep(me, now);
     if (!jackGuard(me, now)) seatStep(me, now);
     markStep(me);
     diagFrame(me, now);
 
     // Name tags, the player list and the connection badge (ui.h).
+    g_step = "ui";
     ui::draw(me, me.valid(), now);
     // Voice, bottom right: are we talking, does the server pass it on, who else talks (voice_ui.h).
     voiceui::draw(now);
     // The settings menu (menu_key, F2) on top, and vimp.ini changes while playing (settings.h).
+    g_step = "settings";
     settings::frame(now);
+    g_step = "first person";
+    firstperson::step(me, now);  // after the overlay: its key hint goes beside the badge
 }
 
 void scriptMain() {
@@ -5801,6 +6013,8 @@ void scriptMain() {
         scripts::init(env, g_dir);
     }
     voiceStart();
+    crashwatch::start(g_cfg.crashLog, g_cfg.hangLogMs);
+    logsend::previous();
     logf("VI:MP client up (ViceHook 0x%06X, game build stamp %u)", getHookVersion(), getGameVersion());
     if (getGameVersion() != 1794606036u) logf("warning: this is not game build 1.0.2.1; natives may not match");
     native_prompts::init(reinterpret_cast<uintptr_t>(getGameBase()), getGameVersion(), [](const char* line) { logf("%s", line); },
@@ -5847,6 +6061,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         if (g_sock != INVALID_SOCKET) closesocket(g_sock);
         if (!reserved) pads::restore();  // unloaded while the game goes on: its imports point back at XInput
         if (g_log) fclose(g_log);
+        if (!g_sessionMark.empty()) DeleteFileA(g_sessionMark.c_str());  // closed cleanly (keepPreviousLog)
     }
     return TRUE;
 }

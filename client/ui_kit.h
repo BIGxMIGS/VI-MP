@@ -601,7 +601,8 @@ struct BadgeView {
     bool verWarn = false;        // the server runs another version
 };
 
-inline void badge(const BadgeView& v) {
+// Returns where it ends on the right (first person's key hint goes beside it).
+inline float badge(const BadgeView& v) {
     float h = u(40), x = u(24), y = H - u(24) - h, size = u(19);
     float lw = logoWidth(u(26));
     float logoBox = u(11) + lw + u(10) + lean(h);
@@ -650,6 +651,21 @@ inline void badge(const BadgeView& v) {
     if (!extra.empty()) tx += g + text(extra, tx + g, ty, size, SEMI, kMist, 1, 0, false, 20);
     if (!ping.empty()) tx += g + text(ping, tx + g, ty, size, BOLD, pingColour(v.ping), 1, 0, false, 20);
     if (!v.ver.empty()) text(v.ver, tx + g, ty + u(2), u(15), SEMI, v.verWarn ? kWarn : kMist, 1, 0, false, 20);
+    return x + logoBox - lean(h) + datW;
+}
+
+// A key and what it does, on the badge's row: [V] FIRST PERSON. `on`: the key lit, the label bright. Returns its width.
+inline float keyHint(float x, float y, float h, const std::string& key, const std::string& label, bool on) {
+    float size = u(15), pad = u(10), kh = h - u(14);
+    float kw = std::max(kh, measure(key, size, XBOLD, 0) + u(12));
+    float lw = measure(label, size, SEMI, 20);
+    float w = pad + kw + u(10) + lw + pad;
+    rect(x, y, w, h, kNight0, 0.86f);
+    float ky = y + (h - kh) / 2;
+    rect(x + pad, ky, kw, kh, on ? kFlamingo : kSand, 1);
+    text(key, x + pad + kw / 2, ky + (kh - size * 1.2f) / 2, size, XBOLD, kNight0, 1, 1, false, 0);
+    text(label, x + pad + kw + u(10), y + (h - size * 1.2f) / 2, size, SEMI, on ? kSand : kMist, 1, 0, false, 20);
+    return w;
 }
 
 // The connection-lost box, centred in the upper third (netlost.h): the server stopped answering, and we leave in
@@ -754,6 +770,19 @@ inline float plainMeasure(const std::string& s, float size) {
     if (g_plainAdv.size() > 4000) g_plainAdv.clear();
     g_plainAdv[k] = a;
     return a;
+}
+
+// chat_font_warm (ui.h, once we are in a server): the players' chat face loaded before anyone writes, not in the
+// frame that draws the first line (the beta.8 test: our pass took 549 ms the frame inuckles's "ç" came). Measures
+// and draws, all but invisible, a line with the accents a chat has, at the chat's size. Returns the ms it took here
+// (the drawing itself is ViceHook's, later in the frame).
+inline uint64_t plainWarm() {
+    uint64_t t0 = GetTickCount64();
+    float px = std::max(6.0f, std::round(std::round(u(21)) * 0.86f));
+    static const char* kSample = "Hola \xC3\xA1\xC3\xA9\xC3\xAD\xC3\xB3\xC3\xBA \xC3\xB1 \xC3\xA7 \xC2\xBF? \xC2\xA1! \xE2\x82\xAC";
+    plainMeasure(kSample, px);
+    drawText(kSample, 0.0f, 0.0f, px / H, rgba(0x000000, 1.0f / 255.0f), 0);
+    return GetTickCount64() - t0;
 }
 
 // Draws `s` with its line box's top left at (x, y), with a dark edge one pixel down. Returns its width.

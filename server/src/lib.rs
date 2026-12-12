@@ -31,7 +31,7 @@ use std::sync::Arc;
 use vimp_proto::{blob, latent};
 use vimp_proto::{
     newer16, read_info_request, read_shot, read_vehicle, Item, Moved, Msg, Pose, RelRecv, RelSend, ServerInfo, DEFAULT_RANGE,
-    DEFAULT_TICK_HZ, ENTITY_PLAYER, ENTITY_VEHICLE, EVENT_SHOOT, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, NODE_IDENTITY,
+    DEFAULT_TICK_HZ, ENTITY_PED, ENTITY_PLAYER, ENTITY_VEHICLE, EVENT_SHOOT, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, NODE_IDENTITY,
     NODE_HEALTH, NODE_VEHICLE, NODE_WEAPON, RANGE_HYSTERESIS, VA_MUTED, VERSION, VF_PROXIMITY,
 };
 
@@ -64,6 +64,9 @@ fn identifiers_of(from: SocketAddr, name: &str, license: Option<&str>) -> Vec<St
 pub const PER_PACKET: usize = 27;
 /// Entities a player may claim besides its own.
 pub const MAX_CLAIMS: usize = 16;
+/// People (ENTITY_PED) one player may share at once: vimp_npc_max, default and ceiling.
+pub const DEFAULT_NPC_CLAIMS: usize = 24;
+pub const MAX_NPC_CLAIMS: usize = 64;
 /// The most poses of one entity a snapshot carries besides its newest (those that came since the last tick).
 pub const FRESH_KEPT: usize = 3;
 /// Chat: at most this many lines from one player in `CHAT_WINDOW_MS`.
@@ -122,6 +125,13 @@ pub struct Config {
     pub client_log_max_mb: u64,
     /// vimp_client_logs_total_mb: no more is written once the folder holds this much (default 2000).
     pub client_logs_total_mb: u64,
+    /// vimp_server_log (off by default): the console is also written to `server_log_dir`/<UTC date>_<UTC time>.log,
+    /// one file per start, so it outlives a restart (an auto-update recreates the container and its console with it).
+    pub server_log: bool,
+    /// vimp_server_log_dir: where those files go (default server-logs, beside the server).
+    pub server_log_dir: String,
+    /// vimp_server_log_total_mb: no more is written once the folder holds this much (default 500).
+    pub server_log_total_mb: u64,
     /// vimp_relay instant (default): a pose goes on to the players who see its entity as it comes, and a reliable item
     /// (an event, a node) as soon as it is queued, not at the next tick (up to 50 ms later at 20 Hz). tick: as before.
     pub relay_instant: bool,
@@ -130,6 +140,15 @@ pub struct Config {
     /// PER_PACKET poses), not one per pose. With 32 players a client got ~640 datagrams a second, the server ~20 000;
     /// 10 ms: at most ~100 a second per client, and no wait at all with a few players. 0: each at once.
     pub relay_batch_ms: u64,
+    /// vimp_npc_sync (on by default): players whose game says HELLO_NPCS share the game's own people near them
+    /// (ENTITY_PED claims) and see the others'. Off: no answer to HELLO_NPCS, so no one shares any.
+    pub npc_sync: bool,
+    /// vimp_npc_max: the most people one player shares at once (1..=MAX_NPC_CLAIMS, default 24); apart from the
+    /// MAX_CLAIMS vehicles.
+    pub npc_max: usize,
+    /// vimp_npc_damage (on by default): a player's hits on the copy of someone's shared person go to its owner,
+    /// whose game hurts the person (and its health and death come back to everyone). Off: copies stay invincible.
+    pub npc_damage: bool,
     /// vimp_death_messages: a chat line to everyone when a player dies: who killed them (the last player whose hit
     /// reached them, within KILL_CREDIT_MS) or that they died. Off: no line.
     pub death_messages: bool,
@@ -159,10 +178,16 @@ impl Default for Config {
             client_logs_dir: "client-logs".into(),
             client_log_max_mb: 50,
             client_logs_total_mb: 2000,
+            server_log: false,
+            server_log_dir: "server-logs".into(),
+            server_log_total_mb: 500,
             relay_instant: true,
             relay_batch_ms: 10,
             death_messages: true,
             pvp_commands: true,
+            npc_sync: true,
+            npc_max: DEFAULT_NPC_CLAIMS,
+            npc_damage: true,
         }
     }
 }
@@ -234,6 +259,8 @@ struct Player {
     hits: combat::Bucket,
     /// It said it drops and picks up weapons (HELLO_DROPS): it is sent KIND_DROPPED and KIND_PICKED.
     drops: bool,
+    /// It said it shares the game's own people (HELLO_NPCS) and was answered: it may claim ENTITY_PED entities.
+    npcs: bool,
     /// Routing bucket (FiveM: SetPlayerRoutingBucket); only entities in the same bucket are visible.
     bucket: i32,
     /// Dead, as its HEALTH node last said (`death_messages`).
@@ -1189,6 +1216,7 @@ impl Core {
                 shots: combat::Bucket::new(combat::SHOT_BURST),
                 hits: combat::Bucket::new(combat::HIT_BURST),
                 drops: false,
+                npcs: false,
                 bucket: entities::DEFAULT_BUCKET,
                 dead: false,
                 last_hurt: None,
@@ -1266,8 +1294,14 @@ impl Core {
                 }
             }
             Item::Claim { local, kind } => {
-                let claimed = self.entities.values().filter(|e| e.owner == id).count() - 1;
-                if kind == ENTITY_PLAYER || claimed >= MAX_CLAIMS {
+                // People (HELLO_NPCS) count apart from vehicles, so sharing them takes no vehicle's place.
+                let npc = kind == ENTITY_PED;
+                let claimed = self.entities.values().filter(|e| e.owner == id && e.kind != ENTITY_PLAYER && (e.kind == ENTITY_PED) == npc).count();
+                let limit = if npc { self.cfg.npc_max.min(MAX_NPC_CLAIMS) } else { MAX_CLAIMS };
+                if kind == ENTITY_PLAYER || claimed >= limit {
+                    return;
+                }
+                if npc && !self.players.get(&id).is_some_and(|p| p.npcs) {
                     return;
                 }
                 let net = self.free_id();
@@ -1359,6 +1393,19 @@ impl Core {
                         self.log.push(format!("client log: {name} (id {id}) sends its log to {file}"));
                         self.chat_to(id, 0, "", "This server keeps your game's log (vimp.log) to fix problems. log_upload=0 in vimp.ini stops it.");
                     }
+                    blob::KIND_HELLO_NPCS if !p.npcs && self.cfg.npc_sync => {
+                        p.npcs = true;
+                        let name = p.name.clone();
+                        let max = self.cfg.npc_max.min(MAX_NPC_CLAIMS) as u8;
+                        let flags = if self.cfg.npc_damage { blob::NPCS_DAMAGE } else { 0 };
+                        self.blob_to(id, blob::KIND_HELLO_NPCS, &[max, flags]);
+                        self.log.push(format!("npcs: {name} (id {id}) shares the people near it (up to {max})"));
+                    }
+                    blob::KIND_NPC_HIT if p.npcs => {
+                        if let Some((npc, damage, weapon)) = blob::read_hit(&body) {
+                            self.on_npc_hit(id, npc, damage, weapon);
+                        }
+                    }
                     blob::KIND_LOG => {
                         let Some(file) = p.log_file.clone() else { return };
                         let second = self.now / 1000;
@@ -1375,8 +1422,9 @@ impl Core {
                             text.extend_from_slice(format!("# server: {} bytes of this log dropped (over {} a second)\n", p.log_dropped, CLIENT_LOG_RATE).as_bytes());
                             p.log_dropped = 0;
                         }
-                        // Text only: control characters other than tab and newline become '?'.
-                        text.extend(body.iter().map(|&b| if b < 0x20 && b != b'\n' && b != b'\t' { b'?' } else { b }));
+                        // Text only: control characters other than tab, newline and carriage return become '?' (a
+                        // Windows game's log ends its lines \r\n: each line ended in '?' before).
+                        text.extend(body.iter().map(|&b| if b < 0x20 && b != b'\n' && b != b'\t' && b != b'\r' { b'?' } else { b }));
                         self.client_log_out.push((file, text));
                     }
                     blob::KIND_HELLO_DROPS if !p.drops && self.cfg.weapon_drops => {
@@ -1570,6 +1618,28 @@ impl Core {
         }
     }
 
+    /// A hit on the copy of a shared person (KIND_NPC_HIT): to the person's owner as KIND_NPC_HURT, if the hitter sees
+    /// the person, is near it and not hitting faster than a player may (the same bucket as player hits).
+    fn on_npc_hit(&mut self, id: u16, npc: u16, damage: u16, weapon: u64) {
+        let now = self.now;
+        let target = self.entities.get(&npc).filter(|e| e.kind == ENTITY_PED).map(|e| (e.owner, e.pose.map(|(_, p)| p.pos)));
+        let ok = self.cfg.npc_damage
+            && damage > 0
+            && target.is_some_and(|(owner, _)| owner != id && self.players.get(&owner).is_some_and(|p| p.npcs))
+            && self.players.get(&id).is_some_and(|p| p.sees.contains(&npc))
+            && combat::hit_in_range(self.player_pos(id), target.and_then(|t| t.1))
+            && self.players.get_mut(&id).is_some_and(|p| p.hits.take(now, combat::HIT_RATE, combat::HIT_BURST));
+        let Some((owner, _)) = target.filter(|_| ok) else {
+            self.combat.npc_hits_dropped += 1;
+            return;
+        };
+        if damage > combat::DAMAGE_CAP {
+            self.combat.damage_capped += 1;
+        }
+        self.combat.npc_hits_delivered += 1;
+        self.blob_to(owner, blob::KIND_NPC_HURT, &blob::npc_hurt(npc, id, damage.min(combat::DAMAGE_CAP), weapon));
+    }
+
     /// A hit the scripts let through (or any, with no scripts): to its victim, as KIND_HURT. The shooter may not
     /// go passive for a while (`pvp`).
     pub fn deliver_hurt(&mut self, from: u16, target: u16, damage: u16, weapon: u64) {
@@ -1628,8 +1698,9 @@ impl Core {
         self.combat_logged = (self.combat, self.pvp.stats);
         let (c, p) = (self.combat, self.pvp.stats);
         self.log.push(format!(
-            "combat: shots relayed {} dropped {}; hits delivered {} dropped {} cancelled {} capped {} (pvp {}: refused off {}, passive {}, same team {})",
+            "combat: shots relayed {} dropped {}; hits delivered {} dropped {} cancelled {} capped {}; on people {} dropped {} (pvp {}: refused off {}, passive {}, same team {})",
             c.shots_relayed, c.shots_dropped, c.hits_delivered, c.hits_dropped, c.hits_canceled, c.damage_capped,
+            c.npc_hits_delivered, c.npc_hits_dropped,
             self.pvp.rule.name(), p.refused_rule_off, p.refused_passive, p.refused_same_team
         ));
     }
