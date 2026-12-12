@@ -1133,7 +1133,7 @@ jitter::Params jitterParams() {
     k.minMs = g_cfg.delayMs;
     k.maxMs = std::max(g_cfg.delayMs, g_cfg.delayMaxMs);
     k.stallMs = g_cfg.delayStallMs;
-    k.intervalMs = g_poseMs;  // everyone on a server sends at its vimp_pose_hz
+    k.intervalMs = g_poseMs;  // ours; delayStep uses each sender's own (senderIntervalMs)
     return k;
 }
 
@@ -2202,10 +2202,19 @@ uint32_t renderTime(const Remote& rm, uint64_t now) {
     return sharedNow(now) - static_cast<uint32_t>(d);
 }
 
+// This remote's sender's own pose rate (jitter::senderInterval), from the times on the poses we keep of it.
+int senderIntervalMs(const Remote& rm) {
+    uint32_t times[24];
+    size_t n = 0;
+    for (size_t i = rm.samples.size() - std::min<size_t>(rm.samples.size(), 24); i < rm.samples.size(); ++i) times[n++] = rm.samples[i].first;
+    return jitter::senderInterval(times, n);
+}
+
 // Once a frame, for every remote: its delay toward what its sender's poses need.
 void delayStep(Remote& rm, uint64_t now) {
     if (rm.localClock || !g_cfg.adaptiveDelay) return;
     jitter::Params k = jitterParams();
+    k.intervalMs = senderIntervalMs(rm);  // its own rate, not ours (mixed clients on one server)
     auto f = g_lateness.find(rm.owner);
     float target = static_cast<float>(f != g_lateness.end() ? f->second.target(k) : k.minMs);
     rm.delay.step(target, now, k);
