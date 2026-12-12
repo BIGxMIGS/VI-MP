@@ -162,6 +162,9 @@ npc_sync=1
 ; from one goes to its owner's game, which hurts the person, and its health and death come back to everyone.
 ; 0: they stay invincible, as before.
 npc_damage=1
+; npc_outfit=1 (with outfit_sync=1): the clothes each shared person wears go with it, and the copies of others' people
+; are dressed in theirs (after the players' copies). 0: a copy wears what its model picks, as before.
+npc_outfit=1
 npc_max=24
 npc_radius=120
 npc_rate=10

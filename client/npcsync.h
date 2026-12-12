@@ -20,7 +20,12 @@
 // the server tells the person's owner (NPC_HURT), whose game hurts the person (APPLY_DAMAGE_TO_PED, from the copy of
 // who did it, so it reacts to them), and its health (HEALTH node, 4 times a second at most) and death come back to
 // every copy. npc_damage=0, or an older server: copies stay invincible, as before.
-// Not yet: a push without damage happens only where it was done; their clothes are the model's own pick.
+// Clothes (npc_outfit=1, with outfit_sync=1): the owner reads what each person it shares wears (the game's outfit
+// capture, as for our own ped: outfitsync.h) once it has its entity, again every 15 s, and sends the list on the
+// person's entity in the OUTFIT nodes when it changes; one person read every 100 ms at most. The others dress the
+// copy in it as they dress a player's copy, after every player's copy that needs it. The server keeps the nodes as
+// any entity's (nothing changed there). npc_outfit=0: a copy wears the model's own pick, as before.
+// Not yet: a push without damage happens only where it was done.
 //
 // Included inside vimp.cpp's namespace, after clearworld.h (its pool walk and references).
 // The log: "npcs:" when the server says yes, then every 60 s how many we share and how many copies we show.
@@ -41,6 +46,11 @@ struct Mine {
     uint64_t prevT = 0, lastMove = 0, claimedAt = 0;
     int sentHealth = INT32_MIN;  // the HEALTH node last sent
     uint64_t healthAt = 0;
+    uint16_t version[16] = {};   // each node's own version: our health traffic does not move pushNode's one counter
+                                 // (shared by every node of ours; u16, compared with wraparound on the server)
+    uint32_t outfitFold = 0;     // the clothes list last sent (0: none yet)
+    uint64_t outfitAt = 0;       // when to read its clothes next
+    int outfitFails = 0;
 };
 
 struct State {
@@ -53,6 +63,8 @@ struct State {
     uint64_t lastScan = 0, saidAt = 0;
     int claimed = 0, dropped = 0, deaths = 0, unanswered = 0;
     uint32_t hurts = 0, hurtsLost = 0, hurtsSet = 0;  // NPC_HURTs taken, for people no longer ours, set by hand
+    uint64_t outfitReadAt = 0;
+    int outfitsSent = 0, outfitsFailed = 0;
 } g;
 
 bool active() { return g.active && g_cfg.npcSync; }
@@ -61,6 +73,17 @@ constexpr uint8_t KIND_NPC_HIT = 28, KIND_NPC_HURT = 29;
 bool shares(uintptr_t p) { return g.byPtr.count(p) != 0; }
 bool full() { return static_cast<int>(g.mine.size()) >= g.max; }
 float radius() { return g_cfg.npcRadius; }
+
+// A node of one of our people, versioned per person and node (see Mine::version).
+void node(Mine& m, uint8_t kind, const std::vector<uint8_t>& data) {
+    Item it;
+    it.kind = ITEM_NODE;
+    it.net = m.net;
+    it.node = kind;
+    it.version = ++m.version[kind & 15];
+    it.data = data;
+    g_relSend.push(it);
+}
 
 void gone(uint16_t net) {
     if (!net) return;
@@ -212,7 +235,7 @@ void step(Ped me, uint64_t now) {
         if (!m.modelSent) {
             std::vector<uint8_t> d(16, 0);
             std::memcpy(d.data(), &m.model, 8);
-            pushNode(m.net, NODE_APPEARANCE, d);
+            node(m, NODE_APPEARANCE, d);
             m.modelSent = true;
         }
         // Its health: a death at once, a change at most 4 times a second (the copies follow it, combat.h).
@@ -224,7 +247,7 @@ void step(Ped me, uint64_t now) {
             std::vector<uint8_t> d(3);
             std::memcpy(d.data(), &h, 2);
             d[2] = dead ? 1 : 0;
-            pushNode(m.net, NODE_HEALTH, d);
+            node(m, NODE_HEALTH, d);
             m.sentHealth = health;
             m.healthAt = now;
             m.deadSent = dead;
@@ -250,15 +273,42 @@ void step(Ped me, uint64_t now) {
         w.pose(p);
         sendMsg(w);
     }
+    // Clothes: one person read at most every 100 ms; each again 15 s later, or 3 s after a failed read (3 at most).
+    if (g_cfg.npcOutfit && osync::on() && now - g.outfitReadAt >= 100) {
+        for (auto& [local, m] : g.mine) {
+            if (!m.net || now < m.outfitAt || m.outfitFails >= 3 || !ENTITY::DOES_ENTITY_EXIST(m.ref)) continue;
+            g.outfitReadAt = now;
+            outfit::List l;
+            if (!osync::wears(m.ref, l)) {
+                m.outfitAt = now + 3000;
+                if (++m.outfitFails == 3) ++g.outfitsFailed;
+                break;
+            }
+            m.outfitFails = 0;
+            m.outfitAt = now + 15000;
+            if (l.size() > static_cast<size_t>(outfit::kMax)) l.resize(outfit::kMax);
+            uint32_t f = outfit::fold(l);
+            if (f != m.outfitFold) {
+                auto parts = outfit::pack(l);
+                for (size_t i = 0; i < parts.size(); ++i)
+                    node(m, static_cast<uint8_t>(outfit::NODE_OUTFIT + i), parts[i]);
+                m.outfitFold = f;
+                ++g.outfitsSent;
+            }
+            break;
+        }
+    }
     if (!g.saidAt) g.saidAt = now;
     if (now - g.saidAt >= 60000) {
         int copies = 0, waiting = 0;
         for (auto& [id, rm] : g_remotes)
             if (rm.kind == ENTITY_PED && !rm.left) ++(rm.spawned ? copies : waiting);
-        logf("npcs: we share %zu (%d claimed, %d dropped, %d died in the last %llu s); %d copies of others' shown, %d waiting",
-             g.mine.size(), g.claimed, g.dropped, g.deaths, (unsigned long long)((now - g.saidAt) / 1000), copies, waiting);
+        logf("npcs: we share %zu (%d claimed, %d dropped, %d died in the last %llu s; clothes sent %d, unreadable %d); %d copies "
+             "of others' shown, %d waiting",
+             g.mine.size(), g.claimed, g.dropped, g.deaths, (unsigned long long)((now - g.saidAt) / 1000), g.outfitsSent,
+             g.outfitsFailed, copies, waiting);
         g.saidAt = now;
-        g.claimed = g.dropped = g.deaths = 0;
+        g.claimed = g.dropped = g.deaths = g.outfitsSent = g.outfitsFailed = 0;
     }
 }
 

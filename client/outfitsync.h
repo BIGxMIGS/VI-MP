@@ -24,6 +24,8 @@
 // Changed: the fit test that gecko took out (it answers only for items already loaded) is kept as outfit_body=2 and is
 // skipped when it would leave nothing.
 // outfit_mode (vimp.ini): 0 pool (default), 1 metaped inventory dress (Kerosene), 2 auto — pool then metaped if partial.
+// Shared people (npcsync.h, npc_outfit=1): their owner reads what each wears (`wears`) and sends it on the person's
+// entity in the same nodes; their copies are dressed here the same way, after every player's copy that needs it.
 #pragma once
 #include "outfit_metaped.h"
 
@@ -323,9 +325,10 @@ void onNode(uint16_t net, uint8_t node, const std::vector<uint8_t>& d) {
     c.list = l;
     c.fold = outfit::fold(l);
     auto f = g_remotes.find(net);
+    bool person = f != g_remotes.end() && f->second.kind == ENTITY_PED;
     if (g_rate.ok(nowMs(), "outfit:"))
-        logf("outfit: player %u (%s) wears %zu items: %s", net, f != g_remotes.end() ? f->second.name.c_str() : "?", l.size(),
-             text(l).c_str());
+        logf("outfit: %s %u (%s) wears %zu items: %s", person ? "person" : "player", net,
+             f != g_remotes.end() ? f->second.name.c_str() : "?", l.size(), text(l).c_str());
 }
 
 void releaseJob(Copy& c) {
@@ -625,39 +628,43 @@ void step(Ped me, uint64_t now) {
         }
         if (g_activeSet) return;
     }
-    // The next copy that needs dressing, after the last one started (so no copy waits on another forever).
+    // The next copy that needs dressing, after the last one started (so no copy waits on another forever): players'
+    // copies first, then shared people's (npc_outfit).
     if (!me.valid()) return;
-    auto start = g_copies.upper_bound(g_nextFrom);
-    for (size_t n = 0, total = g_copies.size(); n < total; ++n) {
-        if (start == g_copies.end()) start = g_copies.begin();
-        uint16_t id = start->first;
-        Copy& c = start->second;
-        ++start;
-        auto r = g_remotes.find(id);
-        if (r == g_remotes.end() || r->second.kind != ENTITY_PLAYER || !r->second.spawned || !c.ped.valid()) continue;
-        Remote& rm = r->second;
-        uint32_t fold = 0;
-        const outfit::List* l = wanted(id, c, fold);
-        if (!l || fold == c.dressedFold || now - c.pedSince < 1000) continue;  // nothing new, or the copy just appeared
-        if (!rm.model || rm.spawnedModel != rm.model) {
-            if (c.modelSaid != rm.spawnedModel + 1) {
-                c.modelSaid = rm.spawnedModel + 1;
-                logf("outfit: player %u (%s): its copy is model 0x%016llX, its player 0x%016llX: not dressed", id, rm.name.c_str(),
-                     (unsigned long long)rm.spawnedModel, (unsigned long long)rm.model);
+    for (int pass = 0; pass < (g_cfg.npcOutfit ? 2 : 1); ++pass) {
+        uint8_t kind = pass ? ENTITY_PED : ENTITY_PLAYER;
+        auto start = g_copies.upper_bound(g_nextFrom);
+        for (size_t n = 0, total = g_copies.size(); n < total; ++n) {
+            if (start == g_copies.end()) start = g_copies.begin();
+            uint16_t id = start->first;
+            Copy& c = start->second;
+            ++start;
+            auto r = g_remotes.find(id);
+            if (r == g_remotes.end() || r->second.kind != kind || !r->second.spawned || !c.ped.valid()) continue;
+            Remote& rm = r->second;
+            uint32_t fold = 0;
+            const outfit::List* l = wanted(id, c, fold);
+            if (!l || fold == c.dressedFold || now - c.pedSince < 1000) continue;  // nothing new, or the copy just appeared
+            if (!rm.model || rm.spawnedModel != rm.model) {
+                if (c.modelSaid != rm.spawnedModel + 1) {
+                    c.modelSaid = rm.spawnedModel + 1;
+                    logf("outfit: player %u (%s): its copy is model 0x%016llX, its player 0x%016llX: not dressed", id, rm.name.c_str(),
+                         (unsigned long long)rm.spawnedModel, (unsigned long long)rm.model);
+                }
+                continue;
             }
-            continue;
+            if (!pedOrdersOk(rm.ped) || !hasClothes(rm.ped)) continue;
+            c.busy = true;
+            c.job = outfit::Dress(now);
+            c.jobFold = fold;
+            c.metapedPath = g_cfg.outfitMode == 1 && ometa::g_on == 1;
+            c.metapedTried = c.metapedPath;
+            g_active = id;
+            g_activeSet = true;
+            g_nextFrom = id;
+            work(id, rm, c, now);
+            return;
         }
-        if (!pedOrdersOk(rm.ped) || !hasClothes(rm.ped)) continue;
-        c.busy = true;
-        c.job = outfit::Dress(now);
-        c.jobFold = fold;
-        c.metapedPath = g_cfg.outfitMode == 1 && ometa::g_on == 1;
-        c.metapedTried = c.metapedPath;
-        g_active = id;
-        g_activeSet = true;
-        g_nextFrom = id;
-        work(id, rm, c, now);
-        return;
     }
 }
 
