@@ -472,6 +472,13 @@ uint16_t netOfPed(Entity e) {
     if (e == PLAYER::PLAYER_PED_ID()) return g_myId >= 0 ? static_cast<uint16_t>(g_myId) : 0;
     for (auto& [n, rm] : g_remotes)
         if (rm.kind == ENTITY_PLAYER && rm.spawned && rm.ped == e && n != kMirrorId) return n;
+    // melee_npc=1: a shared person too (12-12 test: fights with people went out as "target none", and nobody else saw
+    // the blows, only the person falling dead): a copy of another's, or one of ours.
+    if (g_cfg.meleeNpc) {
+        for (auto& [n, rm] : g_remotes)
+            if (rm.kind == ENTITY_PED && rm.spawned && rm.ped == e) return n;
+        if (uint16_t n = npcsync::netOf(e)) return n;
+    }
     return 0;
 }
 
@@ -549,11 +556,21 @@ bool meleeRemote(uint16_t id, Remote& rm, uint64_t now) {
         return false;
     }
     Entity target{};
+    bool person = false;
     if (rm.melee.target == g_myId) target = PLAYER::PLAYER_PED_ID();
     else {
         auto f = g_remotes.find(rm.melee.target);
-        if (f != g_remotes.end() && f->second.kind == ENTITY_PLAYER && f->second.spawned) target = f->second.ped;
+        if (f != g_remotes.end() && (f->second.kind == ENTITY_PLAYER || (g_cfg.meleeNpc && f->second.kind == ENTITY_PED)) &&
+            f->second.spawned) {
+            target = f->second.ped;
+            person = f->second.kind == ENTITY_PED;
+        } else if (g_cfg.meleeNpc && (target = npcsync::refOf(rm.melee.target)).valid()) {
+            person = true;
+        }
     }
+    // A person (ours or a copy) fought by another player's copy: the copy's fighting AI plays the blows here, and the
+    // person is shielded from them meanwhile (the real hits come as NPC_HURT and its owner's health, as before).
+    if (person) npcsync::shield(rm.melee.target, now + 2500);
     if (!target.valid() || !ENTITY::DOES_ENTITY_EXIST(target)) return false;
     // melee_at_us=0 (default): a copy fighting us is not given the game's fighting AI. In a session of 12-12 (11:33)
     // such an AI grabbed a player and killed him for real, while its player was only holding him; copy_hit_guard

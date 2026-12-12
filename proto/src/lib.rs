@@ -111,6 +111,9 @@ pub const NODE_VEHSTATE: u8 = 8;
 /// On a player, from its owner: what it wears, in up to three parts (nodes 9, 10 and 11; client/outfit.h): u8 format
 /// (1), u8 parts, u8 items in all, u8 0, u32 fold of the whole list, then up to 24 items of u32 hash, u32 variant.
 pub const NODE_OUTFIT: u8 = 9;
+/// On a player, from its owner: the person it carries (client/carry.h): u16 its net id (0: nothing), f32 x y z
+/// where it is seen from the carrier, f32 x y z its rotation less the carrier's. The server passes it on as any node.
+pub const NODE_CARRY: u8 = 12;
 
 // Event kinds (things that happen at a moment).
 pub const EVENT_JUMP: u8 = 1;

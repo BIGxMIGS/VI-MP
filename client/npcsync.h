@@ -65,6 +65,8 @@ struct State {
     uint32_t hurts = 0, hurtsLost = 0, hurtsSet = 0;  // NPC_HURTs taken, for people no longer ours, set by hand
     // npc_react: a person hurt in another game flinches here (ours when the hit comes, a copy when its health drops)
     std::map<uint16_t, int> copyHealth;  // each copy's health as its owner last sent it
+    std::map<uint16_t, uint64_t> shielded;  // ours fought by another player's copy here (melee_npc): invincible until then
+    int shields = 0;
     int reacted = 0, reactBroken = 0;
     uint64_t outfitReadAt = 0;
     int outfitsSent = 0, outfitsFailed = 0;
@@ -97,6 +99,8 @@ void gone(uint16_t net) {
 }
 
 void drop(std::map<uint16_t, Mine>::iterator it) {
+    if (it->second.net && g.shielded.erase(it->second.net) && ENTITY::DOES_ENTITY_EXIST(it->second.ref))
+        ENTITY::SET_ENTITY_INVINCIBLE(it->second.ref, FALSE);
     gone(it->second.net);
     g.byPtr.erase(it->second.ptr);
     g.mine.erase(it);
@@ -105,6 +109,7 @@ void drop(std::map<uint16_t, Mine>::iterator it) {
 
 // After WELCOME: a new session, nothing of ours is known to it.
 void hello() {
+    g.shielded.clear();
     g.mine.clear();
     g.byPtr.clear();
     g.notOurs.clear();
@@ -226,6 +231,53 @@ void scan(Ped me, uint64_t now) {
 // Every pass, from tick().
 void copiesReact(uint64_t now);
 
+uint16_t netOf(Entity e) {
+    if (!e.valid()) return 0;
+    for (auto& [local, m] : g.mine)
+        if (m.net && m.ref == e) return m.net;
+    return 0;
+}
+Entity refOf(uint16_t net) {
+    if (!net) return Entity{};
+    for (auto& [local, m] : g.mine)
+        if (m.net == net && ENTITY::DOES_ENTITY_EXIST(m.ref)) return m.ref;
+    return Entity{};
+}
+// melee_npc: another player's copy fights a person here with the game's fighting AI (one of ours, or a copy of a
+// third player's), so its blows show; they would hurt the person a second time (the real ones come as NPC_HURT, and
+// its owner's health after), so it is invincible while the fight lasts.
+Entity personOf(uint16_t net) {
+    Entity p = refOf(net);
+    if (p.valid()) return p;
+    auto r = g_remotes.find(net);
+    if (r != g_remotes.end() && r->second.kind == ENTITY_PED && r->second.spawned && ENTITY::DOES_ENTITY_EXIST(r->second.ped))
+        return r->second.ped;
+    return Entity{};
+}
+void shield(uint16_t net, uint64_t until) {
+    Entity p = personOf(net);
+    if (!p.valid()) return;
+    auto it = g.shielded.find(net);
+    if (it == g.shielded.end()) {
+        ENTITY::SET_ENTITY_INVINCIBLE(p, TRUE);
+        if (csync::often(++g.shields))
+            logf("npcs: person %u is fought by another player's copy here: shielded from its blows (theirs come through the server; %d so far)", net,
+                 g.shields);
+    }
+    g.shielded[net] = until;
+}
+void unshield(uint64_t now, bool all) {
+    for (auto it = g.shielded.begin(); it != g.shielded.end();) {
+        if (!all && now < it->second) {
+            ++it;
+            continue;
+        }
+        Entity p = personOf(it->first);
+        if (p.valid() && !ENTITY::IS_ENTITY_DEAD(p)) ENTITY::SET_ENTITY_INVINCIBLE(p, FALSE);
+        it = g.shielded.erase(it);
+    }
+}
+
 void step(Ped me, uint64_t now) {
     if (!active() || g_myId < 0 || !me.valid()) return;
     if (now - g.lastScan >= 250) {
@@ -233,6 +285,7 @@ void step(Ped me, uint64_t now) {
         scan(me, now);
     }
     copiesReact(now);
+    unshield(now, false);
     uint64_t every = static_cast<uint64_t>(1000 / std::max(1, g_cfg.npcRate));
     for (auto& [local, m] : g.mine) {
         if (!m.net || now - m.lastMove < every) continue;
@@ -401,6 +454,8 @@ void onHurt(const std::vector<uint8_t>& b) {
     Entity by{};
     auto f = g_remotes.find(from);
     if (f != g_remotes.end() && f->second.spawned && ENTITY::DOES_ENTITY_EXIST(f->second.ped)) by = f->second.ped;
+    bool shieldedNow = g.shielded.count(npc) != 0;
+    if (shieldedNow) ENTITY::SET_ENTITY_INVINCIBLE(m->ref, FALSE);  // the real hit goes in
     int before = ENTITY::GET_ENTITY_HEALTH(m->ref);
     Hash w = static_cast<Hash>(weapon & 0xFFFFFFFFull);
     bool ok = guardedHurt(m->ref, dmg, by, w ? w : csync::kNoWeapon);
@@ -411,6 +466,7 @@ void onHurt(const std::vector<uint8_t>& b) {
         set = true;
         ++g.hurtsSet;
     }
+    if (shieldedNow && ENTITY::GET_ENTITY_HEALTH(m->ref) > 0) ENTITY::SET_ENTITY_INVINCIBLE(m->ref, TRUE);
     if (by.valid() && ENTITY::GET_ENTITY_HEALTH(m->ref) > 0) {
         Vector3 byAt = ENTITY::GET_ENTITY_COORDS(by, FALSE);
         react(m->ref, &byAt, dmg);
