@@ -279,7 +279,8 @@ void step(Ped me, uint64_t now) {
             if (!m.net || now < m.outfitAt || m.outfitFails >= 3 || !ENTITY::DOES_ENTITY_EXIST(m.ref)) continue;
             g.outfitReadAt = now;
             outfit::List l;
-            if (!osync::wears(m.ref, l)) {
+            // An empty list counts as unreadable: sent, it would strip the copies (12-12 test of 0.2.8-beta.1).
+            if (!osync::wears(m.ref, l) || l.empty()) {
                 m.outfitAt = now + 3000;
                 if (++m.outfitFails == 3) ++g.outfitsFailed;
                 break;

@@ -37,6 +37,12 @@ struct Params {
     float catchupRate = 0.0f;
     float catchupFromM = 1.0f;
     float catchupToM = 0.4f;
+    // ...while its player moves (vimp.ini catchup_moving_from_m / _to_m): a frame the copy is slid it plays no walk
+    // or run (12-12 test of 0.2.8-beta.1: with 1.0 / 0.4 m a walking copy, 0.5-1.2 m behind by nature, was slid on
+    // 60-100 % of its frames and was seen gliding without legs). Only a copy well behind is slid, and only back to
+    // its usual lag. 1.0 / 0.4: as in 0.2.8-beta.1.
+    float catchupMovingFromM = 2.5f;
+    float catchupMovingToM = 1.5f;
     uint32_t taskEveryMs = 200;
     // lead: a new walk order only when it changes something (each one restarts the ped's stride):
     // the gait changed, the way turned more than this, the ped is near the last goal, or this long passed. 0: always.
@@ -155,7 +161,9 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
     // The catch-up slides only a copy that is well behind (catchupFromM), and only until it is near (catchupToM): near
     // its pose it walks on its own, and a copy that fell behind slides back instead of jumping half the way.
     if (mode == LEAD && k.catchupRate > 0) {
-        s.catching = s.catching ? herr > k.catchupToM : herr > k.catchupFromM;
+        bool goes = speed > 0.5f;
+        float from = goes ? k.catchupMovingFromM : k.catchupFromM, to = goes ? k.catchupMovingToM : k.catchupToM;
+        s.catching = s.catching ? herr > to : herr > from;
         if (s.catching && !o.place && s.lastStep && now > s.lastStep) {
             float dt = std::fmin(static_cast<float>(now - s.lastStep) / 1000.0f, 0.1f);
             float part = 1.0f - std::exp(-k.catchupRate * dt);

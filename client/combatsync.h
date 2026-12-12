@@ -54,12 +54,13 @@ struct Track {
     int tamed = -1;      // -1 not yet, 0 invincible, 1 can be hurt, 2 made mortal to die with its player
     uint64_t lastShot = 0;
     Ped killedPed;       // the copy last killed for its player's death (logged once)
+    bool noPartSaid = false;  // a shared person's copy without a health part: counted once
 };
 std::map<uint16_t, Track> g_tracks;
 
 Track& track(uint16_t id, Ped ped) {
     Track& t = g_tracks[id];
-    if (t.ped != ped) t = Track{ped, {}, -1, 0, {}};
+    if (t.ped != ped) t = Track{ped, {}, -1, 0, {}, false};
     return t;
 }
 combat::Blame g_blame;
@@ -68,7 +69,7 @@ combat::HurtCheck g_hurt;
 // attacker: that loss is real and stays).
 int g_hurtSinceGuard = 0;
 struct Counts { uint32_t hits = 0, damage = 0, hurts = 0, hurtSet = 0, noPart = 0, unheld = 0, tamed = 0, killed = 0, respawned = 0, underMin = 0, unconfirmed = 0,
-                copyHitsUndone = 0, npcHits = 0, npcDamage = 0; } g_n;
+                copyHitsUndone = 0, npcHits = 0, npcDamage = 0, npcNoPart = 0; } g_n;
 constexpr uint64_t kRespawnMs = 1500;  // a copy dead here while its player lives is made again after this (gecko-vimp)
 bool g_deathSaid = false;
 
@@ -401,6 +402,18 @@ void step(Ped me, uint64_t now) {
         g.car = car;
         g.dmg = hasDamage(rm.ped);
         g.hp = hasHealth(rm.ped);
+        if (npc && !g.hp) {
+            // A shared person's copy the game gave no health part (12-12 test of 0.2.8-beta.1: most of them; the owner's
+            // health was tried on them every pass, 1024 times in 45 s, and never held). Nothing to mirror or to read a
+            // hit from: left alone, counted once a copy; looked at again each pass, in case the part comes.
+            if (!t.noPartSaid) {
+                t.noPartSaid = true;
+                if (often(++g_n.npcNoPart))
+                    logf("npcs: person %u's copy has no health part: its health is not mirrored and hits on it are not seen (%u copies so far)",
+                         id, g_n.npcNoPart);
+            }
+            continue;
+        }
         int owner = rm.haveHealth ? rm.health : 0;
         combat::Outcome o = t.health.update(g, cfg, g_blame, owner, ownerDead, now);
         if (o.killed && t.killedPed != rm.ped) {

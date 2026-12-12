@@ -645,6 +645,9 @@ void step(Ped me, uint64_t now) {
             uint32_t fold = 0;
             const outfit::List* l = wanted(id, c, fold);
             if (!l || fold == c.dressedFold || now - c.pedSince < 1000) continue;  // nothing new, or the copy just appeared
+            // A shared person sent with no items (12-12 test: the game's capture gave none for most people, and their
+            // copies were stripped to nothing): left in what its model picked.
+            if (kind == ENTITY_PED && l->empty()) continue;
             if (!rm.model || rm.spawnedModel != rm.model) {
                 if (c.modelSaid != rm.spawnedModel + 1) {
                     c.modelSaid = rm.spawnedModel + 1;

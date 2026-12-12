@@ -151,10 +151,6 @@ target_compile_options(crashlog_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(crashwatch_test crashwatch_test.cpp)
 target_compile_options(crashwatch_test PRIVATE /W4 /EHsc /utf-8)
 
-# fpcam_test: first person's toggle, eye and forward step (fpcam.h), no game.
-add_executable(fpcam_test fpcam_test.cpp)
-target_compile_options(fpcam_test PRIVATE /W4 /EHsc /utf-8)
-
 # pausecalc_test: the game's pause told from its clock (pausecalc.h), no game.
 add_executable(pausecalc_test pausecalc_test.cpp)
 target_compile_options(pausecalc_test PRIVATE /W4 /EHsc /utf-8)

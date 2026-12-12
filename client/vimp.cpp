@@ -149,6 +149,8 @@ struct Settings {
     float catchupRate = 1.5f;                // catchup_rate: lead slides a copy well behind this part of its gap a second (0: off, 0.2.7's half-way placing)
     float catchupFromM = 1.0f;               // catchup_from_m: from this far behind
     float catchupToM = 0.4f;                 // catchup_to_m: until this near
+    float catchupMovingFromM = 2.5f;         // catchup_moving_from_m / _to_m: the same while its player moves (a slid
+    float catchupMovingToM = 1.5f;           // frame shows no legs; 1.0 / 0.4: as in 0.2.8-beta.1)
     float maxRate = 1.4f;                    // max_rate: lead's fastest walk animation while catching up (1.6 crashed the game while sprinting)
     bool blendAsSpeed = false;               // blend_as=speed (see drive)
     bool forceGait = true;                   // force_gait: lead holds the sender's gait every frame
@@ -236,16 +238,10 @@ struct Settings {
     bool logUploadPrevious = true;           // log_upload_previous=0: a last session that did not close is not sent
     int logPreviousKb = 256;                 // log_previous_kb: how much of its end is sent (16 to 4096)
     bool chatFontWarm = true;                // chat_font_warm=0: the chat's font loads at the first line, as before
-    // First person (firstperson.h).
-    bool firstPerson = true;                 // first_person=0: no key, no camera
-    int firstPersonKey = 'V';                // first_person_key: turns it on and off
-    float firstPersonHeight = 0.65f;         // first_person_height: the eye over our position when no head bone is found
-    float firstPersonForward = 0.12f;        // first_person_forward: the eye this far ahead of the head
-    float firstPersonFov = 70.0f;            // first_person_fov: degrees
-    bool firstPersonHint = true;             // first_person_hint=0: its key is not shown beside the badge
     // The game's pause (pausekeep.h). pause_keep_running=0: our pass stops with the game, as before.
     bool pauseKeepRunning = true;
     bool pauseWorldRuns = true;              // pause_world_runs=0: the world stays paused under the menu, as before
+    bool pauseBlock = true;                  // pause_block=0: the game's own pause is let in, as before
     // world_sweep (seconds, 0: off), with players_only=1 and empty_world=1: the game's own people and cars still there
     // are deleted around us (clearworld.h), quietly, so every player sees the same world: players and their cars.
     int worldSweep = 2;
@@ -631,6 +627,9 @@ void loadSettings() {
     g_cfg.catchupRate = std::max(0.0f, std::min(10.0f, static_cast<float>(std::atof(iniString("catchup_rate", "1.5").c_str()))));
     g_cfg.catchupFromM = std::max(0.1f, static_cast<float>(std::atof(iniString("catchup_from_m", "1.0").c_str())));
     g_cfg.catchupToM = std::max(0.0f, std::min(g_cfg.catchupFromM, static_cast<float>(std::atof(iniString("catchup_to_m", "0.4").c_str()))));
+    g_cfg.catchupMovingFromM = std::max(0.1f, static_cast<float>(std::atof(iniString("catchup_moving_from_m", "2.5").c_str())));
+    g_cfg.catchupMovingToM = std::max(0.0f, std::min(g_cfg.catchupMovingFromM,
+                                                     static_cast<float>(std::atof(iniString("catchup_moving_to_m", "1.5").c_str()))));
     {
         std::string k = iniString("debug_key", "F11");
         int fnum = (k.size() > 1 && (k[0] == 'F' || k[0] == 'f')) ? std::atoi(k.c_str() + 1) : 0;
@@ -677,15 +676,6 @@ void loadSettings() {
     g_cfg.logUploadPrevious = iniString("log_upload_previous", "1") != "0";
     g_cfg.logPreviousKb = std::max(16, std::min(4096, std::atoi(iniString("log_previous_kb", "256").c_str())));
     g_cfg.chatFontWarm = iniString("chat_font_warm", "1") != "0";
-    g_cfg.firstPerson = iniString("first_person", "1") != "0";
-    {
-        int k = keyByName(iniString("first_person_key", "V"));
-        g_cfg.firstPersonKey = k ? k : 'V';
-    }
-    g_cfg.firstPersonHeight = std::max(0.0f, std::min(2.0f, static_cast<float>(std::atof(iniString("first_person_height", "0.65").c_str()))));
-    g_cfg.firstPersonForward = std::max(0.0f, std::min(0.5f, static_cast<float>(std::atof(iniString("first_person_forward", "0.12").c_str()))));
-    g_cfg.firstPersonFov = std::max(30.0f, std::min(120.0f, static_cast<float>(std::atof(iniString("first_person_fov", "70").c_str()))));
-    g_cfg.firstPersonHint = iniString("first_person_hint", "1") != "0";
     g_cfg.pauseKeepRunning = iniString("pause_keep_running", "1") != "0";
     g_cfg.npcSync = iniString("npc_sync", "1") != "0";
     g_cfg.npcDamage = iniString("npc_damage", "1") != "0";
@@ -696,6 +686,7 @@ void loadSettings() {
     g_cfg.npcShowMax = std::max(0, std::min(256, std::atoi(iniString("npc_show_max", "64").c_str())));
     g_cfg.npcDensity = std::max(0.0f, std::min(1.0f, static_cast<float>(std::atof(iniString("npc_density", "0.5").c_str()))));
     g_cfg.pauseWorldRuns = iniString("pause_world_runs", "1") != "0";
+    g_cfg.pauseBlock = iniString("pause_block", "1") != "0";
     g_cfg.worldSweep = std::max(0, std::atoi(iniString("world_sweep", "2").c_str()));
     g_cfg.worldSweepRadius = std::max(50.0f, std::min(1000.0f, static_cast<float>(std::atof(iniString("world_sweep_radius", "300").c_str()))));
     g_cfg.weaponDropOnDeath = iniString("weapon_drop_on_death", "1") != "0";
@@ -786,13 +777,13 @@ void loadSettings() {
          "ahead_ms %d, lead_ms %d, voice %d, debug %d, dev %d",
          (int)g_cfg.playersOnly, (int)g_cfg.carCommand, (unsigned long long)g_cfg.carFallback, g_cfg.carClear, g_cfg.carSnap,
          g_cfg.carPull, g_cfg.aheadMs, g_cfg.leadMs, (int)g_cfg.voice, (int)g_cfg.debug, (int)g_cfg.dev);
-    logf("pause: pause_keep_running %d, pause_world_runs %d; world: world_sweep %d s within %.0f m (players_only %d, "
-         "empty_world %d)", (int)g_cfg.pauseKeepRunning, (int)g_cfg.pauseWorldRuns, g_cfg.worldSweep, g_cfg.worldSweepRadius,
+    logf("pause: pause_keep_running %d, pause_world_runs %d, pause_block %d; world: world_sweep %d s within %.0f m (players_only %d, "
+         "empty_world %d)", (int)g_cfg.pauseKeepRunning, (int)g_cfg.pauseWorldRuns, (int)g_cfg.pauseBlock, g_cfg.worldSweep, g_cfg.worldSweepRadius,
          (int)g_cfg.playersOnly, (int)g_cfg.emptyWorld);
     logf("npcs: npc_sync %d, npc_damage %d, npc_outfit %d, npc_max %d, npc_radius %.0f m, npc_rate %d, npc_show_max %d, npc_density %.2f", (int)g_cfg.npcSync,
          (int)g_cfg.npcDamage, (int)g_cfg.npcOutfit, g_cfg.npcMax, g_cfg.npcRadius, g_cfg.npcRate, g_cfg.npcShowMax, g_cfg.npcDensity);
-    logf("catch-up: catchup_rate %.2f, from %.2f m to %.2f m (0: off, the half-way placing past 3 m)", g_cfg.catchupRate,
-         g_cfg.catchupFromM, g_cfg.catchupToM);
+    logf("catch-up: catchup_rate %.2f, from %.2f m to %.2f m, while moving from %.2f m to %.2f m (0: off, the half-way placing "
+         "past 3 m)", g_cfg.catchupRate, g_cfg.catchupFromM, g_cfg.catchupToM, g_cfg.catchupMovingFromM, g_cfg.catchupMovingToM);
     logf("placing: place_offset %d, car_snap_lift %.2f, car_snap_lift_moving %.2f", (int)g_cfg.placeOffset, g_cfg.carSnapLift,
          g_cfg.carSnapLiftMoving);
     logf("anim options: ped_guard %d, enter_anim %d, enter_keep %d, leave_flags %d, jump_mode %d, jump_vz %.1f, jump_hold_ms %d, "
@@ -3622,6 +3613,8 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     fk.catchupRate = g_cfg.catchupRate;
     fk.catchupFromM = g_cfg.catchupFromM;
     fk.catchupToM = g_cfg.catchupToM;
+    fk.catchupMovingFromM = g_cfg.catchupMovingFromM;
+    fk.catchupMovingToM = g_cfg.catchupMovingToM;
     follow::Target tg{};
     for (int i = 0; i < 3; ++i) {
         tg.pos[i] = p.pos[i];
@@ -4020,7 +4013,6 @@ void step(uint64_t now) {
 #include "crashwatch.h"
 #include "settings.h"
 #include "voice_ui.h"
-#include "firstperson.h"
 
 // /car [1-4 | 0x<model key>]: a car in front of us, with us at the wheel (car_command=0 turns it off). With
 // players_only there is no traffic, so this is how a player gets one. Made in tick() (spawnVehicle waits frames).
@@ -5965,8 +5957,6 @@ void tickBody() {
     // The settings menu (menu_key, F2) on top, and vimp.ini changes while playing (settings.h).
     g_step = "settings";
     settings::frame(now);
-    g_step = "first person";
-    firstperson::step(me, now);  // after the overlay: its key hint goes beside the badge
 }
 
 void scriptMain() {
