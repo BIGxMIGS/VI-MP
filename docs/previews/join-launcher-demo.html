@@ -1,16 +1,22 @@
 <!doctype html>
-<html lang="es"><head><meta charset="utf-8"><title>VI:MP — Vista previa conexión</title>
+<html lang="en"><head><meta charset="utf-8"><title>VI:MP — Connect preview</title>
 <link rel="stylesheet" href="../../design/vimp.css">
 <link rel="stylesheet" href="../../launcher/launcher.css">
-<style>body{min-width:1200px}</style></head>
+<style>body{min-width:1100px;min-height:700px}</style></head>
 <body>
 <header class="titlebar"><div class="vimp"><span>VI</span><span class="dp"><i></i><i></i></span><span>MP</span></div></header>
-<main><section class="list" style="opacity:.35"><div class="bar"><h1>Servers</h1></div></section><aside class="detail"></aside></main>
+<main style="display:block;opacity:.35;height:200px;background:var(--night-1)"></main>
 <div id="joinflow">
-<div class="jf-top"><div class="vimp"><span>VI</span><span class="dp"><i></i><i></i></span><span>MP</span></div><span>Connect</span></div>
-<div class="jf-mid"><h2>Downloading resources</h2><div class="srv">Leonida Roleplay</div><div class="sub">Fetching resource sessionmanager</div>
-<div class="jf-bar"><i style="width:62%"></i><em>62%</em></div></div>
-<div class="jf-log"><b>Session log</b>
-<div>Connecting to 190.12.44.7:7788</div><div>Server: Leonida Roleplay</div><div>Preparing client…</div><div>Installing mods…</div><div class="cur">Downloading sessionmanager/…</div>
-</div></div>
+<header class="jf-titlebar"><div class="vimp"><span>VI</span><span class="dp"><i></i><i></i></span><span>MP</span></div><em>Connecting</em></header>
+<div class="jf-pane"><div class="jf-card">
+<div class="stripe"><i></i><i></i><i></i></div>
+<div class="jf-head"><div class="mode">Resources</div>
+<h2>Downloading resources</h2>
+<div class="meta"><span>Leonida Roleplay</span><span>190.12.44.7:7788</span></div></div>
+<div class="jf-stats"><div><small>Progress</small><b class="num">62%</b></div>
+<div><small>Status</small><div class="status">Fetching resource sessionmanager</div></div></div>
+<div class="jf-progress"><div class="jf-slots"><i style="width:62%"></i></div></div>
+<div class="jf-log"><h3>Session log</h3>
+<div>Connecting to 190.12.44.7:7788</div><div>Preparing client…</div><div>Installing mods…</div><div class="cur">Downloading sessionmanager/…</div>
+</div></div></div></div>
 </body></html>

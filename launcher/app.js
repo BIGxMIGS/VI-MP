@@ -535,6 +535,15 @@
         <div class="upd-foot">VI:MP restarts to finish${st.info.hosting && st.info.hosting.running ? ', and the server you host stops' : ''}. Your settings stay.</div>`}`;
   }
 
+  const joinMode = () => {
+    if (st.join.error) return 'Refused';
+    const s = String(st.join.step || '').toLowerCase();
+    if (s.includes('download') || s.includes('resource') || s.includes('loading')) return 'Resources';
+    if (s.includes('install') || s.includes('prepar')) return 'Client';
+    if (s.includes('game') || s.includes('start') || s.includes('finish')) return 'Launch';
+    if (s.includes('connect')) return 'Network';
+    return 'Network';
+  };
   const drawJoin = () => {
     const el = $('#joinflow');
     if (!st.join || !st.join.active) { if (el) el.hidden = true; return; }
@@ -542,12 +551,18 @@
     el.classList.toggle('err', !!st.join.error);
     const pct = Math.round(Math.min(100, Math.max(0, (st.join.progress || 0) * 100)));
     const log = st.join.log || [];
-    el.innerHTML = `<div class="jf-top"><div class="vimp"><span>VI</span><span class="dp"><i></i><i></i></span><span>MP</span></div><span>Connect</span></div>
-      <div class="jf-mid"><h2>${esc(st.join.step || 'Connecting')}</h2>
-        <div class="srv">${esc(st.join.server || st.join.addr || '')}</div>
-        <div class="sub">${esc(st.join.sub || '')}</div>
-        <div class="jf-bar"><i style="width:${pct}%"></i><em>${pct}%</em></div></div>
-      <div class="jf-log"><b>Session log</b>${log.length ? log.map((l, i) => `<div class="${i === log.length - 1 ? 'cur' : ''}">${esc(l)}</div>`).join('') : '<div class="cur">Waiting…</div>'}</div>`;
+    const step = st.join.step || 'Connecting';
+    el.innerHTML = `<header class="jf-titlebar"><div class="vimp"><span>VI</span><span class="dp"><i></i><i></i></span><span>MP</span></div><em>Connecting</em></header>
+      <div class="jf-pane"><div class="jf-card">
+        <div class="stripe"><i></i><i></i><i></i></div>
+        <div class="jf-head"><div class="mode">${esc(joinMode())}</div>
+          <h2>${esc(step)}</h2>
+          <div class="meta"><span>${esc(st.join.server || st.join.addr || '')}</span>${st.join.addr && st.join.server !== st.join.addr ? `<span>${esc(st.join.addr)}</span>` : ''}</div></div>
+        <div class="jf-stats"><div><small>Progress</small><b class="num">${pct}%</b></div>
+          <div><small>Status</small><div class="status">${esc(st.join.sub || '…')}</div></div></div>
+        <div class="jf-progress"><div class="jf-slots"><i style="width:${pct}%"></i></div></div>
+        <div class="jf-log"><h3>Session log</h3>${log.length ? log.map((l, i) => `<div class="${i === log.length - 1 ? 'cur' : ''}">${esc(l)}</div>`).join('') : '<div class="cur">Waiting for the server…</div>'}</div>
+      </div></div>`;
   };
   const endJoin = (err) => {
     clearInterval(st.joinTick);

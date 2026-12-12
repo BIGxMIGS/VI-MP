@@ -286,22 +286,33 @@ td.x .rm:hover { color: var(--night-0); background: var(--danger); }
 .confirm .btn2.danger:hover { background: var(--sand); border-color: var(--sand); }
 .confirm .ghost { color: var(--mist); }
 
-/* ---- Connect flow (FiveM-style overlay) ---- */
-#joinflow { position: fixed; inset: 0; z-index: 20; background: rgba(11, 9, 20, .94); display: grid; grid-template-rows: auto 1fr auto; padding: 28px 36px 32px; animation: toast-in .2s ease-out; }
+/* ---- Connect flow (brand kit: same panels as detail / settings) ---- */
+#joinflow { position: fixed; inset: 0; z-index: 20; background: var(--night-0); display: grid; grid-template-rows: 40px 1fr; animation: toast-in .2s ease-out; }
 #joinflow[hidden] { display: none; }
-#joinflow .jf-top { display: flex; align-items: center; gap: 14px; }
-#joinflow .jf-top .vimp { font-size: 28px; }
-#joinflow .jf-top span { margin-left: auto; color: var(--mist-2); font-family: var(--display); font-weight: 600; letter-spacing: .12em; text-transform: uppercase; font-size: 12px; }
-#joinflow .jf-mid { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0 24px; }
-#joinflow .jf-mid h2 { font-family: var(--display); font-weight: 900; font-style: italic; font-size: 42px; text-transform: uppercase; color: var(--sand); margin: 0 0 10px; letter-spacing: .04em; }
-#joinflow .jf-mid .srv { color: var(--mist); font-size: 17px; margin-bottom: 6px; }
-#joinflow .jf-mid .sub { color: var(--aqua); font-size: 15px; max-width: 520px; line-height: 1.45; min-height: 2.8em; }
-#joinflow .jf-bar { width: min(520px, 100%); height: 8px; background: var(--night-2); margin: 28px auto 0; position: relative; }
-#joinflow .jf-bar i { display: block; height: 100%; background: var(--flamingo); transition: width .25s ease-out; box-shadow: 0 0 16px rgba(255, 79, 139, .35); }
-#joinflow .jf-bar em { position: absolute; right: -52px; top: -4px; font-style: normal; font-family: var(--display); font-weight: 700; color: var(--sand); font-size: 17px; }
-#joinflow .jf-log { background: var(--night-0); border: 1px solid var(--night-3); border-left: 4px solid var(--flamingo); padding: 14px 18px; max-height: 200px; overflow: hidden; }
-#joinflow .jf-log b { display: block; font-family: var(--display); font-weight: 700; font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--mist-2); margin-bottom: 10px; }
-#joinflow .jf-log div { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--mist); line-height: 1.55; }
+#joinflow .jf-titlebar { display: flex; align-items: center; padding: 0 18px; background: var(--night-0); border-bottom: 1px solid var(--night-2); }
+#joinflow .jf-titlebar .vimp { font-size: 22px; }
+#joinflow .jf-titlebar em { margin-left: auto; font-style: normal; font-family: var(--display); font-weight: 700; font-size: 15px; letter-spacing: .1em; text-transform: uppercase; color: var(--mist); }
+#joinflow .jf-pane { display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--night-1); min-height: 0; }
+#joinflow .jf-card { width: min(780px, 100%); background: var(--night-0); border: 1px solid var(--night-3); }
+#joinflow .jf-card .stripe { height: 5px; }
+#joinflow .jf-head { padding: 18px 26px 16px; position: relative; }
+#joinflow .jf-head .mode { color: var(--aqua); font-family: var(--display); font-weight: 700; font-size: 12px; letter-spacing: .14em; text-transform: uppercase; }
+#joinflow .jf-head h2 { font-family: var(--display); font-weight: 900; font-style: italic; font-size: 34px; line-height: .95; text-transform: uppercase; color: var(--sand); margin: 6px 0 10px; }
+#joinflow .jf-head .meta { color: var(--mist); font-size: 14px; display: flex; flex-wrap: wrap; gap: 8px 16px; }
+#joinflow .jf-head .meta span:last-child { color: var(--mist-2); }
+#joinflow .jf-stats { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--night-3); border-bottom: 1px solid var(--night-3); }
+#joinflow .jf-stats div { padding: 12px 26px; border-left: 1px solid var(--night-3); }
+#joinflow .jf-stats div:first-child { border-left: 0; }
+#joinflow .jf-stats small { font-family: var(--display); font-weight: 700; font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--mist-2); display: block; }
+#joinflow .jf-stats b { font-family: var(--display); font-weight: 700; font-size: 28px; line-height: 1.1; color: var(--sand); }
+#joinflow .jf-stats .status { font-family: var(--body); font-size: 14px; line-height: 1.45; color: var(--aqua); font-weight: 600; }
+#joinflow .jf-progress { padding: 16px 26px 18px; display: grid; grid-template-columns: 1fr; gap: 10px; }
+#joinflow .jf-slots { height: 5px; background: var(--night-3); }
+#joinflow .jf-slots i { display: block; height: 100%; background: var(--flamingo); transition: width .22s ease-out; }
+#joinflow .jf-log { padding: 0 26px 22px; }
+#joinflow .jf-log h3 { font-family: var(--display); font-weight: 700; font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--mist-2); margin-bottom: 10px; border-top: 1px solid var(--night-2); padding-top: 14px; }
+#joinflow .jf-log div { font-family: var(--body); font-size: 14px; color: var(--mist); line-height: 1.5; }
 #joinflow .jf-log div.cur { color: var(--sand); }
-#joinflow.err .jf-bar i { background: var(--danger); }
-#joinflow.err .jf-mid .sub { color: var(--danger); }
+#joinflow.err .jf-head .mode { color: var(--danger); }
+#joinflow.err .jf-stats .status { color: var(--danger); }
+#joinflow.err .jf-slots i { background: var(--danger); }
