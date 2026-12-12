@@ -48,6 +48,10 @@ struct Params {
     // slid on 20-34 of ~30 frames a second with the 2.5 / 1.5 m gaps). The gaps are at least speed x this (from) and
     // 0.6 x that (to). 0: the fixed gaps, as in 0.2.8-beta.2.
     float catchupMovingS = 0.0f;
+    // ...and slid only one frame in this many while its player moves (vimp.ini catchup_moving_every; issue #25: a frame
+    // placed plays no run, so the frames between keep the animation going), the part of the gap for the time since
+    // the last slide. 1: every frame, as before.
+    int catchupMovingEvery = 1;
     uint32_t taskEveryMs = 200;
     // lead: a new walk order only when it changes something (each one restarts the ped's stride):
     // the gait changed, the way turned more than this, the ped is near the last goal, or this long passed. 0: always.
@@ -73,6 +77,8 @@ struct State {
     float lastBlend = 0;
     int skipped = 0, issued = 0;  // lead: orders held back and given (for the log)
     bool catching = false;        // lead with catchupRate: sliding toward the pose now
+    int catchFrames = 0;          // catchupMovingEvery: frames since the last slide
+    uint64_t lastSlide = 0;
 };
 
 struct Step {
@@ -173,9 +179,22 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
             to = std::fmax(to, speed * k.catchupMovingS * 0.6f);
         }
         s.catching = s.catching ? herr > to : herr > from;
-        if (s.catching && !o.place && s.lastStep && now > s.lastStep) {
-            float dt = std::fmin(static_cast<float>(now - s.lastStep) / 1000.0f, 0.1f);
+        bool skip = false;
+        uint64_t since = s.lastStep;
+        if (s.catching && goes && k.catchupMovingEvery > 1) {
+            skip = ++s.catchFrames < k.catchupMovingEvery;
+            if (!skip) {
+                s.catchFrames = 0;
+                if (s.lastSlide && since - s.lastSlide < 1000) since = s.lastSlide;
+            }
+        }
+        if (!s.catching) s.catchFrames = 0;
+        if (s.catching && !skip && !o.place && s.lastStep && now > since) {
+            float dt = std::fmin(static_cast<float>(now - since) / 1000.0f, 0.1f * static_cast<float>(k.catchupMovingEvery > 1 ? k.catchupMovingEvery : 1));
+            s.lastSlide = now;
             float part = 1.0f - std::exp(-k.catchupRate * dt);
+            // One slide every few frames: at most 0.3 m, or a copy far behind would hop.
+            if (goes && k.catchupMovingEvery > 1 && herr * part > 0.3f) part = 0.3f / herr;
             o.place = true;
             o.caught = true;
             o.placePos[0] = cur[0] + dx * part;

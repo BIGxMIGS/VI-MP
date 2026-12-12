@@ -65,6 +65,10 @@ catchup_moving_to_m=1.5
 ; catchup_moving_s: and at least the copy's speed x this (from), 0.6 x that (to): a running copy is 1-2 m behind by
 ; nature, and with the fixed 2.5 / 1.5 m it was slid on most of its frames (12-12 test of 0.2.8-beta.3). 0: fixed.
 catchup_moving_s=0.6
+; catchup_moving_every: while its player moves, a copy is slid only one frame in this many, at most 0.3 m at a time:
+; a frame it is slid plays no walk or run, the ones between do (issue #25). follow_test: frames slid while moving
+; 26 % -> 5 %, as close, no jumps. 1: every frame, as before.
+catchup_moving_every=4
 ; retask_deg (move=lead): a walking copy gets a new walk order only when its way turns more than this, its gait
 ; changes, it nears the last goal or 1.2 s passed; each order restarts its stride. 0: a new order every 200 ms, as
 ; before (its stride restarted 5 times a second).

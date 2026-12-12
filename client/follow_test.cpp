@@ -89,9 +89,10 @@ static bool g_adapt = false;
 // (SET_ENTITY_COORDS drops that frame's root motion).
 static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWorks = true, double reactMs = 0,
                   float catchupRate = 0, bool placeEatsStep = false, float gaitFactor = 1.0f, float movingFromM = -1,
-                  float movingToM = -1, float movingS = 0) {
+                  float movingToM = -1, float movingS = 0, int movingEvery = 1) {
     follow::Params k;
     k.catchupMovingS = movingS;
+    k.catchupMovingEvery = movingEvery;
     k.retaskTurnDeg = 12.0f;
     k.catchupRate = catchupRate;
     if (movingFromM >= 0) k.catchupMovingFromM = movingFromM;
@@ -242,6 +243,16 @@ int main(int argc, char** argv) {
                    sp.avgRun <= slid.avgRun + 0.25 && spSlow.avgRun <= slidSlow.avgRun + 0.25;
     if (!speedOk) std::printf("  FAILED: gaps growing with speed should slide no more, with no jumps\n");
     catchupOk = catchupOk && speedOk;
+    // Issue #25's idea: a moving copy slid only one frame in 4 (the frames between keep the run). Fewer frames slid,
+    // no jump past 0.5 m, a runner followed within 0.25 m more.
+    Result ev = run(rows, follow::LEAD, false, 300, 1.5f, true, 1.0f, -1, -1, 0.6f, 4),
+           evSlow = run(rows, follow::LEAD, false, 300, 1.5f, true, 0.75f, -1, -1, 0.6f, 4);
+    std::printf("  ...and slid one frame in 4: slid while moving %.0f %% (25 %% slow %.0f %%); running off %.2f m (slow %.2f m), jumps %d %d\n",
+                share(ev), share(evSlow), ev.avgRun, evSlow.avgRun, ev.jumps, evSlow.jumps);
+    bool everyOk = share(ev) < share(sp) && share(evSlow) < share(spSlow) && ev.jumps == 0 && evSlow.jumps == 0 &&
+                   ev.avgRun <= sp.avgRun + 0.25 && evSlow.avgRun <= spSlow.avgRun + 0.25;
+    if (!everyOk) std::printf("  FAILED: sliding one frame in 4 should slide on fewer frames, with no jumps\n");
+    catchupOk = catchupOk && everyOk;
     bool ok = catchupOk && blend.avg < task.avg && blend.avgRun < task.avgRun && blend.avg < 0.5 && blend.placed <= task.placed &&
               lead.avg < task.avg;
     std::printf("follow_test: %s\n", ok ? "all ok (blend and lead follow closer than task)" : "FAILED");
