@@ -196,7 +196,7 @@ int wmain(int argc, wchar_t** argv) {
             v.sel = 26;
             menu(v);
         } else if (scene == 11) {
-            joinScreen({2, "Leonida Roleplay · 190.12.44.7:7788", "Alex", "DOWNLOADING RESOURCES", "sessionmanager/shared.lua", 0.54f,
+            joinScreen({2, "Leonida Roleplay · 190.12.44.7:7788", "Alex", "DOWNLOADING RESOURCES", "sessionmanager/shared.lua", 0.54f, 3,
                         {"Connecting to 190.12.44.7:7788", "Sending handshake...", "Requesting resources...", "Downloading sessionmanager/fxmanifest.lua",
                          "Downloading sessionmanager/shared.lua", "Downloading hardcap/server.lua"}});
         } else if (scene == 8) {
