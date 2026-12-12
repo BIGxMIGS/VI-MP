@@ -56,6 +56,7 @@ struct Result {
     double avg = 0, max = 0, avgRun = 0;
     int n = 0, nRun = 0, placed = 0;
     int nMoving = 0, slidMoving = 0;  // frames its player moved, and of them the ones the catch-up slid
+    int skipped = 0, issued = 0, kills = 0, slowRetasks = 0;
     int jumps = 0;  // placings under teleportM that moved the ped over 0.5 m at once (seen as a jump)
 };
 
@@ -80,6 +81,8 @@ static Row aheadOf(const std::vector<Row>& rows, const Row& r, double t, double 
 }
 
 static double g_aheadMs = 700;
+static bool g_placeKills = false;   // a placed frame ends the walk order (the ped stands until the next one)
+static float g_retaskSlow = 0.0f;   // follow::Params::retaskSlowShare
 static bool g_adapt = false;
 
 // rateWorks=false: SET_PED_MOVE_RATE_OVERRIDE plays the animation faster but the ped covers no more ground (what the
@@ -93,6 +96,7 @@ static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWork
     follow::Params k;
     k.catchupMovingS = movingS;
     k.catchupMovingEvery = movingEvery;
+    k.retaskSlowShare = g_retaskSlow;
     k.retaskTurnDeg = 12.0f;
     k.catchupRate = catchupRate;
     if (movingFromM >= 0) k.catchupMovingFromM = movingFromM;
@@ -132,6 +136,11 @@ static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWork
             if (o.err <= k.teleportM && std::sqrt(jx * jx + jy * jy) > 0.5f) ++res.jumps;
             for (int i = 0; i < 3; ++i) pos[i] = o.placePos[i];
             if (o.err > k.teleportM) ++res.placed;
+            if (g_placeKills && !o.task) {
+                ++res.kills;
+                walking = false;
+                vel[0] = vel[1] = 0;
+            }
         }
         if (o.task) {
             for (int i = 0; i < 3; ++i) goal[i] = o.goal[i];
@@ -179,6 +188,9 @@ static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWork
             ++res.nRun;
         }
     }
+    res.skipped = s.skipped;
+    res.issued = s.issued;
+    res.slowRetasks = s.slowRetasks;
     if (res.n) res.avg /= res.n;
     if (res.nRun) res.avgRun /= res.nRun;
     return res;
@@ -253,6 +265,24 @@ int main(int argc, char** argv) {
                    ev.avgRun <= sp.avgRun + 0.25 && evSlow.avgRun <= spSlow.avgRun + 0.25;
     if (!everyOk) std::printf("  FAILED: sliding one frame in 4 should slide on fewer frames, with no jumps\n");
     catchupOk = catchupOk && everyOk;
+    // 12-12 test of 0.2.8-beta.4: a sprinting copy stood still between orders. A ped whose order ends when it is slid:
+    // with orders held back whatever its speed (beta.4) against given again while it goes under 60 % (retask_slow).
+    g_placeKills = true;
+    Result held = run(rows, follow::LEAD, false, 300, 1.5f, true, 1.0f, -1, -1, 0.6f, 4);
+    g_retaskSlow = 0.6f;
+    Result again = run(rows, follow::LEAD, false, 300, 1.5f, true, 1.0f, -1, -1, 0.6f, 4);
+    g_placeKills = false;
+    Result calm = run(rows, follow::LEAD, false, 300, 1.5f, true, 1.0f, -1, -1, 0.6f, 4);
+    g_retaskSlow = 0.0f;
+    std::printf("  a slide ends the order: held back (beta.4) running off %.2f m, placed %d, slid %.0f %%; given again under 60 %% "
+                "%.2f m, placed %d, slid %.0f %% (orders kept: %.2f m against %.2f m)\n",
+                held.avgRun, held.placed, share(held), again.avgRun, again.placed, share(again), calm.avgRun, ev.avgRun);
+    // (This simulation's ped barely loses ground when its order ends: it only shows the change does no harm here.)
+    bool slowOk = again.avgRun <= held.avgRun + 0.01 && again.placed <= held.placed && again.jumps == 0 && calm.avgRun <= ev.avgRun + 0.05;
+    std::printf("    orders: held %d given %d held back, %d kills; again %d given %d held back %d for slowness, %d kills\n", held.issued,
+                held.skipped, held.kills, again.issued, again.skipped, again.slowRetasks, again.kills);
+    if (!slowOk) std::printf("  FAILED: an order given again while the copy is slow should do no harm\n");
+    catchupOk = catchupOk && slowOk;
     bool ok = catchupOk && blend.avg < task.avg && blend.avgRun < task.avgRun && blend.avg < 0.5 && blend.placed <= task.placed &&
               lead.avg < task.avg;
     std::printf("follow_test: %s\n", ok ? "all ok (blend and lead follow closer than task)" : "FAILED");

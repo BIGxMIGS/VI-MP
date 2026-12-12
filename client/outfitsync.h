@@ -81,6 +81,7 @@ int g_bodiesAdded = 0;
 int g_body = 0;  // the body step: 0 off, 1 body and slots, 2 also the fit test
 uintptr_t g_base = 0;
 wsync::RateLog g_rate;
+int g_fallbacks = 0;  // npc_outfit_fallback: copies dressed back in their own clothes
 
 // Ours: what we last read and sent.
 outfit::List g_mine;
@@ -106,7 +107,11 @@ struct Copy {
     bool holding = false;
     uint64_t req[2] = {0, 0};
     int refused = 0;
-    std::vector<uint32_t> refusedHashes;  // for the "differs" line (a person's copy looked unlike it, 12-12)
+    std::vector<uint32_t> refusedHashes;
+    // npc_outfit_fallback: a person's copy left missing much of its list (12-12 test of 0.2.8-beta.4: 11 of 23 items,
+    // seen without clothes) is dressed back in what it wore before we dressed it.
+    outfit::List own;
+    bool ownRead = false, ownTried = false, useOwn = false;  // for the "differs" line (a person's copy looked unlike it, 12-12)
     outfit::List put;  // the items put into the outfit (all of the list without the body step)
     int left = 0;      // items left off by the body step
     bool metapedPath = false;  // dress through ometa::dressPed instead of the outfit pool
@@ -325,6 +330,7 @@ void onNode(uint16_t net, uint8_t node, const std::vector<uint8_t>& d) {
     if (!c.parts.feed(node, d, l)) return;
     c.list = l;
     c.fold = outfit::fold(l);
+    c.useOwn = c.ownTried = false;  // a new list: tried as it is first
     auto f = g_remotes.find(net);
     bool person = f != g_remotes.end() && f->second.kind == ENTITY_PED;
     if (g_rate.ok(nowMs(), "outfit:"))
@@ -379,7 +385,7 @@ const outfit::List* wanted(uint16_t id, Copy& c, uint32_t& fold) {
     }
     if (!c.fold) return nullptr;
     fold = c.fold;
-    return &c.list;
+    return c.useOwn ? &c.own : &c.list;
 }
 
 uint64_t itemBody(uint32_t hash, uint32_t variant) {
@@ -468,6 +474,13 @@ void work(uint16_t id, Remote& rm, Copy& c, uint64_t now) {
     case outfit::NOTHING:
         break;
     case outfit::BUILD: {
+        if (rm.kind == ENTITY_PED && g_cfg.npcOutfitFallback && !c.ownRead && !c.useOwn) {
+            outfit::List mine;
+            if (wears(rm.ped, mine) && !mine.empty()) {
+                c.own = mine;
+                c.ownRead = true;
+            }
+        }
         c.refused = 0;
         c.refusedHashes.clear();
         c.left = 0;
@@ -608,6 +621,23 @@ void work(uint16_t id, Remote& rm, Copy& c, uint64_t now) {
             logf("outfit: player %u (%s): dressed, %zu of %zu items after %d pass%s (%d refused by the game, %d of %zu left off)", id,
                  rm.name.c_str(), c.put.size() - j.last, c.put.size(), j.pass, j.pass == 1 ? "" : "es", c.refused, c.left, l->size());
         }
+        // npc_outfit_fallback: much of a person's list left off: back in what its copy wore (dressed, if not as it is).
+        int missed = j.pass > 0 && j.last > 0 ? j.last : 0;
+        if (!autoRetry && rm.kind == ENTITY_PED && g_cfg.npcOutfitFallback && c.ownRead && !c.ownTried && !c.useOwn && missed >= 3 &&
+            missed * 4 >= static_cast<int>(c.put.size())) {
+            c.ownTried = true;
+            c.useOwn = true;
+            c.busy = true;
+            c.job = outfit::Dress(now);
+            c.jobFold = c.fold;
+            g_active = id;
+            g_activeSet = true;
+            ++g_fallbacks;
+            logf("outfit: player %u (npc): %d of %zu items left off: dressed back in its own %zu (%d so far)", id, missed, c.put.size(),
+                 c.own.size(), g_fallbacks);
+            work(id, rm, c, now);
+            break;
+        }
         if (autoRetry) {
             c.metapedTried = true;
             c.metapedPath = true;
@@ -643,6 +673,8 @@ void step(Ped me, uint64_t now) {
             c.pedSince = now;
             c.dressedFold = 0;
             c.modelSaid = 0;
+            c.own.clear();
+            c.ownRead = c.ownTried = c.useOwn = false;
         }
         ++it;
     }
