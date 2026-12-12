@@ -1364,8 +1364,9 @@ impl Core {
                             text.extend_from_slice(format!("# server: {} bytes of this log dropped (over {} a second)\n", p.log_dropped, CLIENT_LOG_RATE).as_bytes());
                             p.log_dropped = 0;
                         }
-                        // Text only: control characters other than tab and newline become '?'.
-                        text.extend(body.iter().map(|&b| if b < 0x20 && b != b'\n' && b != b'\t' { b'?' } else { b }));
+                        // Text only: control characters other than tab, newline and carriage return become '?' (a
+                        // Windows game's log ends its lines \r\n: each line ended in '?' before).
+                        text.extend(body.iter().map(|&b| if b < 0x20 && b != b'\n' && b != b'\t' && b != b'\r' { b'?' } else { b }));
                         self.client_log_out.push((file, text));
                     }
                     blob::KIND_HELLO_DROPS if !p.drops && self.cfg.weapon_drops => {

@@ -55,6 +55,7 @@ static Row at(const std::vector<Row>& rows, double t) {
 struct Result {
     double avg = 0, max = 0, avgRun = 0;
     int n = 0, nRun = 0, placed = 0;
+    int jumps = 0;  // placings under teleportM that moved the ped over 0.5 m at once (seen as a jump)
 };
 
 // The point ahead the ped is sent to: `aheadMs` later on the path; with `adapt`, nearer where the path turns
@@ -83,9 +84,13 @@ static bool g_adapt = false;
 // rateWorks=false: SET_PED_MOVE_RATE_OVERRIDE plays the animation faster but the ped covers no more ground (what the
 // game showed: a copy 1.3 m behind at its sender's 1.9 m/s with the rate at 1.4). The game also takes its time to
 // start a walk order (reactMs).
-static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWorks = true, double reactMs = 0) {
+// catchupRate: lead's catch-up (follow.h). placeEatsStep: as in the game, a frame the ped is placed it does not walk
+// (SET_ENTITY_COORDS drops that frame's root motion).
+static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWorks = true, double reactMs = 0,
+                  float catchupRate = 0, bool placeEatsStep = false, float gaitFactor = 1.0f) {
     follow::Params k;
     k.retaskTurnDeg = 12.0f;
+    k.catchupRate = catchupRate;
     double startAt = -1;
     follow::State s;
     const double dt = 1.0 / 30.0;  // larp's frame rate in these tests
@@ -111,13 +116,16 @@ static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWork
         tg.haveAhead = true;
         for (int i = 0; i < 3; ++i) tg.ahead[i] = ra.pos[i];
         follow::Step o = follow::step(mode, k, s, tg, pos, vel, static_cast<uint64_t>(t));
+        bool placedNow = o.place;
         if (o.place) {
+            float jx = o.placePos[0] - pos[0], jy = o.placePos[1] - pos[1];
+            if (o.err <= k.teleportM && std::sqrt(jx * jx + jy * jy) > 0.5f) ++res.jumps;
             for (int i = 0; i < 3; ++i) pos[i] = o.placePos[i];
             if (o.err > k.teleportM) ++res.placed;
         }
         if (o.task) {
             for (int i = 0; i < 3; ++i) goal[i] = o.goal[i];
-            gaitSpeed = o.blend <= 1.f ? 1.6f : (o.blend <= 2.f ? 4.6f : 7.2f);
+            gaitSpeed = (o.blend <= 1.f ? 1.6f : (o.blend <= 2.f ? 4.6f : 7.2f)) * gaitFactor;
             baseSpeed = gaitSpeed;
             if (!walking && startAt < 0) startAt = t + reactMs;
             walking = true;
@@ -149,7 +157,8 @@ static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWork
             step[i] = moved;
             vel[i] = base[i] + (d > lim ? lim : (d < -lim ? -lim : d));  // next frame, the animation pulls
         }
-        for (int i = 0; i < 2; ++i) pos[i] += static_cast<float>(step[i] * dt);
+        if (!(placeEatsStep && placedNow))
+            for (int i = 0; i < 2; ++i) pos[i] += static_cast<float>(step[i] * dt);
         pos[2] = r.pos[2];  // the ground
         float ex = r.pos[0] - pos[0], ey = r.pos[1] - pos[1], e = std::sqrt(ex * ex + ey * ey);
         res.avg += e;
@@ -183,7 +192,21 @@ int main(int argc, char** argv) {
     Result leadGame = run(rows, follow::LEAD, false, 300);
     std::printf("  lead, game-like ped (no ground from the rate, 300 ms to start): off avg %.2f m, max %.2f m, running %.2f m, placed %d\n",
                 leadGame.avg, leadGame.max, leadGame.avgRun, leadGame.placed);
-    bool ok = blend.avg < task.avg && blend.avgRun < task.avgRun && blend.avg < 0.5 && blend.placed <= task.placed &&
+    // 12-12: the copy running in place and jumping. The game-like ped, a placed frame not walking: lead as in 0.2.7
+    // (half way past 3 m) against lead with the catch-up (catchup_rate 1.5).
+    Result half = run(rows, follow::LEAD, false, 300, 0.0f, true), slid = run(rows, follow::LEAD, false, 300, 1.5f, true);
+    bool catchupOk = slid.jumps == 0 && slid.avgRun <= half.avgRun + 0.01 && slid.avg < half.avg;
+    std::printf("  lead, game-like, placed frames do not walk: half-way placing: off avg %.2f m, running %.2f m, %d jumps; "
+                "catch-up 1.5: off avg %.2f m, running %.2f m, %d jumps\n",
+                half.avg, half.avgRun, half.jumps, slid.avg, slid.avgRun, slid.jumps);
+    // As in the 12-12 test (a copy shown at 2.7 m/s for a sender's 4.5): a ped whose gaits are 25 % slower.
+    Result halfSlow = run(rows, follow::LEAD, false, 300, 0.0f, true, 0.75f), slidSlow = run(rows, follow::LEAD, false, 300, 1.5f, true, 0.75f);
+    std::printf("  lead, game-like, gaits 25 %% slow: half-way placing: off avg %.2f m, running %.2f m, %d jumps; "
+                "catch-up 1.5: off avg %.2f m, running %.2f m, %d jumps\n",
+                halfSlow.avg, halfSlow.avgRun, halfSlow.jumps, slidSlow.avg, slidSlow.avgRun, slidSlow.jumps);
+    catchupOk = catchupOk && slidSlow.jumps == 0 && slidSlow.avg < halfSlow.avg && slidSlow.avgRun <= halfSlow.avgRun + 0.01 && halfSlow.jumps > 0;
+    if (!catchupOk) std::printf("  FAILED: the catch-up should follow as close or closer, with no jumps\n");
+    bool ok = catchupOk && blend.avg < task.avg && blend.avgRun < task.avgRun && blend.avg < 0.5 && blend.placed <= task.placed &&
               lead.avg < task.avg;
     std::printf("follow_test: %s\n", ok ? "all ok (blend and lead follow closer than task)" : "FAILED");
     return ok ? 0 : 1;

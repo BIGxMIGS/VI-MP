@@ -29,6 +29,14 @@ struct Params {
     float leadAheadS = 1.0f;  // lead: further, so the ped never slows down for its goal
     float maxRate = 1.4f;     // lead: the walk animation at most this fast while behind
     float minRate = 0.8f;     // lead: and at least this fast while ahead
+    // lead: catching up without jumps (vimp.ini catchup_rate, 12-12 test): a copy further behind than catchupFromM
+    // is slid this part of its gap a second (a few cm a frame, the walk animation goes on) until it is within
+    // catchupToM; then it walks on its own again. In place of the half-way placing past 3 m, which a player saw as
+    // the copy running in place and jumping 1.5 m (1.2-1.3 times a second running, 0.9-1.3 m off). 0: off (the
+    // half-way placing, as in 0.2.7).
+    float catchupRate = 0.0f;
+    float catchupFromM = 1.0f;
+    float catchupToM = 0.4f;
     uint32_t taskEveryMs = 200;
     // lead: a new walk order only when it changes something (each one restarts the ped's stride):
     // the gait changed, the way turned more than this, the ped is near the last goal, or this long passed. 0: always.
@@ -53,10 +61,12 @@ struct State {
     float lastGoal[2] = {};
     float lastBlend = 0;
     int skipped = 0, issued = 0;  // lead: orders held back and given (for the log)
+    bool catching = false;        // lead with catchupRate: sliding toward the pose now
 };
 
 struct Step {
     bool place = false;    // SET_ENTITY_COORDS to placePos, heading
+    bool caught = false;   // lead: this place is the catch-up (a few cm toward the pose), not a placing
     float placePos[3] = {};
     bool setVel = false;   // SET_ENTITY_VELOCITY to vel
     float vel[3] = {};
@@ -90,7 +100,7 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
         return o;
     }
     if (speed > 0.5f) o.behind = (dx * t.vel[0] + dy * t.vel[1]) / speed;
-    if (mode == LEAD && herr > 3.0f) {  // far: part of the way, once in a while
+    if (mode == LEAD && k.catchupRate <= 0 && herr > 3.0f) {  // far: part of the way, once in a while
         if (now - s.lastTask >= k.taskEveryMs) {
             float at[3] = {cur[0] + dx * 0.5f, cur[1] + dy * 0.5f, t.pos[2]};
             place(at);
@@ -142,6 +152,20 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
     }
     // No "nudge" (a few cm placed toward the pose every frame, 0.2.7-beta.5 to beta.9): in the game a ped placed every
     // frame does not walk, its walk animation played in place and the copy slid along (12-12).
+    // The catch-up slides only a copy that is well behind (catchupFromM), and only until it is near (catchupToM): near
+    // its pose it walks on its own, and a copy that fell behind slides back instead of jumping half the way.
+    if (mode == LEAD && k.catchupRate > 0) {
+        s.catching = s.catching ? herr > k.catchupToM : herr > k.catchupFromM;
+        if (s.catching && !o.place && s.lastStep && now > s.lastStep) {
+            float dt = std::fmin(static_cast<float>(now - s.lastStep) / 1000.0f, 0.1f);
+            float part = 1.0f - std::exp(-k.catchupRate * dt);
+            o.place = true;
+            o.caught = true;
+            o.placePos[0] = cur[0] + dx * part;
+            o.placePos[1] = cur[1] + dy * part;
+            o.placePos[2] = cur[2];
+        }
+    }
     s.lastStep = now;
     if (mode == LEAD) {
         o.moveRate = moving && speed > 0.5f ? std::fmin(std::fmax(1.0f + 0.3f * o.behind, k.minRate), k.maxRate) : 1.0f;
