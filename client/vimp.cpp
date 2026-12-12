@@ -251,6 +251,7 @@ struct Settings {
     bool npcSync = true;
     bool npcDamage = true;                   // npc_damage=0: copies of shared people stay invincible, as before
     bool npcOutfit = true;                   // npc_outfit=0: shared people's clothes are not sent or put on, as before
+    bool npcReact = true;                    // npc_react=0: a person hurt in another game does not flinch here, as before
     int npcMax = 24;                         // npc_max: the most we share at once (the server may allow fewer)
     float npcRadius = 120.0f;                // npc_radius: metres around us
     int npcRate = 10;                        // npc_rate: poses a second of each
@@ -260,6 +261,7 @@ struct Settings {
     bool weaponDropOnDeath = true;           // weapon_drop_on_death=0: dying drops nothing
     int weaponDropKey = 0;                   // weapon_drop_key: lets the weapon in hand go (none by default)
     int weaponPickupKey = 'E';               // weapon_pickup_key: picks up the weapon at our feet (none: off)
+    int passengerKey = 'G';                  // passenger_key: into the nearest car's free passenger seat (none: off)
 } g_cfg;
 // The game's phone (phone.h): disable_phone=1 keeps phone_key from the game (T: larp's dpad_up) and disables
 // control action phone_action (-1: not known yet); disable_phone=2 also puts the phone away when it comes out.
@@ -680,6 +682,7 @@ void loadSettings() {
     g_cfg.npcSync = iniString("npc_sync", "1") != "0";
     g_cfg.npcDamage = iniString("npc_damage", "1") != "0";
     g_cfg.npcOutfit = iniString("npc_outfit", "1") != "0";
+    g_cfg.npcReact = iniString("npc_react", "1") != "0";
     g_cfg.npcMax = std::max(1, std::min(64, std::atoi(iniString("npc_max", "24").c_str())));
     g_cfg.npcRadius = std::max(20.0f, std::min(300.0f, static_cast<float>(std::atof(iniString("npc_radius", "120").c_str()))));
     g_cfg.npcRate = std::max(1, std::min(20, std::atoi(iniString("npc_rate", "10").c_str())));
@@ -692,6 +695,7 @@ void loadSettings() {
     g_cfg.weaponDropOnDeath = iniString("weapon_drop_on_death", "1") != "0";
     g_cfg.weaponDropKey = keyByName(iniString("weapon_drop_key", "none"));
     g_cfg.weaponPickupKey = keyByName(iniString("weapon_pickup_key", "E"));
+    g_cfg.passengerKey = keyByName(iniString("passenger_key", "G"));
     {
         std::string dd = iniString("duck_detect", "ducking");
         g_cfg.duckDetect = dd == "crouch" || dd == "1" ? 1 : dd == "height" || dd == "2" ? 2 : 0;
@@ -780,8 +784,8 @@ void loadSettings() {
     logf("pause: pause_keep_running %d, pause_world_runs %d, pause_block %d; world: world_sweep %d s within %.0f m (players_only %d, "
          "empty_world %d)", (int)g_cfg.pauseKeepRunning, (int)g_cfg.pauseWorldRuns, (int)g_cfg.pauseBlock, g_cfg.worldSweep, g_cfg.worldSweepRadius,
          (int)g_cfg.playersOnly, (int)g_cfg.emptyWorld);
-    logf("npcs: npc_sync %d, npc_damage %d, npc_outfit %d, npc_max %d, npc_radius %.0f m, npc_rate %d, npc_show_max %d, npc_density %.2f", (int)g_cfg.npcSync,
-         (int)g_cfg.npcDamage, (int)g_cfg.npcOutfit, g_cfg.npcMax, g_cfg.npcRadius, g_cfg.npcRate, g_cfg.npcShowMax, g_cfg.npcDensity);
+    logf("npcs: npc_sync %d, npc_damage %d, npc_outfit %d, npc_react %d, npc_max %d, npc_radius %.0f m, npc_rate %d, npc_show_max %d, npc_density %.2f", (int)g_cfg.npcSync,
+         (int)g_cfg.npcDamage, (int)g_cfg.npcOutfit, (int)g_cfg.npcReact, g_cfg.npcMax, g_cfg.npcRadius, g_cfg.npcRate, g_cfg.npcShowMax, g_cfg.npcDensity);
     logf("catch-up: catchup_rate %.2f, from %.2f m to %.2f m, while moving from %.2f m to %.2f m (0: off, the half-way placing "
          "past 3 m)", g_cfg.catchupRate, g_cfg.catchupFromM, g_cfg.catchupToM, g_cfg.catchupMovingFromM, g_cfg.catchupMovingToM);
     logf("placing: place_offset %d, car_snap_lift %.2f, car_snap_lift_moving %.2f", (int)g_cfg.placeOffset, g_cfg.carSnapLift,
@@ -5650,6 +5654,7 @@ void observeStep(Ped me, uint64_t now) {
 #include "clearworld.h"
 #include "pausekeep.h"
 #include "npcsync.h"
+#include "passenger.h"
 #include "actionprobe.h"
 #include "phone.h"
 
@@ -5945,6 +5950,7 @@ void tickBody() {
     }
     g_step = "entities";
     entsStep(me, now);
+    passenger::step(me, now);  // before the seat is asked for: it starts the getting in
     if (!jackGuard(me, now)) seatStep(me, now);
     markStep(me);
     diagFrame(me, now);

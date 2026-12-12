@@ -245,6 +245,7 @@ void debugRows(std::vector<Opt>& o) {
     o.push_back(keyRow("weapon_pickup_key", W, "Pick up key", "Picks up a weapon on the ground near you.", &g_cfg.weaponPickupKey));
 
     const char* V = "Vehicles";
+    o.push_back(keyRow("passenger_key", V, "Passenger key", "Gets you into the nearest car's free passenger seat.", &g_cfg.passengerKey));
     o.push_back(dtoggle("veh_siren", V, "Sirens", "Send the siren and fit police parts on copies.", &g_cfg.vehSiren));
     o.push_back(dtoggle("veh_parts", V, "Vehicle damage", "Doors, tyres, windows, body and engine health.", &g_cfg.vehParts));
     o.push_back(dtoggle("veh_burnout", V, "Burnouts", "Burnouts shown on copies.", &g_cfg.vehBurnout));

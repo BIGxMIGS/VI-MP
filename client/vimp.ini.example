@@ -162,6 +162,9 @@ npc_damage=1
 ; npc_outfit=1 (with outfit_sync=1): the clothes each shared person wears go with it, and the copies of others' people
 ; are dressed in theirs (after the players' copies). 0: a copy wears what its model picks, as before.
 npc_outfit=1
+; npc_react=1: a person hurt in another game (by its owner or another player) flinches here too; before, only its
+; health went down until it fell dead. 0: as before.
+npc_react=1
 npc_max=24
 npc_radius=120
 npc_rate=10
@@ -244,6 +247,10 @@ jack_guard=1
 ; out with when someone takes your seat (0: the usual way). [jack:]
 jack_sync=1
 jacked_leave=0
+; passenger_key (G; a letter, a digit or F1-F24; none: off): near a car, gets you into its first free passenger seat
+; (front first), within 7 m, to ride along with whoever drives; the game's own key still takes the driver's seat.
+; [passenger:]
+passenger_key=G
 
 ; pending_guard=1: the game lists each new car in a table of 100 until it has finished making it, and the 101st
 ; hangs it. No car is asked for while 60 are listed, and a car of ours still listed 3 s after it appeared, or about
