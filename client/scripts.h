@@ -56,5 +56,7 @@ void reset();
 // For the debug overlay: how many resources run, and the last error.
 size_t running();
 std::string lastError();
+// A convar the server replicated (setr in its server.cfg), or empty. Read by the sync code (vimp_pose_hz, vimp_delay_ms).
+std::string serverConvar(const std::string& name);
 
 }  // namespace scripts

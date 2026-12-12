@@ -1905,4 +1905,9 @@ void reset() {
 size_t running() { return g_vms.size(); }
 std::string lastError() { return g_lastError; }
 
+std::string serverConvar(const std::string& name) {
+    auto f = g_convars.find(name);
+    return f == g_convars.end() ? std::string() : f->second;
+}
+
 }  // namespace scripts
