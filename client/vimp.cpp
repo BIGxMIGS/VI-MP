@@ -149,6 +149,8 @@ struct Settings {
     float catchupRate = 1.5f;                // catchup_rate: lead slides a copy well behind this part of its gap a second (0: off, 0.2.7's half-way placing)
     float catchupFromM = 1.0f;               // catchup_from_m: from this far behind
     float catchupToM = 0.4f;                 // catchup_to_m: until this near
+    float catchupMovingFromM = 2.5f;         // catchup_moving_from_m / _to_m: the same while its player moves (a slid
+    float catchupMovingToM = 1.5f;           // frame shows no legs; 1.0 / 0.4: as in 0.2.8-beta.1)
     float maxRate = 1.4f;                    // max_rate: lead's fastest walk animation while catching up (1.6 crashed the game while sprinting)
     bool blendAsSpeed = false;               // blend_as=speed (see drive)
     bool forceGait = true;                   // force_gait: lead holds the sender's gait every frame
@@ -631,6 +633,9 @@ void loadSettings() {
     g_cfg.catchupRate = std::max(0.0f, std::min(10.0f, static_cast<float>(std::atof(iniString("catchup_rate", "1.5").c_str()))));
     g_cfg.catchupFromM = std::max(0.1f, static_cast<float>(std::atof(iniString("catchup_from_m", "1.0").c_str())));
     g_cfg.catchupToM = std::max(0.0f, std::min(g_cfg.catchupFromM, static_cast<float>(std::atof(iniString("catchup_to_m", "0.4").c_str()))));
+    g_cfg.catchupMovingFromM = std::max(0.1f, static_cast<float>(std::atof(iniString("catchup_moving_from_m", "2.5").c_str())));
+    g_cfg.catchupMovingToM = std::max(0.0f, std::min(g_cfg.catchupMovingFromM,
+                                                     static_cast<float>(std::atof(iniString("catchup_moving_to_m", "1.5").c_str()))));
     {
         std::string k = iniString("debug_key", "F11");
         int fnum = (k.size() > 1 && (k[0] == 'F' || k[0] == 'f')) ? std::atoi(k.c_str() + 1) : 0;
@@ -791,8 +796,8 @@ void loadSettings() {
          (int)g_cfg.playersOnly, (int)g_cfg.emptyWorld);
     logf("npcs: npc_sync %d, npc_damage %d, npc_outfit %d, npc_max %d, npc_radius %.0f m, npc_rate %d, npc_show_max %d, npc_density %.2f", (int)g_cfg.npcSync,
          (int)g_cfg.npcDamage, (int)g_cfg.npcOutfit, g_cfg.npcMax, g_cfg.npcRadius, g_cfg.npcRate, g_cfg.npcShowMax, g_cfg.npcDensity);
-    logf("catch-up: catchup_rate %.2f, from %.2f m to %.2f m (0: off, the half-way placing past 3 m)", g_cfg.catchupRate,
-         g_cfg.catchupFromM, g_cfg.catchupToM);
+    logf("catch-up: catchup_rate %.2f, from %.2f m to %.2f m, while moving from %.2f m to %.2f m (0: off, the half-way placing "
+         "past 3 m)", g_cfg.catchupRate, g_cfg.catchupFromM, g_cfg.catchupToM, g_cfg.catchupMovingFromM, g_cfg.catchupMovingToM);
     logf("placing: place_offset %d, car_snap_lift %.2f, car_snap_lift_moving %.2f", (int)g_cfg.placeOffset, g_cfg.carSnapLift,
          g_cfg.carSnapLiftMoving);
     logf("anim options: ped_guard %d, enter_anim %d, enter_keep %d, leave_flags %d, jump_mode %d, jump_vz %.1f, jump_hold_ms %d, "
@@ -3622,6 +3627,8 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     fk.catchupRate = g_cfg.catchupRate;
     fk.catchupFromM = g_cfg.catchupFromM;
     fk.catchupToM = g_cfg.catchupToM;
+    fk.catchupMovingFromM = g_cfg.catchupMovingFromM;
+    fk.catchupMovingToM = g_cfg.catchupMovingToM;
     follow::Target tg{};
     for (int i = 0; i < 3; ++i) {
         tg.pos[i] = p.pos[i];

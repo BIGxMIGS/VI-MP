@@ -55,6 +55,7 @@ static Row at(const std::vector<Row>& rows, double t) {
 struct Result {
     double avg = 0, max = 0, avgRun = 0;
     int n = 0, nRun = 0, placed = 0;
+    int nMoving = 0, slidMoving = 0;  // frames its player moved, and of them the ones the catch-up slid
     int jumps = 0;  // placings under teleportM that moved the ped over 0.5 m at once (seen as a jump)
 };
 
@@ -87,10 +88,13 @@ static bool g_adapt = false;
 // catchupRate: lead's catch-up (follow.h). placeEatsStep: as in the game, a frame the ped is placed it does not walk
 // (SET_ENTITY_COORDS drops that frame's root motion).
 static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWorks = true, double reactMs = 0,
-                  float catchupRate = 0, bool placeEatsStep = false, float gaitFactor = 1.0f) {
+                  float catchupRate = 0, bool placeEatsStep = false, float gaitFactor = 1.0f, float movingFromM = -1,
+                  float movingToM = -1) {
     follow::Params k;
     k.retaskTurnDeg = 12.0f;
     k.catchupRate = catchupRate;
+    if (movingFromM >= 0) k.catchupMovingFromM = movingFromM;
+    if (movingToM >= 0) k.catchupMovingToM = movingToM;
     double startAt = -1;
     follow::State s;
     const double dt = 1.0 / 30.0;  // larp's frame rate in these tests
@@ -117,6 +121,10 @@ static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWork
         for (int i = 0; i < 3; ++i) tg.ahead[i] = ra.pos[i];
         follow::Step o = follow::step(mode, k, s, tg, pos, vel, static_cast<uint64_t>(t));
         bool placedNow = o.place;
+        if (std::hypot(r.vel[0], r.vel[1]) > 0.5f && !(r.flags & 32)) {
+            ++res.nMoving;
+            if (o.place && o.caught) ++res.slidMoving;  // a frame with no walk or run shown
+        }
         if (o.place) {
             float jx = o.placePos[0] - pos[0], jy = o.placePos[1] - pos[1];
             if (o.err <= k.teleportM && std::sqrt(jx * jx + jy * jy) > 0.5f) ++res.jumps;
@@ -206,6 +214,22 @@ int main(int argc, char** argv) {
                 halfSlow.avg, halfSlow.avgRun, halfSlow.jumps, slidSlow.avg, slidSlow.avgRun, slidSlow.jumps);
     catchupOk = catchupOk && slidSlow.jumps == 0 && slidSlow.avg < halfSlow.avg && slidSlow.avgRun <= halfSlow.avgRun + 0.01 && halfSlow.jumps > 0;
     if (!catchupOk) std::printf("  FAILED: the catch-up should follow as close or closer, with no jumps\n");
+    // 12-12 test of 0.2.8-beta.1: slid on most frames while its player moved, a copy glided with no legs. With the
+    // moving gaps (2.5 / 1.5 m) it should be slid on far fewer of them than with beta.1's 1.0 / 0.4 m, still with no
+    // jumps, and follow a runner as close.
+    auto share = [](const Result& r) { return r.nMoving ? 100.0 * r.slidMoving / r.nMoving : 0.0; };
+    Result b1 = run(rows, follow::LEAD, false, 300, 1.5f, true, 1.0f, 1.0f, 0.4f),
+           b1Slow = run(rows, follow::LEAD, false, 300, 1.5f, true, 0.75f, 1.0f, 0.4f);
+    std::printf("  frames slid while moving (no legs): beta.1 gaps %.0f %% (25 %% slow %.0f %%), now %.0f %% (25 %% slow %.0f %%); "
+                "running off %.2f m (slow %.2f m) against beta.1's %.2f m (%.2f m), jumps %d %d\n",
+                share(b1), share(b1Slow), share(slid), share(slidSlow), slid.avgRun, slidSlow.avgRun, b1.avgRun, b1Slow.avgRun,
+                slid.jumps, slidSlow.jumps);
+    // (This recording has stretches its copy cannot keep up with at all, 3-8 m: those are still slid. In the game the
+    // lag of a walking or running copy was 0.5-1.3 m, under the moving gaps.)
+    bool legsOk = share(slid) < share(b1) * 0.75 && share(slidSlow) < share(b1Slow) * 0.75 && slid.jumps == 0 &&
+                  slidSlow.jumps == 0 && slid.avgRun <= b1.avgRun + 0.05 && slidSlow.avgRun <= b1Slow.avgRun + 0.05;
+    if (!legsOk) std::printf("  FAILED: a moving copy should be slid on few frames, with no jumps\n");
+    catchupOk = catchupOk && legsOk;
     bool ok = catchupOk && blend.avg < task.avg && blend.avgRun < task.avgRun && blend.avg < 0.5 && blend.placed <= task.placed &&
               lead.avg < task.avg;
     std::printf("follow_test: %s\n", ok ? "all ok (blend and lead follow closer than task)" : "FAILED");
