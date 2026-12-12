@@ -47,6 +47,9 @@
 # A chat line to everyone when a player dies: "Ana killed Beto" (the last player whose hit reached them, within
 # 10 s), "Ana ran over Beto" (with their car), or "Beto died" (anything else). Default: on.
 #set vimp_death_messages "on"
+# Players may type /passive, /pvp and /team: on or off. Default: on. Off: the rule stays what vimp_pvp says,
+# and a resource may register commands of those names.
+#set vimp_pvp_commands "on"
 # Keep the players' game logs (vimp.log), sent by their games while they play here, to find what went wrong:
 # client-logs/<UTC date>/<UTC time>-<name>-id<id>.log, one file per visit. Each player is told so in the chat.
 # Limits: 50 MB a file, 2000 MB in all. Default: off.

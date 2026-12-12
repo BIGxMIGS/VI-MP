@@ -832,6 +832,47 @@ fn a_restarted_resource_reaches_players_in_and_later_with_20_percent_loss() {
     assert!(w.core.client_resource_names().is_empty());
 }
 
+/// With scripts running a chat line waits for their chatMessage: it reaches the players only when the caller
+/// delivers it (no handler cancelled it). With vimp_pvp_commands off, /passive is a line like any other.
+#[test]
+fn chat_goes_to_the_scripts_first_and_pvp_commands_can_be_turned_off() {
+    use vimp_proto::blob;
+    use vimp_server::ScriptIn;
+    let mut w = World::new(Conditions::PERFECT, 31);
+    let a = w.add("Lucía");
+    let b = w.add("Mateo");
+    w.cl[a].send_blob(blob::KIND_HELLO_CHAT, &[]);
+    w.cl[b].send_blob(blob::KIND_HELLO_CHAT, &[]);
+    w.run(1_000, |_| {});
+    w.core.take_script_in();
+    w.core.script_chat = true;
+    w.core.cfg.pvp_commands = false;
+    let lines = |c: &Client| -> Vec<(u16, String, String)> {
+        c.blobs.iter().filter(|(k, _)| *k == blob::KIND_CHAT).filter_map(|(_, body)| blob::read_chat(body)).collect()
+    };
+    let ida = w.id(a);
+    w.cl[a].send_blob(blob::KIND_CHAT, b"hola");
+    w.cl[a].send_blob(blob::KIND_CHAT, b"/passive");
+    w.run(1_000, |_| {});
+    let ins: Vec<ScriptIn> = w.core.take_script_in().into_iter().filter(|i| matches!(i, ScriptIn::Chat { .. })).collect();
+    assert_eq!(
+        ins,
+        vec![
+            ScriptIn::Chat { from: ida, name: "Lucía".into(), line: "hola".into() },
+            ScriptIn::Chat { from: ida, name: "Lucía".into(), line: "/passive".into() },
+        ]
+    );
+    // Held for the scripts: nobody has it yet, and /passive got no answer from the server.
+    assert!(!lines(&w.cl[b]).iter().any(|l| l.2 == "hola"), "{:?}", lines(&w.cl[b]));
+    assert!(!lines(&w.cl[a]).iter().any(|l| l.2.to_lowercase().contains("passive")), "{:?}", lines(&w.cl[a]));
+    // The caller delivers the one no handler cancelled.
+    w.core.deliver_chat(ida, "Lucía", "hola");
+    w.run(1_000, |_| {});
+    for i in [a, b] {
+        assert!(lines(&w.cl[i]).contains(&(ida, "Lucía".into(), "hola".into())), "{:?}", lines(&w.cl[i]));
+    }
+}
+
 #[test]
 fn chat_reaches_everyone_who_shows_it_in_order_with_30_percent_loss() {
     use vimp_proto::blob;

@@ -36,7 +36,7 @@ fn usage() -> ! {
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
-         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_death_messages, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage and vimp_resources); resources come from
+         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_pvp_commands, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_death_messages, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to).
@@ -129,6 +129,13 @@ fn config() -> (String, Config, Opts) {
                         "on" | "1" | "true" => c.death_messages = true,
                         "off" | "0" | "false" => c.death_messages = false,
                         _ => log(&format!("server.cfg: vimp_death_messages {d} is not on or off: keeping {}", if c.death_messages { "on" } else { "off" })),
+                    }
+                }
+                if let Some(d) = cfg.var("vimp_pvp_commands").filter(|s| !s.trim().is_empty()) {
+                    match d.trim().to_ascii_lowercase().as_str() {
+                        "on" | "1" | "true" | "yes" => c.pvp_commands = true,
+                        "off" | "0" | "false" | "no" => c.pvp_commands = false,
+                        _ => log(&format!("server.cfg: vimp_pvp_commands {d} is not on or off: keeping {}", if c.pvp_commands { "on" } else { "off" })),
                     }
                 }
                 if let Some(b) = cfg.var("vimp_relay_batch_ms").filter(|s| !s.trim().is_empty()) {
@@ -331,6 +338,7 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>)
     // With scripts running, a new player waits for their playerConnecting, and a hit for weaponDamageEvent.
     core.ask_before_joining(true);
     core.script_damage = true;
+    core.script_chat = true;
     let rt = Runtime::new(loaded.convars.clone());
     let mut started = Vec::new();
     let mut s = Scripts { rt, mgr: Manager::new(root.clone(), Vec::new()) };
@@ -434,6 +442,7 @@ fn handle_in(scripts: Option<&mut Scripts>, core: &mut Core) {
                 // With no scripts there are no access lists: no player may.
                 ScriptIn::Command { from, .. } => core.tell(from, "Access denied: this server has no admins."),
                 ScriptIn::WeaponDamage { from, target, damage, weapon } => core.deliver_hurt(from, target, damage, weapon),
+                ScriptIn::Chat { from, name, line } => core.deliver_chat(from, &name, &line),
                 _ => {}
             }
         }
@@ -470,6 +479,11 @@ fn handle_in(scripts: Option<&mut Scripts>, core: &mut Core) {
                     core.hurt_canceled();
                 } else {
                     core.deliver_hurt(from, target, damage, weapon);
+                }
+            }
+            ScriptIn::Chat { from, name, line } => {
+                if !rt.chat_message_event(from, &name, &line) {
+                    core.deliver_chat(from, &name, &line);
                 }
             }
             ScriptIn::PlayerScope { for_player, other, entered } => rt.player_scope(for_player, other, entered),
