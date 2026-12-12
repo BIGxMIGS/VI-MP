@@ -1079,7 +1079,14 @@ std::string g_refused;
 std::string g_connecting;  // what the server's scripts show while they decide about us (CONNECTING)
 std::map<uint16_t, Remote> g_remotes;
 uint64_t g_lastHello = 0, g_lastPose = 0, g_lastPong = 0;
-uint64_t g_nextPose = 0;  // when our next pose goes: every 50 ms on average, whatever the frame rate
+uint64_t g_nextPose = 0;  // when our next pose goes: every g_poseMs on average, whatever the frame rate
+// The server may set both with replicated convars (setr in its server.cfg), so its players need not touch vimp.ini:
+//   vimp_pose_hz  10..30 : how often we send our pose (default 20, 50 ms). 30: 33 ms, the copies 17 ms fresher.
+//   vimp_delay_ms 30..400: the least interpolation delay (delay_ms), in place of vimp.ini's while on that server.
+// Read once a second (applyServerSync); back to 50 ms and vimp.ini's delay when the server sets none.
+int g_poseMs = 50;
+int g_iniDelayMs = -1;    // vimp.ini's delay_ms, kept while a server's vimp_delay_ms is in force
+uint64_t g_syncReadAt = 0;
 // This start's session number, in HELLO and repeated in WELCOME: a new one each time we start over (our reliable
 // lanes begin again), so the server opens a new session, and a WELCOME of an earlier start is not taken.
 uint64_t g_session = 0;
@@ -1137,7 +1144,41 @@ jitter::Params jitterParams() {
     k.minMs = g_cfg.delayMs;
     k.maxMs = std::max(g_cfg.delayMs, g_cfg.delayMaxMs);
     k.stallMs = g_cfg.delayStallMs;
+    k.intervalMs = g_poseMs;  // ours; delayStep uses each sender's own (senderIntervalMs)
     return k;
+}
+
+int convarInt(const char* name, int lo, int hi) {
+    std::string v = scripts::serverConvar(name);
+    if (v.empty()) return -1;
+    char* end = nullptr;
+    long n = std::strtol(v.c_str(), &end, 10);
+    if (end == v.c_str()) return -1;
+    return static_cast<int>(std::max<long>(lo, std::min<long>(hi, n)));
+}
+
+void applyServerSync(uint64_t now) {
+    if (now < g_syncReadAt) return;
+    g_syncReadAt = now + 1000;
+    int hz = convarInt("vimp_pose_hz", 10, 30);
+    int poseMs = hz > 0 ? (1000 + hz / 2) / hz : 50;
+    if (poseMs != g_poseMs) {
+        logf("sync: poses every %d ms (%s)", poseMs, hz > 0 ? "server's vimp_pose_hz" : "default");
+        g_poseMs = poseMs;
+    }
+    int d = convarInt("vimp_delay_ms", 30, 400);
+    if (d > 0) {
+        if (g_iniDelayMs < 0) g_iniDelayMs = g_cfg.delayMs;
+        if (g_cfg.delayMs != d) {
+            logf("sync: delay %d ms (server's vimp_delay_ms; vimp.ini says %d)", d, g_iniDelayMs);
+            g_cfg.delayMs = d;
+            g_cfg.delayMaxMs = std::max(g_cfg.delayMaxMs, d);
+        }
+    } else if (g_iniDelayMs >= 0) {
+        logf("sync: delay back to vimp.ini's %d ms", g_iniDelayMs);
+        g_cfg.delayMs = g_iniDelayMs;
+        g_iniDelayMs = -1;
+    }
 }
 
 bool logServerTime(uint32_t& ms) {
@@ -2177,10 +2218,19 @@ uint32_t renderTime(const Remote& rm, uint64_t now) {
     return sharedNow(now) - static_cast<uint32_t>(d);
 }
 
+// This remote's sender's own pose rate (jitter::senderInterval), from the times on the poses we keep of it.
+int senderIntervalMs(const Remote& rm) {
+    uint32_t times[24];
+    size_t n = 0;
+    for (size_t i = rm.samples.size() - std::min<size_t>(rm.samples.size(), 24); i < rm.samples.size(); ++i) times[n++] = rm.samples[i].first;
+    return jitter::senderInterval(times, n);
+}
+
 // Once a frame, for every remote: its delay toward what its sender's poses need.
 void delayStep(Remote& rm, uint64_t now) {
     if (rm.localClock || !g_cfg.adaptiveDelay) return;
     jitter::Params k = jitterParams();
+    k.intervalMs = senderIntervalMs(rm);  // its own rate, not ours (mixed clients on one server)
     auto f = g_lateness.find(rm.owner);
     float target = static_cast<float>(f != g_lateness.end() ? f->second.target(k) : k.minMs);
     rm.delay.step(target, now, k);
@@ -5804,9 +5854,10 @@ void tickBody() {
         g_lastHello = now;
     }
     g_step = "our pose";
+    applyServerSync(now);
     if (me.valid() && now >= g_nextPose) {
-        // 20 Hz on average: at 60 fps every third frame (50 ms); at 45 fps 44 then 66 ms, not 66 every time (15 Hz).
-        g_nextPose = std::max(g_nextPose + 50, now + 25);
+        // 20 Hz on average (g_poseMs 50): at 60 fps every third frame; at 45 fps 44 then 66 ms, not 66 every time (15 Hz).
+        g_nextPose = std::max(g_nextPose + static_cast<uint64_t>(g_poseMs), now + static_cast<uint64_t>(g_poseMs / 2));
         Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
         Pose p;
         p.pos[0] = at.x;

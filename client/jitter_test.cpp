@@ -193,7 +193,24 @@ void stallTests() {
     CHECK(!jitter::ownStall(5000, off));   // delay_stall_ms=0: as before
 }
 
+void intervalTests() {
+    std::vector<uint32_t> t;
+    for (uint32_t i = 0; i < 30; ++i) t.push_back(1000 + i * 50);
+    CHECK(jitter::senderInterval(t.data(), t.size()) == 50);     // 20 Hz
+    t.clear();
+    for (uint32_t i = 0; i < 30; ++i) t.push_back(1000 + i * 33 + (i % 3 == 0 ? 1 : 0));
+    CHECK(jitter::senderInterval(t.data(), t.size()) == 33 || jitter::senderInterval(t.data(), t.size()) == 34);  // 30 Hz
+    CHECK(jitter::senderInterval(t.data(), 3) == 50);            // too few: the default
+    t.clear();
+    for (uint32_t i = 0; i < 20; ++i) t.push_back(5000 + i * 50 + (i >= 10 ? 2000 : 0));  // a 2 s pause in the middle
+    CHECK(jitter::senderInterval(t.data(), t.size()) == 50);     // the pause is not a rate
+    t.clear();
+    for (uint32_t i = 0; i < 20; ++i) t.push_back(0xFFFFFF00u + i * 50);  // the clock wraps
+    CHECK(jitter::senderInterval(t.data(), t.size()) == 50);
+}
+
 int main() {
+    intervalTests();
     stallTests();
     latenessTests();
     delayTests();
