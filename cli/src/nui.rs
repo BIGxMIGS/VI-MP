@@ -215,6 +215,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .with_url("http://nui.localhost/")
         .build(&window)
         .map_err(|e| format!("nui: cannot start WebView2 (is the WebView2 runtime installed?): {e}"))?;
+    if std::env::var_os("VIMP_NUI_DEVTOOLS").is_none() {
+        game_like(&webview);
+    }
     send(&writer, FROM_HELLO, &[]);
 
     let mut last = (0, 0, 0, 0);
@@ -330,6 +333,27 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
         }
     });
+}
+
+/// Makes the pages behave like a game's UI and not like a browser, as FiveM's NUI does: no context menu on a
+/// right click (Back, Reload, Print...), no browser shortcuts (F5, Ctrl+R, Ctrl+P, Ctrl+F, Alt+Left...), no
+/// zoom (Ctrl+wheel, Ctrl+plus/minus) and no status bar with link addresses. Editing keys (typing, Ctrl+C/V in
+/// a field) still work. `VIMP_NUI_DEVTOOLS` leaves everything as it was, for debugging pages.
+fn game_like(webview: &wry::WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+    use windows_core::Interface;
+    use wry::WebViewExtWindows;
+    let result: windows_core::Result<()> = (|| unsafe {
+        let settings = webview.controller().CoreWebView2()?.Settings()?;
+        settings.SetAreDefaultContextMenusEnabled(false.into())?;
+        settings.SetIsZoomControlEnabled(false.into())?;
+        settings.SetIsStatusBarEnabled(false.into())?;
+        settings.cast::<ICoreWebView2Settings3>()?.SetAreBrowserAcceleratorKeysEnabled(false.into())?;
+        Ok(())
+    })();
+    if let Err(e) = result {
+        eprintln!("vimp nui: could not turn the browser features off: {e}");
+    }
 }
 
 fn send(w: &Arc<Mutex<TcpStream>>, kind: u8, fields: &[&[u8]]) {

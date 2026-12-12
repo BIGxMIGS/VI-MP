@@ -2254,6 +2254,8 @@ dependencies = [
  "embed-resource",
  "tao",
  "vimp-proto",
+ "webview2-com",
+ "windows-core",
  "wry",
 ]
 
