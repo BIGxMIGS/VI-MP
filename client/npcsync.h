@@ -15,8 +15,12 @@
 // (npc_density of its usual number, so two players together do not see twice as many), and world_sweep deletes the
 // people within npc_radius that are not shared once we share all we may (clearworld.h): near us, everyone sees the
 // same people. Further off, a game's own people stay its own (the game culls them anyway).
-// Not yet: a person hurt or pushed in another game is hurt or pushed only there (copies are invincible, as a player's
-// copy is before PvP); their clothes are the model's own pick, not the owner's.
+// Damage (npc_damage=1, with a server that says so: vimp_npc_damage on): a copy can be hurt. What our shot, blow or
+// car takes from it is found the way a player copy's is (combat.h, damage_by_me) and goes to the server as NPC_HIT;
+// the server tells the person's owner (NPC_HURT), whose game hurts the person (APPLY_DAMAGE_TO_PED, from the copy of
+// who did it, so it reacts to them), and its health (HEALTH node, 4 times a second at most) and death come back to
+// every copy. npc_damage=0, or an older server: copies stay invincible, as before.
+// Not yet: a push without damage happens only where it was done; their clothes are the model's own pick.
 //
 // Included inside vimp.cpp's namespace, after clearworld.h (its pool walk and references).
 // The log: "npcs:" when the server says yes, then every 60 s how many we share and how many copies we show.
@@ -35,10 +39,12 @@ struct Mine {
     bool modelSent = false, deadSent = false;
     float prev[3] = {};
     uint64_t prevT = 0, lastMove = 0, claimedAt = 0;
+    int sentHealth = INT32_MIN;  // the HEALTH node last sent
+    uint64_t healthAt = 0;
 };
 
 struct State {
-    bool asked = false, active = false;
+    bool asked = false, active = false, damage = false;  // damage: the server passes hits on people (NPCS_DAMAGE)
     int max = 0;                      // the most we share: the server's limit and npc_max
     std::map<uint16_t, Mine> mine;    // by CLAIM number
     std::unordered_map<uintptr_t, uint16_t> byPtr;
@@ -46,9 +52,12 @@ struct State {
     uint16_t nextLocal = 0;
     uint64_t lastScan = 0, saidAt = 0;
     int claimed = 0, dropped = 0, deaths = 0, unanswered = 0;
+    uint32_t hurts = 0, hurtsLost = 0, hurtsSet = 0;  // NPC_HURTs taken, for people no longer ours, set by hand
 } g;
 
 bool active() { return g.active && g_cfg.npcSync; }
+bool damage() { return active() && g.damage && g_cfg.npcDamage; }
+constexpr uint8_t KIND_NPC_HIT = 28, KIND_NPC_HURT = 29;
 bool shares(uintptr_t p) { return g.byPtr.count(p) != 0; }
 bool full() { return static_cast<int>(g.mine.size()) >= g.max; }
 float radius() { return g_cfg.npcRadius; }
@@ -74,15 +83,26 @@ void hello() {
     g.byPtr.clear();
     g.notOurs.clear();
     g.active = false;
+    g.damage = false;
     g.asked = g_cfg.npcSync;
     if (g.asked) sendBlob(KIND_HELLO_NPCS, {});
 }
 
+void onHurt(const std::vector<uint8_t>& b);
+
 bool onBlob(uint8_t kind, const std::vector<uint8_t>& b) {
+    if (kind == KIND_NPC_HURT) {
+        onHurt(b);
+        return true;
+    }
     if (kind != KIND_HELLO_NPCS) return false;
     int server = b.empty() ? 24 : b[0];
     g.max = std::max(0, std::min(server, g_cfg.npcMax));
     g.active = g.asked && g.max > 0;
+    g.damage = b.size() >= 2 && (b[1] & 1);
+    logf("npcs: hits on people %s", !g.damage ? "are not passed by this server: copies stay invincible"
+                                    : g_cfg.npcDamage ? "go to their owner (copies can be hurt)" : "off here (npc_damage=0)");
+    for (auto& [id, rm] : g_remotes) csync::tame(id, rm);
     logf("npcs: the server shares the game's own people (up to %d a player): we share the nearest %d on foot within %.0f m, "
          "%d times a second, and show the others' (up to %d copies)%s",
          server, g.max, g_cfg.npcRadius, g_cfg.npcRate, g_cfg.npcShowMax,
@@ -195,10 +215,19 @@ void step(Ped me, uint64_t now) {
             pushNode(m.net, NODE_APPEARANCE, d);
             m.modelSent = true;
         }
-        if (!m.deadSent && ENTITY::IS_ENTITY_DEAD(m.ref)) {
-            m.deadSent = true;
-            ++g.deaths;
-            pushNode(m.net, NODE_HEALTH, {0, 0, 1});  // i16 health 0, dead
+        // Its health: a death at once, a change at most 4 times a second (the copies follow it, combat.h).
+        bool dead = ENTITY::IS_ENTITY_DEAD(m.ref) != 0;
+        int health = dead ? 0 : ENTITY::GET_ENTITY_HEALTH(m.ref);
+        if (dead && !m.deadSent) ++g.deaths;
+        if ((dead && !m.deadSent) || (health != m.sentHealth && now - m.healthAt >= 250)) {
+            int16_t h = static_cast<int16_t>(std::max(0, std::min(health, 32767)));
+            std::vector<uint8_t> d(3);
+            std::memcpy(d.data(), &h, 2);
+            d[2] = dead ? 1 : 0;
+            pushNode(m.net, NODE_HEALTH, d);
+            m.sentHealth = health;
+            m.healthAt = now;
+            m.deadSent = dead;
         }
         Vector3 c = ENTITY::GET_ENTITY_COORDS(m.ref, FALSE);
         Pose p;
@@ -231,6 +260,49 @@ void step(Ped me, uint64_t now) {
         g.saidAt = now;
         g.claimed = g.dropped = g.deaths = 0;
     }
+}
+
+// NPC_HURT: someone hurt the copy of one of our people; our game hurts the person, from the copy of who did it.
+bool guardedHurt(Ped p, int dmg, Entity by, Hash w) {
+    __try {
+        PED::APPLY_DAMAGE_TO_PED(p, dmg, -1, by, TRUE, w);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+void onHurt(const std::vector<uint8_t>& b) {
+    if (b.size() < 14) return;
+    uint16_t npc, from, dmg;
+    uint64_t weapon;
+    std::memcpy(&npc, b.data(), 2);
+    std::memcpy(&from, b.data() + 2, 2);
+    std::memcpy(&dmg, b.data() + 4, 2);
+    std::memcpy(&weapon, b.data() + 6, 8);
+    ++g.hurts;
+    Mine* m = nullptr;
+    for (auto& [local, x] : g.mine)
+        if (x.net == npc) m = &x;
+    if (!m || !ENTITY::DOES_ENTITY_EXIST(m->ref) || ENTITY::IS_ENTITY_DEAD(m->ref)) {
+        if (csync::often(++g.hurtsLost)) logf("npcs: person %u hurt by player %u (%u damage): not ours now, or dead (%u so far)", npc, from, dmg, g.hurtsLost);
+        return;
+    }
+    Entity by{};
+    auto f = g_remotes.find(from);
+    if (f != g_remotes.end() && f->second.spawned && ENTITY::DOES_ENTITY_EXIST(f->second.ped)) by = f->second.ped;
+    int before = ENTITY::GET_ENTITY_HEALTH(m->ref);
+    Hash w = static_cast<Hash>(weapon & 0xFFFFFFFFull);
+    bool ok = guardedHurt(m->ref, dmg, by, w ? w : csync::kNoWeapon);
+    int after = ENTITY::GET_ENTITY_HEALTH(m->ref);
+    bool set = false;
+    if (!ok || after >= before) {  // the game did not take it: set
+        ENTITY::SET_ENTITY_HEALTH(m->ref, std::max(0, before - static_cast<int>(dmg)), by, TRUE, TRUE);
+        set = true;
+        ++g.hurtsSet;
+    }
+    if (csync::often(g.hurts))
+        logf("npcs: person %u hurt by player %u (%s): %u damage, weapon 0x%llX, health %d -> %d%s (%u so far)", npc, from,
+             f != g_remotes.end() ? f->second.name.c_str() : "?", dmg, (unsigned long long)weapon, before,
+             ENTITY::GET_ENTITY_HEALTH(m->ref), set ? " (set: the game did not take it)" : "", g.hurts);
 }
 
 // trySpawn asks: may this person's copy be made now? Players' copies first, a known model, at most npc_show_max.

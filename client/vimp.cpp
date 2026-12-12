@@ -253,6 +253,7 @@ struct Settings {
     // npc_sync=1 (npcsync.h), with a server that says HELLO_NPCS: the game's own people near us are shared, and the
     // others' shown. 0: each game keeps its people, as before.
     bool npcSync = true;
+    bool npcDamage = true;                   // npc_damage=0: copies of shared people stay invincible, as before
     int npcMax = 24;                         // npc_max: the most we share at once (the server may allow fewer)
     float npcRadius = 120.0f;                // npc_radius: metres around us
     int npcRate = 10;                        // npc_rate: poses a second of each
@@ -308,6 +309,7 @@ void step(Ped me, uint64_t now);
 }
 namespace npcsync {  // below, after clearworld.h
 void hello();
+bool damage();
 bool onBlob(uint8_t kind, const std::vector<uint8_t>& b);
 bool onEntity(uint16_t net, uint16_t local);
 bool active();
@@ -685,6 +687,7 @@ void loadSettings() {
     g_cfg.firstPersonHint = iniString("first_person_hint", "1") != "0";
     g_cfg.pauseKeepRunning = iniString("pause_keep_running", "1") != "0";
     g_cfg.npcSync = iniString("npc_sync", "1") != "0";
+    g_cfg.npcDamage = iniString("npc_damage", "1") != "0";
     g_cfg.npcMax = std::max(1, std::min(64, std::atoi(iniString("npc_max", "24").c_str())));
     g_cfg.npcRadius = std::max(20.0f, std::min(300.0f, static_cast<float>(std::atof(iniString("npc_radius", "120").c_str()))));
     g_cfg.npcRate = std::max(1, std::min(20, std::atoi(iniString("npc_rate", "10").c_str())));
@@ -784,8 +787,8 @@ void loadSettings() {
     logf("pause: pause_keep_running %d, pause_world_runs %d; world: world_sweep %d s within %.0f m (players_only %d, "
          "empty_world %d)", (int)g_cfg.pauseKeepRunning, (int)g_cfg.pauseWorldRuns, g_cfg.worldSweep, g_cfg.worldSweepRadius,
          (int)g_cfg.playersOnly, (int)g_cfg.emptyWorld);
-    logf("npcs: npc_sync %d, npc_max %d, npc_radius %.0f m, npc_rate %d, npc_show_max %d, npc_density %.2f", (int)g_cfg.npcSync,
-         g_cfg.npcMax, g_cfg.npcRadius, g_cfg.npcRate, g_cfg.npcShowMax, g_cfg.npcDensity);
+    logf("npcs: npc_sync %d, npc_damage %d, npc_max %d, npc_radius %.0f m, npc_rate %d, npc_show_max %d, npc_density %.2f", (int)g_cfg.npcSync,
+         (int)g_cfg.npcDamage, g_cfg.npcMax, g_cfg.npcRadius, g_cfg.npcRate, g_cfg.npcShowMax, g_cfg.npcDensity);
     logf("catch-up: catchup_rate %.2f, from %.2f m to %.2f m (0: off, the half-way placing past 3 m)", g_cfg.catchupRate,
          g_cfg.catchupFromM, g_cfg.catchupToM);
     logf("placing: place_offset %d, car_snap_lift %.2f, car_snap_lift_moving %.2f", (int)g_cfg.placeOffset, g_cfg.carSnapLift,

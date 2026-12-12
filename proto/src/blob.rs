@@ -80,6 +80,24 @@ pub const LOG_CHUNK: usize = 1024;
 /// APPEARANCE, HEALTH) and show the others'. Server to client, the answer of a server with vimp_npc_sync on: u8 the
 /// most people one player may share at once. Without it the client keeps its people to itself, as before.
 pub const KIND_HELLO_NPCS: u8 = 27;
+/// HELLO_NPCS answer flag (its second byte): hits on shared people go to their owner (vimp_npc_damage on).
+pub const NPCS_DAMAGE: u8 = 1;
+/// Client to server: our shot, blow or car took that much health from the copy of a shared person here. Body as
+/// KIND_HIT, with the person's entity in place of a player.
+pub const KIND_NPC_HIT: u8 = 28;
+/// Server to the person's owner: u16 the person's entity, u16 the player who did it, u16 damage, u64 weapon.
+pub const KIND_NPC_HURT: u8 = 29;
+
+pub fn npc_hurt(npc: u16, attacker: u16, damage: u16, weapon: u64) -> Vec<u8> {
+    let mut v = npc.to_le_bytes().to_vec();
+    v.extend_from_slice(&hit(attacker, damage, weapon));
+    v
+}
+
+pub fn read_npc_hurt(b: &[u8]) -> Option<(u16, u16, u16, u64)> {
+    let (attacker, damage, weapon) = read_hit(b.get(2..)?)?;
+    Some((u16::from_le_bytes(b.get(0..2)?.try_into().ok()?), attacker, damage, weapon))
+}
 
 /// The PvP rule in the KIND_HELLO_COMBAT answer.
 pub const PVP_OFF: u8 = 0;

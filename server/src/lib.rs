@@ -146,6 +146,9 @@ pub struct Config {
     /// vimp_npc_max: the most people one player shares at once (1..=MAX_NPC_CLAIMS, default 24); apart from the
     /// MAX_CLAIMS vehicles.
     pub npc_max: usize,
+    /// vimp_npc_damage (on by default): a player's hits on the copy of someone's shared person go to its owner,
+    /// whose game hurts the person (and its health and death come back to everyone). Off: copies stay invincible.
+    pub npc_damage: bool,
     /// vimp_death_messages: a chat line to everyone when a player dies: who killed them (the last player whose hit
     /// reached them, within KILL_CREDIT_MS) or that they died. Off: no line.
     pub death_messages: bool,
@@ -179,6 +182,7 @@ impl Default for Config {
             death_messages: true,
             npc_sync: true,
             npc_max: DEFAULT_NPC_CLAIMS,
+            npc_damage: true,
         }
     }
 }
@@ -1382,8 +1386,14 @@ impl Core {
                         p.npcs = true;
                         let name = p.name.clone();
                         let max = self.cfg.npc_max.min(MAX_NPC_CLAIMS) as u8;
-                        self.blob_to(id, blob::KIND_HELLO_NPCS, &[max]);
+                        let flags = if self.cfg.npc_damage { blob::NPCS_DAMAGE } else { 0 };
+                        self.blob_to(id, blob::KIND_HELLO_NPCS, &[max, flags]);
                         self.log.push(format!("npcs: {name} (id {id}) shares the people near it (up to {max})"));
+                    }
+                    blob::KIND_NPC_HIT if p.npcs => {
+                        if let Some((npc, damage, weapon)) = blob::read_hit(&body) {
+                            self.on_npc_hit(id, npc, damage, weapon);
+                        }
                     }
                     blob::KIND_LOG => {
                         let Some(file) = p.log_file.clone() else { return };
@@ -1597,6 +1607,28 @@ impl Core {
         }
     }
 
+    /// A hit on the copy of a shared person (KIND_NPC_HIT): to the person's owner as KIND_NPC_HURT, if the hitter sees
+    /// the person, is near it and not hitting faster than a player may (the same bucket as player hits).
+    fn on_npc_hit(&mut self, id: u16, npc: u16, damage: u16, weapon: u64) {
+        let now = self.now;
+        let target = self.entities.get(&npc).filter(|e| e.kind == ENTITY_PED).map(|e| (e.owner, e.pose.map(|(_, p)| p.pos)));
+        let ok = self.cfg.npc_damage
+            && damage > 0
+            && target.is_some_and(|(owner, _)| owner != id && self.players.get(&owner).is_some_and(|p| p.npcs))
+            && self.players.get(&id).is_some_and(|p| p.sees.contains(&npc))
+            && combat::hit_in_range(self.player_pos(id), target.and_then(|t| t.1))
+            && self.players.get_mut(&id).is_some_and(|p| p.hits.take(now, combat::HIT_RATE, combat::HIT_BURST));
+        let Some((owner, _)) = target.filter(|_| ok) else {
+            self.combat.npc_hits_dropped += 1;
+            return;
+        };
+        if damage > combat::DAMAGE_CAP {
+            self.combat.damage_capped += 1;
+        }
+        self.combat.npc_hits_delivered += 1;
+        self.blob_to(owner, blob::KIND_NPC_HURT, &blob::npc_hurt(npc, id, damage.min(combat::DAMAGE_CAP), weapon));
+    }
+
     /// A hit the scripts let through (or any, with no scripts): to its victim, as KIND_HURT. The shooter may not
     /// go passive for a while (`pvp`).
     pub fn deliver_hurt(&mut self, from: u16, target: u16, damage: u16, weapon: u64) {
@@ -1655,8 +1687,9 @@ impl Core {
         self.combat_logged = (self.combat, self.pvp.stats);
         let (c, p) = (self.combat, self.pvp.stats);
         self.log.push(format!(
-            "combat: shots relayed {} dropped {}; hits delivered {} dropped {} cancelled {} capped {} (pvp {}: refused off {}, passive {}, same team {})",
+            "combat: shots relayed {} dropped {}; hits delivered {} dropped {} cancelled {} capped {}; on people {} dropped {} (pvp {}: refused off {}, passive {}, same team {})",
             c.shots_relayed, c.shots_dropped, c.hits_delivered, c.hits_dropped, c.hits_canceled, c.damage_capped,
+            c.npc_hits_delivered, c.npc_hits_dropped,
             self.pvp.rule.name(), p.refused_rule_off, p.refused_passive, p.refused_same_team
         ));
     }

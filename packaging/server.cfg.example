@@ -65,6 +65,8 @@
 # vimp_npc_max: the most people one player shares at once (1 to 64).
 #set vimp_npc_sync "on"
 #set vimp_npc_max 24
+# Hits on a shared person's copy go to its owner, whose game hurts it (on by default; off: copies are invincible).
+#set vimp_npc_damage "on"
 # Where freeroam players start: x,y,z or x,y,z,heading. Default: the game's own start.
 #set vimp_spawn "0.0,0.0,0.0,0.0"
 # Metres within which players see each other. 50 to 1000. Default: 300.

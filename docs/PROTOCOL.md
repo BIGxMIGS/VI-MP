@@ -181,7 +181,9 @@ u16 length and UTF-8. A blob over 4 MB is dropped. Kinds:
 | 24 | PICKED | u32 drop id, u16 player who got it (0: gone, nobody) | server: it is no longer on the ground |
 | 25 | HELLO_LOGS | (none) | both ways: client, I can send my log (`log_upload=1`); server, keep sending it (`vimp_client_logs on`) |
 | 26 | LOG | the next whole lines of the client's log, UTF-8, at most 1024 bytes | client: appended to its file on the server (below) |
-| 27 | HELLO_NPCS | client: (none). Server: u8 the most people one player may share | both ways: I share the game's own people (below); the server answers only with `vimp_npc_sync` on |
+| 27 | HELLO_NPCS | client: (none). Server: u8 the most people one player may share, u8 flags (1: hits on people are passed, `vimp_npc_damage`) | both ways: I share the game's own people (below); the server answers only with `vimp_npc_sync` on |
+| 28 | NPC_HIT | u16 the person's entity, u16 damage, u64 weapon (as HIT) | client: our shot, blow or car took that much health from the copy of someone's person |
+| 29 | NPC_HURT | u16 the person's entity, u16 player who did it, u16 damage, u64 weapon | server, to the person's owner: hurt it |
 
 Chat: the server cleans each line (control characters and new lines become spaces, runs of spaces fold, at most
 150 characters), lets a player send at most 5 lines in 5 s (past that it answers that player alone with a server
@@ -208,6 +210,14 @@ when it dies, and GONE when its game removes it or it is left behind. The server
 whoever is in range, and away (GONE) when their owner leaves. The others make a copy with that model and drive it as
 a player's copy (no name tag, no blip). Before the answer, or from an older server, a CLAIM of kind 3 is not taken
 and the client keeps its people to itself, as before.
+
+Damage: with flag 1 in the answer (and `npc_damage=1`) the copies can be hurt. A drop of a copy's health that is ours
+(as for a player's copy: `damage_by_me`) is sent as NPC_HIT and the copy's health put back. The server passes it to
+the owner as NPC_HURT when the hitter said HELLO_NPCS, sees the person, is within the hit range and within the hit
+rate (the same as player hits), and is not its owner; damage over 250 is capped. The owner's game hurts the person
+(APPLY_DAMAGE_TO_PED, from the copy of who did it; set if the game did not take it) and sends its HEALTH node (on
+each change, at most 4 times a second, a death at once), which every copy follows. The console's `combat:` line
+counts them (`on people N dropped M`).
 
 ## PvP
 

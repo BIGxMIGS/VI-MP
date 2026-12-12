@@ -68,7 +68,7 @@ combat::HurtCheck g_hurt;
 // attacker: that loss is real and stays).
 int g_hurtSinceGuard = 0;
 struct Counts { uint32_t hits = 0, damage = 0, hurts = 0, hurtSet = 0, noPart = 0, unheld = 0, tamed = 0, killed = 0, respawned = 0, underMin = 0, unconfirmed = 0,
-                copyHitsUndone = 0; } g_n;
+                copyHitsUndone = 0, npcHits = 0, npcDamage = 0; } g_n;
 constexpr uint64_t kRespawnMs = 1500;  // a copy dead here while its player lives is made again after this (gecko-vimp)
 bool g_deathSaid = false;
 
@@ -118,13 +118,16 @@ void setHealth(Ped p, int h, Entity killer) { ENTITY::SET_ENTITY_HEALTH(p, std::
 
 // ---- D1: copies that can be aimed at and hurt --------------------------------------------------------------------
 // copy_target=1. As the copy is made (trySpawn), and again for every copy when the server tells its rule.
+// A shared person's copy (npcsync.h) too: it can be hurt while the server passes hits on people (npc_damage), and
+// keeps its own group.
 void tame(uint16_t id, Remote& rm) {
-    if (!g_cfg.copyTarget || id == kMirrorId || rm.kind != ENTITY_PLAYER || !rm.spawned) return;
+    bool npc = rm.kind == ENTITY_PED;
+    if (!g_cfg.copyTarget || id == kMirrorId || (rm.kind != ENTITY_PLAYER && !npc) || !rm.spawned) return;
     if (!ENTITY::DOES_ENTITY_EXIST(rm.ped)) return;
-    int want = pvpOn() ? 1 : 0;
+    int want = (npc ? npcsync::damage() : pvpOn()) ? 1 : 0;
     Track& t = track(id, rm.ped);
     if (t.tamed == want) return;
-    if (t.tamed < 0) PED::SET_PED_RELATIONSHIP_GROUP_HASH(rm.ped, static_cast<Hash>(kCivilians));
+    if (t.tamed < 0 && !npc) PED::SET_PED_RELATIONSHIP_GROUP_HASH(rm.ped, static_cast<Hash>(kCivilians));
     if (want) {
         ENTITY::SET_ENTITY_INVINCIBLE(rm.ped, FALSE);
         ENTITY::SET_ENTITY_CAN_BE_DAMAGED(rm.ped, TRUE);
@@ -133,6 +136,7 @@ void tame(uint16_t id, Remote& rm) {
         ENTITY::SET_ENTITY_INVINCIBLE(rm.ped, TRUE);
     }
     t.tamed = want;
+    if (npc) return;  // people: "npcs:" says it once for all
     if (often(++g_n.tamed))
         logf("pvp: player %u (%s): copy in the civilians' group, %s (%u so far)", id, rm.name.c_str(),
              want ? "can be hurt" : "invincible (the server's PvP is off or not known)", g_n.tamed);
@@ -351,7 +355,8 @@ void step(Ped me, uint64_t now) {
         }
     }
     bool report = g_cfg.damageSync && pvpOn();
-    if ((!report && !g_cfg.deathSync) || !g_myId) return;
+    bool npcReport = g_cfg.damageSync && npcsync::damage();  // hits on shared people's copies (npcsync.h)
+    if ((!report && !npcReport && !g_cfg.deathSync) || !g_myId) return;
     if (g_cfg.deathSync && !g_deathSaid) {
         g_deathSaid = true;
         logf("death: on (death_sync=1): a dead player's copy falls and stays down; a copy dead here while its player lives "
@@ -360,7 +365,7 @@ void step(Ped me, uint64_t now) {
     }
     uint64_t weapon = 0;
     Vehicle car{};
-    if (report) {
+    if (report || npcReport) {
         noteMe(me, now);
         weapon = wsync::sendable(me, currentWeapon(me));
         if (PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) car = vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE);  // GET_VEHICLE_PED_IS_USING
@@ -374,7 +379,9 @@ void step(Ped me, uint64_t now) {
     cfg.byMe = g_cfg.damageByMe;
     cfg.meleeBlame = g_cfg.meleeBlame;
     for (auto& [id, rm] : g_remotes) {
-        if (id == kMirrorId || rm.kind != ENTITY_PLAYER || !rm.spawned || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) continue;
+        bool npc = rm.kind == ENTITY_PED;
+        if (id == kMirrorId || (rm.kind != ENTITY_PLAYER && !(npc && npcReport)) || !rm.spawned || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) continue;
+        cfg.report = cfg.mirror = npc ? npcReport : report;
         Track& t = track(id, rm.ped);
         bool ownerDead = rm.haveHealth && rm.dead;
         // About to be killed for its player's death: no longer invincible (it is made again, and tamed, when its player
@@ -418,7 +425,22 @@ void step(Ped me, uint64_t now) {
                  g_cfg.damageByMe, g_n.unconfirmed);
         if (o.unheld && often(++g_n.unheld))
             logf("combat: player %u (%s): its health %d did not hold on the copy (%u so far)", id, rm.name.c_str(), owner, g_n.unheld);
-        if (o.damage > 0) {
+        if (o.damage > 0 && npc) {
+            // A shared person: to its owner through the server (NPC_HIT, the body of a HIT).
+            std::vector<uint8_t> body(12);
+            uint16_t target = id, dmg = static_cast<uint16_t>(o.damage);
+            uint64_t w = o.byCar ? 0 : weapon;
+            if (!w && o.melee) w = arm::kUnarmed;
+            std::memcpy(body.data(), &target, 2);
+            std::memcpy(body.data() + 2, &dmg, 2);
+            std::memcpy(body.data() + 4, &w, 8);
+            sendBlob(28, body);  // KIND_NPC_HIT
+            ++g_n.npcHits;
+            g_n.npcDamage += dmg;
+            if (often(g_n.npcHits))
+                logf("npcs: hit person %u: %d damage by %s (%u hits, %u damage so far)", id, o.damage,
+                     o.byCar ? "our car" : o.melee ? "our blow" : "our weapon", g_n.npcHits, g_n.npcDamage);
+        } else if (o.damage > 0) {
             std::vector<uint8_t> body(12);
             uint16_t target = id, dmg = static_cast<uint16_t>(o.damage);
             uint64_t w = o.byCar ? 0 : weapon;

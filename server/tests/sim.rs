@@ -2463,11 +2463,12 @@ fn people_are_shared_after_hello_npcs_within_their_own_limit() {
         cfg.npc_max = 3;
         let mut core = Core::new(cfg);
         core.on_datagram(addr(1), &Msg::hello_with_session("Ana", "", "", 1), 0);
-        core.on_datagram(addr(2), &Msg::hello_with_session("Bea", "", "", 2), 0);
         let ida = welcomes(&mut core, addr(1))[0].0;
+        core.on_datagram(addr(2), &Msg::hello_with_session("Bea", "", "", 2), 0);
+        let idb = welcomes(&mut core, addr(2))[0].0;
         let _ = core.take_out();
         core.on_datagram(addr(1), &Msg::Move { net: ida, seq: 1, t: 10, pose: at(0.0) }.encode(), 10);
-        core.on_datagram(addr(2), &Msg::Move { net: 0, seq: 1, t: 10, pose: at(2.0) }.encode(), 10);
+        core.on_datagram(addr(2), &Msg::Move { net: idb, seq: 1, t: 10, pose: at(2.0) }.encode(), 10);
         let mut seq = 0u32;
         let mut send = |core: &mut Core, item: Item, now: u64| {
             seq += 1;
@@ -2483,7 +2484,7 @@ fn people_are_shared_after_hello_npcs_within_their_own_limit() {
         core.step(100);
         let answer = items(&mut core, addr(1))
             .into_iter()
-            .any(|i| matches!(i, Item::Blob { kind: blob::KIND_HELLO_NPCS, ref data, .. } if data == &vec![3u8]));
+            .any(|i| matches!(i, Item::Blob { kind: blob::KIND_HELLO_NPCS, ref data, .. } if data == &vec![3u8, blob::NPCS_DAMAGE]));
         assert_eq!(answer, on, "answered with the limit only when vimp_npc_sync is on");
         // Five people and a vehicle: three people (the limit) and the vehicle.
         for l in 0..5u16 {
@@ -2514,5 +2515,37 @@ fn people_are_shared_after_hello_npcs_within_their_own_limit() {
             "Bea sees Ana's person: {bea:?}"
         );
         assert!(core.log.iter().any(|l| l.contains("npcs: Ana")), "{:?}", core.log);
+        // Bea hits the copy of Ana's person: before her own HELLO_NPCS nothing; after it, Ana is told (NPC_HURT).
+        let mut bseq = 0u32;
+        let mut bsend = |core: &mut Core, item: Item, now: u64| {
+            bseq += 1;
+            core.on_datagram(addr(2), &Msg::Rel { seq: bseq, item }.encode(), now);
+        };
+        let hit = blob::hit(peds[0], 30, 0xABCD);
+        for it in blob::split(blob::KIND_NPC_HIT, &hit) {
+            bsend(&mut core, it, 210);
+        }
+        core.step(250);
+        let hurt = |items: Vec<Item>| {
+            items.into_iter().find_map(|i| match i {
+                Item::Blob { kind: blob::KIND_NPC_HURT, data, .. } => blob::read_npc_hurt(&data),
+                _ => None,
+            })
+        };
+        assert_eq!(hurt(items(&mut core, addr(1))), None, "Bea never said HELLO_NPCS");
+        for it in blob::split(blob::KIND_HELLO_NPCS, &[]) {
+            bsend(&mut core, it, 260);
+        }
+        for it in blob::split(blob::KIND_NPC_HIT, &hit) {
+            bsend(&mut core, it, 270);
+        }
+        core.step(300);
+        assert_eq!(hurt(items(&mut core, addr(1))), Some((peds[0], idb, 30, 0xABCD)), "Ana's game is told who hit its person");
+        // Ana hitting her own person: nothing (her game hurt it itself).
+        for it in blob::split(blob::KIND_NPC_HIT, &hit) {
+            send(&mut core, it, 310);
+        }
+        core.step(350);
+        assert_eq!(hurt(items(&mut core, addr(1))), None);
     }
 }

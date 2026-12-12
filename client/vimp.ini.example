@@ -158,6 +158,10 @@ pause_world_runs=1
 ; world_sweep removes the ones near you that are not shared. 0: each game keeps its own people, as before.
 ; vimp.log: "npcs:" every 60 s. [npcs:]
 npc_sync=1
+; npc_damage=1 (with a server whose vimp_npc_damage is on): the copies of others' people can be hurt; what you take
+; from one goes to its owner's game, which hurts the person, and its health and death come back to everyone.
+; 0: they stay invincible, as before.
+npc_damage=1
 npc_max=24
 npc_radius=120
 npc_rate=10
