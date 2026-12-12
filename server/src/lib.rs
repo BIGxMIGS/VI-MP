@@ -988,7 +988,16 @@ impl Core {
                     for i in to {
                         let due = self.relay_last.get(&i).map_or(now, |&l| (l + batch).max(now));
                         let q = self.relay_out.entry(i).or_insert_with(|| (Vec::new(), due));
-                        q.0.retain(|m| m.net != net);  // an older pose of the same entity still waiting: the newest goes
+                        // Older poses of the same entity still waiting go too, oldest first (at most FRESH_KEPT of
+                        // them, as a tick sends): poses that came bunched (a sender's hitch, a burst on its link) are
+                        // each a point of its path. Keeping only the newest drew a straight line across the corner
+                        // the others turned.
+                        let waiting = q.0.iter().filter(|m| m.net == net).count();
+                        if waiting > FRESH_KEPT {
+                            if let Some(i) = q.0.iter().position(|m| m.net == net) {
+                                q.0.remove(i);
+                            }
+                        }
                         q.0.push(Moved { net, t, pose });
                         self.relay_due = Some(self.relay_due.map_or(q.1, |d| d.min(q.1)));
                     }

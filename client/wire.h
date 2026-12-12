@@ -210,18 +210,34 @@ struct RelRecv {
     uint32_t next = 1;
     std::map<uint32_t, Item> early;
     bool ackDue = false;
-    std::vector<Item> onRel(uint32_t seq, Item it) {
+    // Held back: items that came but wait for a lost one before them (the lane is in order, so a shot, a jump or a
+    // node waits behind a lost chat line or log piece). For the client's "net:" line; `now` 0: not measured.
+    uint64_t heldSince = 0;              // when the first of them came (0: none waits)
+    uint32_t stalls = 0;                 // times the lane was held back
+    uint64_t stallMsSum = 0, stallMsMax = 0;
+    std::vector<Item> onRel(uint32_t seq, Item it, uint64_t now = 0) {
         ackDue = true;
         std::vector<Item> out;
         uint32_t ahead = seq - next;
         if (ahead >= 4096) return out;  // already delivered
-        if (ahead > 0) { early[seq] = std::move(it); return out; }
+        if (ahead > 0) {
+            early[seq] = std::move(it);
+            if (now && !heldSince) heldSince = now;
+            return out;
+        }
         out.push_back(std::move(it));
         ++next;
         for (auto f = early.find(next); f != early.end(); f = early.find(next)) {
             out.push_back(std::move(f->second));
             early.erase(f);
             ++next;
+        }
+        if (heldSince && early.empty()) {
+            uint64_t held = now > heldSince ? now - heldSince : 0;
+            ++stalls;
+            stallMsSum += held;
+            if (held > stallMsMax) stallMsMax = held;
+            heldSince = 0;
         }
         return out;
     }

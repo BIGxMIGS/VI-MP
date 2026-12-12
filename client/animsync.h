@@ -328,6 +328,9 @@ uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
     } else if (m.motion < anim::M_JUMP) {
         loggedMotion = m.motion;
     }
+    // Its moment on the shared clock: this pose's (it goes out in the same frame), so a receiver plays it there.
+    m.t = sharedNow(now);
+    m.hasT = true;
     if (g_myId >= 0 && (!g_motionSentOnce || m != g_motionSent) && now - g_motionSentAt >= 100) {
         if ((m.bits & anim::MB_ENTERING) != (g_motionSent.bits & anim::MB_ENTERING) || m.enterNet != g_motionSent.enterNet)
             logf("motion: %s", (m.bits & anim::MB_ENTERING) ? ("getting into vehicle " + std::to_string(m.enterNet) + " seat " +
@@ -344,6 +347,8 @@ uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
         mirror->second.motion.bits &= static_cast<uint8_t>(~anim::MB_ENTERING);  // the mirror's cars are other entities
         mirror->second.haveMotion = true;
         mirror->second.motionAt = now;
+        mirror->second.motionShown = mirror->second.motion;  // its own clock: no queue (and no stances: stanceRemote)
+        mirror->second.haveMotionShown = true;
     }
     return flags;
 }
@@ -362,10 +367,12 @@ void jumpWay15(uint16_t id, Remote& rm) {
 // ---- 4. stances: down (ragdoll, a long fall), ducking, climbing --------------------------------
 // true while a stance plays (no walk order, no placing). Each one is off by default (down_sync, duck_sync,
 // climb_sync; stance_sync=1 all three).
+// The state they act on is the one the copy's timeline has reached (motion_timeline, motionStep): the copy goes down,
+// ducks or climbs where its player did, not where it is drawn when the node comes.
 bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
-    if (!rm.haveMotion || id == kMirrorId) return false;
-    uint8_t m = rm.motion.motion;
-    bool ducking = (rm.motion.bits & anim::MB_DUCK) != 0;
+    if (!rm.haveMotionShown || id == kMirrorId) return false;
+    uint8_t m = rm.motionShown.motion;
+    bool ducking = (rm.motionShown.bits & anim::MB_DUCK) != 0;
     float speed = std::hypot(p.vel[0], p.vel[1]);
     if (m == anim::M_FALL) {
         if (!rm.fallSince) rm.fallSince = now;

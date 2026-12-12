@@ -125,6 +125,9 @@ struct Settings {
 #else
         false;  // observe=1: measure remote players as the mirror is measured, and go near them
 #endif
+    bool observeMove = true;                 // observe=1 (dev) also moves us beside the remote player; sync_stats=1 only measures
+    bool motionTimeline = true;              // motion_timeline=1: a remote's MOTION (its stances) is played when its timeline gets there
+    bool syncLog = true;                     // sync_log=1: every 10 s a "sync:" line per remote player (poses, gaps, lateness, events)
     bool mirror = false;                     // mirror=1: a copy of us, behind us in time, to measure the sync
     int mirrorDelayMs = 1500;
     float mirrorOffset[2] = {2.0f, 0.0f};
@@ -783,6 +786,16 @@ void loadSettings() {
         if (g_cfg.jumpMode == -1) { off += " jump_mode=test"; g_cfg.jumpMode = 5; }
         if (!off.empty()) logf("dev tools off: ignoring%s (set dev=1 to use them)", off.c_str());
     }
+    // sync_stats=1: observe's measurements of the real players (off, gait, aim, a summary every 30 s) without dev=1 and
+    // without moving us beside them: for a normal session with friends whose logs are to be read afterwards.
+    if (iniString("sync_stats", "0") == "1" && !g_cfg.observe) {
+        g_cfg.observe = true;
+        g_cfg.observeMove = false;
+    }
+    g_cfg.motionTimeline = iniString("motion_timeline", "1") != "0";
+    g_cfg.syncLog = iniString("sync_log", "1") != "0";
+    logf("sync: motion_timeline %d, sync_log %d, observe %d%s", (int)g_cfg.motionTimeline, (int)g_cfg.syncLog, (int)g_cfg.observe,
+         g_cfg.observe ? (g_cfg.observeMove ? " (moves us beside the remote player)" : " (sync_stats: measures only)") : "");
     logf("settings: server %s, name '%s', model 0x%016llX, move %s, delay %d ms%s", g_cfg.server.c_str(),
          g_cfg.name.c_str(), static_cast<unsigned long long>(g_cfg.model), follow::name(g_cfg.move),
          g_cfg.delayMs, g_cfg.adaptiveDelay ? (" (adaptive, up to " + std::to_string(g_cfg.delayMaxMs) + " ms)").c_str() : "");
@@ -986,9 +999,30 @@ struct Remote {
     bool carPlaced = false;
     bool carStill = false;  // at rest at its pose: left to its own physics (driveVehicle; hysteresis)
     // Animation sync (animsync.h).
-    anim::MotionNode motion;           // its NODE_MOTION (an older client sends none)
+    anim::MotionNode motion;           // its NODE_MOTION (an older client sends none), as it came: getting in acts on it
     bool haveMotion = false;
     uint64_t motionAt = 0;
+    // motion_timeline (anim.h): its MOTION nodes waiting for their moment, and the one its timeline has reached, which
+    // the stances act on.
+    std::deque<anim::TimedMotion> motionQ;
+    anim::MotionNode motionShown;
+    bool haveMotionShown = false;
+    // Its poses as they come (pushSample): the sender's interval (jitter.h; a person shared at 10 Hz needs more delay
+    // than a player at 20 Hz), and for the "sync:" line what its stream and its events did in the last 10 s.
+    jitter::Interval interval;
+    struct NetStats {
+        int poses = 0, gaps = 0, gapMax = 0;            // new poses; gaps that lost poses, and the longest (ms)
+        int events = 0, eventsLate = 0, eventLateMax = 0, eventsDropped = 0;  // events; came after their moment was drawn; >2 s
+        double eventLateSum = 0;
+        int motions = 0;                                 // MOTION nodes, and how long before their moment they came (ms)
+        double motionEarlySum = 0;
+        int behindMin = 1 << 30, behindMax = 0;          // how far behind the shared clock it was drawn (ms)
+        int frames = 0, starved = 0;                     // frames drawn, and those past its newest pose (carried forward)
+    } net;
+    // mirrorMeasure: where its ped was and its smoothed speed (static there, they mixed the players' peds together).
+    float measXY[2] = {};
+    uint64_t measT = 0, measSmoothAt = 0;
+    float measSmooth = 0;
     anim::BoardState board;            // getting in and out with the animation
     bool guardBlocked = false;         // ped guard: it cannot take orders now
     int guardBlocks = 0;
@@ -1191,6 +1225,8 @@ bool badModel(uint64_t m);
 void deletePed(Remote& rm);
 
 // VEHICLE, WEAPON and HEALTH nodes (stage 2), for a remote or the mirror. false: not one of these.
+uint32_t renderTime(const Remote& rm, uint64_t now);
+
 bool applyNode(Remote& rm, uint8_t node, const std::vector<uint8_t>& d) {
     if (node == NODE_VEHICLE && d.size() >= 3) {
         uint16_t net;
@@ -1224,9 +1260,20 @@ bool applyNode(Remote& rm, uint8_t node, const std::vector<uint8_t>& d) {
                 logf("%s: motion %s%s%s", rm.name.c_str(), anim::motionName(m.motion), (m.bits & anim::MB_DUCK) ? " ducking" : "",
                      (m.bits & anim::MB_ENTERING) ? (" getting into vehicle " + std::to_string(m.enterNet) + " seat " +
                                                      std::to_string(m.enterSeat)).c_str() : "");
+            uint64_t came = nowMs();
             rm.motion = m;
             rm.haveMotion = true;
-            rm.motionAt = nowMs();
+            rm.motionAt = came;
+            // motion_timeline: the stances play it when the timeline gets to it (motionStep, at the top of drive()).
+            uint32_t t = anim::motionTime(m, !rm.samples.empty(), rm.samples.empty() ? 0 : rm.samples.back().first, sharedNow(came));
+            rm.motionQ.push_back({t, came, m});
+            while (rm.motionQ.size() > 16) {  // not driven (no copy yet): only the newest matter
+                rm.motionShown = rm.motionQ.front().m;
+                rm.haveMotionShown = true;
+                rm.motionQ.pop_front();
+            }
+            ++rm.net.motions;
+            if (!rm.localClock) rm.net.motionEarlySum += tdiff(t, renderTime(rm, came));
         }
         return true;
     }
@@ -1251,6 +1298,16 @@ bool pushSample(Remote& rm, uint32_t t, const Pose& p, size_t cap) {
     while (it != rm.samples.begin() && tdiff(std::prev(it)->first, t) > 0) --it;
     if (it != rm.samples.begin() && std::prev(it)->first == t) return false;  // a repeat
     if (it == rm.samples.begin() && rm.samples.size() >= cap) return false;  // older than all we keep
+    // A pose newer than all we have: the gap since the one before is the sender's interval (jitter::Interval), or
+    // poses lost on the way (the "sync:" line).
+    if (it == rm.samples.end() && !rm.samples.empty()) {
+        int32_t gap = tdiff(t, rm.samples.back().first);
+        if (rm.interval.add(gap)) {
+            ++rm.net.gaps;
+            if (gap > rm.net.gapMax) rm.net.gapMax = gap;
+        }
+    }
+    ++rm.net.poses;
     rm.samples.insert(it, {t, p});
     while (rm.samples.size() > cap) rm.samples.pop_front();
     return true;
@@ -1892,6 +1949,17 @@ void onItem(const Item& it, uint64_t now) {
         auto f = g_remotes.find(it.net);
         if (f == g_remotes.end()) break;
         f->second.events.push_back({it.t, it.event, it.data});
+        {
+            // Came after its moment was already drawn (held back on the way, or a delay too short for it): played late.
+            Remote::NetStats& ns = f->second.net;
+            ++ns.events;
+            int32_t late = f->second.localClock ? 0 : tdiff(renderTime(f->second, now), it.t);
+            if (late > 0) {
+                ++ns.eventsLate;
+                ns.eventLateSum += late;
+                if (late > ns.eventLateMax) ns.eventLateMax = late;
+            }
+        }
         if (it.event == EVENT_SHOOT) {
             ++f->second.sync.got;
             ++f->second.sync.gotNew;
@@ -2176,7 +2244,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
         uint32_t seq = r.get<uint32_t>();
         Item it = r.item();
         if (!r.ok) break;
-        for (const Item& got : g_relRecv.onRel(seq, std::move(it))) onItem(got, now);
+        for (const Item& got : g_relRecv.onRel(seq, std::move(it), now)) onItem(got, now);
         break;
     }
     case ACK: {
@@ -2212,9 +2280,13 @@ float angleLerp(float a, float b, float t) {
 // Where the remote is drawn now on its timeline: `delay_ms` behind the shared clock
 // (the mirror: `mirror_delay_ms` behind our own clock).
 // With adaptive_delay (the default) that is its own delay (jitter.h), never under delay_ms.
+// With adaptive_delay off, a sender whose poses come further apart than ours (a person shared at npc_rate 10) is
+// drawn that much further behind (jitter::Interval), so its timeline does not run past its newest pose between two
+// of them; the adaptive delay already counts each sender's own interval (senderIntervalMs).
 uint32_t renderTime(const Remote& rm, uint64_t now) {
     if (rm.localClock) return static_cast<uint32_t>(now - static_cast<uint64_t>(g_cfg.mirrorDelayMs));
-    int d = g_cfg.adaptiveDelay && rm.delay.ms >= 0 ? static_cast<int>(std::lround(rm.delay.ms)) : g_cfg.delayMs;
+    int d = g_cfg.adaptiveDelay && rm.delay.ms >= 0 ? static_cast<int>(std::lround(rm.delay.ms))
+                                                    : g_cfg.delayMs + rm.interval.extraMs(jitterParams());
     return sharedNow(now) - static_cast<uint32_t>(d);
 }
 
@@ -2234,6 +2306,20 @@ void delayStep(Remote& rm, uint64_t now) {
     auto f = g_lateness.find(rm.owner);
     float target = static_cast<float>(f != g_lateness.end() ? f->second.target(k) : k.minMs);
     rm.delay.step(target, now, k);
+}
+
+// motion_timeline: the MOTION nodes the timeline has reached become the state the stances act on (anim.h). Off: the
+// newest as it came, as before.
+void motionStep(Remote& rm, uint64_t now) {
+    if (!g_cfg.motionTimeline) {
+        rm.motionQ.clear();
+        rm.motionShown = rm.motion;
+        rm.haveMotionShown = rm.haveMotion;
+        return;
+    }
+    size_t waiting = rm.motionQ.size();
+    anim::motionDue(rm.motionQ, renderTime(rm, now), now, rm.motionShown);
+    if (rm.motionQ.size() != waiting) rm.haveMotionShown = true;
 }
 
 // The pose at timeline time `t`: between the samples around it (on a Hermite curve with interp=hermite, interp.h), or
@@ -3372,16 +3458,17 @@ std::string jumpSummary() {
 
 // How far the mirror's ped is from where it should be, its heading and gait against ours (as they
 // were `mirror_delay_ms` ago); every 10 s a line in the log. This is the number to improve.
-void mirrorMeasure(const Remote& rm, const Pose& want, float err, uint64_t now) {
+void mirrorMeasure(Remote& rm, const Pose& want, float err, uint64_t now) {
     float h = ENTITY::GET_ENTITY_HEADING(rm.ped);
     float dh = std::fabs(std::fmod((h - want.heading) * 57.29578f + 540.0f, 360.0f) - 180.0f);  // radians in this build
     int gotGait = stateFlags(rm.ped) & GAIT_MASK, wantGait = want.flags & GAIT_MASK;
     bool gaitOk = gotGait == wantGait;
     float sp = std::sqrt(want.vel[0] * want.vel[0] + want.vel[1] * want.vel[1]);
     double lag = 0;
-    // The ped's speed from its own positions (no GET_ENTITY_SPEED on it: one suspect of a crash).
-    static float lastXY[2] = {0, 0};
-    static uint64_t lastT = 0;
+    // The ped's speed from its own positions (no GET_ENTITY_SPEED on it: one suspect of a crash). Kept per copy: as
+    // statics here, with two players (or the mirror and one) each frame measured one ped against the other.
+    float* lastXY = rm.measXY;
+    uint64_t& lastT = rm.measT;
     Vector3 here = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
     float pedSpeed = 0.f;
     if (lastT && now > lastT && now - lastT < 500)
@@ -3390,8 +3477,8 @@ void mirrorMeasure(const Remote& rm, const Pose& want, float err, uint64_t now) 
     lastXY[1] = here.y;
     lastT = now;
     // The ped's gait from its speed, smoothed over ~0.3 s (one frame's step is noisy).
-    static float smooth = 0.f;
-    static uint64_t smoothAt = 0;
+    float& smooth = rm.measSmooth;
+    uint64_t& smoothAt = rm.measSmoothAt;
     int speedGait = -1;
     if (lastT == now && smoothAt && now - smoothAt < 500) {
         float a = std::fmin((now - smoothAt) / 300.0f, 1.0f);
@@ -3475,6 +3562,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         driveVehicle(id, rm, now);
         return;
     }
+    motionStep(rm, now);  // motion_timeline: every frame, whatever returns early below
     if (!ENTITY::DOES_ENTITY_EXIST(rm.ped)) {
         logf("player %u (%s): the game removed our ped; creating it again", id, rm.name.c_str());
         rm.spawned = false;
@@ -3584,6 +3672,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         rm.events.pop_front();
         if (tdiff(rt, ev.t) > 2000) {
             if (ev.kind == EVENT_SHOOT) csync::shotSkipped(id, rm, SKIP_LATE);
+            ++rm.net.eventsDropped;
             continue;
         }
         ++rm.eventsPlayed;
@@ -4357,14 +4446,71 @@ std::string moveText(const Remote::MoveStats& m) {
     return b;
 }
 
+// sync_log: every 10 s, per remote player, what its stream did and how it was drawn: poses a second and the sender's
+// interval, gaps that lost poses, how late its newest poses came (the adaptive delay's input) and how far behind it
+// was drawn, frames past its newest pose, events that came after their moment was drawn (held back on the reliable
+// lane, or a delay too short for them) and MOTION nodes (how long before their moment they came). The people someone
+// shares (npc_sync) in one line. A copy that shakes, lags or plays a jump late says here whether it is the network.
+void syncLine(uint64_t now) {
+    static uint64_t last = 0;
+    if (!last) last = now;
+    if (!g_cfg.syncLog || now - last < 10000) return;
+    double secs = (now - last) / 1000.0;
+    last = now;
+    struct Agg { int n = 0, poses = 0, gaps = 0, gapMax = 0, frames = 0, starved = 0, interval = 0; } people;
+    for (auto& [id, rm] : g_remotes) {
+        if (id == kMirrorId || rm.localClock || rm.kind == ENTITY_VEHICLE || rm.stale) continue;
+        Remote::NetStats& s = rm.net;
+        if (rm.kind == ENTITY_PED) {
+            ++people.n;
+            people.poses += s.poses;
+            people.gaps += s.gaps;
+            people.gapMax = std::max(people.gapMax, s.gapMax);
+            people.frames += s.frames;
+            people.starved += s.starved;
+            people.interval += rm.interval.ms;
+            s = Remote::NetStats{};
+            continue;
+        }
+        auto f = g_lateness.find(rm.owner);
+        int32_t p50 = f != g_lateness.end() ? f->second.pct(0.5f) : INT32_MIN;
+        int32_t p90 = f != g_lateness.end() ? f->second.pct(0.9f) : INT32_MIN;
+        char late[48] = "late -";
+        int intervalUsed = g_cfg.adaptiveDelay ? senderIntervalMs(rm) : g_poseMs + rm.interval.extraMs(jitterParams());
+        if (p50 != INT32_MIN) std::snprintf(late, sizeof late, "late p50 %d p90 %d ms", p50, p90);
+        logf("sync: player %u (%s): %.1f poses/s every %d ms, %d gaps lost poses (longest %d ms) | %s, drawn %d-%d ms "
+             "behind (its interval taken as %d ms), %d%% of frames past its newest pose | events %d, %d came after their moment "
+             "(avg %.0f, max %d ms), %d dropped | motion %d, came %.0f ms before their moment",
+             id, rm.name.c_str(), s.poses / secs, rm.interval.ms, s.gaps, s.gapMax, late, s.frames ? s.behindMin : 0,
+             s.behindMax, intervalUsed, s.frames ? s.starved * 100 / s.frames : 0, s.events, s.eventsLate,
+             s.eventsLate ? s.eventLateSum / s.eventsLate : 0.0, s.eventLateMax, s.eventsDropped, s.motions,
+             s.motions ? s.motionEarlySum / s.motions : 0.0);
+        s = Remote::NetStats{};
+    }
+    if (people.n)
+        logf("sync: %d shared people: %.1f poses/s each, every %d ms on average, %d gaps lost poses (longest %d ms), %d%% of "
+             "frames past their newest pose", people.n, people.poses / secs / people.n, people.interval / people.n, people.gaps,
+             people.gapMax, people.frames ? people.starved * 100 / people.frames : 0);
+}
+
 void diagFrame(Ped me, uint64_t now) {
     for (auto& [id, rm] : g_remotes) {
         if (id == kMirrorId || !rm.spawned || rm.samples.empty()) continue;
         ++rm.diagFrames;
         rm.diagErrSum += rm.lastErr;
         if (rm.lastErr > rm.diagErrMax) rm.diagErrMax = rm.lastErr;
-        if (tdiff(renderTime(rm, now), rm.samples.back().first) > 0) ++rm.starved;
+        bool past = tdiff(renderTime(rm, now), rm.samples.back().first) > 0;
+        if (past) ++rm.starved;
+        if (!rm.localClock) {
+            Remote::NetStats& ns = rm.net;
+            ++ns.frames;
+            if (past) ++ns.starved;
+            int behind = tdiff(sharedNow(now), renderTime(rm, now));
+            if (behind < ns.behindMin) ns.behindMin = behind;
+            if (behind > ns.behindMax) ns.behindMax = behind;
+        }
     }
+    syncLine(now);
     if (now - g_diagLast < 1000) return;
     float dt = g_diagLast ? (now - g_diagLast) / 1000.f : 1.f;
     g_diagLast = now;
@@ -4409,11 +4555,16 @@ void diagFrame(Ped me, uint64_t now) {
         uint32_t resent = g_relSend.resent - g_resentSeen;
         g_resentSeen = g_relSend.resent;
         if (g_net.got || g_net.sent)
-            logf("net: sent %u (%llu B), got %u (%llu B) | reliable: %zu waiting, %u sent again, resend after %llu ms | ping %d ms | clock %s %lld ms",
+            logf("net: sent %u (%llu B), got %u (%llu B) | reliable: %zu waiting, %u sent again, resend after %llu ms; in: held back "
+                 "%u times (avg %llu, max %llu ms)%s | ping %d ms | clock %s %lld ms",
                  g_net.sent, (unsigned long long)g_net.sentBytes, g_net.got, (unsigned long long)g_net.gotBytes,
-                 g_relSend.pending.size(), resent, (unsigned long long)g_relSend.resendAfter(), g_clock.rttMs, g_clock.have ? "offset" : "not synced",
-                 (long long)g_clock.offset);
+                 g_relSend.pending.size(), resent, (unsigned long long)g_relSend.resendAfter(), g_relRecv.stalls,
+                 (unsigned long long)(g_relRecv.stalls ? g_relRecv.stallMsSum / g_relRecv.stalls : 0),
+                 (unsigned long long)g_relRecv.stallMsMax, g_relRecv.heldSince ? ", one waiting now" : "", g_clock.rttMs,
+                 g_clock.have ? "offset" : "not synced", (long long)g_clock.offset);
         g_net = {};
+        g_relRecv.stalls = 0;
+        g_relRecv.stallMsSum = g_relRecv.stallMsMax = 0;
     }
     if (tenth) g_meLast = now;
 }
@@ -5697,7 +5848,7 @@ void observeStep(Ped me, uint64_t now) {
         if (id == kMirrorId || rm.kind != ENTITY_PLAYER || !rm.spawned) continue;
         Vector3 them = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE), mine = ENTITY::GET_ENTITY_COORDS(me, FALSE);
         float dx = them.x - mine.x, dy = them.y - mine.y;
-        if (dx * dx + dy * dy > 40.f * 40.f && now - lastMove > 3000) {
+        if (g_cfg.observeMove && dx * dx + dy * dy > 40.f * 40.f && now - lastMove > 3000) {
             ENTITY::SET_ENTITY_COORDS(me, vec(them.x + 6.f, them.y + 6.f, them.z), FALSE, FALSE, FALSE, TRUE, -1.0f);
             logf("observe: moved beside player %u (%s) at %.1f %.1f %.1f", id, rm.name.c_str(), them.x, them.y, them.z);
             lastMove = now;
