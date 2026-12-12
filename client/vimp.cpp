@@ -179,6 +179,7 @@ struct Settings {
     bool duckMoving = false;                 // duck_moving=slide: a crouched copy stays ducked moving too, slid along
     bool copyHitGuard = true;
     bool meleeAtUs = false;
+    bool meleeNpc = true;                    // melee_npc=0: a fight with a shared person is sent with no target, as before
     int copyHealthFloor = 100;               // copy_health_floor: with death_sync, a living player's copy has this much at least
     int respawnMs = 400;                     // respawn_ms: a respawned player's dead copy is made again this soon                  // melee_at_us=1: a copy fighting us gets the game's fighting AI (it killed)
     bool shotVehicle = true;                 // shot_vehicle: a remote's shots from a car are shown (0: skipped, as before)                // copy_hit_guard: what a copy's own blows or car take from us is given back
@@ -251,6 +252,8 @@ struct Settings {
     bool npcSync = true;
     bool npcDamage = true;                   // npc_damage=0: copies of shared people stay invincible, as before
     bool npcOutfit = true;                   // npc_outfit=0: shared people's clothes are not sent or put on, as before
+    bool npcReact = true;                    // npc_react=0: a person hurt in another game does not flinch here, as before
+    bool carrySync = true;                   // carry_sync=0: a body someone carries is not shown carried, as before
     int npcMax = 24;                         // npc_max: the most we share at once (the server may allow fewer)
     float npcRadius = 120.0f;                // npc_radius: metres around us
     int npcRate = 10;                        // npc_rate: poses a second of each
@@ -260,6 +263,7 @@ struct Settings {
     bool weaponDropOnDeath = true;           // weapon_drop_on_death=0: dying drops nothing
     int weaponDropKey = 0;                   // weapon_drop_key: lets the weapon in hand go (none by default)
     int weaponPickupKey = 'E';               // weapon_pickup_key: picks up the weapon at our feet (none: off)
+    int passengerKey = 'G';                  // passenger_key: into the nearest car's free passenger seat (none: off)
 } g_cfg;
 // The game's phone (phone.h): disable_phone=1 keeps phone_key from the game (T: larp's dpad_up) and disables
 // control action phone_action (-1: not known yet); disable_phone=2 also puts the phone away when it comes out.
@@ -311,6 +315,18 @@ bool onBlob(uint8_t kind, const std::vector<uint8_t>& b);
 bool onEntity(uint16_t net, uint16_t local);
 bool active();
 bool shares(uintptr_t p);
+uint16_t netOf(Entity e);      // one of ours: its net id (0: not ours)
+Entity refOf(uint16_t net);    // the one of ours with that net id (invalid: not ours)
+void shield(uint16_t net, uint64_t until);
+Entity personOf(uint16_t net);
+}  // namespace npcsync
+namespace carry {
+void onNode(uint16_t carrier, const std::vector<uint8_t>& d);
+bool held(Entity p);
+void hello();
+constexpr uint8_t kNode = 12;  // NODE_CARRY (carry.h)
+}  // namespace carry
+namespace npcsync {
 bool full();
 float radius();
 void step(Ped me, uint64_t now);
@@ -658,6 +674,7 @@ void loadSettings() {
     g_cfg.meleeSync = iniString("melee_sync", "1") == "1";
     g_cfg.copyHitGuard = iniString("copy_hit_guard", "1") != "0";
     g_cfg.meleeAtUs = iniString("melee_at_us", "0") == "1";
+    g_cfg.meleeNpc = iniString("melee_npc", "1") != "0";
     g_cfg.respawnMs = std::clamp(std::atoi(iniString("respawn_ms", "400").c_str()), 0, 1500);
     g_cfg.copyHealthFloor = std::clamp(std::atoi(iniString("copy_health_floor", "100").c_str()), 0, 200);
     g_cfg.playerBlips = iniString("player_blips", "1") != "0";
@@ -680,6 +697,8 @@ void loadSettings() {
     g_cfg.npcSync = iniString("npc_sync", "1") != "0";
     g_cfg.npcDamage = iniString("npc_damage", "1") != "0";
     g_cfg.npcOutfit = iniString("npc_outfit", "1") != "0";
+    g_cfg.carrySync = iniString("carry_sync", "1") != "0";
+    g_cfg.npcReact = iniString("npc_react", "1") != "0";
     g_cfg.npcMax = std::max(1, std::min(64, std::atoi(iniString("npc_max", "24").c_str())));
     g_cfg.npcRadius = std::max(20.0f, std::min(300.0f, static_cast<float>(std::atof(iniString("npc_radius", "120").c_str()))));
     g_cfg.npcRate = std::max(1, std::min(20, std::atoi(iniString("npc_rate", "10").c_str())));
@@ -692,6 +711,7 @@ void loadSettings() {
     g_cfg.weaponDropOnDeath = iniString("weapon_drop_on_death", "1") != "0";
     g_cfg.weaponDropKey = keyByName(iniString("weapon_drop_key", "none"));
     g_cfg.weaponPickupKey = keyByName(iniString("weapon_pickup_key", "E"));
+    g_cfg.passengerKey = keyByName(iniString("passenger_key", "G"));
     {
         std::string dd = iniString("duck_detect", "ducking");
         g_cfg.duckDetect = dd == "crouch" || dd == "1" ? 1 : dd == "height" || dd == "2" ? 2 : 0;
@@ -780,8 +800,8 @@ void loadSettings() {
     logf("pause: pause_keep_running %d, pause_world_runs %d, pause_block %d; world: world_sweep %d s within %.0f m (players_only %d, "
          "empty_world %d)", (int)g_cfg.pauseKeepRunning, (int)g_cfg.pauseWorldRuns, (int)g_cfg.pauseBlock, g_cfg.worldSweep, g_cfg.worldSweepRadius,
          (int)g_cfg.playersOnly, (int)g_cfg.emptyWorld);
-    logf("npcs: npc_sync %d, npc_damage %d, npc_outfit %d, npc_max %d, npc_radius %.0f m, npc_rate %d, npc_show_max %d, npc_density %.2f", (int)g_cfg.npcSync,
-         (int)g_cfg.npcDamage, (int)g_cfg.npcOutfit, g_cfg.npcMax, g_cfg.npcRadius, g_cfg.npcRate, g_cfg.npcShowMax, g_cfg.npcDensity);
+    logf("npcs: npc_sync %d, npc_damage %d, npc_outfit %d, npc_react %d, npc_max %d, npc_radius %.0f m, npc_rate %d, npc_show_max %d, npc_density %.2f", (int)g_cfg.npcSync,
+         (int)g_cfg.npcDamage, (int)g_cfg.npcOutfit, (int)g_cfg.npcReact, g_cfg.npcMax, g_cfg.npcRadius, g_cfg.npcRate, g_cfg.npcShowMax, g_cfg.npcDensity);
     logf("catch-up: catchup_rate %.2f, from %.2f m to %.2f m, while moving from %.2f m to %.2f m (0: off, the half-way placing "
          "past 3 m)", g_cfg.catchupRate, g_cfg.catchupFromM, g_cfg.catchupToM, g_cfg.catchupMovingFromM, g_cfg.catchupMovingToM);
     logf("placing: place_offset %d, car_snap_lift %.2f, car_snap_lift_moving %.2f", (int)g_cfg.placeOffset, g_cfg.carSnapLift,
@@ -1776,6 +1796,10 @@ void onItem(const Item& it, uint64_t now) {
             osync::onNode(it.net, it.node, it.data);
             break;
         }
+        if (it.node == carry::kNode) {
+            carry::onNode(it.net, it.data);
+            break;
+        }
         if (it.node == anim::NODE_CONTROLS) g_controlsVersion[it.net] = it.version;
         auto f = g_remotes.find(it.net);
         if (f == g_remotes.end()) break;
@@ -2010,6 +2034,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             drops::hello();                      // KIND_HELLO_DROPS: weapons on the ground
             logsend::hello();                    // KIND_HELLO_LOGS: we can send our log
             npcsync::hello();                    // KIND_HELLO_NPCS: we share the people near us
+            carry::hello();
             if (!g_clock.have) {
                 g_clock.offset = static_cast<int64_t>(serverMs) - static_cast<int64_t>(now);
                 g_clock.have = true;
@@ -3408,6 +3433,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         return;
     }
     if (csync::holdDead(id, rm)) return;  // death_sync: a dead player's copy lies where it fell
+    if (rm.kind == ENTITY_PED && carry::held(rm.ped)) return;     // carried (carry_sync): its carrier takes it along
     if (rm.kind == ENTITY_PED && npcsync::holdDead(rm)) return;  // a person that died in its owner's game
     // death_sync: a copy dead here while its player lives is made again soon (respawn_ms); a dead ped is not moved by
     // placing it, and was "placed" every frame meanwhile (41 lines at 300 m off, 12-12 11:34).
@@ -5650,6 +5676,8 @@ void observeStep(Ped me, uint64_t now) {
 #include "clearworld.h"
 #include "pausekeep.h"
 #include "npcsync.h"
+#include "passenger.h"
+#include "carry.h"
 #include "actionprobe.h"
 #include "phone.h"
 
@@ -5714,6 +5742,7 @@ void tickBody() {
     population::step(me, now);
     clearworld::step(me, now);
     npcsync::step(me, now);
+    carry::step(me, now);
     actionprobe::step(me, now);
     gamescripts::step(me, now);
     g_carMe = me;  // spawnWorker makes the car
@@ -5945,6 +5974,7 @@ void tickBody() {
     }
     g_step = "entities";
     entsStep(me, now);
+    passenger::step(me, now);  // before the seat is asked for: it starts the getting in
     if (!jackGuard(me, now)) seatStep(me, now);
     markStep(me);
     diagFrame(me, now);

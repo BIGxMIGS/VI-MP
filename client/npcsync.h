@@ -63,6 +63,11 @@ struct State {
     uint64_t lastScan = 0, saidAt = 0;
     int claimed = 0, dropped = 0, deaths = 0, unanswered = 0;
     uint32_t hurts = 0, hurtsLost = 0, hurtsSet = 0;  // NPC_HURTs taken, for people no longer ours, set by hand
+    // npc_react: a person hurt in another game flinches here (ours when the hit comes, a copy when its health drops)
+    std::map<uint16_t, int> copyHealth;  // each copy's health as its owner last sent it
+    std::map<uint16_t, uint64_t> shielded;  // ours fought by another player's copy here (melee_npc): invincible until then
+    int shields = 0;
+    int reacted = 0, reactBroken = 0;
     uint64_t outfitReadAt = 0;
     int outfitsSent = 0, outfitsFailed = 0;
 } g;
@@ -94,6 +99,8 @@ void gone(uint16_t net) {
 }
 
 void drop(std::map<uint16_t, Mine>::iterator it) {
+    if (it->second.net && g.shielded.erase(it->second.net) && ENTITY::DOES_ENTITY_EXIST(it->second.ref))
+        ENTITY::SET_ENTITY_INVINCIBLE(it->second.ref, FALSE);
     gone(it->second.net);
     g.byPtr.erase(it->second.ptr);
     g.mine.erase(it);
@@ -102,6 +109,7 @@ void drop(std::map<uint16_t, Mine>::iterator it) {
 
 // After WELCOME: a new session, nothing of ours is known to it.
 void hello() {
+    g.shielded.clear();
     g.mine.clear();
     g.byPtr.clear();
     g.notOurs.clear();
@@ -221,12 +229,63 @@ void scan(Ped me, uint64_t now) {
 }
 
 // Every pass, from tick().
+void copiesReact(uint64_t now);
+
+uint16_t netOf(Entity e) {
+    if (!e.valid()) return 0;
+    for (auto& [local, m] : g.mine)
+        if (m.net && m.ref == e) return m.net;
+    return 0;
+}
+Entity refOf(uint16_t net) {
+    if (!net) return Entity{};
+    for (auto& [local, m] : g.mine)
+        if (m.net == net && ENTITY::DOES_ENTITY_EXIST(m.ref)) return m.ref;
+    return Entity{};
+}
+// melee_npc: another player's copy fights a person here with the game's fighting AI (one of ours, or a copy of a
+// third player's), so its blows show; they would hurt the person a second time (the real ones come as NPC_HURT, and
+// its owner's health after), so it is invincible while the fight lasts.
+Entity personOf(uint16_t net) {
+    Entity p = refOf(net);
+    if (p.valid()) return p;
+    auto r = g_remotes.find(net);
+    if (r != g_remotes.end() && r->second.kind == ENTITY_PED && r->second.spawned && ENTITY::DOES_ENTITY_EXIST(r->second.ped))
+        return r->second.ped;
+    return Entity{};
+}
+void shield(uint16_t net, uint64_t until) {
+    Entity p = personOf(net);
+    if (!p.valid()) return;
+    auto it = g.shielded.find(net);
+    if (it == g.shielded.end()) {
+        ENTITY::SET_ENTITY_INVINCIBLE(p, TRUE);
+        if (csync::often(++g.shields))
+            logf("npcs: person %u is fought by another player's copy here: shielded from its blows (theirs come through the server; %d so far)", net,
+                 g.shields);
+    }
+    g.shielded[net] = until;
+}
+void unshield(uint64_t now, bool all) {
+    for (auto it = g.shielded.begin(); it != g.shielded.end();) {
+        if (!all && now < it->second) {
+            ++it;
+            continue;
+        }
+        Entity p = personOf(it->first);
+        if (p.valid() && !ENTITY::IS_ENTITY_DEAD(p)) ENTITY::SET_ENTITY_INVINCIBLE(p, FALSE);
+        it = g.shielded.erase(it);
+    }
+}
+
 void step(Ped me, uint64_t now) {
     if (!active() || g_myId < 0 || !me.valid()) return;
     if (now - g.lastScan >= 250) {
         g.lastScan = now;
         scan(me, now);
     }
+    copiesReact(now);
+    unshield(now, false);
     uint64_t every = static_cast<uint64_t>(1000 / std::max(1, g_cfg.npcRate));
     for (auto& [local, m] : g.mine) {
         if (!m.net || now - m.lastMove < every) continue;
@@ -313,6 +372,61 @@ void step(Ped me, uint64_t now) {
     }
 }
 
+// npc_react=1: the hit is seen where it did not happen. In the 12-12 test the hits went through (health and death),
+// but a person hurt by another player only lost health here, no reaction, until it fell dead. The game's flinch
+// (_TOGGLE_PLAYER_PED_FLINCH, toward who hit when we know it) is played on our person when NPC_HURT comes, and on a
+// copy when its owner's health for it drops (not on a copy we hit ourselves: the game made it react already). Guarded:
+// a fault turns it off. npc_react=0: as before.
+constexpr uint64_t kFlinch = 0xD4EBCC4AF61C873Aull;  // _TOGGLE_PLAYER_PED_FLINCH(ped, Vector3 direction, float)
+bool guardedFlinch(Ped p, Vector3 dir, float strength) {
+    __try {
+        vh::invoke<void>(kFlinch, p, dir, strength);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+void react(Ped p, const Vector3* from, int damage) {
+    if (!g_cfg.npcReact || g.reactBroken || !p.valid() || !ENTITY::DOES_ENTITY_EXIST(p) || ENTITY::IS_ENTITY_DEAD(p)) return;
+    if (!nativeExists(kFlinch)) {
+        g.reactBroken = 1;
+        logf("npcs: _TOGGLE_PLAYER_PED_FLINCH is not in this game: hits on people are not shown where they did not happen");
+        return;
+    }
+    Vector3 at = ENTITY::GET_ENTITY_COORDS(p, FALSE), dir{};
+    if (from) {
+        dir.x = at.x - from->x, dir.y = at.y - from->y;
+    } else {  // toward its back: struck from the front
+        float h = ENTITY::GET_ENTITY_HEADING(p) * 0.01745329252f;
+        dir.x = std::sin(h), dir.y = -std::cos(h);
+    }
+    float l = std::sqrt(dir.x * dir.x + dir.y * dir.y);
+    if (l > 0.01f) dir.x /= l, dir.y /= l;
+    if (!guardedFlinch(p, dir, std::fmin(1.0f, 0.3f + damage / 100.0f))) {
+        g.reactBroken = 2;
+        logf("npcs: _TOGGLE_PLAYER_PED_FLINCH faulted (guarded): hits on people are no longer shown where they did not happen");
+        return;
+    }
+    if (csync::often(++g.reacted)) logf("npcs: a person hurt in another game flinches here (%d so far)", g.reacted);
+}
+
+// A copy whose owner's health dropped: hurt there (by its owner or another player), shown here.
+void copiesReact(uint64_t now) {
+    for (auto it = g.copyHealth.begin(); it != g.copyHealth.end();) {
+        auto r = g_remotes.find(it->first);
+        if (r == g_remotes.end() || r->second.kind != ENTITY_PED) it = g.copyHealth.erase(it);
+        else ++it;
+    }
+    for (auto& [id, rm] : g_remotes) {
+        if (rm.kind != ENTITY_PED || !rm.haveHealth) continue;
+        auto h = g.copyHealth.find(id);
+        int before = h == g.copyHealth.end() ? rm.health : h->second;
+        g.copyHealth[id] = rm.health;
+        if (rm.health >= before || rm.dead || !rm.spawned) continue;
+        auto ours = csync::g_npcHitAt.find(id);
+        if (ours != csync::g_npcHitAt.end() && now - ours->second < 1500) continue;
+        react(rm.ped, nullptr, before - rm.health);
+    }
+}
+
 // NPC_HURT: someone hurt the copy of one of our people; our game hurts the person, from the copy of who did it.
 bool guardedHurt(Ped p, int dmg, Entity by, Hash w) {
     __try {
@@ -340,6 +454,8 @@ void onHurt(const std::vector<uint8_t>& b) {
     Entity by{};
     auto f = g_remotes.find(from);
     if (f != g_remotes.end() && f->second.spawned && ENTITY::DOES_ENTITY_EXIST(f->second.ped)) by = f->second.ped;
+    bool shieldedNow = g.shielded.count(npc) != 0;
+    if (shieldedNow) ENTITY::SET_ENTITY_INVINCIBLE(m->ref, FALSE);  // the real hit goes in
     int before = ENTITY::GET_ENTITY_HEALTH(m->ref);
     Hash w = static_cast<Hash>(weapon & 0xFFFFFFFFull);
     bool ok = guardedHurt(m->ref, dmg, by, w ? w : csync::kNoWeapon);
@@ -349,6 +465,13 @@ void onHurt(const std::vector<uint8_t>& b) {
         ENTITY::SET_ENTITY_HEALTH(m->ref, std::max(0, before - static_cast<int>(dmg)), by, TRUE, TRUE);
         set = true;
         ++g.hurtsSet;
+    }
+    if (shieldedNow && ENTITY::GET_ENTITY_HEALTH(m->ref) > 0) ENTITY::SET_ENTITY_INVINCIBLE(m->ref, TRUE);
+    if (by.valid() && ENTITY::GET_ENTITY_HEALTH(m->ref) > 0) {
+        Vector3 byAt = ENTITY::GET_ENTITY_COORDS(by, FALSE);
+        react(m->ref, &byAt, dmg);
+    } else if (ENTITY::GET_ENTITY_HEALTH(m->ref) > 0) {
+        react(m->ref, nullptr, dmg);
     }
     if (csync::often(g.hurts))
         logf("npcs: person %u hurt by player %u (%s): %u damage, weapon 0x%llX, health %d -> %d%s (%u so far)", npc, from,

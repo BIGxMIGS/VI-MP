@@ -70,6 +70,7 @@ combat::HurtCheck g_hurt;
 int g_hurtSinceGuard = 0;
 struct Counts { uint32_t hits = 0, damage = 0, hurts = 0, hurtSet = 0, noPart = 0, unheld = 0, tamed = 0, killed = 0, respawned = 0, underMin = 0, unconfirmed = 0,
                 copyHitsUndone = 0, npcHits = 0, npcDamage = 0, npcNoPart = 0; } g_n;
+std::map<uint16_t, uint64_t> g_npcHitAt;  // a shared person's copy we hit last, and when (npcsync.h: it reacted here already)
 constexpr uint64_t kRespawnMs = 1500;  // a copy dead here while its player lives is made again after this (gecko-vimp)
 bool g_deathSaid = false;
 
@@ -257,6 +258,7 @@ struct GameCopy : combat::CopyView {
     Ped ped, me;
     Vehicle car;
     bool dmg = false, hp = false;
+    bool quiet = false;  // a shared person's copy with no health part: no set, nothing said
     bool health(int& h) override { h = ENTITY::GET_ENTITY_HEALTH(ped); return true; }
     bool dead() override { return ENTITY::IS_ENTITY_DEAD(ped) != 0; }
     bool damagedByMe() override { return dmg && me.valid() && ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY(ped, me, TRUE, TRUE); }
@@ -264,6 +266,7 @@ struct GameCopy : combat::CopyView {
     void clearDamage() override { if (dmg) ENTITY::CLEAR_ENTITY_LAST_DAMAGE_ENTITY(ped); }
     void setHealth(int h) override {
         if (!hp) {
+            if (quiet) return;
             if (often(++g_n.noPart)) logf("combat: a copy has no health part now: not set (%u so far)", g_n.noPart);
             return;
         }
@@ -404,15 +407,17 @@ void step(Ped me, uint64_t now) {
         g.hp = hasHealth(rm.ped);
         if (npc && !g.hp) {
             // A shared person's copy the game gave no health part (12-12 test of 0.2.8-beta.1: most of them; the owner's
-            // health was tried on them every pass, 1024 times in 45 s, and never held). Nothing to mirror or to read a
-            // hit from: left alone, counted once a copy; looked at again each pass, in case the part comes.
+            // health was tried on them every pass, 1024 times in 45 s, and never held). Its owner's health is not put
+            // on it, quietly; its own health still reads, so our hits on it still go to the owner (0.2.8-beta.2 left
+            // these copies out altogether, hits included).
             if (!t.noPartSaid) {
                 t.noPartSaid = true;
                 if (often(++g_n.npcNoPart))
-                    logf("npcs: person %u's copy has no health part: its health is not mirrored and hits on it are not seen (%u copies so far)",
+                    logf("npcs: person %u's copy has no health part: its owner's health is not put on it; our hits on it still count (%u copies so far)",
                          id, g_n.npcNoPart);
             }
-            continue;
+            cfg.mirror = false;
+            g.quiet = true;
         }
         int owner = rm.haveHealth ? rm.health : 0;
         combat::Outcome o = t.health.update(g, cfg, g_blame, owner, ownerDead, now);
@@ -448,6 +453,7 @@ void step(Ped me, uint64_t now) {
             std::memcpy(body.data() + 2, &dmg, 2);
             std::memcpy(body.data() + 4, &w, 8);
             sendBlob(28, body);  // KIND_NPC_HIT
+            g_npcHitAt[id] = now;
             ++g_n.npcHits;
             g_n.npcDamage += dmg;
             if (often(g_n.npcHits))
