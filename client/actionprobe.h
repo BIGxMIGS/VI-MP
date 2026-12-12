@@ -274,7 +274,7 @@ bool command(const std::string& line) {
     Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
     float best = 1e9f;
     for (auto& [id, rm] : g_remotes) {
-        if (!rm.spawned || rm.kind == ENTITY_VEHICLE || !rm.ped.valid()) continue;
+        if (!rm.spawned || rm.kind != ENTITY_PLAYER || !rm.ped.valid()) continue;
         Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
         float d = std::sqrt((c.x - at.x) * (c.x - at.x) + (c.y - at.y) * (c.y - at.y) + (c.z - at.z) * (c.z - at.z));
         if (d < best) {

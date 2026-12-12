@@ -76,6 +76,10 @@ pub const KIND_HELLO_LOGS: u8 = 25;
 pub const KIND_LOG: u8 = 26;
 /// The most a KIND_LOG carries: small, so that a lost piece holds back little of the reliable channel behind it.
 pub const LOG_CHUNK: usize = 1024;
+/// Both ways. Client to server (empty): we share the game's own people near us as ENTITY_PED entities (CLAIM, MOVE,
+/// APPEARANCE, HEALTH) and show the others'. Server to client, the answer of a server with vimp_npc_sync on: u8 the
+/// most people one player may share at once. Without it the client keeps its people to itself, as before.
+pub const KIND_HELLO_NPCS: u8 = 27;
 
 /// The PvP rule in the KIND_HELLO_COMBAT answer.
 pub const PVP_OFF: u8 = 0;

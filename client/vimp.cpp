@@ -250,6 +250,14 @@ struct Settings {
     // are deleted around us (clearworld.h), quietly, so every player sees the same world: players and their cars.
     int worldSweep = 2;
     float worldSweepRadius = 300.0f;         // world_sweep_radius: metres around us
+    // npc_sync=1 (npcsync.h), with a server that says HELLO_NPCS: the game's own people near us are shared, and the
+    // others' shown. 0: each game keeps its people, as before.
+    bool npcSync = true;
+    int npcMax = 24;                         // npc_max: the most we share at once (the server may allow fewer)
+    float npcRadius = 120.0f;                // npc_radius: metres around us
+    int npcRate = 10;                        // npc_rate: poses a second of each
+    int npcShowMax = 64;                     // npc_show_max: the most copies of others' people we show
+    float npcDensity = 0.5f;                 // npc_density: with players_only=1 and sharing, this share of the game's usual people
     bool weaponDropSync = true;              // weapon_drop_sync=0: no weapons dropped or picked up between players
     bool weaponDropOnDeath = true;           // weapon_drop_on_death=0: dying drops nothing
     int weaponDropKey = 0;                   // weapon_drop_key: lets the weapon in hand go (none by default)
@@ -296,6 +304,16 @@ namespace drops {  // drops.h
 void hello();
 void reset();
 bool onBlob(uint8_t kind, const std::vector<uint8_t>& b, uint64_t now);
+void step(Ped me, uint64_t now);
+}
+namespace npcsync {  // below, after clearworld.h
+void hello();
+bool onBlob(uint8_t kind, const std::vector<uint8_t>& b);
+bool onEntity(uint16_t net, uint16_t local);
+bool active();
+bool shares(uintptr_t p);
+bool full();
+float radius();
 void step(Ped me, uint64_t now);
 }
 namespace logsend {  // below, after drops.h
@@ -666,6 +684,12 @@ void loadSettings() {
     g_cfg.firstPersonFov = std::max(30.0f, std::min(120.0f, static_cast<float>(std::atof(iniString("first_person_fov", "70").c_str()))));
     g_cfg.firstPersonHint = iniString("first_person_hint", "1") != "0";
     g_cfg.pauseKeepRunning = iniString("pause_keep_running", "1") != "0";
+    g_cfg.npcSync = iniString("npc_sync", "1") != "0";
+    g_cfg.npcMax = std::max(1, std::min(64, std::atoi(iniString("npc_max", "24").c_str())));
+    g_cfg.npcRadius = std::max(20.0f, std::min(300.0f, static_cast<float>(std::atof(iniString("npc_radius", "120").c_str()))));
+    g_cfg.npcRate = std::max(1, std::min(20, std::atoi(iniString("npc_rate", "10").c_str())));
+    g_cfg.npcShowMax = std::max(0, std::min(256, std::atoi(iniString("npc_show_max", "64").c_str())));
+    g_cfg.npcDensity = std::max(0.0f, std::min(1.0f, static_cast<float>(std::atof(iniString("npc_density", "0.5").c_str()))));
     g_cfg.pauseWorldRuns = iniString("pause_world_runs", "1") != "0";
     g_cfg.worldSweep = std::max(0, std::atoi(iniString("world_sweep", "2").c_str()));
     g_cfg.worldSweepRadius = std::max(50.0f, std::min(1000.0f, static_cast<float>(std::atof(iniString("world_sweep_radius", "300").c_str()))));
@@ -760,6 +784,8 @@ void loadSettings() {
     logf("pause: pause_keep_running %d, pause_world_runs %d; world: world_sweep %d s within %.0f m (players_only %d, "
          "empty_world %d)", (int)g_cfg.pauseKeepRunning, (int)g_cfg.pauseWorldRuns, g_cfg.worldSweep, g_cfg.worldSweepRadius,
          (int)g_cfg.playersOnly, (int)g_cfg.emptyWorld);
+    logf("npcs: npc_sync %d, npc_max %d, npc_radius %.0f m, npc_rate %d, npc_show_max %d, npc_density %.2f", (int)g_cfg.npcSync,
+         g_cfg.npcMax, g_cfg.npcRadius, g_cfg.npcRate, g_cfg.npcShowMax, g_cfg.npcDensity);
     logf("catch-up: catchup_rate %.2f, from %.2f m to %.2f m (0: off, the half-way placing past 3 m)", g_cfg.catchupRate,
          g_cfg.catchupFromM, g_cfg.catchupToM);
     logf("placing: place_offset %d, car_snap_lift %.2f, car_snap_lift_moving %.2f", (int)g_cfg.placeOffset, g_cfg.carSnapLift,
@@ -1704,6 +1730,7 @@ void onItem(const Item& it, uint64_t now) {
         vsync::forget(it.net);
         g_controlsVersion.erase(it.net);  // its nodes follow
         if (it.owner == g_myId && it.local) {
+            if (npcsync::onEntity(it.net, it.local)) break;  // one of the people we share
             auto mv = g_myVehicles.find(it.local);
             if (mv != g_myVehicles.end()) {
                 mv->second.net = it.net;
@@ -1729,6 +1756,10 @@ void onItem(const Item& it, uint64_t now) {
         rm.left = false;
         if (!rm.firstSeen) rm.firstSeen = now;
         rm.lastSeen = now;
+        if (it.entityKind == ENTITY_PED) {
+            if (rm.name.empty()) rm.name = "npc";  // a person someone shares (npcsync.h): no line each
+            break;
+        }
         logf("entity %u: kind %u, owner %u", it.net, it.entityKind, it.owner);
         break;
     }
@@ -1789,6 +1820,8 @@ void onItem(const Item& it, uint64_t now) {
             else if (drops::onBlob(it.blobKind, body, now)) {
             }
             else if (logsend::onBlob(it.blobKind, now)) {
+            }
+            else if (npcsync::onBlob(it.blobKind, body)) {
             }
             else if (g_cfg.scripts) scripts::onBlob(it.blobKind, body);  // scripts=0: none of their blobs
         }
@@ -1980,6 +2013,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             csync::hello();                      // KIND_HELLO_COMBAT: we report hits and take hurts
             drops::hello();                      // KIND_HELLO_DROPS: weapons on the ground
             logsend::hello();                    // KIND_HELLO_LOGS: we can send our log
+            npcsync::hello();                    // KIND_HELLO_NPCS: we share the people near us
             if (!g_clock.have) {
                 g_clock.offset = static_cast<int64_t>(serverMs) - static_cast<int64_t>(now);
                 g_clock.have = true;
@@ -3149,10 +3183,18 @@ void applyWeapon(uint16_t id, Remote& rm) {
 // At most one creation per frame: spawnPed waits a few frames itself.
 namespace csync { void tame(uint16_t id, Remote& rm); }  // combatsync.h
 
+namespace npcsync {  // npcsync.h
+bool mayMake(const Remote& rm);
+bool holdDead(Remote& rm);
+}
+
 bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
     if (rm.spawned) return false;
     if (rm.kind == ENTITY_VEHICLE) return now >= rm.nextSpawnTry || g_job.id == id ? trySpawnVehicle(id, rm, now) : false;
-    if (rm.kind != ENTITY_PLAYER) return false;
+    if (rm.kind == ENTITY_PED) {
+        // A person someone shares: players' copies first, its own model only (no fallback: a crowd of our model).
+        if (!g_job.state && !npcsync::mayMake(rm)) return false;
+    } else if (rm.kind != ENTITY_PLAYER) return false;
     SpawnJob got;
     if (!spawnResult(id, rm, got)) {
         if (now < rm.nextSpawnTry || g_job.state) return false;  // one being made: one at a time
@@ -3370,6 +3412,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         return;
     }
     if (csync::holdDead(id, rm)) return;  // death_sync: a dead player's copy lies where it fell
+    if (rm.kind == ENTITY_PED && npcsync::holdDead(rm)) return;  // a person that died in its owner's game
     // death_sync: a copy dead here while its player lives is made again soon (respawn_ms); a dead ped is not moved by
     // placing it, and was "placed" every frame meanwhile (41 lines at 300 m off, 12-12 11:34).
     if (g_cfg.deathSync && id != kMirrorId && rm.kind == ENTITY_PLAYER && ENTITY::IS_ENTITY_DEAD(rm.ped)) return;
@@ -3862,6 +3905,7 @@ void drawDebug(Ped me, uint64_t now) {
     }
     line(y, g_mirrorLine.c_str(), 0xA0FFA0FFu);
     for (auto& [id, rm] : g_remotes) {
+        if (rm.kind == ENTITY_PED) continue;  // shared people: too many for the panel
         Pose p;
         bool have = poseAt(rm, renderTime(rm, now), p);
         int32_t age = rm.samples.empty() ? -1 : tdiff(rm.localClock ? static_cast<uint32_t>(now) : sharedNow(now), rm.samples.back().first);
@@ -4262,7 +4306,7 @@ void diagFrame(Ped me, uint64_t now) {
         g_mePrev[0] = at.x, g_mePrev[1] = at.y, g_mePrev[2] = at.z;
     }
     for (auto& [id, rm] : g_remotes) {
-        if (id == kMirrorId || rm.kind == ENTITY_VEHICLE) continue;
+        if (id == kMirrorId || rm.kind == ENTITY_VEHICLE || rm.kind == ENTITY_PED) continue;  // people: "npcs:" each minute
         Pose p;
         bool have = poseAt(rm, renderTime(rm, now), p);
         float shown = -1, agl = -1;
@@ -5608,6 +5652,7 @@ void observeStep(Ped me, uint64_t now) {
 #include "population.h"
 #include "clearworld.h"
 #include "pausekeep.h"
+#include "npcsync.h"
 #include "actionprobe.h"
 #include "phone.h"
 
@@ -5671,6 +5716,7 @@ void tickBody() {
     phone::step(me, now);
     population::step(me, now);
     clearworld::step(me, now);
+    npcsync::step(me, now);
     actionprobe::step(me, now);
     gamescripts::step(me, now);
     g_carMe = me;  // spawnWorker makes the car
@@ -5877,7 +5923,7 @@ void tickBody() {
              (int)ENTITY::IS_ENTITY_VISIBLE(me), (int)ENTITY::IS_ENTITY_ON_SCREEN(me), ENTITY::GET_ENTITY_ALPHA(me),
              cam.x, cam.y, cam.z);
         for (auto& [id, rm] : g_remotes) {
-            if (!rm.spawned) continue;
+            if (!rm.spawned || rm.kind == ENTITY_PED) continue;  // shared people: "npcs:" each minute
             Vector3 pp = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
             float dx = pp.x - mp.x, dy = pp.y - mp.y, dz = pp.z - mp.z;
             float sx = -1, sy = -1;

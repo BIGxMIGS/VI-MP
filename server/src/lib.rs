@@ -31,7 +31,7 @@ use std::sync::Arc;
 use vimp_proto::{blob, latent};
 use vimp_proto::{
     newer16, read_info_request, read_shot, read_vehicle, Item, Moved, Msg, Pose, RelRecv, RelSend, ServerInfo, DEFAULT_RANGE,
-    DEFAULT_TICK_HZ, ENTITY_PLAYER, ENTITY_VEHICLE, EVENT_SHOOT, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, NODE_IDENTITY,
+    DEFAULT_TICK_HZ, ENTITY_PED, ENTITY_PLAYER, ENTITY_VEHICLE, EVENT_SHOOT, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, NODE_IDENTITY,
     NODE_HEALTH, NODE_VEHICLE, NODE_WEAPON, RANGE_HYSTERESIS, VA_MUTED, VERSION, VF_PROXIMITY,
 };
 
@@ -64,6 +64,9 @@ fn identifiers_of(from: SocketAddr, name: &str, license: Option<&str>) -> Vec<St
 pub const PER_PACKET: usize = 27;
 /// Entities a player may claim besides its own.
 pub const MAX_CLAIMS: usize = 16;
+/// People (ENTITY_PED) one player may share at once: vimp_npc_max, default and ceiling.
+pub const DEFAULT_NPC_CLAIMS: usize = 24;
+pub const MAX_NPC_CLAIMS: usize = 64;
 /// The most poses of one entity a snapshot carries besides its newest (those that came since the last tick).
 pub const FRESH_KEPT: usize = 3;
 /// Chat: at most this many lines from one player in `CHAT_WINDOW_MS`.
@@ -137,6 +140,12 @@ pub struct Config {
     /// PER_PACKET poses), not one per pose. With 32 players a client got ~640 datagrams a second, the server ~20 000;
     /// 10 ms: at most ~100 a second per client, and no wait at all with a few players. 0: each at once.
     pub relay_batch_ms: u64,
+    /// vimp_npc_sync (on by default): players whose game says HELLO_NPCS share the game's own people near them
+    /// (ENTITY_PED claims) and see the others'. Off: no answer to HELLO_NPCS, so no one shares any.
+    pub npc_sync: bool,
+    /// vimp_npc_max: the most people one player shares at once (1..=MAX_NPC_CLAIMS, default 24); apart from the
+    /// MAX_CLAIMS vehicles.
+    pub npc_max: usize,
     /// vimp_death_messages: a chat line to everyone when a player dies: who killed them (the last player whose hit
     /// reached them, within KILL_CREDIT_MS) or that they died. Off: no line.
     pub death_messages: bool,
@@ -168,6 +177,8 @@ impl Default for Config {
             relay_instant: true,
             relay_batch_ms: 10,
             death_messages: true,
+            npc_sync: true,
+            npc_max: DEFAULT_NPC_CLAIMS,
         }
     }
 }
@@ -239,6 +250,8 @@ struct Player {
     hits: combat::Bucket,
     /// It said it drops and picks up weapons (HELLO_DROPS): it is sent KIND_DROPPED and KIND_PICKED.
     drops: bool,
+    /// It said it shares the game's own people (HELLO_NPCS) and was answered: it may claim ENTITY_PED entities.
+    npcs: bool,
     /// Routing bucket (FiveM: SetPlayerRoutingBucket); only entities in the same bucket are visible.
     bucket: i32,
     /// Dead, as its HEALTH node last said (`death_messages`).
@@ -1188,6 +1201,7 @@ impl Core {
                 shots: combat::Bucket::new(combat::SHOT_BURST),
                 hits: combat::Bucket::new(combat::HIT_BURST),
                 drops: false,
+                npcs: false,
                 bucket: entities::DEFAULT_BUCKET,
                 dead: false,
                 last_hurt: None,
@@ -1265,8 +1279,14 @@ impl Core {
                 }
             }
             Item::Claim { local, kind } => {
-                let claimed = self.entities.values().filter(|e| e.owner == id).count() - 1;
-                if kind == ENTITY_PLAYER || claimed >= MAX_CLAIMS {
+                // People (HELLO_NPCS) count apart from vehicles, so sharing them takes no vehicle's place.
+                let npc = kind == ENTITY_PED;
+                let claimed = self.entities.values().filter(|e| e.owner == id && e.kind != ENTITY_PLAYER && (e.kind == ENTITY_PED) == npc).count();
+                let limit = if npc { self.cfg.npc_max.min(MAX_NPC_CLAIMS) } else { MAX_CLAIMS };
+                if kind == ENTITY_PLAYER || claimed >= limit {
+                    return;
+                }
+                if npc && !self.players.get(&id).is_some_and(|p| p.npcs) {
                     return;
                 }
                 let net = self.free_id();
@@ -1357,6 +1377,13 @@ impl Core {
                         self.blob_to(id, blob::KIND_HELLO_LOGS, &[]);
                         self.log.push(format!("client log: {name} (id {id}) sends its log to {file}"));
                         self.chat_to(id, 0, "", "This server keeps your game's log (vimp.log) to fix problems. log_upload=0 in vimp.ini stops it.");
+                    }
+                    blob::KIND_HELLO_NPCS if !p.npcs && self.cfg.npc_sync => {
+                        p.npcs = true;
+                        let name = p.name.clone();
+                        let max = self.cfg.npc_max.min(MAX_NPC_CLAIMS) as u8;
+                        self.blob_to(id, blob::KIND_HELLO_NPCS, &[max]);
+                        self.log.push(format!("npcs: {name} (id {id}) shares the people near it (up to {max})"));
                     }
                     blob::KIND_LOG => {
                         let Some(file) = p.log_file.clone() else { return };

@@ -160,7 +160,7 @@ void emptyWorld() {
         }
         return;
     }
-    if (g_empty.sphere < 0 && !g_empty.sphereBroken) {
+    if (g_empty.sphere < 0 && !g_empty.sphereBroken && !npcsync::active()) {
         int id = -1;
         if (!nativeExists(kInsertPopSphere)) {
             g_empty.sphereBroken = true;
@@ -222,9 +222,17 @@ void step(Ped me, uint64_t now) {
     bool ourPeds = !(freeroam::g.on && freeroam::g.peds >= 0);
     bool ourCars = !(freeroam::g.on && freeroam::g.cars >= 0);
     if (ourPeds) {
-        PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME(0.0f);
-        PED::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME(0.0f);
-        vh::invoke<void>(0x1DF591DA54F2AAC0ull, 0.0f);  // _SET_AMBIENT_PED_DENSITY_MULTIPLIER_THIS_FRAME
+        // Sharing people with the server (npcsync.h): the game makes them again, npc_density of its usual number.
+        float d = npcsync::active() ? g_cfg.npcDensity : 0.0f;
+        PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME(d);
+        PED::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME(d);
+        vh::invoke<void>(0x1DF591DA54F2AAC0ull, d);  // _SET_AMBIENT_PED_DENSITY_MULTIPLIER_THIS_FRAME
+    }
+    // Sharing people: no population sphere (it holds people at 0 too; world_sweep and the densities see to the cars).
+    if (npcsync::active() && g_empty.sphere >= 0) {
+        bool ok = nativeExists(kRemovePopSphere) && guardedRemovePopSphere(g_empty.sphere);
+        logf("population: people are shared: the population sphere %d %s", g_empty.sphere, ok ? "removed" : "could not be removed");
+        g_empty.sphere = -1;
     }
     if (ourCars) {
         VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(0.0f);
@@ -259,7 +267,7 @@ void step(Ped me, uint64_t now) {
     if (!g.lastClear || now - g.lastClear >= 60000) {
         count(me, g.lastClear ? "before clearing again" : "world up, before clearing");
         emptyWorld();
-        clearAround(me);
+        if (!npcsync::active()) clearAround(me);  // sharing people: CLAIM'd ones would go (world_sweep clears the rest)
         g.lastClear = g.lastCount = now;
         g.afterLogged = false;
         g.oneSecLogged = false;

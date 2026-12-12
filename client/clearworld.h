@@ -54,7 +54,7 @@ struct Job {
     std::vector<Target> list;
     size_t at = 0;
     int deleted = 0, failed = 0, gone = 0, occupied = 0;
-    int skipOwn = 0, skipRemote = 0, skipMission = 0, skipPlayer = 0, skipFar = 0, skipBad = 0;
+    int skipOwn = 0, skipRemote = 0, skipMission = 0, skipPlayer = 0, skipFar = 0, skipBad = 0, skipShared = 0;
     int beforePeds = 0, beforeVehs = 0;
     uint64_t doneAt = 0;  // the "after" count 1 s later
     bool afterSaid = true;
@@ -208,6 +208,13 @@ bool start(Ped me, bool peds, bool cars, const char* why, float radius = kRadius
                 ++(ours.count(p) ? j.skipOwn : j.skipRemote);
                 continue;
             }
+            // Sharing people (npcsync.h): a world sweep leaves the ones we share, and the ones on foot beyond npc_radius
+            // or while we may share more (they are about to be); in a car they go with it.
+            bool sharing = quiet && type == 3 && npcsync::active();
+            if (sharing && npcsync::shares(p)) {
+                ++j.skipOwn;
+                continue;
+            }
             Target t;
             t.ptr = p;
             t.vehicle = type == 2;
@@ -229,6 +236,11 @@ bool start(Ped me, bool peds, bool cars, const char* why, float radius = kRadius
             if (type == 3) {
                 if (!guardedBool(0x73934974EDACB3CBull, t.ref, player) || player) {  // IS_PED_A_PLAYER
                     ++j.skipPlayer;
+                    continue;
+                }
+                if (sharing && !PED::IS_PED_IN_ANY_VEHICLE(t.ref, FALSE, FALSE, FALSE) &&
+                    (d > npcsync::radius() || !npcsync::full())) {
+                    ++j.skipShared;
                     continue;
                 }
                 // In a car we keep (a passenger of a remote's copy, say): stays.

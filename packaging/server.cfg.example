@@ -59,6 +59,12 @@
 #set vimp_server_log "on"
 #set vimp_server_log_dir "server-logs"
 #set vimp_server_log_total_mb 500
+
+# The game's own people (NPCs) shared: each player's game shares the people near it (ENTITY_PED entities) and shows
+# the others', so everyone near sees the same people. On by default; off: each game keeps its own, as before.
+# vimp_npc_max: the most people one player shares at once (1 to 64).
+#set vimp_npc_sync "on"
+#set vimp_npc_max 24
 # Where freeroam players start: x,y,z or x,y,z,heading. Default: the game's own start.
 #set vimp_spawn "0.0,0.0,0.0,0.0"
 # Metres within which players see each other. 50 to 1000. Default: 300.

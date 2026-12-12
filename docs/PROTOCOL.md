@@ -181,6 +181,7 @@ u16 length and UTF-8. A blob over 4 MB is dropped. Kinds:
 | 24 | PICKED | u32 drop id, u16 player who got it (0: gone, nobody) | server: it is no longer on the ground |
 | 25 | HELLO_LOGS | (none) | both ways: client, I can send my log (`log_upload=1`); server, keep sending it (`vimp_client_logs on`) |
 | 26 | LOG | the next whole lines of the client's log, UTF-8, at most 1024 bytes | client: appended to its file on the server (below) |
+| 27 | HELLO_NPCS | client: (none). Server: u8 the most people one player may share | both ways: I share the game's own people (below); the server answers only with `vimp_npc_sync` on |
 
 Chat: the server cleans each line (control characters and new lines become spaces, runs of spaces fold, at most
 150 characters), lets a player send at most 5 lines in 5 s (past that it answers that player alone with a server
@@ -196,6 +197,17 @@ an EVENT. No piece is queued while 128 reliable items wait to be acked, so later
 back. A sender works on 8 transfers at once (8 MB between them) and keeps at most 32 MB waiting per peer; one
 event is at most 4 MB. A piece that does not follow the one before drops its transfer. A peer that never said
 HELLO_LATENT (0.2.x) gets the event as an ordinary EVENT at once, as it did before.
+
+## The game's own people (NPCs)
+
+A client that sends blob HELLO_NPCS and is answered shares the people its game made near it (`client/npcsync.h`):
+the nearest on foot within `npc_radius`, at most the number in the answer (`vimp_npc_max`, 24 by default; apart from
+the 16 vehicles a player may claim). Each is an ENTITY_PED (kind 3) the client CLAIMs (its local numbers start at
+0x1000); it sends its APPEARANCE (model key, outfit 0), its MOVE (`npc_rate` a second, no epoch) and a HEALTH node
+when it dies, and GONE when its game removes it or it is left behind. The server passes them on as any entity: to
+whoever is in range, and away (GONE) when their owner leaves. The others make a copy with that model and drive it as
+a player's copy (no name tag, no blip). Before the answer, or from an older server, a CLAIM of kind 3 is not taken
+and the client keeps its people to itself, as before.
 
 ## PvP
 
