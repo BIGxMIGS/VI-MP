@@ -67,6 +67,9 @@ pub struct CombatStats {
     /// Hits a script's weaponDamageEvent handler cancelled.
     pub hits_canceled: u64,
     pub damage_capped: u64,
+    /// Hits on shared people (NPC_HIT) passed to their owner as NPC_HURT, and dropped (not seen, too far, too fast).
+    pub npc_hits_delivered: u64,
+    pub npc_hits_dropped: u64,
 }
 
 pub fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
