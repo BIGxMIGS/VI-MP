@@ -49,6 +49,7 @@
 #include "aim.h"
 #include "logup.h"
 #include "crashlog.h"
+#include "pausecalc.h"
 
 #pragma comment(lib, "ws2_32.lib")
 
@@ -242,6 +243,13 @@ struct Settings {
     float firstPersonForward = 0.12f;        // first_person_forward: the eye this far ahead of the head
     float firstPersonFov = 70.0f;            // first_person_fov: degrees
     bool firstPersonHint = true;             // first_person_hint=0: its key is not shown beside the badge
+    // The game's pause (pausekeep.h). pause_keep_running=0: our pass stops with the game, as before.
+    bool pauseKeepRunning = true;
+    bool pauseWorldRuns = true;              // pause_world_runs=0: the world stays paused under the menu, as before
+    // world_sweep (seconds, 0: off), with players_only=1 and empty_world=1: the game's own people and cars still there
+    // are deleted around us (clearworld.h), quietly, so every player sees the same world: players and their cars.
+    int worldSweep = 2;
+    float worldSweepRadius = 300.0f;         // world_sweep_radius: metres around us
     bool weaponDropSync = true;              // weapon_drop_sync=0: no weapons dropped or picked up between players
     bool weaponDropOnDeath = true;           // weapon_drop_on_death=0: dying drops nothing
     int weaponDropKey = 0;                   // weapon_drop_key: lets the weapon in hand go (none by default)
@@ -657,6 +665,10 @@ void loadSettings() {
     g_cfg.firstPersonForward = std::max(0.0f, std::min(0.5f, static_cast<float>(std::atof(iniString("first_person_forward", "0.12").c_str()))));
     g_cfg.firstPersonFov = std::max(30.0f, std::min(120.0f, static_cast<float>(std::atof(iniString("first_person_fov", "70").c_str()))));
     g_cfg.firstPersonHint = iniString("first_person_hint", "1") != "0";
+    g_cfg.pauseKeepRunning = iniString("pause_keep_running", "1") != "0";
+    g_cfg.pauseWorldRuns = iniString("pause_world_runs", "1") != "0";
+    g_cfg.worldSweep = std::max(0, std::atoi(iniString("world_sweep", "2").c_str()));
+    g_cfg.worldSweepRadius = std::max(50.0f, std::min(1000.0f, static_cast<float>(std::atof(iniString("world_sweep_radius", "300").c_str()))));
     g_cfg.weaponDropOnDeath = iniString("weapon_drop_on_death", "1") != "0";
     g_cfg.weaponDropKey = keyByName(iniString("weapon_drop_key", "none"));
     g_cfg.weaponPickupKey = keyByName(iniString("weapon_pickup_key", "E"));
@@ -745,6 +757,9 @@ void loadSettings() {
          "ahead_ms %d, lead_ms %d, voice %d, debug %d, dev %d",
          (int)g_cfg.playersOnly, (int)g_cfg.carCommand, (unsigned long long)g_cfg.carFallback, g_cfg.carClear, g_cfg.carSnap,
          g_cfg.carPull, g_cfg.aheadMs, g_cfg.leadMs, (int)g_cfg.voice, (int)g_cfg.debug, (int)g_cfg.dev);
+    logf("pause: pause_keep_running %d, pause_world_runs %d; world: world_sweep %d s within %.0f m (players_only %d, "
+         "empty_world %d)", (int)g_cfg.pauseKeepRunning, (int)g_cfg.pauseWorldRuns, g_cfg.worldSweep, g_cfg.worldSweepRadius,
+         (int)g_cfg.playersOnly, (int)g_cfg.emptyWorld);
     logf("catch-up: catchup_rate %.2f, from %.2f m to %.2f m (0: off, the half-way placing past 3 m)", g_cfg.catchupRate,
          g_cfg.catchupFromM, g_cfg.catchupToM);
     logf("placing: place_offset %d, car_snap_lift %.2f, car_snap_lift_moving %.2f", (int)g_cfg.placeOffset, g_cfg.carSnapLift,
@@ -5592,6 +5607,7 @@ void observeStep(Ped me, uint64_t now) {
 #include "freeroam.h"
 #include "population.h"
 #include "clearworld.h"
+#include "pausekeep.h"
 #include "actionprobe.h"
 #include "phone.h"
 
@@ -5643,6 +5659,8 @@ void tick() {
 void tickBody() {
     uint64_t now = nowMs();
     Ped me = PLAYER::PLAYER_PED_ID();
+    g_step = "pause";
+    pausekeep::step(me, now);
     g_step = "receive";
     receiveAll(now);
     if (g_clock.have) g_shownClock.step(g_clock.offset, now);

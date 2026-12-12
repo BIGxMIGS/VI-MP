@@ -138,6 +138,19 @@ car_clear=4
 ; "clearworld cars"); never ours, the other players' or their cars', nor a script's mission entities. Every N seconds
 ; on its own with clear_world_every=N (0: only when asked).
 clear_world_every=0
+; world_sweep=N (seconds; 0: off), with players_only=1 and empty_world=1: what clearworld does, quietly, every N s
+; within world_sweep_radius m, so the game's own people and cars that still appear (the densities and the sphere do not
+; stop them all) go, and every player sees the same world: players and their cars. People only when freeroam_peds
+; does not set them, cars only when freeroam_cars does not. vimp.log: "world sweep:" every 60 s. [clearworld:]
+world_sweep=2
+world_sweep_radius=300
+; The game's pause menu (Escape). It stops the game's scripts, ours with them: the other players stood frozen and
+; jumped when it closed. pause_keep_running=1: the game script our pass runs in is set not to pause, so the other
+; players keep coming; 0: we stop with the game, as before. pause_world_runs=1: while we are in a game with others,
+; SET_GAME_PAUSED(FALSE) keeps the world going under the menu (as GTA Online does); 0: the world pauses under it.
+; vimp.log: "pause:" lines (each pause, and "our pass did not run for N ms" if the game paused us anyway).
+pause_keep_running=1
+pause_world_runs=1
 ; How a remote car's copy is turned: rad (pitch, roll and heading as sent, radians in this build), deg (the
 ; same as degrees, if the log's "car N: rot sent ... vs shown ..." says SET_ENTITY_ROTATION wants them) or flat
 ; (heading only, its wheels on our ground do the rest).

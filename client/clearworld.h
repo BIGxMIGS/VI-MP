@@ -23,6 +23,13 @@
 // The log: "clearworld: start" and "clearworld: done" (a start with no done: the game went down in between),
 // before and after counts within 150 m, one line per entity deleted (model, distance), what was skipped and why,
 // and every native that failed.
+//
+// world_sweep=N (seconds, 2 by default; 0: off), with players_only=1 and empty_world=1: the same job, quietly, every
+// N s within world_sweep_radius (300 m), so the game's own people and cars that the densities, the population sphere
+// and CLEAR_AREA leave (22 to 39 people within 150 m after every clear on 2026-12-12; the sphere's id was -1) go
+// too, and every player sees the same world: players and their cars. People only when freeroam_peds does not set
+// them, cars only when freeroam_cars does not. No chat lines and no line per entity: "world sweep:" every 60 s with
+// what it deleted (and the first failures). A clearworld typed in the chat takes over from a sweep under way.
 #pragma once
 
 namespace clearworld {
@@ -41,6 +48,8 @@ struct Target {
 
 struct Job {
     bool on = false;
+    bool quiet = false;  // a world sweep: no chat, no line per entity
+    float radius = kRadius;
     bool peds = true, cars = true;
     std::vector<Target> list;
     size_t at = 0;
@@ -54,6 +63,13 @@ struct Job {
 
 uint64_t g_lastAuto = 0;
 bool g_refBroken = false;
+
+// world_sweep's totals, said every 60 s.
+struct Sweep {
+    uint64_t last = 0, saidAt = 0;
+    int runs = 0, peds = 0, cars = 0, failed = 0, failSaid = 0;
+    bool startSaid = false;
+} g_sweep;
 
 bool guardedMakeRef(uintptr_t obj, Entity& out) {
     out = Entity{};
@@ -115,18 +131,29 @@ std::unordered_set<uintptr_t> keptPointers(Ped me, int& n, std::unordered_set<ui
     return keep;
 }
 
-bool start(Ped me, bool peds, bool cars, const char* why) {
+bool start(Ped me, bool peds, bool cars, const char* why, float radius = kRadius, bool quiet = false) {
+    if (g.on && g.quiet && !quiet) {
+        logf("clearworld: a world sweep was under way (%zu of %zu done): this one takes over", g.at, g.list.size());
+        g.on = false;
+    }
     if (g.on) {
+        if (quiet) return false;
         logf("clearworld: already clearing: not started again");
         kit::chatLine("clearworld", "already clearing", kit::kSun);
         return false;
     }
     if (getGameVersion() != 1794606036u) {
+        if (quiet) {
+            if (!g_sweep.startSaid) logf("world sweep: only build 1.0.2.1 is known (0x2A6520); off");
+            g_sweep.startSaid = true;
+            return false;
+        }
         logf("clearworld: only build 1.0.2.1 is known (0x2A6520); nothing done");
         kit::chatLine("clearworld", "only game build 1.0.2.1 is known: nothing done", kit::kSun);
         return false;
     }
     if (g_refBroken) {
+        if (quiet) return false;
         logf("clearworld: off since the reference check failed: nothing done");
         kit::chatLine("clearworld", "off: the reference check failed earlier (see the log)", kit::kSun);
         return false;
@@ -135,9 +162,14 @@ bool start(Ped me, bool peds, bool cars, const char* why) {
     j.peds = peds;
     j.cars = cars;
     j.why = why;
-    countNear(me, j.beforePeds, j.beforeVehs);
-    logf("clearworld: start (%s, %s%s): %d people, %d vehicles within %.0f m", why, peds ? "people" : "",
-         cars ? (peds ? " and cars" : "cars") : "", j.beforePeds, j.beforeVehs, kRadius);
+    j.quiet = quiet;
+    j.radius = radius;
+    if (population::g.posAt == -1) population::findPos(me);  // countNear looks for it, a sweep does not count
+    if (!quiet) {
+        countNear(me, j.beforePeds, j.beforeVehs);
+        logf("clearworld: start (%s, %s%s): %d people, %d vehicles within %.0f m", why, peds ? "people" : "",
+             cars ? (peds ? " and cars" : "cars") : "", j.beforePeds, j.beforeVehs, kRadius);
+    }
     // Our own ped first: its pointer made into a reference must be PLAYER_PED_ID(), else the function is not what
     // we read and nothing is touched again this run.
     uintptr_t mine = resolveEntity(&me);
@@ -150,7 +182,8 @@ bool start(Ped me, bool peds, bool cars, const char* why) {
              reinterpret_cast<void*>(mine), (unsigned long long)back.a, (unsigned long long)back.b, made ? "made" : "failed",
              (unsigned long long)me.a, (unsigned long long)me.b);
         logf("clearworld: done (nothing deleted)");
-        kit::chatLine("clearworld", "the reference check failed: nothing deleted (see the log)", kit::kSun);
+        if (!quiet) kit::chatLine("clearworld", "the reference check failed: nothing deleted (see the log)", kit::kSun);
+        else logf("world sweep: off (the reference check failed)");
         return false;
     }
     int keptN = 0;
@@ -167,7 +200,7 @@ bool start(Ped me, bool peds, bool cars, const char* why) {
                 continue;
             }
             float d = std::sqrt((x - at.x) * (x - at.x) + (y - at.y) * (y - at.y) + (z - at.z) * (z - at.z));
-            if (d > kRadius) {
+            if (d > j.radius) {
                 ++j.skipFar;
                 continue;
             }
@@ -185,7 +218,7 @@ bool start(Ped me, bool peds, bool cars, const char* why) {
             }
             bool mission = false, player = false;
             if (!guardedBool(0xB24B442EEC7E6F09ull, t.ref, mission)) {  // IS_ENTITY_A_MISSION_ENTITY
-                logf("clearworld: IS_ENTITY_A_MISSION_ENTITY failed (guarded) on %p: skipped", reinterpret_cast<void*>(p));
+                if (!quiet) logf("clearworld: IS_ENTITY_A_MISSION_ENTITY failed (guarded) on %p: skipped", reinterpret_cast<void*>(p));
                 ++j.skipBad;
                 continue;
             }
@@ -212,13 +245,23 @@ bool start(Ped me, bool peds, bool cars, const char* why) {
             j.list.push_back(t);
         }
     }
-    logf("clearworld: %zu to delete; skipped %d ours, %d remote players' and cars' (and their cars), %d mission "
+    if (!quiet) logf("clearworld: %zu to delete; skipped %d ours, %d remote players' and cars' (and their cars), %d mission "
          "entities, %d players, %d beyond %.0f m, %d unreadable or not resolving (%d pointers kept)",
          j.list.size(), j.skipOwn, j.skipRemote, j.skipMission, j.skipPlayer, j.skipFar, kRadius, j.skipBad, keptN);
+    if (quiet) {
+        ++g_sweep.runs;
+        if (!g_sweep.startSaid) {
+            g_sweep.startSaid = true;
+            logf("world sweep: the first: %zu to delete within %.0f m (%s%s); skipped %d ours, %d remote copies, %d mission "
+                 "entities, %d players", j.list.size(), radius, peds ? "people" : "", cars ? (peds ? " and cars" : "cars") : "",
+                 j.skipOwn, j.skipRemote, j.skipMission, j.skipPlayer);
+        }
+    }
     j.on = true;
     g = std::move(j);
     if (g.list.empty()) {
         g.on = false;
+        if (quiet) return true;
         g.doneAt = nowMs();
         g.afterSaid = false;
         logf("clearworld: done: nothing to delete");
@@ -259,29 +302,39 @@ void step(Ped me, uint64_t now) {
                 }
                 if (who.valid()) {
                     ++g.occupied;
-                    logf("clearworld: vehicle model 0x%016llX at %.1f m kept: someone is still in it", (unsigned long long)t.model,
+                    if (!g.quiet) logf("clearworld: vehicle model 0x%016llX at %.1f m kept: someone is still in it", (unsigned long long)t.model,
                          t.dist);
                     continue;
                 }
             }
             if (!guardedDelete(t.ref, t.vehicle)) {
                 ++g.failed;
+                if (g.quiet && g_sweep.failSaid++ >= 5) continue;
                 logf("clearworld: deleting %s model 0x%016llX at %.1f m failed (guarded)", t.vehicle ? "vehicle" : "ped",
                      (unsigned long long)t.model, t.dist);
                 continue;
             }
             if (ENTITY::DOES_ENTITY_EXIST(t.ref)) {
                 ++g.failed;
+                if (g.quiet && g_sweep.failSaid++ >= 5) continue;
                 logf("clearworld: %s model 0x%016llX at %.1f m is still there after DELETE", t.vehicle ? "vehicle" : "ped",
                      (unsigned long long)t.model, t.dist);
                 continue;
             }
             ++g.deleted;
+            if (g.quiet) {
+                ++(t.vehicle ? g_sweep.cars : g_sweep.peds);
+                continue;
+            }
             logf("clearworld: deleted %s model 0x%016llX at %.1f m", t.vehicle ? "vehicle" : "ped", (unsigned long long)t.model,
                  t.dist);
         }
         if (g.at >= g.list.size()) {
             g.on = false;
+            if (g.quiet) {
+                g_sweep.failed += g.failed;
+                return;
+            }
             g.doneAt = now;
             g.afterSaid = false;
             logf("clearworld: done: %zu tried, %d deleted, %d failed, %d gone before their turn, %d cars kept with someone "
@@ -298,6 +351,24 @@ void step(Ped me, uint64_t now) {
         countNear(me, peds, vehs);
         logf("clearworld: 1 s after: %d people, %d vehicles within %.0f m (before: %d, %d)", peds, vehs, kRadius,
              g.beforePeds, g.beforeVehs);
+    }
+    // world_sweep: the world up, in a game with players only and an empty world.
+    bool up = me.valid() && !DLC::GET_IS_LOADING_SCREEN_ACTIVE() && CAM::IS_SCREEN_FADED_IN();
+    if (g_cfg.worldSweep > 0 && g_cfg.playersOnly && g_cfg.emptyWorld && up) {
+        bool peds = !(freeroam::g.on && freeroam::g.peds >= 0), cars = !(freeroam::g.on && freeroam::g.cars >= 0);
+        if (!g_sweep.last) g_sweep.last = g_sweep.saidAt = now;  // the first one N s after the world is up
+        if ((peds || cars) && now - g_sweep.last >= static_cast<uint64_t>(g_cfg.worldSweep) * 1000) {
+            g_sweep.last = now;
+            start(me, peds, cars, "world_sweep", g_cfg.worldSweepRadius, true);
+        }
+        if (now - g_sweep.saidAt >= 60000) {
+            if (g_sweep.peds || g_sweep.cars || g_sweep.failed)
+                logf("world sweep: deleted %d people and %d cars within %.0f m in the last %llu s (%d sweeps, %d failed)",
+                     g_sweep.peds, g_sweep.cars, g_cfg.worldSweepRadius, (unsigned long long)((now - g_sweep.saidAt) / 1000),
+                     g_sweep.runs, g_sweep.failed);
+            g_sweep.saidAt = now;
+            g_sweep.peds = g_sweep.cars = g_sweep.failed = g_sweep.runs = 0;
+        }
     }
     if (g_cfg.clearWorldEvery > 0 && me.valid() && !DLC::GET_IS_LOADING_SCREEN_ACTIVE() && CAM::IS_SCREEN_FADED_IN()) {
         if (!g_lastAuto) g_lastAuto = now;  // the first one N s after the world is up
