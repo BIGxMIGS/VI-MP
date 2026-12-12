@@ -18,18 +18,6 @@ model=auto
 fallback_model=32EDCFD0174003E8
 ; lead: walk orders aimed further ahead and a faster walk animation while behind (best in the game autotest: 1.0 m avg, never placed). blend: also a velocity (broke the gait in game). task: walk orders only. set: placed every frame.
 move=lead
-; first_person=1: first_person_key (V; a letter, a digit or F1-F24) puts your view in your character's head and back.
-; The overlay shows the key beside the connection badge, lit while it is on (first_person_hint=0: not shown). The game
-; has no first-person mode of its own to switch to: it is a camera at your head (its bone, else first_person_height m
-; over your position), first_person_forward m ahead of it, turned as the game's camera is (walking, turning and aiming
-; go as before). It steps aside while you are dead, typing in the chat or in the settings menu, and comes back after.
-; first_person=0: no key, no camera. [first person: ...]
-first_person=1
-first_person_key=V
-first_person_fov=70
-first_person_height=0.65
-first_person_forward=0.12
-first_person_hint=1
 ; Name tags over remote players (1/0) and how high above their position.
 tags=1
 tag_height=1.0

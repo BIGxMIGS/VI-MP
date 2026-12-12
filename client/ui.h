@@ -297,7 +297,6 @@ void askServerVersion() {
 }
 
 // ---- connection badge (bottom left) -------------------------------------------------------------------
-float g_badgeRight = 0;  // where the connection badge ended this frame (firstperson.h's hint goes there)
 void badge(uint64_t now) {
     int link = g_lost.dropped ? 4 : !g_refused.empty() ? 3 : (g_myId < 0 ? 0 : (g_lastPong && now - g_lastPong > 6000 ? 2 : 1));
     if (link != g_link) {
@@ -319,7 +318,7 @@ void badge(uint64_t now) {
     v.name = g_cfg.name;
     v.reason = link == 3 ? g_refused : (link == 0 ? g_connecting : std::string());
     v.ping = g_clock.rttMs;
-    g_badgeRight = kit::badge(v);
+    kit::badge(v);
 }
 
 // ---- player list (top right) ----------------------------------------------------------------------------
