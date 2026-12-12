@@ -906,6 +906,15 @@ impl Runtime {
         self.host.lock().unwrap().was_canceled
     }
 
+    /// A player's chat line that is not a command (FiveM's chat resource: chatMessage, with the player's id, their
+    /// name and the line; `source` is the player). True: a handler called CancelEvent, and the line is not sent to
+    /// the players (a resource that has its own chat, or that filters lines).
+    pub fn chat_message_event(&mut self, from: u16, name: &str, line: &str) -> bool {
+        let args = chat_message_args(from, name, line);
+        Self::dispatch(&self.host, &self.vms, "chatMessage", &args, Some(from), false, None);
+        self.host.lock().unwrap().was_canceled
+    }
+
     /// FiveM: playerEnteredScope / playerLeftScope (the player that entered or left, then who they are scoped for).
     pub fn player_scope(&mut self, for_player: u16, other: u16, entered: bool) {
         let name = if entered { "playerEnteredScope" } else { "playerLeftScope" };
@@ -1037,6 +1046,31 @@ fn luaval_args(s: &str) -> Vec<u8> {
     v
 }
 
+/// msgpack [from, name, line]: the arguments of chatMessage.
+fn chat_message_args(from: u16, name: &str, line: &str) -> Vec<u8> {
+    fn text(s: &str, out: &mut Vec<u8>) {
+        let b = s.as_bytes();
+        match b.len() {
+            n if n < 32 => out.push(0xa0 | n as u8),
+            n if n <= u8::MAX as usize => out.extend_from_slice(&[0xd9, n as u8]),
+            n if n <= u16::MAX as usize => {
+                out.push(0xda);
+                out.extend_from_slice(&(n as u16).to_be_bytes());
+            }
+            n => {
+                out.push(0xdb);
+                out.extend_from_slice(&(n as u32).to_be_bytes());
+            }
+        }
+        out.extend_from_slice(b);
+    }
+    let mut v = vec![0x93, 0xcd];
+    v.extend_from_slice(&from.to_be_bytes());
+    text(name, &mut v);
+    text(line, &mut v);
+    v
+}
+
 fn luaval_two_u16(a: u16, b: u16) -> Vec<u8> {
     let mut v = vec![0x92, 0xcd];
     v.extend_from_slice(&a.to_be_bytes());
@@ -1103,6 +1137,38 @@ mod tests {
             .collect();
         let want = [(-1, "server: hi 5"), (7, "just text"), (7, "one"), (7, "two")];
         assert_eq!(said, want.map(|(t, l)| (t, l.to_string())));
+    }
+
+    #[test]
+    fn chat_message_sees_the_line_and_can_cancel_it() {
+        let root = tmp("chatmsg");
+        let r = res(
+            &root,
+            "rpchat",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
+                (
+                    "s.lua",
+                    r#"
+                    AddEventHandler('chatMessage', function(id, name, line)
+                        print(('chat from %s (source %s) %s: %s'):format(id, source, name, line))
+                        if line:sub(1, 1) == '!' then CancelEvent() end
+                    end)
+                    "#,
+                ),
+            ],
+        );
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&r).unwrap();
+        prints(&mut rt);
+        assert!(!rt.chat_message_event(4, "Lucía", "hola a todos"), "a handler that does not cancel");
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|l| l.contains("chat from 4 (source 4) Lucía: hola a todos")), "{p:#?}");
+        assert!(rt.chat_message_event(4, "Lucía", "!secret"), "cancelled by the handler");
+        let long = "x".repeat(300);
+        assert!(!rt.chat_message_event(4, "Lucía", &long), "the next one is not, and a long line arrives whole");
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|l| l.ends_with(&long)), "{p:#?}");
     }
 
     #[test]

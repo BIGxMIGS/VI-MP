@@ -103,6 +103,24 @@ A line typed with a slash runs the command of that name that a **server** script
 (`RegisterCommand`); it needs ACE `command.<name>` when the command is restricted. Commands registered by client
 scripts do not run from the chat yet (key mappings and `ExecuteCommand` do run them).
 
+### chatMessage
+
+A line that is not a command goes to the server scripts first, as FiveM's chat resource does it:
+
+```lua
+AddEventHandler('chatMessage', function(id, name, line)   -- `source` is the player too
+    if isMuted(id) then CancelEvent() end
+end)
+```
+
+`CancelEvent()` keeps the line from the players: a resource can filter the chat, or carry it itself (a roleplay
+chat that only reaches players nearby cancels every line and sends its own with `chat:addMessage`). With no
+handler, or none that cancels, the line goes out as before. Lines the server answers itself (the PvP commands,
+the admin commands and registered commands) do not raise it.
+
+`set vimp_pvp_commands off` in `server.cfg` takes `/passive`, `/pvp` and `/team` from the players, for servers that
+decide PvP themselves: the rule stays what `vimp_pvp` says, and those words are free for a resource to register.
+
 ## playerConnecting
 
 As in FiveM: `name`, `setKickReason` and `deferrals`, with `source` the temporary id of the player.

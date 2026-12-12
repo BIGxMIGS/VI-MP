@@ -133,6 +133,10 @@ pub struct Config {
     /// vimp_death_messages: a chat line to everyone when a player dies: who killed them (the last player whose hit
     /// reached them, within KILL_CREDIT_MS) or that they died. Off: no line.
     pub death_messages: bool,
+    /// vimp_pvp_commands: players may type /passive, /pvp and /team. Off: those lines are not the server's (a
+    /// resource may register commands of those names, or they go out as chat), and the rule (vimp_pvp) stays as the
+    /// server set it. For servers that decide PvP themselves.
+    pub pvp_commands: bool,
 }
 
 /// A death is put down to the last player who hurt the victim this long before it, at most.
@@ -158,6 +162,7 @@ impl Default for Config {
             relay_instant: true,
             relay_batch_ms: 10,
             death_messages: true,
+            pvp_commands: true,
         }
     }
 }
@@ -265,6 +270,9 @@ pub enum ScriptIn {
     /// A hit that passed the caps and the PvP rule, for the scripts' weaponDamageEvent (FiveM: cancelable).
     /// Delivered with `Core::deliver_hurt` unless a handler cancelled it.
     WeaponDamage { from: u16, target: u16, damage: u16, weapon: u64 },
+    /// A chat line that is not a command, for the scripts' chatMessage (FiveM: cancelable). Sent to the players
+    /// with `Core::deliver_chat` unless a handler cancelled it.
+    Chat { from: u16, name: String, line: String },
     /// Another player entered or left `for_player`'s interest range (FiveM: playerEnteredScope / playerLeftScope).
     PlayerScope { for_player: u16, other: u16, entered: bool },
 }
@@ -398,6 +406,8 @@ pub struct Core {
     pub combat: combat::CombatStats,
     /// Scripts run: a hit goes to them first (ScriptIn::WeaponDamage) and is delivered by the caller.
     pub script_damage: bool,
+    /// Scripts run: a chat line goes to them first (ScriptIn::Chat) and is sent to the players by the caller.
+    pub script_chat: bool,
     /// The commands the server scripts registered (lower case): a chat line "/name ..." of one of
     /// these is run, not shown.
     script_commands: HashSet<String>,
@@ -469,6 +479,7 @@ impl Core {
             pvp: pvp::Pvp::new(cfg_pvp),
             combat: combat::CombatStats::default(),
             script_damage: false,
+            script_chat: false,
             script_commands: HashSet::new(),
             combat_logged: Default::default(),
             combat_log_at: 0,
@@ -1652,7 +1663,8 @@ impl Core {
         self.log.push(format!("chat: {name}: {line}"));
         // "/passive", "/pvp", "/team 2": the server's PvP commands, answered here.
         let key = self.pvp_key(id);
-        if let Some(r) = self.pvp.command(&key, &name, &line, now) {
+        let pvp = if self.cfg.pvp_commands { self.pvp.command(&key, &name, &line, now) } else { None };
+        if let Some(r) = pvp {
             self.log.push(format!("pvp: {name}: {line} -> {}", r.to_sender));
             self.chat_to(id, 0, "", &r.to_sender);
             if let Some(o) = r.to_others {
@@ -1670,7 +1682,17 @@ impl Core {
             self.script_in.push(ScriptIn::Command { from: id, line });
             return;
         }
-        let body = blob::chat(id, &name, &line);
+        if self.script_chat {
+            self.script_in.push(ScriptIn::Chat { from: id, name, line });
+        } else {
+            self.deliver_chat(id, &name, &line);
+        }
+    }
+
+    /// A player's chat line to every player that shows chat (the sender too). The caller ran the scripts'
+    /// chatMessage first when scripts run (ScriptIn::Chat).
+    pub fn deliver_chat(&mut self, id: u16, name: &str, line: &str) {
+        let body = blob::chat(id, name, line);
         let to: Vec<u16> = self.players.iter().filter(|(_, p)| p.chat).map(|(&i, _)| i).collect();
         for i in to {
             self.blob_to(i, blob::KIND_CHAT, &body);
