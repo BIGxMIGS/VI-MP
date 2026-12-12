@@ -89,8 +89,9 @@ static bool g_adapt = false;
 // (SET_ENTITY_COORDS drops that frame's root motion).
 static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWorks = true, double reactMs = 0,
                   float catchupRate = 0, bool placeEatsStep = false, float gaitFactor = 1.0f, float movingFromM = -1,
-                  float movingToM = -1) {
+                  float movingToM = -1, float movingS = 0) {
     follow::Params k;
+    k.catchupMovingS = movingS;
     k.retaskTurnDeg = 12.0f;
     k.catchupRate = catchupRate;
     if (movingFromM >= 0) k.catchupMovingFromM = movingFromM;
@@ -230,6 +231,17 @@ int main(int argc, char** argv) {
                   slidSlow.jumps == 0 && slid.avgRun <= b1.avgRun + 0.05 && slidSlow.avgRun <= b1Slow.avgRun + 0.05;
     if (!legsOk) std::printf("  FAILED: a moving copy should be slid on few frames, with no jumps\n");
     catchupOk = catchupOk && legsOk;
+    // 12-12 test of 0.2.8-beta.3: a running copy still slid on most frames. Gaps that grow with speed (catchup_moving_s
+    // 0.6): fewer frames slid than beta.2's fixed gaps, no jumps, and a runner followed within 0.25 m more than beta.2.
+    Result sp = run(rows, follow::LEAD, false, 300, 1.5f, true, 1.0f, -1, -1, 0.6f),
+           spSlow = run(rows, follow::LEAD, false, 300, 1.5f, true, 0.75f, -1, -1, 0.6f);
+    std::printf("  gaps growing with speed (0.6 s): slid while moving %.0f %% (25 %% slow %.0f %%) against beta.2's %.0f %% (%.0f %%); "
+                "running off %.2f m (slow %.2f m), jumps %d %d\n",
+                share(sp), share(spSlow), share(slid), share(slidSlow), sp.avgRun, spSlow.avgRun, sp.jumps, spSlow.jumps);
+    bool speedOk = share(sp) <= share(slid) && share(spSlow) <= share(slidSlow) && sp.jumps == 0 && spSlow.jumps == 0 &&
+                   sp.avgRun <= slid.avgRun + 0.25 && spSlow.avgRun <= slidSlow.avgRun + 0.25;
+    if (!speedOk) std::printf("  FAILED: gaps growing with speed should slide no more, with no jumps\n");
+    catchupOk = catchupOk && speedOk;
     bool ok = catchupOk && blend.avg < task.avg && blend.avgRun < task.avgRun && blend.avg < 0.5 && blend.placed <= task.placed &&
               lead.avg < task.avg;
     std::printf("follow_test: %s\n", ok ? "all ok (blend and lead follow closer than task)" : "FAILED");

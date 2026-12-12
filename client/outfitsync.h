@@ -106,6 +106,7 @@ struct Copy {
     bool holding = false;
     uint64_t req[2] = {0, 0};
     int refused = 0;
+    std::vector<uint32_t> refusedHashes;  // for the "differs" line (a person's copy looked unlike it, 12-12)
     outfit::List put;  // the items put into the outfit (all of the list without the body step)
     int left = 0;      // items left off by the body step
     bool metapedPath = false;  // dress through ometa::dressPed instead of the outfit pool
@@ -468,6 +469,7 @@ void work(uint16_t id, Remote& rm, Copy& c, uint64_t now) {
         break;
     case outfit::BUILD: {
         c.refused = 0;
+        c.refusedHashes.clear();
         c.left = 0;
         c.put.clear();
         const char* why = "the outfit could not be made or requested";
@@ -511,7 +513,10 @@ void work(uint16_t id, Remote& rm, Copy& c, uint64_t now) {
             if (ok) {
                 allow(id, rm, c.put, now);
                 for (const outfit::Item& it : c.put)
-                    if (!nAddItem(h, it.key())) ++c.refused;
+                    if (!nAddItem(h, it.key())) {
+                        ++c.refused;
+                        c.refusedHashes.push_back(it.hash);
+                    }
                 ok = request(h);
             }
             if (!ok) releaseJob(c);
@@ -552,6 +557,33 @@ void work(uint16_t id, Remote& rm, Copy& c, uint64_t now) {
             if (miss < 0) logf("outfit: player %u (%s): pass %d applied; what it wears could not be read back", id, rm.name.c_str(), c.job.pass);
             else logf("outfit: player %u (%s): pass %d: it wears %zu of %zu items (%d missing, %zu worn in all)%s", id, rm.name.c_str(),
                       c.job.pass, c.put.size() - miss, c.put.size(), miss, worn.size(), c.job.again ? ": again" : "");
+        }
+        // 12-12 test of 0.2.8-beta.3: people's copies looked unlike them (other clothes in each game), while these lines
+        // said they wore their whole list: a few times a minute, what differs (refused, missing, worn but not sent).
+        static wsync::RateLog diffRate;
+        if (miss >= 0 && rm.kind == ENTITY_PED && diffRate.ok(now, "outfit differs:")) {
+            auto hashes = [](const std::vector<uint32_t>& v) {
+                std::string s;
+                for (size_t i = 0; i < v.size() && i < 12; ++i) {
+                    char b[12];
+                    snprintf(b, sizeof b, " %08X", v[i]);
+                    s += b;
+                }
+                return s.empty() ? std::string(" none") : s + (v.size() > 12 ? " ..." : "");
+            };
+            std::vector<uint32_t> missing, extra;
+            for (const outfit::Item& it : *l) {
+                bool on = false;
+                for (const outfit::Item& w : worn) on = on || w.samePiece(it);
+                if (!on) missing.push_back(it.hash);
+            }
+            for (const outfit::Item& w : worn) {
+                bool sent = false;
+                for (const outfit::Item& it : *l) sent = sent || w.samePiece(it);
+                if (!sent) extra.push_back(w.hash);
+            }
+            logf("outfit differs: player %u (npc): %zu sent, %zu worn | refused:%s | missing:%s | worn, not sent:%s", id, l->size(),
+                 worn.size(), hashes(c.refusedHashes).c_str(), hashes(missing).c_str(), hashes(extra).c_str());
         }
         break;
     }

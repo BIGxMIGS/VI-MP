@@ -6,6 +6,15 @@
 // getting in: seatStep asks the server for that seat, the others see us get in (enter_anim) and sit there (the
 // VEHICLE node carries the seat), and the jack guard stays out of it (the seat is free).
 // Not while typing, in the settings menu, dead or already in a car. vimp.log: "passenger:" lines.
+//
+// From the 12-12 test of 0.2.8-beta.3 (passenger_seats, passenger_stay):
+// - Two players pressed G by a car whose driver's seat was empty in their game (its driver was still getting in
+//   there) and were seen in the driver's seat 1.5 s after sitting down: the game moves a passenger over to an empty
+//   driver's seat by itself. passenger_stay=1 puts us back in the seat we asked for while we sit (and sets the ped
+//   flag that stops that move in GTA V, 184, passenger_flag; 0 sets none). 0: the game's move, as in beta.3.
+// - A car of two seats took three people (seats -1, 0 and 6). passenger_seats=model counts the seats of the car's
+//   model (GET_VEHICLE_MODEL_NUMBER_OF_SEATS) and takes none past them, counting the people sitting in it here and
+//   the players the server says sit in it. max: the seats GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS gives, as in beta.3.
 #pragma once
 
 namespace passenger {
@@ -14,31 +23,113 @@ constexpr float kReachM = 7.0f;
 
 struct State {
     bool keyDown = false;
+    uint64_t pressedAt = 0;
     int tries = 0;
+    // passenger_stay: the car and seat we got in by G
+    Vehicle car;
+    int seat = -3;
+    uint64_t since = 0;
+    bool sat = false, flagSet = false;
+    int putBack = 0;
 } g;
 
 bool seatFree(Vehicle v, int seat) {
     return vh::invoke<BOOL>(0x355B131B1FAD3E4Eull, v, seat) && !pedInSeat(v, seat).valid();  // IS_VEHICLE_SEAT_FREE
 }
 
-// The first free passenger seat of a car (0 the front one), or -3.
-int freeSeat(Vehicle v) {
+// The seats the server says players sit in, for a car it knows.
+const std::map<int8_t, uint16_t>* serverSeats(Vehicle v) {
+    uint16_t net = netOfVehicle(v);
+    if (!net) return nullptr;
+    auto f = g_vehInfo.find(net);
+    return f == g_vehInfo.end() ? nullptr : &f->second.seats;
+}
+
+// A free passenger seat of a car (0 the front one), or -3; why in `why` when none.
+int freeSeat(Vehicle v, std::string& why) {
     int max = vh::invoke<int>(0xEA19D1F9563AA0E3ull, v);  // GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS
-    if (max <= 0 || max > 15) return -3;
+    const auto* srv = serverSeats(v);
+    auto takenBySrv = [&](int s) {
+        if (!srv) return false;
+        auto f = srv->find(static_cast<int8_t>(s));
+        return f != srv->end() && f->second != static_cast<uint16_t>(g_myId);
+    };
+    if (g_cfg.passengerSeats == 1) {  // model: no more people than the model has seats
+        int seats = vh::invoke<int>(0x00C5E83C65A878C9ull, modelOf(v));  // GET_VEHICLE_MODEL_NUMBER_OF_SEATS
+        std::set<int> taken;
+        for (int s = -1; s < 16; ++s)
+            if (pedInSeat(v, s).valid() || takenBySrv(s)) taken.insert(s);
+        if (srv)
+            for (auto& [s, who] : *srv)
+                if (who != static_cast<uint16_t>(g_myId)) taken.insert(s);
+        if (seats > 0 && static_cast<int>(taken.size()) >= seats) {
+            why = std::to_string(seats) + " seats, " + std::to_string(taken.size()) + " taken";
+            return -3;
+        }
+        if (seats > 0 && max > seats - 1) max = seats - 1;
+        if (seats <= 0 && (max <= 0 || max > 15)) max = 1;  // the model said nothing: the front one only
+    }
+    if (max <= 0 || max > 15) {
+        why = "no passenger seat";
+        return -3;
+    }
     for (int s = 0; s < max; ++s)
-        if (seatFree(v, s)) return s;
+        if (seatFree(v, s) && !takenBySrv(s)) return s;
+    why = "its passenger seats are taken";
     return -3;
 }
 
+void setFlag(Ped me, bool on) {
+    if (!g_cfg.passengerFlag || g.flagSet == on) return;
+    PED::SET_PED_CONFIG_FLAG(me, g_cfg.passengerFlag, on ? TRUE : FALSE);
+    g.flagSet = on;
+}
+
+// passenger_stay: while we sit in the car we got in by G, in the seat we asked for.
+void stay(Ped me, uint64_t now) {
+    if (!g.car.valid()) return;
+    bool exists = ENTITY::DOES_ENTITY_EXIST(g.car);
+    bool inIt = exists && PED::IS_PED_IN_VEHICLE(me, g.car, FALSE, FALSE, FALSE);
+    if (!inIt) {
+        // Not in it yet (still getting in, 12 s at most), or out of it: done.
+        if (g.sat || !exists || now - g.since > 12000) {
+            setFlag(me, false);
+            if (g.putBack) logf("passenger: out of the car; put back in our seat %d time(s)", g.putBack);
+            g.car = Vehicle{};
+            g.seat = -3;
+            g.sat = false;
+            g.putBack = 0;
+        }
+        return;
+    }
+    if (!g.sat) {
+        g.sat = true;
+        logf("passenger: sitting in vehicle %u, seat %d", netOfVehicle(g.car), g.seat);
+    }
+    if (!g_cfg.passengerStay || g.seat < 0) return;
+    if (pedInSeat(g.car, -1) == me && pedInSeat(g.car, g.seat) != me) {
+        if (!seatFree(g.car, g.seat)) {
+            logf("passenger: the game moved us to the driver's seat and seat %d is taken now: we stay", g.seat);
+            g.seat = -1;
+            return;
+        }
+        vh::invoke<void>(0x61E3F9C208A4F29Dull, me, g.car, g.seat);  // SET_PED_INTO_VEHICLE
+        ++g.putBack;
+        logf("passenger: the game moved us to the driver's seat: back in seat %d (%d so far)", g.seat, g.putBack);
+    }
+}
+
 void step(Ped me, uint64_t now) {
-    (void)now;
-    if (!g_cfg.passengerKey || !me.valid()) return;
+    if (!me.valid()) return;
+    stay(me, now);
+    if (!g_cfg.passengerKey) return;
     bool may = gameInFront() && !ui::g_typing && !ui::g_menuOpen && !ENTITY::IS_ENTITY_DEAD(me) &&
                !PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
-    bool down = may && (GetAsyncKeyState(g_cfg.passengerKey) & 0x8000);
-    bool pressed = down && !g.keyDown;
+    bool down = (GetAsyncKeyState(g_cfg.passengerKey) & 0x8000) != 0;
+    bool pressed = may && down && !g.keyDown && now - g.pressedAt > 1000;  // one press, one try (beta.3: two in 0.2 s)
     g.keyDown = down;
     if (!pressed) return;
+    g.pressedAt = now;
     Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
     std::vector<std::pair<float, uintptr_t>> close;
     for (uintptr_t p : poolEntries(2, 4096)) {
@@ -49,22 +140,35 @@ void step(Ped me, uint64_t now) {
     }
     std::sort(close.begin(), close.end());
     bool sawCar = false;
+    std::string why;
     for (auto& [d2, p] : close) {
         Entity ref;
         if (!clearworld::refOf(p, ref) || !ENTITY::DOES_ENTITY_EXIST(ref)) continue;
         Vehicle v = ref;
         sawCar = true;
-        int seat = freeSeat(v);
-        if (seat < 0) continue;
+        std::string no;
+        int seat = freeSeat(v, no);
+        uint16_t net = netOfVehicle(v);
+        std::string name = net ? "vehicle " + std::to_string(net) : "a car of the game's";
+        if (seat < 0) {
+            logf("passenger: %s %.1f m away: %s", name.c_str(), std::sqrt(d2), no.c_str());
+            if (why.empty()) why = no;
+            continue;
+        }
+        setFlag(me, true);
         TASK::TASK_ENTER_VEHICLE(me, v, 10000, seat, 1.0f, 1);
         ++g.tries;
-        uint16_t net = netOfVehicle(v);
-        logf("passenger: getting into seat %d of %s %.1f m away (%d so far)", seat,
-             net ? ("vehicle " + std::to_string(net)).c_str() : "a car of the game's", std::sqrt(d2), g.tries);
+        g.car = v;
+        g.seat = seat;
+        g.since = now;
+        g.sat = false;
+        g.putBack = 0;
+        logf("passenger: getting into seat %d of %s %.1f m away (model seats %d, max passengers %d; %d so far)", seat, name.c_str(),
+             std::sqrt(d2), vh::invoke<int>(0x00C5E83C65A878C9ull, modelOf(v)), vh::invoke<int>(0xEA19D1F9563AA0E3ull, v), g.tries);
         return;
     }
     logf("passenger: no car with a free passenger seat within %.0f m%s", kReachM, sawCar ? " (the near ones are full)" : "");
-    kit::chatLine("seat", sawCar ? "no free passenger seat" : "no car near", kit::kSun);
+    kit::chatLine("seat", sawCar ? (why.empty() ? "no free passenger seat" : "no free seat: " + why).c_str() : "no car near", kit::kSun);
 }
 
 }  // namespace passenger

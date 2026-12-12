@@ -148,12 +148,13 @@ struct Settings {
     bool noRate = false;                     // no_rate=1: never SET_PED_MOVE_RATE_OVERRIDE (crash suspect)
     int taskMs = 0;                          // task_ms: a new walk order this often (0: follow.h's 200 ms)
     float minRate = 0.8f;                    // min_rate: lead's slowest walk animation while ahead
-    float retaskDeg = 0.0f;                  // retask_deg: lead gives a new walk order only past this turn (0: every 200 ms)
+    float retaskDeg = 12.0f;                 // retask_deg: lead gives a new walk order only past this turn (0: every 200 ms, as before)
     float catchupRate = 1.5f;                // catchup_rate: lead slides a copy well behind this part of its gap a second (0: off, 0.2.7's half-way placing)
     float catchupFromM = 1.0f;               // catchup_from_m: from this far behind
     float catchupToM = 0.4f;                 // catchup_to_m: until this near
     float catchupMovingFromM = 2.5f;         // catchup_moving_from_m / _to_m: the same while its player moves (a slid
     float catchupMovingToM = 1.5f;           // frame shows no legs; 1.0 / 0.4: as in 0.2.8-beta.1)
+    float catchupMovingS = 0.6f;             // catchup_moving_s: the moving gaps are at least speed x this (0: fixed, as beta.3)
     float maxRate = 1.4f;                    // max_rate: lead's fastest walk animation while catching up (1.6 crashed the game while sprinting)
     bool blendAsSpeed = false;               // blend_as=speed (see drive)
     bool forceGait = true;                   // force_gait: lead holds the sender's gait every frame
@@ -267,6 +268,9 @@ struct Settings {
     int weaponDropKey = 0;                   // weapon_drop_key: lets the weapon in hand go (none by default)
     int weaponPickupKey = 'E';               // weapon_pickup_key: picks up the weapon at our feet (none: off)
     int passengerKey = 'G';                  // passenger_key: into the nearest car's free passenger seat (none: off)
+    int passengerSeats = 1;                  // passenger_seats=model (1): no more people than the model's seats; max (0): as beta.3
+    bool passengerStay = true;               // passenger_stay=0: the game may move a passenger to an empty driver's seat, as beta.3
+    int passengerFlag = 184;                 // passenger_flag: the ped flag set while riding by G (0: none)
 } g_cfg;
 // The game's phone (phone.h): disable_phone=1 keeps phone_key from the game (T: larp's dpad_up) and disables
 // control action phone_action (-1: not known yet); disable_phone=2 also puts the phone away when it comes out.
@@ -629,7 +633,7 @@ void loadSettings() {
     }
     g_cfg.leadMs = std::atoi(iniString("lead_ms", "700").c_str());
     g_cfg.forceGait = iniString("force_gait", "0") == "1";
-    g_cfg.retaskDeg = static_cast<float>(std::atof(iniString("retask_deg", "0").c_str()));
+    g_cfg.retaskDeg = static_cast<float>(std::atof(iniString("retask_deg", "12").c_str()));
     g_cfg.minRate = static_cast<float>(std::atof(iniString("min_rate", "0.8").c_str()));
     g_cfg.taskMs = std::atoi(iniString("task_ms", "0").c_str());
     g_cfg.noRate = iniString("no_rate", "0") == "1";
@@ -649,6 +653,7 @@ void loadSettings() {
     g_cfg.catchupMovingFromM = std::max(0.1f, static_cast<float>(std::atof(iniString("catchup_moving_from_m", "2.5").c_str())));
     g_cfg.catchupMovingToM = std::max(0.0f, std::min(g_cfg.catchupMovingFromM,
                                                      static_cast<float>(std::atof(iniString("catchup_moving_to_m", "1.5").c_str()))));
+    g_cfg.catchupMovingS = std::max(0.0f, std::min(2.0f, static_cast<float>(std::atof(iniString("catchup_moving_s", "0.6").c_str()))));
     {
         std::string k = iniString("debug_key", "F11");
         int fnum = (k.size() > 1 && (k[0] == 'F' || k[0] == 'f')) ? std::atoi(k.c_str() + 1) : 0;
@@ -715,6 +720,9 @@ void loadSettings() {
     g_cfg.weaponDropKey = keyByName(iniString("weapon_drop_key", "none"));
     g_cfg.weaponPickupKey = keyByName(iniString("weapon_pickup_key", "E"));
     g_cfg.passengerKey = keyByName(iniString("passenger_key", "G"));
+    g_cfg.passengerSeats = iniString("passenger_seats", "model") == "max" ? 0 : 1;
+    g_cfg.passengerStay = iniString("passenger_stay", "1") != "0";
+    g_cfg.passengerFlag = std::max(0, std::min(1000, std::atoi(iniString("passenger_flag", "184").c_str())));
     {
         std::string dd = iniString("duck_detect", "ducking");
         g_cfg.duckDetect = dd == "crouch" || dd == "1" ? 1 : dd == "height" || dd == "2" ? 2 : 0;
@@ -815,8 +823,9 @@ void loadSettings() {
          (int)g_cfg.playersOnly, (int)g_cfg.emptyWorld);
     logf("npcs: npc_sync %d, npc_damage %d, npc_outfit %d, npc_react %d, npc_max %d, npc_radius %.0f m, npc_rate %d, npc_show_max %d, npc_density %.2f", (int)g_cfg.npcSync,
          (int)g_cfg.npcDamage, (int)g_cfg.npcOutfit, (int)g_cfg.npcReact, g_cfg.npcMax, g_cfg.npcRadius, g_cfg.npcRate, g_cfg.npcShowMax, g_cfg.npcDensity);
-    logf("catch-up: catchup_rate %.2f, from %.2f m to %.2f m, while moving from %.2f m to %.2f m (0: off, the half-way placing "
-         "past 3 m)", g_cfg.catchupRate, g_cfg.catchupFromM, g_cfg.catchupToM, g_cfg.catchupMovingFromM, g_cfg.catchupMovingToM);
+    logf("catch-up: catchup_rate %.2f, from %.2f m to %.2f m, while moving from %.2f m to %.2f m, at least speed x %.2f s (0: off, the half-way "
+         "placing past 3 m); retask_deg %.0f", g_cfg.catchupRate, g_cfg.catchupFromM, g_cfg.catchupToM, g_cfg.catchupMovingFromM, g_cfg.catchupMovingToM,
+         g_cfg.catchupMovingS, g_cfg.retaskDeg);
     logf("placing: place_offset %d, car_snap_lift %.2f, car_snap_lift_moving %.2f", (int)g_cfg.placeOffset, g_cfg.carSnapLift,
          g_cfg.carSnapLiftMoving);
     logf("anim options: ped_guard %d, enter_anim %d, enter_keep %d, leave_flags %d, jump_mode %d, jump_vz %.1f, jump_hold_ms %d, "
@@ -3780,6 +3789,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     fk.catchupToM = g_cfg.catchupToM;
     fk.catchupMovingFromM = g_cfg.catchupMovingFromM;
     fk.catchupMovingToM = g_cfg.catchupMovingToM;
+    fk.catchupMovingS = g_cfg.catchupMovingS;
     follow::Target tg{};
     for (int i = 0; i < 3; ++i) {
         tg.pos[i] = p.pos[i];

@@ -43,6 +43,11 @@ struct Params {
     // its usual lag. 1.0 / 0.4: as in 0.2.8-beta.1.
     float catchupMovingFromM = 2.5f;
     float catchupMovingToM = 1.5f;
+    // ...and further for a fast one (vimp.ini catchup_moving_s): its gap grows with its speed (the game takes ~0.3 s to
+    // answer a walk order, and a running copy is 1-2 m behind by nature: 12-12 test of 0.2.8-beta.3, a running copy
+    // slid on 20-34 of ~30 frames a second with the 2.5 / 1.5 m gaps). The gaps are at least speed x this (from) and
+    // 0.6 x that (to). 0: the fixed gaps, as in 0.2.8-beta.2.
+    float catchupMovingS = 0.0f;
     uint32_t taskEveryMs = 200;
     // lead: a new walk order only when it changes something (each one restarts the ped's stride):
     // the gait changed, the way turned more than this, the ped is near the last goal, or this long passed. 0: always.
@@ -163,6 +168,10 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
     if (mode == LEAD && k.catchupRate > 0) {
         bool goes = speed > 0.5f;
         float from = goes ? k.catchupMovingFromM : k.catchupFromM, to = goes ? k.catchupMovingToM : k.catchupToM;
+        if (goes && k.catchupMovingS > 0) {
+            from = std::fmax(from, speed * k.catchupMovingS);
+            to = std::fmax(to, speed * k.catchupMovingS * 0.6f);
+        }
         s.catching = s.catching ? herr > to : herr > from;
         if (s.catching && !o.place && s.lastStep && now > s.lastStep) {
             float dt = std::fmin(static_cast<float>(now - s.lastStep) / 1000.0f, 0.1f);
