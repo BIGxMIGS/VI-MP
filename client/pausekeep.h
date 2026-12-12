@@ -17,6 +17,18 @@
 //   pause_world_runs=0: the world pauses under the menu (as before).
 // Every native is looked up first and called under a guard; one that is missing or faults is not called again.
 //
+// pause_block=1 (default; game 1.0.2.1 only): the pause itself is not let in while we are in a game. Seen in the
+// 12-12 test of 0.2.8-beta.1: under the menu the game ran no script at all (our pass stood 11 s and 55 s), so the two
+// above could not act, and the world stood. Found in the game's code (offline, game_scarlett_master.exe 1.0.2.1):
+// - Whatever wants the game paused (the menu among them) takes a pause request of a kind (1 or 2). Each frame the
+//   clock's update counts them, and when a kind goes from none to some it sets that kind's bit in one byte
+//   (game+0x7446278, `or [bits], cl; ret` at game+0x2226990); the clock stands while a bit is set.
+// - SET_GAME_PAUSED(TRUE), and the game's own state machine, set the script pause instead (game+0x2226A50).
+// While we are in a game (our id, our ped, no loading screen), kind 1's bit is masked out (the function becomes
+// `and cl, 0xFE; or [bits], cl; ret`, in its own padding) and the script pause returns at once; out of a game, as the
+// game made them. Both are checked byte for byte first: any other build, or other bytes, and nothing is touched.
+// Losing the window (alt-tab) pauses another way, left as it is. pause_block=0: the game pauses as before.
+//
 // The log ("pause:"): the thread set, each pause the game's clock showed (and whether SET_GAME_PAUSED(FALSE) got it
 // going again), and each time our pass stopped with the game anyway ("our pass did not run for N ms"): then
 // pause_keep_running did not keep us running.
@@ -38,6 +50,101 @@ struct State {
     bool stuckSaid = false;
     int pauses = 0, slept = 0;
 } g;
+
+// ---- pause_block --------------------------------------------------------------------------------------------------
+constexpr uint32_t kPauseBits = 0x2226990;    // `or byte [game+0x7446278], cl; ret`, then padding
+constexpr uint32_t kScriptPause = 0x2226A50;  // `mov byte [..], 1; mov byte [..], 0; ret`
+constexpr uint32_t kRequests = 0x74462F0;     // this frame's pause requests: u32 of kind 1, u32 of kind 2
+constexpr uint8_t kBitsWas[10] = {0x08, 0x0D, 0xE2, 0xF8, 0x21, 0x05, 0xC3, 0xCC, 0xCC, 0xCC};
+constexpr uint8_t kBitsNew[10] = {0x80, 0xE1, 0xFF, 0x08, 0x0D, 0xDF, 0xF8, 0x21, 0x05, 0xC3};  // and cl, MASK; or; ret
+constexpr uint8_t kScriptWas[15] = {0xC6, 0x05, 0x23, 0xF8, 0x21, 0x05, 0x01, 0xC6, 0x05, 0x1D, 0xF8, 0x21, 0x05, 0x00, 0xC3};
+
+struct Block {
+    int state = 0;  // 0 not looked at, 1 ready, -1 not here
+    bool on = false;
+    uint8_t* base = nullptr;
+    uint32_t asks = 0;        // pause requests of kind 1 that came while on
+    bool asking = false;
+    uint64_t askedAt = 0;
+} b;
+
+bool writeCode(uint8_t* at, const uint8_t* bytes, size_t n) {
+    DWORD old = 0;
+    if (!VirtualProtect(at, n, PAGE_EXECUTE_READWRITE, &old)) return false;
+    __try {
+        std::memcpy(at, bytes, n);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        VirtualProtect(at, n, old, &old);
+        return false;
+    }
+    VirtualProtect(at, n, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, n);
+    return true;
+}
+
+bool sameBytes(const uint8_t* at, const uint8_t* want, size_t n) {
+    __try {
+        return std::memcmp(at, want, n) == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// Once: the two places checked, and the first one rewritten to its masked form with a mask that lets every bit in
+// (the game's behaviour, until a game starts).
+void prepareBlock() {
+    b.state = -1;
+    if (getGameVersion() != 1794606036u) {
+        logf("pause: pause_block: not game build 1.0.2.1: the game's pause is left as it is");
+        return;
+    }
+    b.base = static_cast<uint8_t*>(getGameBase());
+    if (!b.base) {
+        logf("pause: pause_block: no game image: the game's pause is left as it is");
+        return;
+    }
+    bool bits = sameBytes(b.base + kPauseBits, kBitsWas, sizeof kBitsWas) || sameBytes(b.base + kPauseBits, kBitsNew, 2);
+    if (!bits || !sameBytes(b.base + kScriptPause, kScriptWas, sizeof kScriptWas)) {
+        logf("pause: pause_block: the game's pause code is not as expected (%s): left as it is", bits ? "script pause" : "pause bits");
+        return;
+    }
+    if (!sameBytes(b.base + kPauseBits, kBitsNew, 2) && !writeCode(b.base + kPauseBits, kBitsNew, sizeof kBitsNew)) {
+        logf("pause: pause_block: could not write the game's pause code: left as it is");
+        return;
+    }
+    b.state = 1;
+    logf("pause: pause_block: ready (the game's pause requests at game+0x%X, its script pause at game+0x%X)", kPauseBits,
+         kScriptPause);
+}
+
+void setBlock(bool on) {
+    if (b.state != 1 || on == b.on) return;
+    uint8_t mask = on ? 0xFE : 0xFF, first = on ? 0xC3 : 0xC6;  // ret, or the mov it was
+    if (!writeCode(b.base + kPauseBits + 2, &mask, 1) || !writeCode(b.base + kScriptPause, &first, 1)) {
+        b.state = -1;
+        logf("pause: pause_block: could not write the game's pause code: left as it is from now on");
+        return;
+    }
+    b.on = on;
+    logf(on ? "pause: in a game: the game's pause (the menu among it) no longer stops the world (pause_block)"
+            : "pause: out of a game: the game pauses as it does on its own again");
+}
+
+// How often the game asked for a pause while it was blocked (the menu opening, among others).
+void watchBlock(uint64_t now) {
+    if (b.state != 1 || !b.on) return;
+    uint32_t kind1 = 0;
+    __try {
+        kind1 = *reinterpret_cast<volatile uint32_t*>(b.base + kRequests);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+    if (kind1 && !b.asking) {
+        b.asking = true;
+        b.askedAt = now;
+        ++b.asks;
+        logf("pause: the game asked to pause (%u request(s); %u time(s) so far): not let in, the world goes on", kind1, b.asks);
+    } else if (!kind1 && b.asking) {
+        b.asking = false;
+        logf("pause: the game's pause request ended after %llu ms", (unsigned long long)(now - b.askedAt));
+    }
+}
 
 bool guardedSet(uint64_t hash, BOOL on) {
     __try {
@@ -84,6 +191,12 @@ void keepRunning() {
 
 void step(Ped me, uint64_t now) {
     keepRunning();
+    if (g_cfg.pauseBlock && b.state == 0) prepareBlock();
+    {
+        bool inGame = g_myId >= 0 && me.valid() && !DLC::GET_IS_LOADING_SCREEN_ACTIVE();
+        setBlock(g_cfg.pauseBlock && inGame);
+        watchBlock(now);
+    }
     if (g.timerBroken) return;
     int game = 0;
     if (!guardedInt(kGameTimer, game)) {

@@ -241,6 +241,7 @@ struct Settings {
     // The game's pause (pausekeep.h). pause_keep_running=0: our pass stops with the game, as before.
     bool pauseKeepRunning = true;
     bool pauseWorldRuns = true;              // pause_world_runs=0: the world stays paused under the menu, as before
+    bool pauseBlock = true;                  // pause_block=0: the game's own pause is let in, as before
     // world_sweep (seconds, 0: off), with players_only=1 and empty_world=1: the game's own people and cars still there
     // are deleted around us (clearworld.h), quietly, so every player sees the same world: players and their cars.
     int worldSweep = 2;
@@ -685,6 +686,7 @@ void loadSettings() {
     g_cfg.npcShowMax = std::max(0, std::min(256, std::atoi(iniString("npc_show_max", "64").c_str())));
     g_cfg.npcDensity = std::max(0.0f, std::min(1.0f, static_cast<float>(std::atof(iniString("npc_density", "0.5").c_str()))));
     g_cfg.pauseWorldRuns = iniString("pause_world_runs", "1") != "0";
+    g_cfg.pauseBlock = iniString("pause_block", "1") != "0";
     g_cfg.worldSweep = std::max(0, std::atoi(iniString("world_sweep", "2").c_str()));
     g_cfg.worldSweepRadius = std::max(50.0f, std::min(1000.0f, static_cast<float>(std::atof(iniString("world_sweep_radius", "300").c_str()))));
     g_cfg.weaponDropOnDeath = iniString("weapon_drop_on_death", "1") != "0";
@@ -775,8 +777,8 @@ void loadSettings() {
          "ahead_ms %d, lead_ms %d, voice %d, debug %d, dev %d",
          (int)g_cfg.playersOnly, (int)g_cfg.carCommand, (unsigned long long)g_cfg.carFallback, g_cfg.carClear, g_cfg.carSnap,
          g_cfg.carPull, g_cfg.aheadMs, g_cfg.leadMs, (int)g_cfg.voice, (int)g_cfg.debug, (int)g_cfg.dev);
-    logf("pause: pause_keep_running %d, pause_world_runs %d; world: world_sweep %d s within %.0f m (players_only %d, "
-         "empty_world %d)", (int)g_cfg.pauseKeepRunning, (int)g_cfg.pauseWorldRuns, g_cfg.worldSweep, g_cfg.worldSweepRadius,
+    logf("pause: pause_keep_running %d, pause_world_runs %d, pause_block %d; world: world_sweep %d s within %.0f m (players_only %d, "
+         "empty_world %d)", (int)g_cfg.pauseKeepRunning, (int)g_cfg.pauseWorldRuns, (int)g_cfg.pauseBlock, g_cfg.worldSweep, g_cfg.worldSweepRadius,
          (int)g_cfg.playersOnly, (int)g_cfg.emptyWorld);
     logf("npcs: npc_sync %d, npc_damage %d, npc_outfit %d, npc_max %d, npc_radius %.0f m, npc_rate %d, npc_show_max %d, npc_density %.2f", (int)g_cfg.npcSync,
          (int)g_cfg.npcDamage, (int)g_cfg.npcOutfit, g_cfg.npcMax, g_cfg.npcRadius, g_cfg.npcRate, g_cfg.npcShowMax, g_cfg.npcDensity);
