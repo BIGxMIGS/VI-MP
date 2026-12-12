@@ -756,6 +756,19 @@ inline float plainMeasure(const std::string& s, float size) {
     return a;
 }
 
+// chat_font_warm (ui.h, once we are in a server): the players' chat face loaded before anyone writes, not in the
+// frame that draws the first line (the beta.8 test: our pass took 549 ms the frame inuckles's "ç" came). Measures
+// and draws, all but invisible, a line with the accents a chat has, at the chat's size. Returns the ms it took here
+// (the drawing itself is ViceHook's, later in the frame).
+inline uint64_t plainWarm() {
+    uint64_t t0 = GetTickCount64();
+    float px = std::max(6.0f, std::round(std::round(u(21)) * 0.86f));
+    static const char* kSample = "Hola \xC3\xA1\xC3\xA9\xC3\xAD\xC3\xB3\xC3\xBA \xC3\xB1 \xC3\xA7 \xC2\xBF? \xC2\xA1! \xE2\x82\xAC";
+    plainMeasure(kSample, px);
+    drawText(kSample, 0.0f, 0.0f, px / H, rgba(0x000000, 1.0f / 255.0f), 0);
+    return GetTickCount64() - t0;
+}
+
 // Draws `s` with its line box's top left at (x, y), with a dark edge one pixel down. Returns its width.
 inline float plain(const std::string& s, float x, float y, float size, uint32_t rgb, float a = 1.0f) {
     if (s.empty()) return 0;

@@ -48,6 +48,7 @@
 #include "speclists.h"
 #include "aim.h"
 #include "logup.h"
+#include "crashlog.h"
 
 #pragma comment(lib, "ws2_32.lib")
 
@@ -225,6 +226,12 @@ struct Settings {
     int meleeReact = 1;                      // melee_react=1: a blow taken is felt (a cry, a small push); 0 nothing
     // Weapons on the ground (drops.h).
     bool logUpload = true;                   // log_upload=0: our log is not offered to servers that keep them
+    // A game that crashes or stands still (crashwatch.h), and the last session's log (logsend below).
+    bool crashLog = true;                    // crash_log=0: a crash is not written into our log
+    int hangLogMs = 5000;                    // hang_log_ms: our pass stopped this long is written (0: off)
+    bool logUploadPrevious = true;           // log_upload_previous=0: a last session that did not close is not sent
+    int logPreviousKb = 256;                 // log_previous_kb: how much of its end is sent (16 to 4096)
+    bool chatFontWarm = true;                // chat_font_warm=0: the chat's font loads at the first line, as before
     bool weaponDropSync = true;              // weapon_drop_sync=0: no weapons dropped or picked up between players
     bool weaponDropOnDeath = true;           // weapon_drop_on_death=0: dying drops nothing
     int weaponDropKey = 0;                   // weapon_drop_key: lets the weapon in hand go (none by default)
@@ -301,7 +308,7 @@ void hello();
 }
 
 FILE* g_log = nullptr;
-const char* g_step = "";   // what tick() is doing now, for the "pause:" line
+const char* g_step = "";   // what tick() is doing now, for the "pause:", "hang:" and "crash:" lines
 // vimp.log, or VIMP_LOG / log= (several games of one folder each keep their own, e.g. vimp-Larp 2.log).
 std::string g_logName = "vimp.log";
 
@@ -389,6 +396,54 @@ void loadInstallKey() {
     }
 }
 
+// The last session's log, kept before this one's is opened anew ("w"): vimp-<name>.log becomes
+// vimp-<name>-anterior.log (and its -cajanegra.log the same). A file vimp-<name>-sesion.txt says a session is
+// running; it goes when the game closes cleanly (DllMain). Found at the start, the last session did not close
+// cleanly (a crash, a hang ended by hand, the power): logsend sends the end of its log first to a server that keeps
+// its players' logs (log_upload_previous).
+std::string g_prevLog;         // the kept log's name, beside ours ("" when there was none)
+bool g_prevUnclean = false;    // the last session did not close cleanly
+std::string g_sessionMark;     // vimp-<name>-sesion.txt, full path
+
+std::string logBase(const std::string& name) {
+    size_t dot = name.rfind('.');
+    return dot == std::string::npos ? name : name.substr(0, dot);
+}
+
+void keepPreviousLog() {
+    static bool done = false;  // once a game: the log in use is never moved
+    if (done) return;
+    done = true;
+    std::string base = logBase(g_logName);
+    g_sessionMark = g_dir + base + "-sesion.txt";
+    g_prevUnclean = GetFileAttributesA(g_sessionMark.c_str()) != INVALID_FILE_ATTRIBUTES;
+    std::string from = g_dir + g_logName, to = g_dir + base + "-anterior.log";
+    if (GetFileAttributesA(from.c_str()) != INVALID_FILE_ATTRIBUTES && MoveFileExA(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING))
+        g_prevLog = base + "-anterior.log";
+    std::string box = g_dir + base + "-cajanegra.log";
+    if (GetFileAttributesA(box.c_str()) != INVALID_FILE_ATTRIBUTES)
+        MoveFileExA(box.c_str(), (g_dir + base + "-cajanegra-anterior.log").c_str(), MOVEFILE_REPLACE_EXISTING);
+    if (FILE* f = _fsopen(g_sessionMark.c_str(), "w", _SH_DENYNO)) {
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        std::fprintf(f, "VI:MP is running since %04d-%02d-%02d %02d:%02d:%02d (pid %lu). Deleted when the game closes cleanly.\n",
+                     t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, GetCurrentProcessId());
+        std::fclose(f);
+    }
+}
+
+// The whole of a file, or "" (the kept log, read once).
+std::string readWhole(const std::string& path) {
+    std::string out;
+    if (FILE* f = _fsopen(path.c_str(), "rb", _SH_DENYNO)) {
+        char buf[65536];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) out.append(buf, n);
+        std::fclose(f);
+    }
+    return out;
+}
+
 void loadSettings() {
     char path[MAX_PATH] = {};
     GetModuleFileNameA(g_self, path, MAX_PATH);
@@ -408,6 +463,7 @@ void loadSettings() {
             if (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') who += c;
         g_logName = iniString("log", who.empty() ? "vimp.log" : "vimp-" + who + ".log");
     }
+    keepPreviousLog();  // before the first line opens the log anew
     g_cfg.password = iniString("password", "");
     // model = auto (our own ped's model, the default) or a key; fallback_model = what to show when a model can't be made.
     std::string model = iniString("model", "auto");
@@ -571,6 +627,12 @@ void loadSettings() {
     g_cfg.meleeReact = iniString("melee_react", "1") == "0" ? 0 : 1;
     g_cfg.weaponDropSync = iniString("weapon_drop_sync", "1") != "0";
     g_cfg.logUpload = iniString("log_upload", "1") != "0";
+    g_cfg.crashLog = iniString("crash_log", "1") != "0";
+    g_cfg.hangLogMs = std::max(0, std::min(600000, std::atoi(iniString("hang_log_ms", "5000").c_str())));
+    if (g_cfg.hangLogMs > 0 && g_cfg.hangLogMs < 1000) g_cfg.hangLogMs = 1000;
+    g_cfg.logUploadPrevious = iniString("log_upload_previous", "1") != "0";
+    g_cfg.logPreviousKb = std::max(16, std::min(4096, std::atoi(iniString("log_previous_kb", "256").c_str())));
+    g_cfg.chatFontWarm = iniString("chat_font_warm", "1") != "0";
     g_cfg.weaponDropOnDeath = iniString("weapon_drop_on_death", "1") != "0";
     g_cfg.weaponDropKey = keyByName(iniString("weapon_drop_key", "none"));
     g_cfg.weaponPickupKey = keyByName(iniString("weapon_pickup_key", "E"));
@@ -3782,6 +3844,32 @@ void drawDebug(Ped me, uint64_t now) {
 namespace logsend {
 logup::Sender g_up;
 FILE* g_read = nullptr;  // our own log, read from where it was sent up to
+// The end of the last session's log when it did not close cleanly (keepPreviousLog), sent before ours once: fed
+// ahead of our log, so the file's place is the sender's readTo less what was fed of it (g_fedAhead).
+std::string g_prevExcerpt;
+uint64_t g_fedAhead = 0;
+bool g_prevSent = false;
+
+// At the start: what the kept log of the last session says, and its end ready to send.
+void previous() {
+    if (g_prevLog.empty()) {
+        if (g_prevUnclean) logf("log: the last session did not close cleanly, and its log was not found");
+        return;
+    }
+    std::string text = readWhole(g_dir + g_prevLog);
+    std::string last = crashlog::lastLine(text);
+    if (last.size() > 300) last = last.substr(0, 300) + "...";
+    logf("log: the last session's log is kept as %s (%zu KB); it %s; its last line: %s", g_prevLog.c_str(), text.size() / 1024,
+         g_prevUnclean ? "did NOT close cleanly (a crash, a hang, or the game killed)" : "closed cleanly", last.c_str());
+    if (!g_prevUnclean || !g_cfg.logUploadPrevious) return;
+    std::string cut = crashlog::previousExcerpt(text, static_cast<size_t>(g_cfg.logPreviousKb) * 1024);
+    if (cut.empty()) return;
+    char head[256], tail[160];
+    snprintf(head, sizeof head, "----- the last session of this game (%s), which did not close cleanly: its last %zu KB -----\r\n",
+             g_prevLog.c_str(), cut.size() / 1024);
+    snprintf(tail, sizeof tail, "----- end of the last session; this session's log from here -----\r\n");
+    g_prevExcerpt = head + cut + tail;
+}
 
 void hello() {
     g_up = logup::Sender{};
@@ -3804,6 +3892,14 @@ bool onBlob(uint8_t kind, uint64_t now) {
         return true;
     }
     g_up.start(now);
+    g_fedAhead = 0;
+    if (!g_prevSent && !g_prevExcerpt.empty()) {  // the last session's end first, once a game
+        g_up.feed(g_prevExcerpt.data(), g_prevExcerpt.size());
+        g_fedAhead = g_prevExcerpt.size();
+        g_prevSent = true;
+        logf("log: the end of the last session's log (%zu KB, it did not close cleanly) goes first (log_upload_previous=0: not)",
+             g_prevExcerpt.size() / 1024);
+    }
     logf("log: this server keeps its players' logs: %s is sent to it from its first line (log_upload=0: not)",
          g_logName.c_str());
     return true;
@@ -3813,7 +3909,7 @@ void step(uint64_t now) {
     if (!g_up.asked || !g_read) return;
     if (g_up.wantsMore()) {
         char buf[logup::kReadAhead];
-        _fseeki64(g_read, static_cast<int64_t>(g_up.readTo), SEEK_SET);
+        _fseeki64(g_read, static_cast<int64_t>(g_up.readTo - g_fedAhead), SEEK_SET);
         size_t n = fread(buf, 1, sizeof buf, g_read);
         if (n) g_up.feed(buf, n);
         clearerr(g_read);  // at its end now; more is written later
@@ -3825,6 +3921,7 @@ void step(uint64_t now) {
     });
 }
 }  // namespace logsend
+#include "crashwatch.h"
 #include "settings.h"
 #include "voice_ui.h"
 
@@ -5490,6 +5587,7 @@ void netDisconnect(uint64_t now) {
     g_lostAt = now;
     if (g_cfg.connLostQuit) {
         logf("net: closing the game");
+        if (!g_sessionMark.empty()) DeleteFileA(g_sessionMark.c_str());  // our own close, not a crash
         TerminateProcess(GetCurrentProcess(), 0);
     }
 }
@@ -5502,6 +5600,7 @@ void tick() {
     g_passGap = lastStart ? t0 - lastStart : 0;
     lastStart = t0;
     g_step = "";
+    crashwatch::beat(t0);  // the hang watch (crashwatch.h)
     tickBody();
     uint64_t took = nowMs() - t0;
     if (took > 500) logf("pause: our pass took %llu ms (%s)", (unsigned long long)took, *g_step ? g_step : "-");
@@ -5511,9 +5610,12 @@ void tick() {
 void tickBody() {
     uint64_t now = nowMs();
     Ped me = PLAYER::PLAYER_PED_ID();
+    g_step = "receive";
     receiveAll(now);
     if (g_clock.have) g_shownClock.step(g_clock.offset, now);
+    g_step = "chat";
     chatQueueStep();  // lines typed since the last tick (natives only work here)
+    g_step = "freeroam";
     freeroam::step(me, now);
     phone::step(me, now);
     population::step(me, now);
@@ -5521,8 +5623,10 @@ void tickBody() {
     actionprobe::step(me, now);
     gamescripts::step(me, now);
     g_carMe = me;  // spawnWorker makes the car
+    g_step = "scripts";
     scripts::tick();
     native_prompts::tick();
+    g_step = "voice";
     voiceFrame(me, now, gameInFront());
 
     // The server dropped us (a long stall: a ped being made waits up to 300 frames) or restarted: join again.
@@ -5576,6 +5680,7 @@ void tickBody() {
         sendMsg(w);
         g_lastHello = now;
     }
+    g_step = "our pose";
     if (me.valid() && now >= g_nextPose) {
         // 20 Hz on average: at 60 fps every third frame (50 ms); at 45 fps 44 then 66 ms, not 66 every time (15 Hz).
         g_nextPose = std::max(g_nextPose + 50, now + 25);
@@ -5676,6 +5781,7 @@ void tickBody() {
         }
     }
 
+    g_step = "remotes";
     spawnOrphans();
     if (me.valid()) {
         bool spawnedOne = false;
@@ -5690,6 +5796,7 @@ void tickBody() {
         }
     }
 
+    g_step = "blips";
     pblips::step(now);
     newcars::step(now);
     vsync::step(me, now);
@@ -5742,16 +5849,19 @@ void tickBody() {
         if (!PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) calibrate(me, now);
         drawDebug(me, now);
     }
+    g_step = "entities";
     entsStep(me, now);
     if (!jackGuard(me, now)) seatStep(me, now);
     markStep(me);
     diagFrame(me, now);
 
     // Name tags, the player list and the connection badge (ui.h).
+    g_step = "ui";
     ui::draw(me, me.valid(), now);
     // Voice, bottom right: are we talking, does the server pass it on, who else talks (voice_ui.h).
     voiceui::draw(now);
     // The settings menu (menu_key, F2) on top, and vimp.ini changes while playing (settings.h).
+    g_step = "settings";
     settings::frame(now);
 }
 
@@ -5801,6 +5911,8 @@ void scriptMain() {
         scripts::init(env, g_dir);
     }
     voiceStart();
+    crashwatch::start(g_cfg.crashLog, g_cfg.hangLogMs);
+    logsend::previous();
     logf("VI:MP client up (ViceHook 0x%06X, game build stamp %u)", getHookVersion(), getGameVersion());
     if (getGameVersion() != 1794606036u) logf("warning: this is not game build 1.0.2.1; natives may not match");
     native_prompts::init(reinterpret_cast<uintptr_t>(getGameBase()), getGameVersion(), [](const char* line) { logf("%s", line); },
@@ -5847,6 +5959,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         if (g_sock != INVALID_SOCKET) closesocket(g_sock);
         if (!reserved) pads::restore();  // unloaded while the game goes on: its imports point back at XInput
         if (g_log) fclose(g_log);
+        if (!g_sessionMark.empty()) DeleteFileA(g_sessionMark.c_str());  // closed cleanly (keepPreviousLog)
     }
     return TRUE;
 }

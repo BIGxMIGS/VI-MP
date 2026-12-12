@@ -262,6 +262,14 @@ A server's owner can keep its players' logs to find what went wrong in their gam
   `vimp_client_log_max_mb` a file (50) and `vimp_client_logs_total_mb` for the folder (2000; past that nothing is
   written and the console says so once). Control characters but tab and new line become `?`.
 - The client's log holds no password or key. Old files are not removed by the server.
+- The last session first: at every start a client keeps its last log as `vimp-<name>-anterior.log`. When that
+  session did not close cleanly (its `vimp-<name>-sesion.txt` was still there: a crash, a hang ended by hand) and
+  `log_upload_previous=1` (the default), the end of that log (`log_previous_kb`, 256) goes first, between two
+  `-----` lines, once a game. Nothing new on the wire: it is part of the same LOG stream. With `crash_log=1` and
+  `hang_log_ms` (`client/crashwatch.h`) that log ends with the `crash:` or `hang:` lines that say what happened.
+- The server's own console: `vimp_server_log on` (off by default) writes it to
+  `<vimp_server_log_dir>/<UTC date>_<UTC time>.log` (default `server-logs`), one file per start, the lines before
+  the cfg was read included; `vimp_server_log_total_mb` (500) for the folder.
 
 ## Limits on a client's events
 

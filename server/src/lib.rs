@@ -122,6 +122,13 @@ pub struct Config {
     pub client_log_max_mb: u64,
     /// vimp_client_logs_total_mb: no more is written once the folder holds this much (default 2000).
     pub client_logs_total_mb: u64,
+    /// vimp_server_log (off by default): the console is also written to `server_log_dir`/<UTC date>_<UTC time>.log,
+    /// one file per start, so it outlives a restart (an auto-update recreates the container and its console with it).
+    pub server_log: bool,
+    /// vimp_server_log_dir: where those files go (default server-logs, beside the server).
+    pub server_log_dir: String,
+    /// vimp_server_log_total_mb: no more is written once the folder holds this much (default 500).
+    pub server_log_total_mb: u64,
     /// vimp_relay instant (default): a pose goes on to the players who see its entity as it comes, and a reliable item
     /// (an event, a node) as soon as it is queued, not at the next tick (up to 50 ms later at 20 Hz). tick: as before.
     pub relay_instant: bool,
@@ -155,6 +162,9 @@ impl Default for Config {
             client_logs_dir: "client-logs".into(),
             client_log_max_mb: 50,
             client_logs_total_mb: 2000,
+            server_log: false,
+            server_log_dir: "server-logs".into(),
+            server_log_total_mb: 500,
             relay_instant: true,
             relay_batch_ms: 10,
             death_messages: true,
