@@ -155,6 +155,7 @@ struct Settings {
     float catchupMovingFromM = 2.5f;         // catchup_moving_from_m / _to_m: the same while its player moves (a slid
     float catchupMovingToM = 1.5f;           // frame shows no legs; 1.0 / 0.4: as in 0.2.8-beta.1)
     float catchupMovingS = 0.6f;             // catchup_moving_s: the moving gaps are at least speed x this (0: fixed, as beta.3)
+    float retaskSlow = 0.6f;                 // retask_slow: an order is never held back while the copy goes under this share (0: as beta.4)
     int catchupMovingEvery = 4;              // catchup_moving_every: a moving copy is slid one frame in this many (1: every frame)
     float maxRate = 1.4f;                    // max_rate: lead's fastest walk animation while catching up (1.6 crashed the game while sprinting)
     bool blendAsSpeed = false;               // blend_as=speed (see drive)
@@ -257,6 +258,7 @@ struct Settings {
     bool npcSync = true;
     bool npcDamage = true;                   // npc_damage=0: copies of shared people stay invincible, as before
     bool npcOutfit = true;                   // npc_outfit=0: shared people's clothes are not sent or put on, as before
+    bool npcOutfitFallback = true;           // npc_outfit_fallback=0: a person's copy left half undressed stays so, as before
     bool npcReact = true;                    // npc_react=0: a person hurt in another game does not flinch here, as before
     bool carrySync = true;                   // carry_sync=0: a body someone carries is not shown carried, as before
     int npcMax = 24;                         // npc_max: the most we share at once (the server may allow fewer)
@@ -328,6 +330,9 @@ Entity refOf(uint16_t net);    // the one of ours with that net id (invalid: not
 void shield(uint16_t net, uint64_t until);
 Entity personOf(uint16_t net);
 }  // namespace npcsync
+namespace passenger {
+int reportSeat(Vehicle v, int seat);
+}
 namespace carry {
 void onNode(uint16_t carrier, const std::vector<uint8_t>& d);
 bool held(Entity p);
@@ -656,6 +661,7 @@ void loadSettings() {
                                                      static_cast<float>(std::atof(iniString("catchup_moving_to_m", "1.5").c_str()))));
     g_cfg.catchupMovingS = std::max(0.0f, std::min(2.0f, static_cast<float>(std::atof(iniString("catchup_moving_s", "0.6").c_str()))));
     g_cfg.catchupMovingEvery = std::max(1, std::min(10, std::atoi(iniString("catchup_moving_every", "4").c_str())));
+    g_cfg.retaskSlow = std::max(0.0f, std::min(1.0f, static_cast<float>(std::atof(iniString("retask_slow", "0.6").c_str()))));
     {
         std::string k = iniString("debug_key", "F11");
         int fnum = (k.size() > 1 && (k[0] == 'F' || k[0] == 'f')) ? std::atoi(k.c_str() + 1) : 0;
@@ -709,6 +715,7 @@ void loadSettings() {
     g_cfg.npcOutfit = iniString("npc_outfit", "1") != "0";
     g_cfg.carrySync = iniString("carry_sync", "1") != "0";
     g_cfg.npcReact = iniString("npc_react", "1") != "0";
+    g_cfg.npcOutfitFallback = iniString("npc_outfit_fallback", "1") != "0";
     g_cfg.npcMax = std::max(1, std::min(64, std::atoi(iniString("npc_max", "24").c_str())));
     g_cfg.npcRadius = std::max(20.0f, std::min(300.0f, static_cast<float>(std::atof(iniString("npc_radius", "120").c_str()))));
     g_cfg.npcRate = std::max(1, std::min(20, std::atoi(iniString("npc_rate", "10").c_str())));
@@ -826,8 +833,8 @@ void loadSettings() {
     logf("npcs: npc_sync %d, npc_damage %d, npc_outfit %d, npc_react %d, npc_max %d, npc_radius %.0f m, npc_rate %d, npc_show_max %d, npc_density %.2f", (int)g_cfg.npcSync,
          (int)g_cfg.npcDamage, (int)g_cfg.npcOutfit, (int)g_cfg.npcReact, g_cfg.npcMax, g_cfg.npcRadius, g_cfg.npcRate, g_cfg.npcShowMax, g_cfg.npcDensity);
     logf("catch-up: catchup_rate %.2f, from %.2f m to %.2f m, while moving from %.2f m to %.2f m, at least speed x %.2f s, slid one frame in %d (0: off, "
-         "the half-way placing past 3 m); retask_deg %.0f", g_cfg.catchupRate, g_cfg.catchupFromM, g_cfg.catchupToM, g_cfg.catchupMovingFromM,
-         g_cfg.catchupMovingToM, g_cfg.catchupMovingS, g_cfg.catchupMovingEvery, g_cfg.retaskDeg);
+         "the half-way placing past 3 m); retask_deg %.0f, retask_slow %.2f", g_cfg.catchupRate, g_cfg.catchupFromM, g_cfg.catchupToM, g_cfg.catchupMovingFromM,
+         g_cfg.catchupMovingToM, g_cfg.catchupMovingS, g_cfg.catchupMovingEvery, g_cfg.retaskDeg, g_cfg.retaskSlow);
     logf("placing: place_offset %d, car_snap_lift %.2f, car_snap_lift_moving %.2f", (int)g_cfg.placeOffset, g_cfg.carSnapLift,
          g_cfg.carSnapLiftMoving);
     logf("anim options: ped_guard %d, enter_anim %d, enter_keep %d, leave_flags %d, jump_mode %d, jump_vz %.1f, jump_hold_ms %d, "
@@ -996,6 +1003,8 @@ struct Remote {
     // a copy that is "off" lags, runs ahead or cuts corners.
     struct MoveStats {
         int n = 0, places = 0, rateN = 0, caught = 0;  // caught: frames slid by catchup_rate
+        int orders = 0, held = 0, slowOrders = 0;      // walk orders given, held back (retask_deg), given as it went slow
+        int heldBase = -1, slowBase = -1;
         double behindSum = 0, besideSum = 0, rateSum = 0;
     } diagMove;
     bool keptIn = false;                  // enter_keep: seated before its sender, left in (logged once)
@@ -3793,6 +3802,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     fk.catchupMovingToM = g_cfg.catchupMovingToM;
     fk.catchupMovingS = g_cfg.catchupMovingS;
     fk.catchupMovingEvery = g_cfg.catchupMovingEvery;
+    fk.retaskSlowShare = g_cfg.retaskSlow;
     follow::Target tg{};
     for (int i = 0; i < 3; ++i) {
         tg.pos[i] = p.pos[i];
@@ -3810,6 +3820,13 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     }
     float curA[3] = {cur.x, cur.y, cur.z}, curV[3] = {0, 0, zVel};
     follow::Step o = follow::step(g_cfg.move, fk, rm.follow, tg, curA, curV, now);
+    {
+        Remote::MoveStats& ms = rm.diagMove;
+        if (ms.heldBase < 0) ms.heldBase = rm.follow.skipped, ms.slowBase = rm.follow.slowRetasks;
+        ms.held = rm.follow.skipped - ms.heldBase;
+        ms.slowOrders = rm.follow.slowRetasks - ms.slowBase;
+        if (o.task) ++ms.orders;
+    }
     if (o.place && o.caught) {  // catch-up: a few cm, no black-box line (every frame while it lasts)
         ++rm.diagMove.caught;
         ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(o.placePos[0], o.placePos[1], o.placePos[2]), FALSE, FALSE, FALSE, -1.0f);
@@ -4453,9 +4470,9 @@ uint32_t g_resentSeen = 0;
 // "moving: 1.20 m behind, 0.30 m beside, placed 2, rate 1.35": where a moving copy is against its pose this second.
 std::string moveText(const Remote::MoveStats& m) {
     if (!m.n) return "";
-    char b[200];
-    std::snprintf(b, sizeof b, " | moving: %.2f m behind, %.2f m beside, placed %d, caught up %d frames, rate %.2f",
-                  m.behindSum / m.n, m.besideSum / m.n, m.places, m.caught, m.rateN ? m.rateSum / m.rateN : 0.0);
+    char b[260];
+    std::snprintf(b, sizeof b, " | moving: %.2f m behind, %.2f m beside, placed %d, caught up %d frames, rate %.2f, orders %d (%d held back, %d as it went slow)",
+                  m.behindSum / m.n, m.besideSum / m.n, m.places, m.caught, m.rateN ? m.rateSum / m.rateN : 0.0, m.orders, m.held, m.slowOrders);
     return b;
 }
 
@@ -4723,6 +4740,7 @@ void sendStage2(Ped me, uint64_t now) {
             for (int s = -1; s < 15 && seat == -2; ++s)
                 if (pedInSeat(veh, s) == me) seat = s;
             if (seat == -2) seat = -1;
+            seat = passenger::reportSeat(veh, seat);  // riding by G: not the wheel another player holds
             bool theirs = false;
             for (auto& [net, rm] : g_remotes)
                 if (rm.kind == ENTITY_VEHICLE && rm.spawned && rm.ped == veh) {

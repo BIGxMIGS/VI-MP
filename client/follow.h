@@ -57,6 +57,10 @@ struct Params {
     // the gait changed, the way turned more than this, the ped is near the last goal, or this long passed. 0: always.
     float retaskTurnDeg = 0.0f;
     uint32_t retaskMaxMs = 1200;
+    // ...but never while the copy goes slower than this share of its player's speed (vimp.ini retask_slow; 12-12
+    // test of 0.2.8-beta.4: a sprinting copy whose order was held back stood still between orders, 1.4 m/s one
+    // second and placed 3 m on the next, while a walking one was fine). 0: held back whatever its speed, as beta.4.
+    float retaskSlowShare = 0.0f;
 };
 
 struct Target {
@@ -78,6 +82,10 @@ struct State {
     int skipped = 0, issued = 0;  // lead: orders held back and given (for the log)
     bool catching = false;        // lead with catchupRate: sliding toward the pose now
     int catchFrames = 0;          // catchupMovingEvery: frames since the last slide
+    float lastCur[2] = {};        // retaskSlowShare: where the copy was, to measure its own speed
+    uint64_t lastCurAt = 0;
+    float ownSpeed = 0;
+    int slowRetasks = 0;          // orders given again because the copy went too slow (for the log)
     uint64_t lastSlide = 0;
 };
 
@@ -105,6 +113,18 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
     o.err = std::sqrt(dx * dx + dy * dy + dz * dz);
     float herr = std::sqrt(dx * dx + dy * dy);
     float speed = std::sqrt(t.vel[0] * t.vel[0] + t.vel[1] * t.vel[1]);
+    if (s.lastCurAt && now > s.lastCurAt) {
+        float sdt = static_cast<float>(now - s.lastCurAt) / 1000.0f;
+        if (sdt >= 0.1f) {  // measured over a tenth of a second at least, smoothed
+            float m = std::sqrt((cur[0] - s.lastCur[0]) * (cur[0] - s.lastCur[0]) + (cur[1] - s.lastCur[1]) * (cur[1] - s.lastCur[1])) / sdt;
+            s.ownSpeed = s.ownSpeed * 0.5f + m * 0.5f;
+            s.lastCur[0] = cur[0], s.lastCur[1] = cur[1];
+            s.lastCurAt = now;
+        }
+    } else {
+        s.lastCur[0] = cur[0], s.lastCur[1] = cur[1];
+        s.lastCurAt = now;
+    }
     auto place = [&](const float* at) {
         o.place = true;
         for (int i = 0; i < 3; ++i) o.placePos[i] = at[i];
@@ -142,7 +162,9 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
                 float ox = s.lastGoal[0] - cur[0], oy = s.lastGoal[1] - cur[1], nx = o.goal[0] - cur[0], ny = o.goal[1] - cur[1];
                 float ol = std::sqrt(ox * ox + oy * oy), nl = std::sqrt(nx * nx + ny * ny);
                 float cosA = (ol > 0.01f && nl > 0.01f) ? (ox * nx + oy * ny) / (ol * nl) : -1.0f;
-                if (ol > 2.0f && cosA > std::cos(k.retaskTurnDeg * 0.01745329252f)) {
+                bool slow = k.retaskSlowShare > 0 && speed > 0.5f && s.ownSpeed < speed * k.retaskSlowShare;
+                if (slow && ol > 2.0f) ++s.slowRetasks;
+                if (!slow && ol > 2.0f && cosA > std::cos(k.retaskTurnDeg * 0.01745329252f)) {
                     o.task = false;  // same way, same gait, still far from the last goal: let the stride run on
                     ++s.skipped;
                 }

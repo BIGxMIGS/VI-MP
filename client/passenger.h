@@ -12,6 +12,14 @@
 //   there) and were seen in the driver's seat 1.5 s after sitting down: the game moves a passenger over to an empty
 //   driver's seat by itself. passenger_stay=1 puts us back in the seat we asked for while we sit (and sets the ped
 //   flag that stops that move in GTA V, 184, passenger_flag; 0 sets none). 0: the game's move, as in beta.3.
+// From the test of 0.2.8-beta.4 (passenger_stay, reworked):
+// - In an empty car the game moved us to the wheel every 1.3 s and we put ourselves back each time (23 times in a
+//   row, seen as a loop). Now an empty car is left to the game: it seats us at the wheel and we drive.
+// - Each of those moments at the wheel was sent, and the server gave us the wheel of a car another player drove (the
+//   driver was pulled out). While we ride by G, the wheel another player holds is never claimed: our seat is sent as
+//   the one we asked for.
+// - The driver's copy sat down here 8.5 s after its player: meanwhile the game moved us to the empty wheel, and its
+//   copy, seated at last, threw us out of the car. Now a driver the server knows is seated here as we get in.
 // - A car of two seats took three people (seats -1, 0 and 6). passenger_seats=model counts the seats of the car's
 //   model (GET_VEHICLE_MODEL_NUMBER_OF_SEATS) and takes none past them, counting the people sitting in it here and
 //   the players the server says sit in it. max: the seats GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS gives, as in beta.3.
@@ -29,8 +37,8 @@ struct State {
     Vehicle car;
     int seat = -3;
     uint64_t since = 0;
-    bool sat = false, flagSet = false;
-    int putBack = 0;
+    bool sat = false, flagSet = false, saidOurs = false, saidKept = false;
+    int putBack = 0, driversSeated = 0;
 } g;
 
 bool seatFree(Vehicle v, int seat) {
@@ -79,6 +87,25 @@ int freeSeat(Vehicle v, std::string& why) {
     return -3;
 }
 
+// The player the server says holds the wheel of a car, when it is not us (0: none).
+uint16_t driverOther(Vehicle v) {
+    const auto* srv = serverSeats(v);
+    if (!srv) return 0;
+    auto f = srv->find(static_cast<int8_t>(-1));
+    if (f == srv->end() || f->second == static_cast<uint16_t>(g_myId)) return 0;
+    return f->second;
+}
+
+// The seat we send in our VEHICLE node (sendStage2): while we ride by G, never the wheel another player holds.
+int reportSeat(Vehicle v, int seat) {
+    if (!g_cfg.passengerStay || seat != -1 || !g.car.valid() || v != g.car || g.seat < 0 || !driverOther(v)) return seat;
+    if (!g.saidKept) {
+        g.saidKept = true;
+        logf("passenger: the game has us at the wheel #%u holds: seat %d sent, not the wheel", driverOther(v), g.seat);
+    }
+    return g.seat;
+}
+
 void setFlag(Ped me, bool on) {
     if (!g_cfg.passengerFlag || g.flagSet == on) return;
     PED::SET_PED_CONFIG_FLAG(me, g_cfg.passengerFlag, on ? TRUE : FALSE);
@@ -99,6 +126,7 @@ void stay(Ped me, uint64_t now) {
             g.seat = -3;
             g.sat = false;
             g.putBack = 0;
+            g.saidOurs = g.saidKept = false;
         }
         return;
     }
@@ -107,20 +135,48 @@ void stay(Ped me, uint64_t now) {
         logf("passenger: sitting in vehicle %u, seat %d", netOfVehicle(g.car), g.seat);
     }
     if (!g_cfg.passengerStay || g.seat < 0) return;
+    uint16_t driver = driverOther(g.car);
     if (pedInSeat(g.car, -1) == me && pedInSeat(g.car, g.seat) != me) {
-        if (!seatFree(g.car, g.seat)) {
-            logf("passenger: the game moved us to the driver's seat and seat %d is taken now: we stay", g.seat);
+        if (!driver) {
+            // An empty car: the game seats a passenger at the wheel, and fighting it was a loop. We drive.
+            logf("passenger: vehicle %u has no driver: the game put us at the wheel, we drive (%d put back before)", netOfVehicle(g.car),
+                 g.putBack);
             g.seat = -1;
             return;
         }
+        if (!seatFree(g.car, g.seat) || g.putBack >= 5) {
+            logf("passenger: at #%u's wheel here and seat %d %s: we stay, sending seat %d", driver, g.seat,
+                 g.putBack >= 5 ? "was given back 5 times" : "is taken now", g.seat);
+            return;  // reportSeat still sends our seat, not the wheel
+        }
         vh::invoke<void>(0x61E3F9C208A4F29Dull, me, g.car, g.seat);  // SET_PED_INTO_VEHICLE
         ++g.putBack;
-        logf("passenger: the game moved us to the driver's seat: back in seat %d (%d so far)", g.seat, g.putBack);
+        logf("passenger: the game moved us to #%u's wheel: back in seat %d (%d so far)", driver, g.seat, g.putBack);
     }
+}
+
+// As we get in by G: a driver the server knows, whose copy is not at the wheel here yet, is seated there now (its
+// copy sat down 8.5 s late in the beta.4 test, and the game moved us to the empty wheel meanwhile).
+void seatDriver(uint64_t now) {
+    static uint64_t lastTry = 0;
+    if (now - lastTry < 500) return;  // once in half a second at most
+    if (!g_cfg.passengerStay || !g.car.valid() || g.seat < 0 || !ENTITY::DOES_ENTITY_EXIST(g.car)) return;
+    uint16_t driver = driverOther(g.car);
+    if (!driver) return;
+    auto r = g_remotes.find(driver);
+    if (r == g_remotes.end() || r->second.kind != ENTITY_PLAYER || !r->second.spawned || !ENTITY::DOES_ENTITY_EXIST(r->second.ped)) return;
+    Ped copy = r->second.ped;
+    if (pedInSeat(g.car, -1) == copy || pedInSeat(g.car, -1).valid()) return;
+    lastTry = now;
+    vh::invoke<void>(0x61E3F9C208A4F29Dull, copy, g.car, -1);  // SET_PED_INTO_VEHICLE
+    ++g.driversSeated;
+    logf("passenger: #%u (%s) holds the wheel of vehicle %u but its copy was not there yet: seated it (%d so far)", driver,
+         r->second.name.c_str(), netOfVehicle(g.car), g.driversSeated);
 }
 
 void step(Ped me, uint64_t now) {
     if (!me.valid()) return;
+    seatDriver(now);
     stay(me, now);
     if (!g_cfg.passengerKey) return;
     bool may = gameInFront() && !ui::g_typing && !ui::g_menuOpen && !ENTITY::IS_ENTITY_DEAD(me) &&

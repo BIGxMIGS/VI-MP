@@ -73,6 +73,9 @@ catchup_moving_every=4
 ; changes, it nears the last goal or 1.2 s passed; each order restarts its stride. 0: a new order every 200 ms, as
 ; before (its stride restarted 5 times a second).
 retask_deg=12
+; retask_slow: ...but an order is given again at once while the copy goes slower than this share of its player's
+; speed (beta.4: a sprinting copy stood still between orders, 1.4 m/s one second and placed the next). 0: as beta.4.
+retask_slow=0.6
 ; place_offset=0: a remote ped placed (far off, or part of the way when it lags 3 m) is put at its pose's height
 ; (SET_ENTITY_COORDS_NO_OFFSET); 1: SET_ENTITY_COORDS, which lifts it ~1 m (it flew, then fell), as before.
 place_offset=0
@@ -188,6 +191,10 @@ npc_outfit=1
 ; npc_react=1: a person hurt in another game (by its owner or another player) flinches here too; before, only its
 ; health went down until it fell dead. 0: as before.
 npc_react=1
+; npc_outfit_fallback=1: a person's copy the game would not dress in a quarter or more of its owner's clothes (it was
+; seen half naked: 11 of 23 items refused) is dressed back in what it wore before; it looks like another person, but
+; dressed. 0: left as it is.
+npc_outfit_fallback=1
 ; carry_sync=1: a body a player picks up from the ground is seen carried in the other games too (before, it stayed
 ; where it lay there until it was put down). 0: as before. [carry:]
 carry_sync=1
