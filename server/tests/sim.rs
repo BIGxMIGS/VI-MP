@@ -553,6 +553,35 @@ fn every_pose_reaches_the_others_whatever_the_senders_rhythm() {
     assert_eq!(moving, 49, "poses that moved (all but the first, at x 0) seen by B");
 }
 
+/// With the instant relay a player is sent poses at most once in `relay_batch_ms`. Poses of one sender that come
+/// bunched within that window (a hitch of its game, a burst on its link) must each reach the others: the batch used
+/// to keep only the newest of them, and the others drew a straight line where the sender had turned.
+#[test]
+fn bunched_poses_all_reach_the_others_through_the_batch() {
+    let mut w = World::new(Conditions::PERFECT, 5);
+    w.step_ms = 1;
+    w.core.cfg.relay_instant = true;
+    w.core.cfg.relay_batch_ms = 10;
+    let (a, b) = (w.add("Ana"), w.add("Beto"));
+    w.run(1000, |w| w.walk(a, at(0.0)));
+    let ida = w.id(a);
+    // 10 bursts of 3 poses 2 ms apart (a stalled game sending what it owed), a burst every 150 ms.
+    let mut sent = 0u32;
+    let start = w.now;
+    w.run(1600, |w| {
+        let since = w.now - start;
+        if since % 150 < 6 && since % 2 == 0 && sent < 30 {
+            let l = w.local(a);
+            w.cl[a].send_move(ida, at(1.0 + sent as f32), l);
+            sent += 1;
+        }
+    });
+    assert_eq!(sent, 30);
+    let r = &w.cl[b].remotes[&ida];
+    let moving = (0..r.timeline.len()).filter(|&i| r.timeline.nth(i).is_some_and(|(_, p)| p.pos[0] > 0.5)).count();
+    assert_eq!(moving, 30, "bunched poses seen by B");
+}
+
 // ---- stage 2: vehicles, weapons, health --------------------------------------------------------
 
 use vimp_proto::{
