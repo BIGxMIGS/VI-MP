@@ -260,7 +260,7 @@ A server's owner can keep its players' logs to find what went wrong in their gam
   `license:` identifier, and the server's name and version. In a name only letters, digits, `-` and `_` stay.
 - Limits: 32 KB a second from one player (past that it is dropped, and the file says how much),
   `vimp_client_log_max_mb` a file (50) and `vimp_client_logs_total_mb` for the folder (2000; past that nothing is
-  written and the console says so once). Control characters but tab and new line become `?`.
+  written and the console says so once). Control characters but tab, new line and carriage return become `?`.
 - The client's log holds no password or key. Old files are not removed by the server.
 - The last session first: at every start a client keeps its last log as `vimp-<name>-anterior.log`. When that
   session did not close cleanly (its `vimp-<name>-sesion.txt` was still there: a crash, a hang ended by hand) and

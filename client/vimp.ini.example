@@ -38,6 +38,14 @@ delay_max_ms=400
 delay_stall_ms=150
 ; Beyond this distance from where it should be, a remote ped is placed instead of walking.
 teleport_m=8
+; catchup_rate (move=lead): a remote player's copy that falls more than catchup_from_m behind is slid back toward where
+; it should be (this part of the gap a second, a few cm a frame, its walk animation going on) until it is within
+; catchup_to_m; nearer, it walks on its own. Without it (0, as in 0.2.7) a copy 3 m behind is placed half way: a
+; running copy fell 0.9-1.3 m behind and jumped 1.5 m about once a second, seen as running in place and teleporting.
+; The log's "moving:" part says how many frames it was "caught up".
+catchup_rate=1.5
+catchup_from_m=1.0
+catchup_to_m=0.4
 ; place_offset=0: a remote ped placed (far off, or part of the way when it lags 3 m) is put at its pose's height
 ; (SET_ENTITY_COORDS_NO_OFFSET); 1: SET_ENTITY_COORDS, which lifts it ~1 m (it flew, then fell), as before.
 place_offset=0
