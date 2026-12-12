@@ -47,6 +47,18 @@
 # A chat line to everyone when a player dies: "Ana killed Beto" (the last player whose hit reached them, within
 # 10 s), "Ana ran over Beto" (with their car), or "Beto died" (anything else). Default: on.
 #set vimp_death_messages "on"
+# Keep the players' game logs (vimp.log), sent by their games while they play here, to find what went wrong:
+# client-logs/<UTC date>/<UTC time>-<name>-id<id>.log, one file per visit. Each player is told so in the chat.
+# Limits: 50 MB a file, 2000 MB in all. Default: off.
+#set vimp_client_logs "on"
+#set vimp_client_logs_dir "client-logs"
+#set vimp_client_log_max_mb 50
+#set vimp_client_logs_total_mb 2000
+# Keep this console in a file too, one per start (server-logs/<UTC date>_<UTC time>.log), so it outlives a
+# restart or an update. Past the folder's limit nothing more is written. Default: off.
+#set vimp_server_log "on"
+#set vimp_server_log_dir "server-logs"
+#set vimp_server_log_total_mb 500
 # Where freeroam players start: x,y,z or x,y,z,heading. Default: the game's own start.
 #set vimp_spawn "0.0,0.0,0.0,0.0"
 # Metres within which players see each other. 50 to 1000. Default: 300.

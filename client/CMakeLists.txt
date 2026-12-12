@@ -142,6 +142,15 @@ target_compile_options(pending_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(logup_test logup_test.cpp)
 target_compile_options(logup_test PRIVATE /W4 /EHsc /utf-8)
 
+# crashlog_test: the hang watch, exception names and the previous session's excerpt (crashlog.h), no game.
+add_executable(crashlog_test crashlog_test.cpp)
+target_compile_options(crashlog_test PRIVATE /W4 /EHsc /utf-8)
+
+# crashwatch_test: the crash filter and the hang watch (crashwatch.h) for real, in a child that stands still and
+# crashes on purpose, no game.
+add_executable(crashwatch_test crashwatch_test.cpp)
+target_compile_options(crashwatch_test PRIVATE /W4 /EHsc /utf-8)
+
 # pads_test: the one-controller-per-game filter (pads.h) on this program's own XInput imports, no game.
 add_executable(pads_test pads_test.cpp)
 target_compile_options(pads_test PRIVATE /W4 /EHsc /utf-8)

@@ -620,6 +620,11 @@ int draw(Ped me, bool meValid, uint64_t now) {
         }
         if (!g_chatClosingKey && g_chatHoldFrames > 0) --g_chatHoldFrames;
     }
+    static bool fontWarm = false;  // chat_font_warm: the chat's face loaded as we join (kit::plainWarm)
+    if (!fontWarm && g_cfg.chatFontWarm && g_chatOn && g_myId >= 0) {
+        fontWarm = true;
+        logf("ui: chat font loaded ahead in %llu ms (chat_font_warm=0: at the first line)", (unsigned long long)kit::plainWarm());
+    }
     kit::chat(g_typing, g_entry);
     // The server went quiet (netlost.h): the countdown, then "disconnected" for 10 s.
     if (g_lost.lostSince || (g_lost.dropped && now - g_lostAt < 10000)) {
