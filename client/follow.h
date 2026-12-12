@@ -52,6 +52,14 @@ struct Params {
     // placed plays no run, so the frames between keep the animation going), the part of the gap for the time since
     // the last slide. 1: every frame, as before.
     int catchupMovingEvery = 1;
+    // lead: trim (vimp.ini trim_max_m, the server's vimp_trim_max_m; 0: off, as before). Every frame a moving copy
+    // that animates (its own speed >= 0.25 m/s) and whose walk order is not new this frame is set this much at most
+    // toward its pose (trimGain of the gap per 60 Hz frame, at most half of it), with SET_ENTITY_COORDS_NO_OFFSET:
+    // a few cm keep the run animation (GotTwoApples docs/research/loco2, Cause 2: that call does not clear tasks),
+    // where the catch-up's part-of-the-gap slides (10-25 cm a frame at 2 m) were seen gliding with no legs. Past
+    // catchupMovingFromM the catch-up still takes over.
+    float trimMaxM = 0.0f;
+    float trimGain = 0.12f;
     uint32_t taskEveryMs = 200;
     // lead: a new walk order only when it changes something (each one restarts the ped's stride):
     // the gait changed, the way turned more than this, the ped is near the last goal, or this long passed. 0: always.
@@ -114,6 +122,7 @@ struct State {
 struct Step {
     bool place = false;    // SET_ENTITY_COORDS to placePos, heading
     bool caught = false;   // lead: this place is the catch-up (a few cm toward the pose), not a placing
+    bool trim = false;     // lead: this catch-up is a trim (at most trimMaxM, the walk order goes on)
     float placePos[3] = {};
     bool setVel = false;   // SET_ENTITY_VELOCITY to vel
     float vel[3] = {};
@@ -225,7 +234,26 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
     // frame does not walk, its walk animation played in place and the copy slid along (12-12).
     // The catch-up slides only a copy that is well behind (catchupFromM), and only until it is near (catchupToM): near
     // its pose it walks on its own, and a copy that fell behind slides back instead of jumping half the way.
-    if (mode == LEAD && k.catchupRate > 0) {
+    bool trimmed = false;
+    if (mode == LEAD && k.trimMaxM > 0 && moving && !o.task && !o.place && s.lastIssued && herr > 0.05f &&
+        herr <= k.catchupMovingFromM && s.lastStep && now > s.lastStep) {
+        float cs = std::sqrt(curVel[0] * curVel[0] + curVel[1] * curVel[1]);
+        if (cs >= 0.25f) {
+            float dt = std::fmin(static_cast<float>(now - s.lastStep) / 1000.0f, 0.1f);
+            float scale = std::fmin(std::fmax(dt * 60.0f, 0.25f), 2.0f);
+            float st = std::fmin(std::fmin(herr * k.trimGain * scale, k.trimMaxM), herr * 0.5f);
+            float f = st / herr;
+            o.place = true;
+            o.caught = true;
+            o.trim = true;
+            o.placePos[0] = cur[0] + dx * f;
+            o.placePos[1] = cur[1] + dy * f;
+            o.placePos[2] = cur[2] + (std::fabs(dz) >= 0.25f ? dz * f : 0.0f);  // small height errors: the game's
+            s.catching = false;
+            trimmed = true;
+        }
+    }
+    if (mode == LEAD && k.catchupRate > 0 && !trimmed) {
         bool goes = speed > 0.5f;
         float from = goes ? k.catchupMovingFromM : k.catchupFromM, to = goes ? k.catchupMovingToM : k.catchupToM;
         if (goes && k.catchupMovingS > 0) {
