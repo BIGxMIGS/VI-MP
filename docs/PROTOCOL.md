@@ -219,6 +219,10 @@ rate (the same as player hits), and is not its owner; damage over 250 is capped.
 each change, at most 4 times a second, a death at once), which every copy follows. The console's `combat:` line
 counts them (`on people N dropped M`).
 
+Clothes: the owner sends what a person wears in the OUTFIT nodes (9 to 11) of the person's entity, as a player does
+of itself (`npc_outfit`); the server keeps and passes them as any node, and a copy is dressed in them as a player's
+copy is.
+
 ## PvP
 
 Damage between players is decided by the shooter (ReVIved-MP's model; `server/src/combat.rs`, `server/src/pvp.rs`,
