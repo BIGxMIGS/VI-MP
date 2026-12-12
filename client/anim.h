@@ -246,7 +246,9 @@ inline int firstFreeSeat(const std::vector<bool>& occupied, int except = -2) {
 }
 
 // ---- wire --------------------------------------------------------------------------------------
-// NODE_MOTION (6): u8 motion, u8 bits (0 ducking, 1 getting into a vehicle), u16 that vehicle's net id, i8 its seat.
+// NODE_MOTION (6): u8 motion, u8 bits (0 ducking, 1 getting into a vehicle), u16 that vehicle's net id, i8 its seat;
+// then (0.2.8+) u32 t, the shared-clock time of the pose it goes with, so a receiver plays the state when its timeline
+// reaches that pose and not up to delay_max_ms before (an older client reads the first 5 bytes and sends 5).
 constexpr uint8_t NODE_MOTION = 6;
 // NODE_CONTROLS (7), on a vehicle: i8 steering (-127 left .. 127 right as the game reads it), u8 throttle, u8 brake,
 // u8 handbrake (0..255).
@@ -261,6 +263,9 @@ struct MotionNode {
     uint8_t motion = 0, bits = 0;
     uint16_t enterNet = 0;
     int8_t enterSeat = 0;
+    uint32_t t = 0;      // the shared-clock time it happened at (hasT: the sender said; an older one does not)
+    bool hasT = false;
+    // The state only: the same state at another time is no change (a sender sends a node only when its state changes).
     bool operator==(const MotionNode& o) const {
         return motion == o.motion && bits == o.bits && enterNet == o.enterNet && enterSeat == o.enterSeat;
     }
@@ -268,8 +273,11 @@ struct MotionNode {
 };
 
 inline std::vector<uint8_t> motionData(const MotionNode& m) {
-    return {m.motion, m.bits, static_cast<uint8_t>(m.enterNet & 0xFF), static_cast<uint8_t>(m.enterNet >> 8),
-            static_cast<uint8_t>(m.enterSeat)};
+    std::vector<uint8_t> d{m.motion, m.bits, static_cast<uint8_t>(m.enterNet & 0xFF), static_cast<uint8_t>(m.enterNet >> 8),
+                           static_cast<uint8_t>(m.enterSeat)};
+    if (m.hasT)
+        for (int i = 0; i < 4; ++i) d.push_back(static_cast<uint8_t>(m.t >> (8 * i)));
+    return d;
 }
 inline bool readMotion(const std::vector<uint8_t>& d, MotionNode& m) {
     if (d.size() < 2) return false;
@@ -280,7 +288,39 @@ inline bool readMotion(const std::vector<uint8_t>& d, MotionNode& m) {
         m.enterNet = static_cast<uint16_t>(d[2] | d[3] << 8);
         m.enterSeat = static_cast<int8_t>(d[4]);
     }
+    if (d.size() >= 9) {
+        m.t = static_cast<uint32_t>(d[5]) | static_cast<uint32_t>(d[6]) << 8 | static_cast<uint32_t>(d[7]) << 16 |
+              static_cast<uint32_t>(d[8]) << 24;
+        m.hasT = true;
+    }
     return true;
+}
+
+// motion_timeline: when a MOTION node that came is played. Stances (down, ducking, climbing) act on the state its
+// sender had when the receiver's timeline reaches it, at the place the copy is drawn then: applied as it came, a
+// stance began up to the whole playback delay (70-400 ms) before the copy got there. Its time: the sender's (`t`),
+// or for an older sender the newest pose we had when it came (it is sent in the same frame as a pose). One that waited
+// longer than `maxWaitMs` (a clock far off) is played anyway.
+struct TimedMotion {
+    uint32_t t = 0;
+    uint64_t came = 0;
+    MotionNode m;
+};
+
+inline uint32_t motionTime(const MotionNode& m, bool haveNewest, uint32_t newestPoseT, uint32_t nowShared) {
+    return m.hasT ? m.t : (haveNewest ? newestPoseT : nowShared);
+}
+
+// Pops what is due into `shown`; true when `shown` changed.
+template <typename Q>
+inline bool motionDue(Q& queue, uint32_t drawnAt, uint64_t now, MotionNode& shown, uint32_t maxWaitMs = 1500) {
+    bool changed = false;
+    while (!queue.empty() && (static_cast<int32_t>(drawnAt - queue.front().t) >= 0 || now - queue.front().came > maxWaitMs)) {
+        changed = changed || queue.front().m != shown;
+        shown = queue.front().m;
+        queue.pop_front();
+    }
+    return changed;
 }
 
 struct Controls {

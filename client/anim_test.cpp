@@ -1,6 +1,7 @@
 // anim_test: the pure decisions of anim.h (motion, the jump detector, boarding, seats, the new wire data), no game.
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <string>
 
 #include "anim.h"
@@ -203,6 +204,17 @@ static void wireTests() {
     CHECK(readMotion(d, r) && r == m);
     CHECK(!readMotion({1}, r));
     CHECK(readMotion({4, 0}, r) && r.motion == M_JUMP && r.enterNet == 0);
+    CHECK(!r.hasT);
+    // 0.2.8: the time of the pose it goes with, after the 5 bytes an older client reads.
+    MotionNode timed = m;
+    timed.t = 0xDEADBEEFu;
+    timed.hasT = true;
+    d = motionData(timed);
+    CHECK(d.size() == 9);
+    CHECK(readMotion(d, r) && r == m && r.hasT && r.t == 0xDEADBEEFu);
+    CHECK(timed == m);  // the same state at another time is no change: no node is sent for it
+    std::vector<uint8_t> old(d.begin(), d.begin() + 5);
+    CHECK(readMotion(old, r) && r == m && !r.hasT);
 
     Controls c{-1.f, 0.5f, 1.f, 0.f};
     d = controlsData(c);
@@ -228,7 +240,37 @@ static void wireTests() {
     CHECK(!readMelee({1}, rm));
 }
 
+// motion_timeline: a node waits until the timeline reaches its moment; one that waited too long is played anyway.
+static void timelineTests() {
+    std::deque<TimedMotion> q;
+    MotionNode a, b, shown;
+    a.motion = M_RAGDOLL;
+    b.motion = M_IDLE;
+    b.bits = MB_DUCK;
+    q.push_back({1000, 50, a});
+    q.push_back({1200, 60, b});
+    CHECK(!motionDue(q, 900, 100, shown) && q.size() == 2);  // drawn before both: nothing yet
+    CHECK(motionDue(q, 1000, 120, shown) && shown == a && q.size() == 1);
+    CHECK(!motionDue(q, 1100, 140, shown) && shown == a);
+    CHECK(motionDue(q, 1300, 160, shown) && shown == b && q.empty());
+    // The time wraps (u32 ms): 10 ms after the wrap is after 4294967290.
+    q.push_back({4294967290u, 200, a});
+    CHECK(motionDue(q, 10, 210, shown) && shown == a);
+    // A clock far off: played after 1.5 s of waiting whatever its time says.
+    q.push_back({50000, 300, b});
+    CHECK(!motionDue(q, 1000, 1700, shown));
+    CHECK(motionDue(q, 1000, 1801, shown) && shown == b);
+    // An older sender: the newest pose we had when it came, else the shared clock then.
+    CHECK(motionTime(a, true, 777, 999) == 777);
+    CHECK(motionTime(a, false, 0, 999) == 999);
+    MotionNode t = a;
+    t.t = 555;
+    t.hasT = true;
+    CHECK(motionTime(t, true, 777, 999) == 555);
+}
+
 int main() {
+    timelineTests();
     motionTests();
     jumpTests();
     boardTests();

@@ -32,6 +32,18 @@ adaptive_delay=1
 ; over 0.4 s (lost poses) or a teleport is drawn straight. linear: always straight (as before 0.2.7).
 interp=hermite
 delay_max_ms=400
+; motion_timeline=1: a player's stances (down, ducking, climbing) start when their copy gets to where they did them
+; (the MOTION node is played on the copy's timeline, like poses and jumps); 0: as the node comes, up to delay_max_ms
+; early. Getting into a car still starts as soon as it is known.
+motion_timeline=1
+; sync_log=1: every 10 s a "sync:" line per remote player in vimp.log: poses a second and gaps that lost poses, how
+; late they come and how far behind the copy is drawn, frames past its newest pose, events that came after their moment
+; (a shot or a jump played late) and how early MOTION nodes come. The "net:" line says how often the reliable lane was
+; held back by a lost datagram. 0: no "sync:" line.
+sync_log=1
+; sync_stats=1: in a normal session, the observe measurements of the other players (how far their copy is from its
+; pose, gait matches, aim facing; an "observe: summary" every 30 s) without dev=1 and without moving you beside them.
+sync_stats=0
 ; delay_stall_ms: when your own game stops for longer than this (ms: loading, a hitch), the other players' moves read
 ; right after are not taken as a slow network. Counted, one 1.7 s hitch put a player on a 2 ms ping 400 ms behind for
 ; ~10 s. 0: they count, as before.

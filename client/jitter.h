@@ -55,6 +55,15 @@ struct Lateness {
         lastAt = now;
     }
 
+    // A percentile (0..1) of the last latenesses, for the log; INT32_MIN with fewer than 5.
+    int32_t pct(float q) const {
+        if (late.size() < 5) return INT32_MIN;
+        std::vector<int32_t> v(late.begin(), late.end());
+        size_t i = static_cast<size_t>(q * static_cast<float>(v.size() - 1) + 0.5f);
+        std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(i), v.end());
+        return v[i];
+    }
+
     // The delay this sender needs (ms). No poses yet: delay_ms.
     int target(const Params& k) const {
         if (late.size() < 5) return k.minMs;
@@ -63,6 +72,39 @@ struct Lateness {
         std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(i), v.end());
         int want = v[i] + k.intervalMs + k.marginMs;
         return std::max(k.minMs, std::min(want, k.maxMs));
+    }
+};
+
+// A sender's pose interval: the median of the last 15 gaps between its poses as they come (only a pose newer than all
+// before it counts). 50 ms for a player at 20 Hz, 100 for a person shared at npc_rate 10. One lost pose makes one gap
+// of 100, which the median does not follow.
+//   add() also tells when poses were lost (the sync: log). With adaptive_delay off a person shared at 10 Hz drawn with
+//   a player's delay_ms ran past its newest pose half the time (carried forward by its velocity, then pulled back when
+//   the next came: it shook); extraMs() is the delay it needs on top (the adaptive delay uses senderInterval instead).
+struct Interval {
+    static constexpr int kKept = 15;
+    uint16_t ring[kKept] = {};
+    int n = 0, at = 0;
+    int ms = 50;
+
+    // The newest pose came `gapMs` after the one before; true: poses were lost between them (over 1.5x the interval).
+    bool add(int32_t gapMs) {
+        if (gapMs <= 0 || gapMs > 2000) return false;
+        ring[at] = static_cast<uint16_t>(gapMs);
+        at = (at + 1) % kKept;
+        if (n < kKept) ++n;
+        if (n >= 5) {
+            uint16_t v[kKept];
+            std::copy(ring, ring + n, v);
+            std::nth_element(v, v + n / 2, v + n);
+            ms = v[n / 2];
+        }
+        return n >= 5 && gapMs * 2 > ms * 3 + 20;  // not before the interval is known (a 10 Hz sender's first gaps)
+    }
+
+    int extraMs(const Params& k) const {
+        int e = ms - k.intervalMs;
+        return e < 0 ? 0 : e > 200 ? 200 : e;
     }
 };
 

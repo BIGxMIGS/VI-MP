@@ -846,6 +846,19 @@ pub fn read_motion(d: &[u8]) -> Option<(u8, u8, u16, i8)> {
     Some((state, bits, net, d.get(4).map_or(0, |b| *b as i8)))
 }
 
+/// MOTION node with the shared-clock time of the pose it goes with (0.2.8): the receiver plays the state when its
+/// timeline reaches that pose (`motion_timeline`). An older client reads the first 5 bytes.
+pub fn motion_at(state: u8, bits: u8, enter_net: u16, enter_seat: i8, t: u32) -> Vec<u8> {
+    let mut v = motion(state, bits, enter_net, enter_seat);
+    v.extend_from_slice(&t.to_le_bytes());
+    v
+}
+
+/// The time a MOTION node carries; None from an older sender.
+pub fn read_motion_time(d: &[u8]) -> Option<u32> {
+    d.get(5..9).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
 /// CONTROLS node: steering -1..1 (left negative, as the game reads it), throttle, brake, handbrake 0..1.
 pub fn controls(steer: f32, throttle: f32, brake: f32, handbrake: f32) -> Vec<u8> {
     let u = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -1273,6 +1286,11 @@ mod tests {
         assert_eq!(read_motion(&m), Some((MOTION_SPRINT, 3, 0x1234, -1)));
         assert_eq!(read_motion(&[MOTION_JUMP, 0]), Some((MOTION_JUMP, 0, 0, 0)));
         assert_eq!(read_motion(&[1]), None);
+        assert_eq!(read_motion_time(&m), None);
+        let mt = motion_at(MOTION_SPRINT, MB_DUCK | MB_ENTERING, 0x1234, -1, 0xDEAD_BEEF);
+        assert_eq!(mt, vec![3, 3, 0x34, 0x12, 0xFF, 0xEF, 0xBE, 0xAD, 0xDE]);
+        assert_eq!(read_motion(&mt), Some((MOTION_SPRINT, 3, 0x1234, -1)));
+        assert_eq!(read_motion_time(&mt), Some(0xDEAD_BEEF));
         let c = controls(-1.0, 0.5, 1.0, 0.0);
         assert_eq!(c, vec![0x81, 128, 255, 0]);
         let r = read_controls(&c).unwrap();

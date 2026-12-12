@@ -70,7 +70,7 @@ Nodes:
 | 3 | WEAPON | u64 weapon (0: unarmed), u8 flags (bit 0 aiming); while aiming also f32 x, y, z (where it aims) | the owner, when it changes; the weapon is the game's item hash (low 32 bits; `weapon_give` maps an info hash back to its item and sends empty hands as 0) |
 | 4 | VEHICLE | u16 vehicle net (0: on foot), i8 seat (-1 driver) | the owner, when it changes |
 | 5 | HEALTH | i16 health, u8 dead | the owner, when it changes (at most 4 times a second; a death or a respawn at once) |
-| 6 | MOTION | u8 motion, u8 bits, u16 vehicle net, i8 seat | the owner, when it changes (at most 10 times a second) |
+| 6 | MOTION | u8 motion, u8 bits, u16 vehicle net, i8 seat; then (0.2.8) u32 t | the owner, when it changes (at most 10 times a second) |
 | 7 | CONTROLS | i8 steering (-127..127), u8 throttle, u8 brake, u8 handbrake (0..255) | a vehicle's owner while driving it, when they change (at most 10 times a second) and once a second besides; versioned per vehicle (`car_controls_send`; what a receiver does with them: `car_controls`) |
 | 8 | VEHSTATE | u8 doors open, u8 doors broken, u8 tyres burst, u8 windows gone (bit = index), u8 body health x 250, u8 engine health x 250, u8 flags (see below), u32 preset (0: not known) | a vehicle's owner, when it changes (`veh_state`) |
 | 9, 10, 11 | OUTFIT | u8 format (1 or 2), u8 parts (1 to 3), u8 items in all (at most 64), u8 0 or item byte size (12 for format 2), u32 fold; then items: format 1 — up to 24× (u32 hash, u32 variant); format 2 — up to 15× (hash, variant, u32 MetaPed category) per part | a player, about itself, when what it wears changes (`outfit_sync`); see below |
@@ -83,6 +83,12 @@ MOTION (animation sync, client/anim.h) is one state, beside the pose flags (whic
 1 walk, 2 run, 3 sprint, 4 jump, 5 fall, 6 swim, 7 climb, 8 ragdoll, 9 cover (this build has no native for it:
 never sent yet), 10 in a vehicle, 11 dead. Bits: 0 ducking, 1 getting into vehicle `net` (0: one without an id),
 seat `seat`. A copy walks into that vehicle with the animation when it is near (`enter_anim`).
+Since 0.2.8 the node ends with `t`, the shared-clock time of the pose it was sent with. A receiver with
+`motion_timeline=1` (default) keeps each MOTION until its timeline reaches `t` and only then lets the stances act on it
+(down, ducking, climbing), so a copy goes down or ducks where its player did, not where it is drawn when the node comes
+(up to the whole playback delay before); getting into a vehicle still acts on the node as it comes. For a node with no
+`t` (an older sender) the newest pose's time when it came stands in; one that waited over 1.5 s is played anyway. An
+older client reads the first 5 bytes, and the server passes the node on as it is.
 Nodes 6-7 and event 5 are new in 0.2.5: the server passes every node and event kind on as it is, and an older
 client ignores the kinds it does not know, so 0.2.x servers and clients keep working with them.
 
@@ -349,6 +355,10 @@ not shown to anyone, and needs ACE `command.<name>` unless the command is not re
   newest poses are measured as they come (the shared clock then minus their time); a remote is drawn behind by the
   90th percentile of the last 60 of them plus one pose interval (50 ms) and 10 ms, never under `delay_ms` nor over
   `delay_max_ms` (400), moving toward it at 0.15 ms a ms up and 0.03 down. A vehicle goes with its owner's.
+  The interval in that target is each sender's own (the median gap of its last ~20 pose times, 20..100 ms). With
+  `adaptive_delay=0` a sender whose poses come further apart than ours (a person shared at `npc_rate` 10, every
+  100 ms) is drawn that much further behind than `delay_ms` (the median of its last 15 gaps, less ours, at most
+  200 ms), or its timeline runs past its newest pose between two of them (carried forward, then pulled back: it shook).
 - A remote with no pose for 5 s (the network stopped, then came back before the client joined again) loses its copy
   but not its record: the server still counts it in range and sends no ENTITY again, so its next pose makes it again.
   It is forgotten after 60 s without news, or at its GONE.
