@@ -1812,6 +1812,7 @@ void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {
         break;
     }
     case KIND_START: {
+        if (!g_scriptsHelloAt) g_scriptsHelloAt = GetTickCount64();
         std::string res, s;
         std::vector<std::string> list;
         if (!takeStr(p, n, res)) break;

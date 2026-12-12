@@ -648,7 +648,7 @@ inline void joinScreen(const JoinScreenView& v) {
     text("PROGRESS", x + pad, ty + u(14), u(12), BOLD, kMist2, 1, 0, false, 80);
     text(pct, x + pad, ty + u(30), u(28), BOLD, kSand, 1, 0, false, 10);
     text("RESOURCES", x + pad + colW, ty + u(14), u(12), BOLD, kMist2, 1, 0, false, 80);
-    text(std::to_string(v.log.size()), x + pad + colW, ty + u(30), u(28), BOLD, kSand, 1, 0, false, 10);
+    text(std::to_string(v.resourceCount), x + pad + colW, ty + u(30), u(28), BOLD, kSand, 1, 0, false, 10);
     text("STATUS", x + pad + 2 * colW, ty + u(14), u(12), BOLD, kMist2, 1, 0, false, 80);
     if (!v.detail.empty()) {
         auto lines = wrap(v.detail, u(16), SEMI, colW - u(6), 2);
