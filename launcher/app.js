@@ -552,17 +552,28 @@
     const pct = Math.round(Math.min(100, Math.max(0, (st.join.progress || 0) * 100)));
     const log = st.join.log || [];
     const step = st.join.step || 'Connecting';
-    el.innerHTML = `<header class="jf-titlebar"><div class="vimp"><span>VI</span><span class="dp"><i></i><i></i></span><span>MP</span></div><em>Connecting</em></header>
-      <div class="jf-pane"><div class="jf-card">
-        <div class="stripe"><i></i><i></i><i></i></div>
-        <div class="jf-head"><div class="mode">${esc(joinMode())}</div>
-          <h2>${esc(step)}</h2>
-          <div class="meta"><span>${esc(st.join.server || st.join.addr || '')}</span>${st.join.addr && st.join.server !== st.join.addr ? `<span>${esc(st.join.addr)}</span>` : ''}</div></div>
-        <div class="jf-stats"><div><small>Progress</small><b class="num">${pct}%</b></div>
-          <div><small>Status</small><div class="status">${esc(st.join.sub || '…')}</div></div></div>
-        <div class="jf-progress"><div class="jf-slots"><i style="width:${pct}%"></i></div></div>
-        <div class="jf-log"><h3>Session log</h3>${log.length ? log.map((l, i) => `<div class="${i === log.length - 1 ? 'cur' : ''}">${esc(l)}</div>`).join('') : '<div class="cur">Waiting for the server…</div>'}</div>
-      </div></div>`;
+    const name = st.join.server || st.join.addr || 'Server';
+    const m = MODES[st.join.mode] || [st.join.mode || joinMode(), ''];
+    const modeLine = [m[0], st.join.language].filter(Boolean).join(' · ') || joinMode();
+    const res = st.join.resources || [];
+    const photo = st.join.photo ? `background-image:url('${esc(st.join.photo)}')` : '';
+    el.innerHTML = `<div class="join-backdrop" aria-hidden="true"></div>
+      <aside class="detail join-panel">
+      <div class="photo" style="${photo}"><div class="over"><div class="mode">${esc(modeLine)}</div><h2>${esc(name)}</h2></div></div>
+      <div class="stripe"><i></i><i></i><i></i></div>
+      <div class="body-pane">
+        <div class="stats">
+          <div><small>Progress</small><b class="num">${pct}<em>%</em></b></div>
+          <div><small>Resources</small><b>${res.length || st.join.resourceCount || 0}</b></div>
+          <div><small>Phase</small><b style="font-size:22px">${esc(joinMode())}</b></div>
+        </div>
+        <p>${esc(st.join.sub || step)}</p>
+        ${res.length ? `<div><h3>Resources it downloads</h3><div class="resources">${res.slice(0, 5).map((r) => `<span>${esc(r)}</span>`).join('')}${res.length > 5 ? `<span>+${res.length - 5}</span>` : ''}</div></div>` : ''}
+        <div><h3>Session log</h3><div class="join-log">${log.length ? log.map((l, i) => `<div class="${i === log.length - 1 ? 'cur' : ''}">${esc(l)}</div>`).join('') : '<div class="cur">Waiting for the server…</div>'}</div></div>
+        <div class="join-bar"><div class="slots"><i style="width:${pct}%"></i></div></div>
+      </div>
+      <div class="enter"><div class="connect no"><span>${esc(step)}</span><small class="num">${pct}%</small></div></div>
+      </aside>`;
   };
   const endJoin = (err) => {
     clearInterval(st.joinTick);
@@ -585,7 +596,8 @@
   const startJoin = (s) => {
     const res = (s.resources || []).filter(Boolean);
     st.join = {
-      active: true, server: s.name, addr: s.addr, resources: res,
+      active: true, server: s.name, addr: s.addr, resources: res, resourceCount: res.length,
+      photo: s.photo, mode: s.mode, language: s.language,
       progress: 0.06, step: JOIN_STEPS[0][0], sub: JOIN_STEPS[0][1],
       log: [`Connecting to ${s.addr}`, `Server: ${s.name}`], resIdx: 0, tick: 0,
     };

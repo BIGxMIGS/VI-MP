@@ -332,6 +332,7 @@ void drawJoinScreen(Ped me, bool meValid, uint64_t now) {
     scripts::JoinProgress jp;
     if (g_cfg.scripts) jp = scripts::joinProgress();
     j.log = jp.log;
+    j.resourceCount = jp.resourceCount;
 
     if (!g_refused.empty()) {
         j.phase = 5;
@@ -352,7 +353,7 @@ void drawJoinScreen(Ped me, bool meValid, uint64_t now) {
             j.log.push_back(g_connecting);
         } else {
             j.phase = 0;
-            j.headline = "FETCHING SERVER";  // Barlow Black Italic, caps (IDENTITY.md)
+            j.headline = "FETCHING SERVER";
             j.detail = "Contacting the server and waiting for a slot...";
             j.progress = 0.1f + 0.06f * (0.5f + 0.5f * std::sin(static_cast<float>(now % 1800) / 1800.f * 3.14159f));
         }

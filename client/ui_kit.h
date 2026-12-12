@@ -600,6 +600,7 @@ struct JoinScreenView {
     std::string headline;
     std::string detail;
     float progress = 0.f;
+    size_t resourceCount = 0;
     std::vector<std::string> log;
 };
 
@@ -641,21 +642,23 @@ inline void joinScreen(const JoinScreenView& v) {
 
     ty += headH;
     rect(x + pad, ty, w - 2 * pad, 1, kNight2, 1);
-    const float colW = (w - 2 * pad) / 2;
-    text("PROGRESS", x + pad, ty + u(14), u(12), BOLD, kMist2, 1, 0, false, 80);
+    const float colW = (w - 2 * pad) / 3;
     char pct[16];
     snprintf(pct, sizeof pct, "%d%%", static_cast<int>(std::round(std::clamp(v.progress, 0.f, 1.f) * 100)));
+    text("PROGRESS", x + pad, ty + u(14), u(12), BOLD, kMist2, 1, 0, false, 80);
     text(pct, x + pad, ty + u(30), u(28), BOLD, kSand, 1, 0, false, 10);
-    text("STATUS", x + pad + colW, ty + u(14), u(12), BOLD, kMist2, 1, 0, false, 80);
+    text("RESOURCES", x + pad + colW, ty + u(14), u(12), BOLD, kMist2, 1, 0, false, 80);
+    text(std::to_string(v.log.size()), x + pad + colW, ty + u(30), u(28), BOLD, kSand, 1, 0, false, 10);
+    text("STATUS", x + pad + 2 * colW, ty + u(14), u(12), BOLD, kMist2, 1, 0, false, 80);
     if (!v.detail.empty()) {
-        auto lines = wrap(v.detail, u(16), SEMI, colW - u(8), 2);
+        auto lines = wrap(v.detail, u(16), SEMI, colW - u(6), 2);
         float dy = ty + u(28);
         for (const auto& l : lines) {
-            text(l, x + pad + colW, dy, u(16), SEMI, detailCol, 1, 0, false, 12);
+            text(l, x + pad + 2 * colW, dy, u(16), SEMI, detailCol, 1, 0, false, 12);
             dy += u(20);
         }
     } else
-        text("Waiting…", x + pad + colW, ty + u(30), u(16), SEMI, kMist, 1, 0, false, 12);
+        text("Waiting…", x + pad + 2 * colW, ty + u(30), u(16), SEMI, kMist, 1, 0, false, 12);
 
     ty += statH;
     const float barW = w - 2 * pad;
