@@ -404,6 +404,18 @@ impl Runtime {
                 Ok(())
             })?,
         )?;
+        let (h, v) = (host.clone(), vms.clone());
+        t.set(
+            "execute_as",
+            lua.create_function(move |_, (id, line): (u16, String)| {
+                // A command on behalf of a player in the game (a resource's own chat page): it runs as if they
+                // had typed it in the chat, with their access rights, not the resource's.
+                if !h.lock().unwrap().players.contains_key(&id) {
+                    return Ok(false);
+                }
+                Ok(Self::run_command(&h, &v, &line, id, None))
+            })?,
+        )?;
         let h = host.clone();
         t.set(
             "ace_check",
@@ -1137,6 +1149,40 @@ mod tests {
             .collect();
         let want = [(-1, "server: hi 5"), (7, "just text"), (7, "one"), (7, "two")];
         assert_eq!(said, want.map(|(t, l)| (t, l.to_string())));
+    }
+
+    #[test]
+    fn a_resource_runs_a_command_as_a_player() {
+        let root = tmp("execas");
+        let a = res(
+            &root,
+            "cars",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
+                ("s.lua", "RegisterCommand('car', function(src, args, raw) print(('car for %s: %s (%s)'):format(src, args[1], raw)) end, false)\n"),
+            ],
+        );
+        let b = res(
+            &root,
+            "mychat",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
+                (
+                    "s.lua",
+                    "RegisterCommand('go', function() print('ran', ExecutePlayerCommand(7, '/car sedan'), ExecutePlayerCommand(9, 'car x'), ExecutePlayerCommand(7, 'nothing')) end, false)\n",
+                ),
+            ],
+        );
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&a).unwrap();
+        rt.start(&b).unwrap();
+        rt.player_joined(7, "Lucía", "127.0.0.1:1", None);
+        prints(&mut rt);
+        rt.command("go", 0);
+        let p = prints(&mut rt);
+        // As player 7; player 9 is not in the game; a command nobody registered.
+        assert!(p.iter().any(|l| l.contains("car for 7: sedan")), "{p:#?}");
+        assert!(p.iter().any(|l| l.contains("ran true false false")), "{p:#?}");
     }
 
     #[test]

@@ -118,6 +118,11 @@ chat that only reaches players nearby cancels every line and sends its own with 
 handler, or none that cancels, the line goes out as before. Lines the server answers itself (the PvP commands,
 the admin commands and registered commands) do not raise it.
 
+A resource that carries the chat itself (a page of its own) runs what a player typed there with
+`ExecutePlayerCommand(playerId, '/car sedan')`: the command of another resource runs as if that player had typed it
+in VI:MP's chat, with the player's access rights. It returns true if a command of that name ran. This one is
+VI:MP's own, not FiveM's.
+
 `set vimp_pvp_commands off` in `server.cfg` takes `/passive`, `/pvp` and `/team` from the players, for servers that
 decide PvP themselves: the rule stays what `vimp_pvp` says, and those words are free for a resource to register.
 
