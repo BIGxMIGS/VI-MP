@@ -225,6 +225,13 @@ struct Settings {
     int meleeReact = 1;                      // melee_react=1: a blow taken is felt (a cry, a small push); 0 nothing
     // Weapons on the ground (drops.h).
     bool logUpload = true;                   // log_upload=0: our log is not offered to servers that keep them
+    // First person (firstperson.h).
+    bool firstPerson = true;                 // first_person=0: no key, no camera
+    int firstPersonKey = 'V';                // first_person_key: turns it on and off
+    float firstPersonHeight = 0.65f;         // first_person_height: the eye over our position when no head bone is found
+    float firstPersonForward = 0.12f;        // first_person_forward: the eye this far ahead of the head
+    float firstPersonFov = 70.0f;            // first_person_fov: degrees
+    bool firstPersonHint = true;             // first_person_hint=0: its key is not shown beside the badge
     bool weaponDropSync = true;              // weapon_drop_sync=0: no weapons dropped or picked up between players
     bool weaponDropOnDeath = true;           // weapon_drop_on_death=0: dying drops nothing
     int weaponDropKey = 0;                   // weapon_drop_key: lets the weapon in hand go (none by default)
@@ -571,6 +578,15 @@ void loadSettings() {
     g_cfg.meleeReact = iniString("melee_react", "1") == "0" ? 0 : 1;
     g_cfg.weaponDropSync = iniString("weapon_drop_sync", "1") != "0";
     g_cfg.logUpload = iniString("log_upload", "1") != "0";
+    g_cfg.firstPerson = iniString("first_person", "1") != "0";
+    {
+        int k = keyByName(iniString("first_person_key", "V"));
+        g_cfg.firstPersonKey = k ? k : 'V';
+    }
+    g_cfg.firstPersonHeight = std::max(0.0f, std::min(2.0f, static_cast<float>(std::atof(iniString("first_person_height", "0.65").c_str()))));
+    g_cfg.firstPersonForward = std::max(0.0f, std::min(0.5f, static_cast<float>(std::atof(iniString("first_person_forward", "0.12").c_str()))));
+    g_cfg.firstPersonFov = std::max(30.0f, std::min(120.0f, static_cast<float>(std::atof(iniString("first_person_fov", "70").c_str()))));
+    g_cfg.firstPersonHint = iniString("first_person_hint", "1") != "0";
     g_cfg.weaponDropOnDeath = iniString("weapon_drop_on_death", "1") != "0";
     g_cfg.weaponDropKey = keyByName(iniString("weapon_drop_key", "none"));
     g_cfg.weaponPickupKey = keyByName(iniString("weapon_pickup_key", "E"));
@@ -3827,6 +3843,7 @@ void step(uint64_t now) {
 }  // namespace logsend
 #include "settings.h"
 #include "voice_ui.h"
+#include "firstperson.h"
 
 // /car [1-4 | 0x<model key>]: a car in front of us, with us at the wheel (car_command=0 turns it off). With
 // players_only there is no traffic, so this is how a player gets one. Made in tick() (spawnVehicle waits frames).
@@ -5753,6 +5770,7 @@ void tickBody() {
     voiceui::draw(now);
     // The settings menu (menu_key, F2) on top, and vimp.ini changes while playing (settings.h).
     settings::frame(now);
+    firstperson::step(me, now);  // after the overlay: its key hint goes beside the badge
 }
 
 void scriptMain() {

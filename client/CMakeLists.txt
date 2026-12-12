@@ -142,6 +142,10 @@ target_compile_options(pending_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(logup_test logup_test.cpp)
 target_compile_options(logup_test PRIVATE /W4 /EHsc /utf-8)
 
+# fpcam_test: first person's toggle, eye and forward step (fpcam.h), no game.
+add_executable(fpcam_test fpcam_test.cpp)
+target_compile_options(fpcam_test PRIVATE /W4 /EHsc /utf-8)
+
 # pads_test: the one-controller-per-game filter (pads.h) on this program's own XInput imports, no game.
 add_executable(pads_test pads_test.cpp)
 target_compile_options(pads_test PRIVATE /W4 /EHsc /utf-8)

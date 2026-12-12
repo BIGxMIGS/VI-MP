@@ -601,7 +601,8 @@ struct BadgeView {
     bool verWarn = false;        // the server runs another version
 };
 
-inline void badge(const BadgeView& v) {
+// Returns where it ends on the right (first person's key hint goes beside it).
+inline float badge(const BadgeView& v) {
     float h = u(40), x = u(24), y = H - u(24) - h, size = u(19);
     float lw = logoWidth(u(26));
     float logoBox = u(11) + lw + u(10) + lean(h);
@@ -650,6 +651,21 @@ inline void badge(const BadgeView& v) {
     if (!extra.empty()) tx += g + text(extra, tx + g, ty, size, SEMI, kMist, 1, 0, false, 20);
     if (!ping.empty()) tx += g + text(ping, tx + g, ty, size, BOLD, pingColour(v.ping), 1, 0, false, 20);
     if (!v.ver.empty()) text(v.ver, tx + g, ty + u(2), u(15), SEMI, v.verWarn ? kWarn : kMist, 1, 0, false, 20);
+    return x + logoBox - lean(h) + datW;
+}
+
+// A key and what it does, on the badge's row: [V] FIRST PERSON. `on`: the key lit, the label bright. Returns its width.
+inline float keyHint(float x, float y, float h, const std::string& key, const std::string& label, bool on) {
+    float size = u(15), pad = u(10), kh = h - u(14);
+    float kw = std::max(kh, measure(key, size, XBOLD, 0) + u(12));
+    float lw = measure(label, size, SEMI, 20);
+    float w = pad + kw + u(10) + lw + pad;
+    rect(x, y, w, h, kNight0, 0.86f);
+    float ky = y + (h - kh) / 2;
+    rect(x + pad, ky, kw, kh, on ? kFlamingo : kSand, 1);
+    text(key, x + pad + kw / 2, ky + (kh - size * 1.2f) / 2, size, XBOLD, kNight0, 1, 1, false, 0);
+    text(label, x + pad + kw + u(10), y + (h - size * 1.2f) / 2, size, SEMI, on ? kSand : kMist, 1, 0, false, 20);
+    return w;
 }
 
 // The connection-lost box, centred in the upper third (netlost.h): the server stopped answering, and we leave in
