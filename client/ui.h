@@ -436,7 +436,30 @@ void drawJoinScreen(Ped me, bool meValid, uint64_t now) {
 }
 
 // ---- connection badge (bottom left) -------------------------------------------------------------------
+// The game's minimap comes up bottom left for a few seconds with the down arrow, under the badge and the chat
+// (12-13 screenshot). Nothing a script calls tells it is shown (two trace counts, with and without it, differ only
+// in stats and traffic), so the key does: while it is held and map_show_s after, both go up by map_lift, gliding.
+extern bool g_typing, g_menuOpen;  // further down
+uint64_t g_mapUntil = 0;
+bool g_mapKeyDown = false;
+void liftOverMap(uint64_t now) {
+    if (g_cfg.mapKey && g_cfg.mapLift > 0) {
+        bool down = gameInFront() && !g_typing && !g_menuOpen && (GetAsyncKeyState(g_cfg.mapKey) & 0x8000);
+        if (down) g_mapUntil = now + static_cast<uint64_t>(g_cfg.mapShowMs);
+        if (down && !g_mapKeyDown) logf("hud: the minimap key, the badge and the chat go up for %d ms", g_cfg.mapShowMs);
+        g_mapKeyDown = down;
+    }
+    static uint64_t last = 0;
+    float dt = last && now > last ? std::fmin((now - last) / 1000.0f, 0.1f) : 0.0f;
+    last = now;
+    float goal = now < g_mapUntil ? kit::u(static_cast<float>(g_cfg.mapLift)) : 0.0f;
+    float step = kit::u(1400.0f) * dt;  // ~0.15 s for the whole way
+    float& y = kit::g_bottomLift;
+    y = std::fabs(goal - y) <= step ? goal : y + (goal > y ? step : -step);
+}
+
 void badge(uint64_t now) {
+    liftOverMap(now);
     int link = g_lost.dropped ? 4 : !g_refused.empty() ? 3 : (g_myId < 0 ? 0 : (g_lastPong && now - g_lastPong > 6000 ? 2 : 1));
     if (link != g_link) {
         if (link == 1 && g_link != 1) notice("", "Connected to " + g_cfg.server, kit::kOk);

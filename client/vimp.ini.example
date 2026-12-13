@@ -328,6 +328,12 @@ jacked_leave=0
 ; (front first), within 7 m, to ride along with whoever drives; the game's own key still takes the driver's seat.
 ; [passenger:]
 passenger_key=G
+; The game's minimap comes up bottom left for a few seconds with the down arrow, under VI:MP's badge and chat.
+; map_key (DOWN; none: off): that key; map_show_s (8): how long the badge and the chat stay up after it;
+; map_lift (200; 0: as before): how far they go up, in 1080p pixels. [hud: the minimap key]
+map_key=DOWN
+map_show_s=8
+map_lift=200
 ; passenger_seats=model: no more people in a car than its model has seats (a two-seater took three in beta.3); max:
 ; as beta.3. passenger_stay=1: the game moving you over to an empty driver's seat after G puts you back in your seat
 ; (passenger_flag: the ped flag set meanwhile to stop that move, 184 as in GTA V; 0: none). 0: as beta.3.

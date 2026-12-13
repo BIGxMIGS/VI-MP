@@ -279,6 +279,9 @@ struct Settings {
     bool weaponDropOnDeath = true;           // weapon_drop_on_death=0: dying drops nothing
     int weaponDropKey = 0;                   // weapon_drop_key: lets the weapon in hand go (none by default)
     int weaponPickupKey = 'E';               // weapon_pickup_key: picks up the weapon at our feet (none: off)
+    int mapKey = VK_DOWN;                    // map_key: the game's key for its minimap (none: the badge never moves)
+    int mapShowMs = 8000;                    // map_show_s: how long the minimap stays up after that key
+    int mapLift = 200;                       // map_lift: how far the badge and the chat go up meanwhile (0: as before)
     int passengerKey = 'G';                  // passenger_key: into the nearest car's free passenger seat (none: off)
     int passengerSeats = 1;                  // passenger_seats=model (1): no more people than the model's seats; max (0): as beta.3
     bool passengerStay = true;               // passenger_stay=0: the game may move a passenger to an empty driver's seat, as beta.3
@@ -743,6 +746,9 @@ void loadSettings() {
     g_cfg.weaponDropKey = keyByName(iniString("weapon_drop_key", "none"));
     g_cfg.weaponPickupKey = keyByName(iniString("weapon_pickup_key", "E"));
     g_cfg.passengerKey = keyByName(iniString("passenger_key", "G"));
+    g_cfg.mapKey = keyByName(iniString("map_key", "DOWN"));
+    g_cfg.mapShowMs = static_cast<int>(std::clamp(std::atof(iniString("map_show_s", "8").c_str()), 0.0, 60.0) * 1000);
+    g_cfg.mapLift = std::clamp(std::atoi(iniString("map_lift", "200").c_str()), 0, 600);
     g_cfg.passengerSeats = iniString("passenger_seats", "model") == "max" ? 0 : 1;
     g_cfg.passengerStay = iniString("passenger_stay", "1") != "0";
     g_cfg.passengerFlag = std::max(0, std::min(1000, std::atoi(iniString("passenger_flag", "184").c_str())));
