@@ -16,6 +16,10 @@ vimp-proto = { path = "../proto" }
 [target.'cfg(windows)'.dependencies]
 wry = "0.58"
 tao = "0.38"
+# The NUI window's WebView2 settings (no browser context menu or shortcuts, as FiveM's NUI): the same
+# versions wry already pulls in.
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [build-dependencies]
 embed-resource = "3"
