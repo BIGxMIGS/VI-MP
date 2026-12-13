@@ -326,8 +326,9 @@ fn manual_addr(host: &str, port: &str) -> Result<String, String> {
 /// server this window hosts (`hosting`, from Host::hosting_json).
 ///
 /// Each server says where it comes from, for the page's tabs: `public` (on the masterlist), `manual` (added by
-/// hand: the address it was added as), `local`/`lan` (this PC / the local network), `fav`, `recent`, and
-/// `from`, the first of fav, manual, public, scan (found by asking this PC and the network) and recent.
+/// hand: the address it was added as), `official` (on the masterlist's official list), `local`/`lan` (this PC /
+/// the local network), `fav`, `recent`, and `from`, the first of fav, manual, public, scan (found by asking this
+/// PC and the network) and recent.
 ///
 /// The masterlist's servers are only listed (and asked) while the Public tab is open (`public_open`); else
 /// only how many there were last time is sent, for the tab.
@@ -491,7 +492,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
             };
             format!(
                 "{{\"id\":{a},\"addr\":{a},\"name\":{},\"sub\":{},\"mode\":\"free\",\"players\":{players},\"slots\":{slots},\"ping\":{ping},\
-                 \"fav\":{},\"manual\":{},\"recent\":{},\"public\":{},\"from\":\"{}\",\"local\":{here},\"lan\":{lan},\"locked\":{locked},\
+                 \"fav\":{},\"manual\":{},\"recent\":{},\"public\":{},\"official\":{},\"from\":\"{}\",\"local\":{here},\"lan\":{lan},\"locked\":{locked},\
                  \"version\":{},\"otherVersion\":{other_version},\"description\":{},\"resources\":[{resources}],\"who\":[{who}]}}",
                 jstr(&name),
                 jstr(&format!("{} · {place}", r.addr)),
@@ -499,6 +500,8 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
                 r.manual.as_deref().map(jstr).unwrap_or_else(|| "null".into()),
                 recent.iter().any(|x| x == &r.addr),
                 pl.is_some(),
+                // Also outside the Public tab (a favourite, Recent): from the last list fetched.
+                pl.is_some_and(|l| l.official) || public.servers.iter().any(|l| l.official && l.addr.eq_ignore_ascii_case(&r.addr)),
                 r.from,
                 jstr(&version),
                 jstr(&desc),
