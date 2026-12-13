@@ -768,8 +768,8 @@ fn profile_name(ctx: &Ctx) -> String {
 /// One field of a flat JSON object from the page: a string (unescaped), or a bare value (true, 12...).
 fn field(json: &str, key: &str) -> Option<String> {
     let k = format!("\"{key}\"");
-    let at = json.find(&k)? + k.len();
-    let rest = json[at..].trim_start().strip_prefix(':')?.trim_start();
+    // The key, not the same word as a value ({"runtime":"larp","larp":"C:\\L"}): the first one a colon follows.
+    let rest = json.match_indices(&k).find_map(|(at, _)| json[at + k.len()..].trim_start().strip_prefix(':'))?.trim_start();
     if let Some(s) = rest.strip_prefix('"') {
         let mut out = String::new();
         let mut chars = s.chars();
