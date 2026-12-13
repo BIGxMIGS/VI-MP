@@ -165,6 +165,10 @@ pub struct Config {
     /// the ones before. Also waits for the next datagram no longer than until the next tick (a tick could be 5 ms
     /// late). 1: one a pass and a 5 ms wait, as before.
     pub recv_batch: usize,
+    /// vimp_min_client_version: the least client version let in. A client that says none in its HELLO (before
+    /// 0.2.9-beta.2) is older. The 12-13 test of 0.2.9-beta.1 had a player on 0.2.8 among betas, without their fixes.
+    /// vimp-server sets it to its own version unless server.cfg says otherwise ("off": anyone); None here: anyone.
+    pub min_client: Option<String>,
 }
 
 /// A death is put down to the last player who hurt the victim this long before it, at most.
@@ -196,6 +200,7 @@ impl Default for Config {
             death_messages: true,
             pvp_commands: true,
             recv_batch: 64,
+            min_client: None,
             npc_sync: true,
             npc_max: DEFAULT_NPC_CLAIMS,
             npc_damage: true,
@@ -927,6 +932,25 @@ impl Core {
                     self.log.push(format!("refused {from} ({name}): {why}"));
                     self.send(from, &Msg::Refuse { reason: why.into() });
                     return;
+                }
+                if let Some(need) = self.cfg.min_client.clone() {
+                    let have = Msg::hello_client_version(b);
+                    let older = match &have {
+                        None => true,
+                        Some(h) => vimp_proto::version_cmp(h, &need).is_none_or(|o| o == std::cmp::Ordering::Less),
+                    };
+                    if older {
+                        let had = have.as_deref().unwrap_or("older than 0.2.9-beta.2");
+                        // The short reason is cut at 32 bytes (what an older client shows); the text says the rest.
+                        let short = format!("Update VI:MP to {need}+");
+                        let full = format!(
+                            "This server runs VI:MP {need} and lets in that version or newer; your game has {had}. Update with the launcher{}.",
+                            if need.contains('-') { " (the Beta channel: this is a beta)" } else { "" }
+                        );
+                        self.log.push(format!("refused {from} ({name}): client {had}, the server wants {need} or newer"));
+                        self.out.push((from, Msg::refuse_with_text(&short, &full)));
+                        return;
+                    }
                 }
                 self.join(from, name, key, Msg::hello_session(b), replaced, now)
             }

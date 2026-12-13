@@ -6315,6 +6315,14 @@ void tickBody() {
         for (size_t i = 0; i < n; i++) w.put<uint8_t>(static_cast<uint8_t>(g_cfg.password[i]));
         if (!g_session) g_session = newSession();
         w.put<uint64_t>(g_session);
+        // Then our own version: a server may let in only its version or newer (vimp_min_client_version); an older
+        // server reads nothing past the session number.
+        {
+            const char* ver = VIMP_VERSION_STR;
+            size_t vn = std::strlen(ver) < 32 ? std::strlen(ver) : 32;
+            w.put<uint8_t>(static_cast<uint8_t>(vn));
+            for (size_t i = 0; i < vn; i++) w.put<uint8_t>(static_cast<uint8_t>(ver[i]));
+        }
         sendMsg(w);
         g_lastHello = now;
     }

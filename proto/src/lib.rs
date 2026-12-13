@@ -35,6 +35,37 @@ pub const DEFAULT_TICK_HZ: u16 = 20;
 pub const MIN_TICK_HZ: u16 = 10;
 /// 60: for servers that want the poses each player's frames give (vimp_tick_hz with vimp_pose_hz); 30 until 0.2.8.
 pub const MAX_TICK_HZ: u16 = 60;
+
+/// Orders two VI:MP versions such as "0.2.8", "0.2.9-beta.1", "0.2.9-beta.10": by major, minor and patch, then a
+/// release above its betas, then the betas by number. None: one of them is not such a version.
+pub fn version_cmp(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    fn parse(v: &str) -> Option<(u32, u32, u32, Option<u32>)> {
+        let v = v.trim().trim_start_matches('v');
+        let (core, pre) = match v.split_once('-') {
+            Some((c, p)) => (c, Some(p)),
+            None => (v, None),
+        };
+        let mut it = core.split('.');
+        let (ma, mi, pa) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?);
+        if it.next().is_some() {
+            return None;
+        }
+        let pre = match pre {
+            None => None,
+            // "beta.3", "rc.1": the number after the last dot; a tag with none counts as 0.
+            Some(p) => Some(p.rsplit('.').next().and_then(|n| n.parse().ok()).unwrap_or(0)),
+        };
+        Some((ma, mi, pa, pre))
+    }
+    let (x, y) = (parse(a)?, parse(b)?);
+    let core = (x.0, x.1, x.2).cmp(&(y.0, y.1, y.2));
+    Some(core.then(match (x.3, y.3) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (Some(p), Some(q)) => p.cmp(&q),
+    }))
+}
 /// How far (metres) a player sees others: entities come into range within it and leave beyond it plus
 /// RANGE_HYSTERESIS, so one on the edge does not blink in and out.
 pub const DEFAULT_RANGE: f32 = 300.0;
@@ -637,6 +668,29 @@ impl Msg {
         Some(u64::from_le_bytes(s.try_into().ok()?))
     }
 
+    /// A HELLO with everything `hello_with_session` sends and then the client's own version ("0.2.9-beta.2"): u8
+    /// length, then the bytes. A server that wants a least version (vimp_min_client_version) reads it; an older
+    /// server reads nothing past the session number.
+    pub fn hello_with_version(name: &str, key: &str, password: &str, session: u64, version: &str) -> Vec<u8> {
+        let mut b = Self::hello_with_session(name, key, password, session);
+        let v = &version.as_bytes()[..version.len().min(32)];
+        b.push(v.len() as u8);
+        b.extend_from_slice(v);
+        b
+    }
+
+    /// The client's version a HELLO carries after the session number, if any (clients before 0.2.9-beta.2 send none).
+    pub fn hello_client_version(b: &[u8]) -> Option<String> {
+        Self::hello_session(b)?;
+        let at = 6 + *b.get(5)? as usize;
+        let at = at + 1 + *b.get(at)? as usize;
+        let at = at + 1 + *b.get(at)? as usize + 8;
+        let n = *b.get(at)? as usize;
+        let v = b.get(at + 1..at + 1 + n)?;
+        let v = String::from_utf8_lossy(v).into_owned();
+        (!v.is_empty()).then_some(v)
+    }
+
     /// A WELCOME that repeats the session number of the HELLO it answers (an older client reads no further than
     /// the server's clock).
     pub fn welcome_with_session(id: u16, tick_hz: u16, server_ms: u64, session: u64) -> Vec<u8> {
@@ -1088,6 +1142,23 @@ impl ClockSync {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn versions_order_releases_above_their_betas() {
+        use std::cmp::Ordering::*;
+        assert_eq!(crate::version_cmp("0.2.8", "0.2.9-beta.1"), Some(Less));
+        assert_eq!(crate::version_cmp("0.2.9-beta.1", "0.2.9-beta.2"), Some(Less));
+        assert_eq!(crate::version_cmp("0.2.9-beta.10", "0.2.9-beta.2"), Some(Greater));
+        assert_eq!(crate::version_cmp("0.2.9", "0.2.9-beta.9"), Some(Greater));
+        assert_eq!(crate::version_cmp("v0.2.9", "0.2.9"), Some(Equal));
+        assert_eq!(crate::version_cmp("0.3.0", "0.2.12"), Some(Greater));
+        assert_eq!(crate::version_cmp("x", "0.2.9"), None);
+        let h = crate::Msg::hello_with_version("Ana", "", "pw", 9, "0.2.9-beta.2");
+        assert_eq!(crate::Msg::hello_session(&h), Some(9));
+        assert_eq!(crate::Msg::hello_password(&h).as_deref(), Some("pw"));
+        assert_eq!(crate::Msg::hello_client_version(&h).as_deref(), Some("0.2.9-beta.2"));
+        assert_eq!(crate::Msg::hello_client_version(&crate::Msg::hello_with_session("Ana", "", "", 9)), None);
+    }
+
     use super::*;
 
     fn pose(x: f32) -> Pose {

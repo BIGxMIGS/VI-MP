@@ -36,7 +36,7 @@ fn usage() -> ! {
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
-         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_pvp_commands, vimp_chat_tp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_death_messages, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage and vimp_resources); resources come from
+         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_pvp_commands, vimp_chat_tp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_death_messages, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to).
@@ -68,6 +68,7 @@ fn config() -> (String, Config, Opts) {
     let mut o = Opts { cfg_path: None, cfg: None, resources: None, master: None };
     let mut bind: Option<String> = None;
     let mut c = Config::default();
+    c.min_client = Some(env!("CARGO_PKG_VERSION").to_string());  // vimp_min_client_version server (see below)
     let (mut name, mut max, mut spawn, mut password) = (None, None, None, None);
     let (mut range, mut hz): (Option<f32>, Option<u16>) = (None, None);
     let mut a = std::env::args().skip(1);
@@ -210,6 +211,16 @@ fn config() -> (String, Config, Opts) {
                             Ok(n) if n >= 1 => *slot = n,
                             _ => log(&format!("server.cfg: {key} {v} is not a number of MB: keeping {slot}")),
                         }
+                    }
+                }
+                // vimp_min_client_version: "server" (default, this server's own version), "off", or a version.
+                if let Some(v) = cfg.var("vimp_min_client_version").filter(|s| !s.trim().is_empty()) {
+                    let v = v.trim();
+                    match v.to_ascii_lowercase().as_str() {
+                        "off" | "0" | "no" | "false" | "any" => c.min_client = None,
+                        "server" | "on" => {}
+                        _ if vimp_proto::version_cmp(v, "0.0.0").is_some() => c.min_client = Some(v.trim_start_matches('v').to_string()),
+                        _ => log(&format!("server.cfg: vimp_min_client_version {v} is not server, off or a version like 0.2.9-beta.2: keeping server")),
                     }
                 }
                 if let Some(v) = cfg.var("vimp_recv_batch").filter(|s| !s.trim().is_empty()) {
@@ -710,6 +721,10 @@ fn main() {
     let port = bind.parse::<std::net::SocketAddr>().map(|a| a.port()).unwrap_or(DEFAULT_PORT);
     let tick_hz = cfg.tick_hz;
     let recv_batch_cfg = cfg.recv_batch;
+    log(&match &cfg.min_client {
+        Some(v) => format!("clients: VI:MP {v} or newer (vimp_min_client_version; off lets in any)"),
+        None => "clients: any version (vimp_min_client_version off)".to_string(),
+    });
     // vimp_server_log: this console to a file too, beside server.cfg unless the path is absolute.
     {
         let base = opts.cfg_path.as_ref().and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf())).unwrap_or_default();
