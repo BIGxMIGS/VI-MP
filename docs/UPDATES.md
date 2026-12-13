@@ -72,6 +72,8 @@ The same zip can be built by hand: `tools\build.cmd <ViceHook folder>`, then
 
 - One asset named `*-windows-x64.zip`, with `vimp.exe` at its root or inside one folder (as
   `VI-MP-v0.2.3-windows-x64/`), and `SHA256SUMS.txt` beside it (the workflow uploads both).
+- The installer `VI-MP-Setup-v<version>-windows-x64.exe` (docs/INSTALLER.md) is for new players
+  (vimp.app/download hands it out). The updater never takes it: it does not end in `.zip`.
 - Before installing, `vimp.exe` checks the zip's SHA-256 (worked out in `cli/src/update.rs`, no other program)
   against GitHub's digest of the asset and the zip's line in `SHA256SUMS.txt`. Both must agree when both are
   there; a release with neither is refused, and so is a file that does not match (it is deleted).

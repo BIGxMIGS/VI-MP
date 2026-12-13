@@ -22,6 +22,8 @@
 //                    { cmd: 'public', on } the page shows Servers > Public (or left it): only then does the host
 //                    fetch the masterlist (on opening the tab, every minute while open, and on Refresh) and ask
 //                    its servers; meanwhile state.servers has none of them and publicList.count is the last count
+//   vimp:// links:   window.vimp.link({ addr }) a link named that server (cli/src/link.rs): the page shows it with its
+//                    Connect button (never joins by itself) and answers { cmd: 'link_seen' }; the host repeats it until then
 //                    { cmd: 'refresh' } | { cmd: 'ready' } | { cmd: 'settings', name, larp, game, resolution, ... }
 //                    { cmd: 'profile', name, remove } | { cmd: 'browse', what: 'larp'|'game'|'resources' }
 //   state.host: the Host server screen's server.cfg; state.hosting: the server this window runs (or null)
@@ -996,6 +998,30 @@
     ['#add-host', '#add-port', '#add-name'].forEach((k) => { $(k).value = ''; });
     toggleAdd(false);
   };
+  // A vimp:// link (vimp.app's Join button): show that server with its Connect button, never join by itself
+  // (any page can open a link). Not listed (yet): wait for the Public list a little, then Direct connect.
+  const findLink = () => {
+    const l = st.link;
+    if (!l) return;
+    if (st.setup) { l.at = Date.now(); return; }
+    const a = l.addr.toLowerCase();
+    const s = st.servers.find((x) => [x.addr, x.id, x.manual].some((v) => (v || '').toLowerCase() === a));
+    if (s) {
+      st.link = null;
+      st.q = ''; $('#search').value = ''; st.filter = 'all';
+      if (st.view !== 'all') showView('all');
+      st.sel = s.id;
+      setSource(s.public ? 'public' : s.manual ? 'added' : (s.local || s.lan) && s.from !== 'recent' ? 'local' : s.fav ? 'favorites' : 'recent');
+      window.vimp.notice({ kind: 'info', text: `Press Connect to join ${s.name}.` });
+      return;
+    }
+    if (st.view !== 'all') showView('all');
+    if ((st.src || 'public') !== 'public') setSource('public');
+    if (Date.now() - l.at < 10000) return;
+    st.link = null;
+    $('#direct').value = l.addr; $('#direct').focus();
+    window.vimp.notice({ kind: 'info', text: `${l.addr} is not in the list: press Direct connect to join it.` });
+  };
   const direct = () => {
     const a = $('#direct').value.trim();
     if (!a) return;
@@ -1163,6 +1189,14 @@
         const btn = document.querySelector('#h-start span'); if (btn) btn.textContent = e.hosting && e.hosting.running ? 'Save & restart' : 'Save & start';
         drawHostStatus();
       } else if (st.view !== 'settings') drawList();
+      findLink();
+    },
+    link(l) {
+      send({ cmd: 'link_seen' });
+      if (!l || !l.addr) return;
+      st.link = { addr: String(l.addr), at: Date.now() };
+      if (st.got) findLink();
+      setTimeout(findLink, 10500);
     },
     audio(a) {
       st.audio = a;

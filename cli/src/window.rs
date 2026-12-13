@@ -1031,6 +1031,8 @@ struct Host {
     hub: Mutex<HubCatalog>,
     /// A resource is being installed or taken away: one at a time.
     hub_busy: AtomicBool,
+    /// A server from a vimp:// link, until the page says it has it (`link_seen`).
+    link: Mutex<Option<String>>,
 }
 
 /// What the window knows of the hub's catalog: the last list it got, and how the last try went.
@@ -1471,6 +1473,9 @@ impl Host {
                 if !open_url(&url) {
                     self.notice("bad", &format!("Could not open {url}"));
                 }
+            }
+            "link_seen" => {
+                *self.link.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
             "public" => {
                 let on = field(msg, "on").as_deref() == Some("true");
@@ -2337,7 +2342,8 @@ fn clipboard(text: &str) -> bool {
 
 // ---- the window ---------------------------------------------------------------------------------
 
-pub fn run(from_explorer: bool) -> Result<(), String> {
+/// `link`: a server a vimp:// link named (link.rs), shown to the player once the page is up.
+pub fn run(from_explorer: bool, link: Option<String>) -> Result<(), String> {
     if from_explorer {
         drop_own_console();
     }
@@ -2376,7 +2382,32 @@ pub fn run(from_explorer: bool) -> Result<(), String> {
         client_hold: Mutex::new(Some(crate::client_digest::hold_client_files(&exe_dir()))),
         hub: Mutex::new(HubCatalog::default()),
         hub_busy: AtomicBool::new(false),
+        link: Mutex::new(link),
     });
+
+    // vimp:// opens this copy (link.rs); Settings > Apps shows the version an update put in.
+    if !update::dev_build(&exe_dir()) {
+        std::thread::spawn(|| {
+            if let Ok(exe) = std::env::current_exe() {
+                crate::link::register(&exe);
+            }
+            crate::link::note_version(&exe_dir(), &update::current());
+        });
+    }
+    // Links opened while this window is up: another vimp.exe leaves the server here (link::hand_over).
+    {
+        let host = host.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(250));
+            if let Some(server) = crate::link::take() {
+                *host.link.lock().unwrap_or_else(|e| e.into_inner()) = Some(server);
+                let _ = host.proxy.send_event(UserEvent::Win("front".into()));
+                if host.refresh.send(()).is_err() {
+                    return;
+                }
+            }
+        });
+    }
 
     // The server list, every few seconds or when something changed.
     {
@@ -2407,6 +2438,10 @@ pub fn run(from_explorer: bool) -> Result<(), String> {
                 state_json(&ctx, &host.hosting_json(), &public, host.public_open.load(Ordering::SeqCst))
             };
             host.eval(format!("window.vimp&&window.vimp.state({state})"));
+            // Again with every state until the page has it: the first ones can come before the page is up.
+            if let Some(server) = host.link.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                host.eval(format!("window.vimp&&window.vimp.link&&window.vimp.link({{addr:{}}})", jstr(&server)));
+            }
             if let Some(js) = test.take() {
                 host.eval(js);
             }
@@ -2433,6 +2468,10 @@ pub fn run(from_explorer: bool) -> Result<(), String> {
             }
             Event::UserEvent(UserEvent::Win(w)) => match w.as_str() {
                 "min" => window.set_minimized(true),
+                "front" => {
+                    window.set_minimized(false);
+                    window.set_focus();
+                }
                 "max" => window.set_maximized(!window.is_maximized()),
                 "drag" => {
                     let _ = window.drag_window();
