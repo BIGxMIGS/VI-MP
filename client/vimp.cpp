@@ -1141,7 +1141,8 @@ std::map<uint16_t, Remote> g_remotes;
 uint64_t g_lastHello = 0, g_lastPose = 0, g_lastPong = 0;
 uint64_t g_nextPose = 0;  // when our next pose goes: every g_poseMs on average, whatever the frame rate
 // The server may set both with replicated convars (setr in its server.cfg), so its players need not touch vimp.ini:
-//   vimp_pose_hz  10..30 : how often we send our pose (default 20, 50 ms). 30: 33 ms, the copies 17 ms fresher.
+//   vimp_pose_hz  10..60 : how often we send our pose (default 20, 50 ms). 30: 33 ms, the copies 17 ms fresher; 60: one
+//                          a frame at 60 fps (never more than one a frame: a player at 10 fps sends 10). Up to 30 before.
 //   vimp_delay_ms 30..400: the least interpolation delay (delay_ms), in place of vimp.ini's while on that server.
 // Read once a second (applyServerSync); back to 50 ms and vimp.ini's delay when the server sets none.
 int g_poseMs = 50;
@@ -1220,7 +1221,7 @@ int convarInt(const char* name, int lo, int hi) {
 void applyServerSync(uint64_t now) {
     if (now < g_syncReadAt) return;
     g_syncReadAt = now + 1000;
-    int hz = convarInt("vimp_pose_hz", 10, 30);
+    int hz = convarInt("vimp_pose_hz", 10, 60);
     int poseMs = hz > 0 ? (1000 + hz / 2) / hz : 50;
     if (poseMs != g_poseMs) {
         logf("sync: poses every %d ms (%s)", poseMs, hz > 0 ? "server's vimp_pose_hz" : "default");

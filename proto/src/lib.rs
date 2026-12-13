@@ -33,7 +33,8 @@ pub const DEFAULT_PORT: u16 = 7788;
 pub const DEFAULT_TICK_HZ: u16 = 20;
 /// Below 10 Hz the gap between snapshots (100 ms) nears the client's interpolation delay (delay_ms, 120).
 pub const MIN_TICK_HZ: u16 = 10;
-pub const MAX_TICK_HZ: u16 = 30;
+/// 60: for servers that want the poses each player's frames give (vimp_tick_hz with vimp_pose_hz); 30 until 0.2.8.
+pub const MAX_TICK_HZ: u16 = 60;
 /// How far (metres) a player sees others: entities come into range within it and leave beyond it plus
 /// RANGE_HYSTERESIS, so one on the edge does not blink in and out.
 pub const DEFAULT_RANGE: f32 = 300.0;
