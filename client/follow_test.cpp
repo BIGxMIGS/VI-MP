@@ -267,7 +267,8 @@ static int trimChecks() {
     return bad;
 }
 
-int main(int argc, char** argv) {    const char* path = argc > 1 ? argv[1] : "testdata/rec-larp1.csv";
+int main(int argc, char** argv) {
+    const char* path = argc > 1 ? argv[1] : "testdata/rec-larp1.csv";
     if (argc > 2) g_aheadMs = std::atof(argv[2]);       // follow_test <rec.csv> [ahead ms] [adapt]
     if (argc > 3) g_adapt = std::atoi(argv[3]) != 0;
     int trimBad = trimChecks();
