@@ -733,14 +733,28 @@ fn os_random() -> Option<[u8; 32]> {
     Some(k)
 }
 
-/// The key in `path` (64 hex digits), or a new one written there.
-fn resource_key(path: &std::path::Path) -> Result<[u8; 32], String> {
+/// The key in `path` (64 hex digits), or a new one written there; `true` with a new one.
+fn resource_key(path: &std::path::Path) -> Result<([u8; 32], bool), String> {
     if let Ok(t) = std::fs::read_to_string(path) {
-        return vimp_proto::sha256::from_hex(t.trim()).ok_or_else(|| format!("{} is not a key (64 hex digits)", path.display()));
+        let k = vimp_proto::sha256::from_hex(t.trim()).ok_or_else(|| format!("{} is not a key (64 hex digits)", path.display()))?;
+        return Ok((k, false));
     }
     let k = os_random().ok_or("no random source for a key")?;
     std::fs::write(path, vimp_proto::sha256::hex(&k) + "\n").map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    Ok(k)
+    Ok((k, true))
+}
+
+/// What the console says about resources.key at `path` (absolute), for each outcome of `resource_key`.
+fn resource_key_line(path: &std::path::Path, r: &Result<([u8; 32], bool), String>) -> String {
+    match r {
+        Ok((_, true)) => format!(
+            "resources: made a new key in {}; keep this file (back it up, copy it when you move the server) and keep it \
+             private: a new key makes every player download the resources again",
+            path.display()
+        ),
+        Ok((_, false)) => format!("resources: client files sealed with {}", path.display()),
+        Err(e) => format!("resources: WARNING: no key from {} ({e}): the cache and the launcher get the files unsealed", path.display()),
+    }
 }
 
 fn main() {
@@ -809,9 +823,12 @@ fn main() {
     // launcher's download. Made once and kept, so a restart does not make every player download them again.
     {
         let dir = opts.cfg_path.as_deref().and_then(|p| std::path::Path::new(p).parent()).unwrap_or(std::path::Path::new("."));
-        match resource_key(&dir.join("resources.key")) {
-            Ok(k) => core.set_file_key(k),
-            Err(e) => log(&format!("resources: {e}: the cache and the launcher get them unsealed")),
+        let path = dir.join("resources.key");
+        let path = std::path::absolute(&path).unwrap_or(path);
+        let r = resource_key(&path);
+        log(&resource_key_line(&path, &r));
+        if let Ok((k, _)) = r {
+            core.set_file_key(k);
         }
     }
     // bans.json beside server.cfg. One that cannot be read stops the server: an empty list written
@@ -1098,6 +1115,32 @@ mod server_log_tests {
         assert!(off.line("[15:32:00] early").is_none());
         assert!(off.open(None).is_none());
         assert!(off.early.is_empty() && off.line("[15:32:01] later").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod resource_key_tests {
+    use super::{resource_key, resource_key_line};
+
+    #[test]
+    fn made_once_then_loaded_and_the_console_says_which() {
+        let dir = std::env::temp_dir().join(format!("vimp-resource-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("resources.key");
+        let made = resource_key(&path);
+        let (k, new) = made.clone().unwrap();
+        assert!(new);
+        assert!(resource_key_line(&path, &made).contains("made a new key in"));
+        let loaded = resource_key(&path);
+        assert_eq!(loaded, Ok((k, false)));
+        assert!(resource_key_line(&path, &loaded).contains("client files sealed with"));
+        std::fs::write(&path, "not a key\n").unwrap();
+        let bad = resource_key(&path);
+        assert!(bad.is_err());
+        let line = resource_key_line(&path, &bad);
+        assert!(line.contains("WARNING") && line.contains(&path.display().to_string()), "{line}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

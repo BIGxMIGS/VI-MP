@@ -358,7 +358,10 @@ Players' launchers download the resources' client files before the game starts (
 `/vimp/file/<sha256>` on the game's TCP port; with `sv_password`, only with the password). The files are sealed with
 the key in `resources.key` beside `server.cfg`, made the first time: only a player who joined gets it, so the
 download and the players' cache cannot be read without joining. Keep the file (a new key makes everyone download
-again) and keep it private. A player who joined can still read the scripts from the game's memory.
+again) and keep it private. A player who joined can still read the scripts from the game's memory. The console says
+which: `resources: made a new key in <path>; keep this file ...` the first time, `resources: client files sealed with
+<path>` on later starts, and `resources: WARNING: no key from <path> ...` when the file cannot be read or written
+(the files then go out unsealed).
 
 Bans are kept in `bans.json` beside `server.cfg` (without `--cfg`, until the server stops). `ban <id>` bans the
 player's install (`license:`) and network address (`ip:`, but never the server's own computer), so others behind
