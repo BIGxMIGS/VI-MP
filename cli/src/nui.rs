@@ -13,6 +13,10 @@
 //! does (SetNuiFocus), the window comes to the front and the page gets both; then the game gets the
 //! foreground back. It ends when the game's process does, or when the socket closes.
 //!
+//! The window shows only while the game is in use: hidden while another program has the foreground (alt-tab,
+//! a click on Discord) or the game is minimized, shown again when the game (or a page with the focus) is back
+//! in front. Without this the pages (HUD, minimap) stayed over every other program (12-13).
+//!
 //! The socket carries frames: u32 length, then u8 kind and its fields, each u32 length and bytes.
 //!
 //! The player's own pages (kind `page` from resources.vimp.app, client/personal.h) are iframes of the same root,
@@ -77,9 +81,40 @@ extern "system" {
     fn SetLayeredWindowAttributes(hwnd: isize, key: u32, alpha: u8, flags: u32) -> i32;
     fn GetWindow(hwnd: isize, cmd: u32) -> isize;
     fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+    fn GetForegroundWindow() -> isize;
+    fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+    fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+    fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
 }
 
 const GW_HWNDPREV: u32 = 3;
+const GWL_EXSTYLE: i32 = -20;
+const WS_EX_TOPMOST: i32 = 0x0008;
+const HWND_NOTOPMOST: isize = -2;
+const SW_HIDE: i32 = 0;
+const SW_SHOWNOACTIVATE: i32 = 4;
+
+fn topmost(hwnd: isize) -> bool {
+    hwnd != 0 && unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } & WS_EX_TOPMOST != 0
+}
+
+/// Whether the game is the program in use: not minimized, and the foreground window is one of the game's
+/// process (the game, ViceHook's overlay, its console) or this one (a page with the focus). `None` while no
+/// window has the foreground (Windows is switching, alt-tab): keep what is shown.
+fn game_in_use(game: isize, game_pid: u32) -> Option<bool> {
+    unsafe {
+        if IsIconic(game) != 0 {
+            return Some(false);
+        }
+        let fg = GetForegroundWindow();
+        if fg == 0 {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, &mut pid);
+        Some(fg == game || pid == game_pid || pid == std::process::id())
+    }
+}
 
 /// Keeps the pages window in front of the game's window. Being owned by it is not enough across two
 /// processes: once a page gives the keyboard back (SetForegroundWindow on the game), the game's window can end
@@ -98,8 +133,16 @@ fn keep_above_game(me: isize, game: isize) {
             h = GetWindow(h, GW_HWNDPREV);
             n += 1;
         }
-        // after: the window just in front of the game (0, HWND_TOP, when the game is the front one)
-        let above = GetWindow(game, GW_HWNDPREV);
+        // after: the window just in front of the game (0, HWND_TOP, when the game is the front one). Not a
+        // topmost one (ViceHook's overlay is): put after it, this window became topmost too and stayed over
+        // every program once the game lost the foreground. Then HWND_TOP: in front of the game, under them.
+        let mut above = GetWindow(game, GW_HWNDPREV);
+        if topmost(above) && !topmost(game) {
+            above = 0;
+        }
+        if topmost(me) && !topmost(game) {
+            SetWindowPos(me, HWND_NOTOPMOST, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
+        }
         // SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER
         SetWindowPos(me, above, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
     }
@@ -236,6 +279,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
     send(&writer, FROM_HELLO, &[]);
 
     let mut last = (0, 0, 0, 0);
+    let game_pid = if game != 0 {
+        let mut p = 0u32;
+        unsafe { GetWindowThreadProcessId(game, &mut p) };
+        if p != 0 { p } else { pid }
+    } else {
+        pid
+    };
+    let mut shown = true;
     let mut kb_focus = false;
     let mut cursor_focus = false;
     let mut pages = 0usize;
@@ -255,7 +306,21 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     *flow = ControlFlow::Exit;
                     return;
                 }
-                if unsafe { IsIconic(game) } != 0 {
+                match game_in_use(game, game_pid) {
+                    Some(false) => {
+                        if shown {
+                            shown = false;
+                            unsafe { ShowWindow(window.hwnd() as isize, SW_HIDE) };
+                        }
+                        return;
+                    }
+                    Some(true) if !shown => {
+                        shown = true;
+                        unsafe { ShowWindow(window.hwnd() as isize, SW_SHOWNOACTIVATE) };
+                    }
+                    _ => {}
+                }
+                if !shown || unsafe { IsIconic(game) } != 0 {
                     return;
                 }
                 let mut r = Rect::default();
