@@ -31,6 +31,13 @@
 //                    -> window.vimp.update({ status, current, latest, beta, page, notes, progress, error, mode, channel })
 //                    status: checking|current|available|downloading|installing|restarting|updated|error|off|dev
 //                    (updated: the new files are in place but it could not restart by itself: Restart now)
+//   Quick setup (first run): state.setup is true until it is finished or skipped, while there is no game folder.
+//                    { cmd: 'setup_check', seq, larp, game, runtime, name } -> window.vimp.setupCheck({ seq,
+//                      layer: { ok, text, family, label, root, mods, other }, game: { ok, text, path, auto, warn },
+//                      client: { ok, text }, name: { ok, text, value } })   nothing is saved
+//                    { cmd: 'setup_scan' } -> window.vimp.setupFound([{ family, label, root, exe }])   builds on this PC
+//                    Save: { cmd: 'settings', larp, game, runtime, name, setup: 'done' } | Skip: { cmd: 'setup_done' }
+//                    { cmd: 'browse', what, runtime }: runtime narrows the picker to that build's program
 (() => {
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -272,6 +279,7 @@
       <select id="s-${k}">${OPTS[k].map(([val, l]) => `<option value="${val}" ${(v[k] || ({ skip_intro: 'on', auto_update: 'auto', update_channel: 'stable' }[k] || '')) === val ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><span></span>
       ${hint ? `<div class="hint">${hint}</div>` : ''}</div>`;
     $('#settings').innerHTML = `<h1>Settings</h1>
+      <div class="row"><label>Quick setup</label><span class="note">Build, game folder, game and name, one step at a time, with a check on each.</span><div class="btn2" id="s-setup">Run quick setup</div></div>
       <h2>Profile</h2>${text('name', 'Name', 'Shown over your head and in the player list.')}
       <h2>Game</h2>${text('larp', 'Game folder', 'The folder of larp (or a fork of it, such as VODKA), VIctory or Darner: the one with bin\\larp.exe, vodka.exe, bin\\darner.exe or victory.exe. Browse: pick the program.', true)}
       ${pick('runtime', 'Build', 'Which one that folder is. Found by itself; pick one when a folder has more than one. Custom: runtime_command and runtime_mods in config.ini.')}
@@ -486,12 +494,181 @@
       + '<label class="field"><input id="new-profile" placeholder="New profile, then Enter" spellcheck="false" maxlength="24"></label>';
   }
 
+  // ---- quick setup (first run) ----
+  // What Connect needs, one step at a time, each ticked off when the host finds it: the build ("port") that starts
+  // the game, its folder, the game and a name. It opens by itself on the first run and from Settings.
+  const SETUP_STEPS = ['Build', 'Game folder', 'Game', 'Name', 'Ready'];
+  const BUILDS = [
+    ['larp', 'larp', 'larp and its forks: larp-amd, GIMZZY, VODKA.', 'bin\\larp.exe · vodka.exe'],
+    ['victory', 'VIctory', 'VIctory and its forks, such as Raptor.', 'victory.exe'],
+    ['darner', 'Darner', 'The Darner build.', 'bin\\darner.exe'],
+    ['', 'Not sure', 'Pick the folder and VI:MP finds out which one it is.', 'any of them'],
+  ];
+  const buildName = (k) => (BUILDS.find((b) => b[0] === k) || [])[1] || k;
+  const FOLDER_HINT = {
+    larp: 'The folder with <b>bin\\larp.exe</b> (larp, larp-amd, GIMZZY) or <b>vodka.exe</b> (VODKA). Browse and pick the program: VI:MP takes its folder.',
+    victory: 'The folder with <b>victory.exe</b> (in it, in bin\\ or in target\\release\\). Forks such as Raptor too.',
+    darner: 'The folder with <b>bin\\darner.exe</b>.',
+    '': 'The folder of your build: the one with bin\\larp.exe, vodka.exe, victory.exe or bin\\darner.exe. VI:MP finds out which one it is.',
+  };
+  // Whether step i is done: a build picked, then what the host's last check says.
+  const suOk = (i) => {
+    const s = st.setup, c = s.check || {};
+    if (i === 0) return s.runtime != null;
+    if (i === 4) return [0, 1, 2, 3].every(suOk);
+    return !!(c[['', 'layer', 'game', 'name'][i]] || {}).ok;
+  };
+  const suReach = (i) => i <= st.setup.step || [...Array(i).keys()].every(suOk);
+  const suCanNext = () => {
+    const s = st.setup;
+    return s.step === 0 ? suOk(0) : !s.pending && suOk(s.step);
+  };
+  function openSetup(manual) {
+    const v = st.info.settings || {};
+    if (st.micOn) micTest(false);
+    st.setupSeen = true;
+    st.setup = { step: 0, manual: !!manual, runtime: manual ? (v.runtime === 'custom' ? '' : v.runtime || '') : null,
+      larp: v.larp || '', game: v.game || '', name: v.name || st.info.profile || '', check: null, seq: 0, pending: false, found: null };
+    send({ cmd: 'setup_scan' });
+    setupCheck();
+    drawSetup();
+  }
+  const closeSetup = () => { clearTimeout(st.setupT); st.setup = null; drawSetup(); };
+  // The host checks everything the setup has; an answer to an older question (typed over since) is dropped.
+  const setupCheck = () => {
+    const s = st.setup; if (!s) return;
+    clearTimeout(st.setupT);
+    s.seq += 1; s.pending = true;
+    send({ cmd: 'setup_check', seq: s.seq, larp: s.larp, game: s.game, runtime: s.runtime || '', name: s.name });
+  };
+  const setupCheckSoon = () => { st.setup.pending = true; drawSetupLive(); clearTimeout(st.setupT); st.setupT = setTimeout(setupCheck, 250); };
+
+  function suRail() {
+    const s = st.setup, c = s.check || {};
+    const L = c.layer || {}, G = c.game || {}, N = c.name || {};
+    const sub = [
+      s.runtime == null ? '' : s.runtime === '' && L.ok ? `${buildName(L.family)} · found` : buildName(s.runtime),
+      L.ok ? L.root : '', G.ok ? (G.auto ? 'Found by itself' : String(G.path).split('\\').pop()) : '', N.ok ? N.value : '', '',
+    ];
+    return SETUP_STEPS.map((label, i) => {
+      const ok = suOk(i), cur = i === s.step;
+      return `<div class="su-step ${ok ? 'ok' : ''} ${cur ? 'cur' : ''} ${!cur && suReach(i) ? 'go' : ''}" data-su-step="${i}">
+        <span class="n">${ok ? '✓' : i + 1}</span><div><b>${label}</b>${sub[i] ? `<em title="${esc(sub[i])}">${esc(sub[i])}</em>` : ''}</div></div>`;
+    }).join('');
+  }
+  // The line under a field: ✓ found, ✕ what is wrong, or checking.
+  function suStatus(key, empty) {
+    const s = st.setup, c = (s.check || {})[key];
+    if (empty) return `<div class="su-status"><i class="ic">·</i><div>${empty}</div></div>`;
+    if (s.pending || !c) return '<div class="su-status wait"><i class="ic">…</i><div>Checking…</div></div>';
+    const more = key === 'layer' && c.ok ? `<small>VI:MP's client goes to ${esc(c.mods)}</small>` : '';
+    const sw = key === 'layer' && !c.ok && c.other ? `<div class="btn2" data-su-switch="${esc(c.other)}">Use ${esc(buildName(c.other))}</div>` : '';
+    const kind = c.ok ? (c.warn ? 'warn' : 'ok') : 'bad';
+    return `<div class="su-status ${kind}"><i class="ic">${{ ok: '✓', warn: '!', bad: '✕' }[kind]}</i><div>${esc(c.text)}${more}</div>${sw}</div>`;
+  }
+  const suLive = () => {
+    const s = st.setup;
+    if (s.step === 1) return suStatus('layer', s.larp.trim() ? '' : 'Type the folder, or press Browse and pick the program.');
+    return s.step === 2 ? suStatus('game') : s.step === 3 ? suStatus('name') : '';
+  };
+  const suField = (k, ph, browse, more = '') => `<div class="su-field"><label class="field"><input id="su-${k}" value="${esc(st.setup[k])}" placeholder="${esc(ph)}" spellcheck="false" ${more}></label>${browse ? `<div class="btn2" data-su-browse="${k}">Browse</div>` : ''}</div>`;
+  function suBody() {
+    const s = st.setup, c = s.check || {};
+    const head = (q, lead) => `<div class="su-kicker">Step ${s.step + 1} of ${SETUP_STEPS.length}</div><h2 class="su-q">${q}</h2><p class="su-lead">${lead}</p>`;
+    if (s.step === 0) {
+      const f = s.found;
+      return `${head('Which build do you play with?', 'VI:MP rides on the program that starts GTA VI for you. Pick yours: the next steps look for its files and tick each one off.')}
+        <div class="su-builds">${BUILDS.map(([k, n, d, exe]) => `<div class="su-build ${s.runtime === k ? 'on' : ''} ${k ? '' : 'unsure'}" data-build="${k}">
+          <b>${esc(n)}</b><span>${esc(d)}</span><small>${esc(exe)}</small><i class="tick">✓</i></div>`).join('')}</div>
+        <div class="su-found">${f == null ? '<h3>Looking for builds on this PC…</h3>'
+          : f.length ? `<h3>Found on this PC</h3>${f.map((x, i) => `<div class="su-hit"><div><b>${esc(x.label)}</b><small>${esc(x.root)}</small></div><div class="btn2" data-su-use="${i}">Use this</div></div>`).join('')}` : ''}</div>`;
+    }
+    if (s.step === 1) return `${head(`Where is ${esc(s.runtime ? buildName(s.runtime) : 'your build')}?`, FOLDER_HINT[s.runtime || ''])}
+      ${suField('larp', 'C:\\Games\\larp', true)}<div id="su-live">${suLive()}</div>`;
+    if (s.step === 2) return `${head('Where is the game?', '<b>game_scarlett_master.exe</b>, GTA VI 1.0.2.1. Most builds already know where it is; if yours does not, pick it.')}
+      ${suField('game', (c.game || {}).auto ? 'Empty: the one found by itself' : 'D:\\GTA VI\\game_scarlett_master.exe', true)}<div id="su-live">${suLive()}</div>`;
+    if (s.step === 3) return `${head('What do they call you?', 'Your name over your head and in the player list. Change it any time from the profile menu, top right.')}
+      ${suField('name', 'Your name', false, 'maxlength="24"')}<div id="su-live">${suLive()}</div>`;
+    const L = c.layer || {}, G = c.game || {}, C = c.client || {}, N = c.name || {};
+    const line = (ok, label, val, small, go) => `<div class="line"><i class="ic ${ok ? 'ok' : 'bad'}">${ok ? '✓' : '✕'}</i><b>${label}</b>
+      <span>${esc(val)}${small ? `<small>${esc(small)}</small>` : ''}</span>${go == null ? '<i></i>' : `<a data-su-step="${go}">Change</a>`}</div>`;
+    const all = suOk(4) && C.ok;
+    return `${head(all ? 'All set' : 'Almost there', all ? 'Save, pick a server and press Connect. VI:MP puts its client into the game the first time you connect.' : 'Something still needs a look: change the line with the ✕.')}
+      <div class="su-summary">
+        ${line(L.ok, 'Build', L.ok ? L.label : buildName(s.runtime), L.ok && s.runtime === '' ? 'Found in the folder' : '', 0)}
+        ${line(L.ok, 'Game folder', L.ok ? L.root : L.text || 'Not picked', '', 1)}
+        ${line(G.ok, 'Game', G.ok ? G.path : G.text || 'Not found', G.ok && G.auto ? 'Found by itself' : '', 2)}
+        ${line(C.ok, 'VI:MP client', C.text || 'Pick the game folder first.', '', null)}
+        ${line(N.ok, 'Name', N.ok ? N.value : N.text || 'Not set', '', 3)}
+      </div>
+      <p class="su-note">All of this is in Settings too, to change later.</p>`;
+  }
+  const suActions = () => `<a class="skip" id="su-skip" title="${st.setup.manual ? 'Nothing changes' : 'Set it up later in Settings'}">${st.setup.manual ? 'Close' : 'Skip for now'}</a>
+    ${st.setup.step ? '<div class="btn2" id="su-back">Back</div>' : ''}
+    <div class="connect ${suCanNext() ? '' : 'no'}" id="su-next"><span>${st.setup.step === SETUP_STEPS.length - 1 ? 'Save' : 'Next'}</span><small>ENTER</small></div>`;
+  function drawSetup() {
+    const el = $('#setup'), s = st.setup;
+    document.body.classList.toggle('in-setup', !!s);
+    if (!s) { el.hidden = true; el.innerHTML = ''; return; }
+    el.hidden = false;
+    el.innerHTML = `<div class="su-card">
+      <aside class="su-rail"><div class="stripe"><i></i><i></i><i></i></div>
+        <div class="su-brand"><small>Quick setup</small><b>Get in game</b></div>
+        <div class="su-steps" id="su-steps">${suRail()}</div>
+        <div class="su-foot">Each step gets a ✓ once VI:MP finds what it needs.</div></aside>
+      <section class="su-body" id="su-body">${suBody()}</section>
+      <div class="su-actions" id="su-actions">${suActions()}</div></div>`;
+    const inp = el.querySelector('.su-field input');
+    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  }
+  // After a check, or while typing: the ticks, the line under the field and Next, not the field itself.
+  function drawSetupLive() {
+    const s = st.setup; if (!s) return;
+    $('#su-steps').innerHTML = suRail();
+    $('#su-actions').innerHTML = suActions();
+    if (s.step === 0 || s.step === 4) { $('#su-body').innerHTML = suBody(); return; }
+    $('#su-live').innerHTML = suLive();
+    const g = $('#su-game'); if (g) g.placeholder = ((s.check || {}).game || {}).auto ? 'Empty: the one found by itself' : 'D:\\GTA VI\\game_scarlett_master.exe';
+  }
+  const suGo = (i) => { const s = st.setup; if (i !== s.step && suReach(i)) { s.step = i; drawSetup(); } };
+  function suNext() {
+    const s = st.setup;
+    if (!suCanNext()) return;
+    if (s.step === SETUP_STEPS.length - 1) return suSave();
+    // From the build to its folder: one found on this PC is filled in already.
+    if (s.step === 0 && !s.larp.trim()) {
+      const hit = (s.found || []).find((x) => !s.runtime || x.family === s.runtime);
+      if (hit) { s.larp = hit.root; setupCheck(); }
+    }
+    s.step += 1;
+    drawSetup();
+  }
+  function suSave() {
+    const s = st.setup, c = s.check;
+    send({ cmd: 'settings', larp: c.layer.root, game: s.game.trim(), runtime: s.runtime || '', name: c.name.value, setup: 'done' });
+    closeSetup();
+    showView('all');
+  }
+  function setupClick(t) {
+    const s = st.setup;
+    const step = t.closest('[data-su-step]'); if (step) return suGo(Number(step.dataset.suStep));
+    const b = t.closest('[data-build]');
+    if (b) { if (s.runtime !== b.dataset.build) { s.runtime = b.dataset.build; setupCheck(); } return drawSetup(); }
+    const use = t.closest('[data-su-use]');
+    if (use) { const x = s.found[Number(use.dataset.suUse)]; Object.assign(s, { runtime: x.family, larp: x.root, step: 1 }); setupCheck(); return drawSetup(); }
+    const sw = t.closest('[data-su-switch]'); if (sw) { s.runtime = sw.dataset.suSwitch; setupCheck(); return drawSetup(); }
+    const br = t.closest('[data-su-browse]'); if (br) return send({ cmd: 'browse', what: br.dataset.suBrowse, runtime: s.runtime || '' });
+    if (t.closest('#su-back')) { s.step = Math.max(0, s.step - 1); return drawSetup(); }
+    if (t.closest('#su-next')) return suNext();
+    if (t.closest('#su-skip')) { if (!s.manual) send({ cmd: 'setup_done' }); return closeSetup(); }
+  }
+
   function drawFooter() {
     const i = st.info;
     $('#profile').textContent = i.profile || 'Player';
     $('#av').textContent = (i.profile || '?').trim().charAt(0).toUpperCase();
     $('#footer').innerHTML = `
-      <span><i class="p" style="${i.game ? '' : 'background:var(--danger)'}"></i>${i.game ? `Game found · <b>${esc(i.game)}</b>` : 'Game not found: pick the game folder (larp, VIctory or Darner) in Settings'}</span>
+      <span><i class="p" style="${i.game ? '' : 'background:var(--danger)'}"></i>${i.game ? `Game found · <b>${esc(i.game)}</b>` : 'Game not found: <a class="upd" id="f-setup">run the quick setup</a> or pick the game folder in Settings'}</span>
       ${i.client ? `<span>Client <b>${esc(i.client)}</b></span>` : ''}${i.vicehook ? `<span ${/^missing:/.test(i.vicehook) ? 'style="color:var(--danger)"' : ''}>ViceHook <b>${esc(i.vicehook)}</b></span>` : ''}
       ${updFooter()}<span class="end">Fan project, not affiliated with Rockstar Games or Take-Two</span>`;
   }
@@ -678,6 +855,13 @@
 
   document.addEventListener('click', (e) => {
     const t = e.target;
+    // The quick setup covers the window: only it and the window buttons answer.
+    if (st.setup) {
+      const w = t.closest('[data-win]'); if (w) return send({ cmd: 'win', what: w.dataset.win });
+      if (t.closest('#setup')) setupClick(t);
+      return;
+    }
+    if (t.closest('#s-setup') || t.closest('#f-setup')) return openSetup(true);
     const tr = t.closest('tr[data-id]');
     if (t.closest('[data-fav]') && tr) {
       const s = st.servers.find((x) => x.id === tr.dataset.id); s.fav = !s.fav; send({ cmd: 'fav', id: s.id, on: s.fav, name: s.name }); drawList(); return;
@@ -741,6 +925,7 @@
     const w = t.closest('[data-win]'); if (w) send({ cmd: 'win', what: w.dataset.win });
   });
   document.addEventListener('dblclick', (e) => {
+    if (st.setup && e.target.closest('#setup')) { if (e.target.closest('[data-build]')) suNext(); return; }
     if (e.target.closest('tr[data-id]')) return connect();
     if (e.target.closest('.titlebar') && !e.target.closest('nav, .profile, .win')) send({ cmd: 'win', what: 'max' });
   });
@@ -749,12 +934,18 @@
     if (e.button === 0 && e.detail === 1 && e.target.closest('.titlebar') && !e.target.closest('nav, .profile, .win')) send({ cmd: 'win', what: 'drag' });
   });
   $('#search').addEventListener('input', (e) => { st.q = e.target.value; drawList(); });
+  // The quick setup's fields: checked a moment after the typing stops.
+  document.addEventListener('input', (e) => {
+    const k = st.setup && { 'su-larp': 'larp', 'su-game': 'game', 'su-name': 'name' }[e.target.id];
+    if (k) { st.setup[k] = e.target.value; setupCheckSoon(); }
+  });
   // Another microphone or speakers, hearing yourself or the gain: the running test follows.
   document.addEventListener('change', (e) => {
     if (e.target.id === 'a-monitor') st.monitor = e.target.checked;
     if (st.micOn && (e.target.id === 'a-monitor' || e.target.matches('[data-dev]') || e.target.id === 'g-mic_gain')) micTest(true);
   });
   document.addEventListener('keydown', (e) => {
+    if (st.setup) { if (e.key === 'Enter') { e.preventDefault(); suNext(); } return; }
     if (e.ctrlKey && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); return; }
     if (e.target.id === 'direct') { if (e.key === 'Enter') direct(); return; }
     if (e.target.id === 'new-profile') {
@@ -789,6 +980,8 @@
       // A server just added: select it, so its details (and Remove) show.
       if (st.added) { const s = st.servers.find((x) => x.manual === st.added); if (s) { st.sel = s.id; st.added = null; } }
       drawFooter();
+      // First run: the quick setup, once per window (Skip leaves it for good).
+      if (e.setup && !st.setupSeen && !st.setup) openSetup(false);
       $('#btn-host').classList.toggle('on', !!(e.hosting && e.hosting.running));
       if (st.view === 'host' && st.hf) {
         // What the folder holds may have changed (saved, or resources added by hand).
@@ -813,7 +1006,23 @@
       if (x < 0) { st.micOn = false; const b = $('#a-mic'); if (b) { b.textContent = 'Test'; b.classList.remove('on'); } return drawLevel(0); }
       drawLevel(x);
     },
+    setupCheck(c) {
+      const s = st.setup;
+      if (!s || c.seq !== s.seq) return;
+      s.check = c; s.pending = false;
+      drawSetupLive();
+    },
+    setupFound(list) {
+      if (!st.setup) return;
+      st.setup.found = list || [];
+      if (st.setup.step === 0) drawSetupLive();
+    },
     picked(p) {
+      if (st.setup && (p.what === 'larp' || p.what === 'game')) {
+        st.setup[p.what] = p.path;
+        const i = $(`#su-${p.what}`); if (i) i.value = p.path;
+        setupCheck(); drawSetupLive(); return;
+      }
       if (p.what === 'resources') { const i = $('#h-res'); if (i) { i.value = p.path; st.hf.resources = p.path; } return; }
       const i = $(`#s-${p.what}`); if (i) i.value = p.path;
     },
@@ -889,7 +1098,9 @@
   function sampleState() {
     if (!st.sample) st.sample = sampleData();
     const d = st.sample;
-    window.vimp.state({ profile: 'Alex', settings: { name: 'Alex', ingame: { debug: '0', tags: '1', tag_range: '150', players_list: '1', notices: '1', chat: '1', ui_scale: '1', voice: '1', voice_mode: 'ptt', voice_volume: '1', mic_gain: '1', voice_input_device: 'mic-2', voice_output_device: '' } },
+    // ?setup: a first run, with the quick setup.
+    if (st.sampleSetup == null) st.sampleSetup = new URLSearchParams(location.search).has('setup');
+    window.vimp.state({ profile: 'Alex', setup: st.sampleSetup, settings: { name: 'Alex', ingame: { debug: '0', tags: '1', tag_range: '150', players_list: '1', notices: '1', chat: '1', ui_scale: '1', voice: '1', voice_mode: 'ptt', voice_volume: '1', mic_gain: '1', voice_input_device: 'mic-2', voice_output_device: '' } },
       game: 'larp 1.3.0 · GTA VI 1.0.2.1', client: 'vimp.asi 0.1 installed', vicehook: '0.3.2',
       host: { name: "Alex's server", port: 7788, lan: false, max: 32, password: '', spawn: '-2283.9,-5936.5,2.9,0', defaultSpawn: '-2283.9,-5936.5,2.9,0', resources: '',
         ensure: ['chat', 'hello'], convars: [['game_mode', 'freeroam']], path: 'C:\\Users\\alex\\AppData\\Roaming\\ViMP\\server\\server.cfg', saved: true,
@@ -897,9 +1108,45 @@
         tickHz: 20, range: 300, advanced: { tickHz: [10, 20, 30], range: [50, 300, 1000] } },
       hosting: null, publicList: d.publicList, servers: d.servers.map((x) => ({ ...x })).filter((x) => x.fav || x.manual || x.public || x.recent || x.local || x.lan) });
   }
+  // The quick setup on sample data: a folder is the build its name says (larp, vodka, raptor, victory, darner);
+  // VODKA knows the game, the others need it picked.
+  function sampleSetup(m) {
+    const later = (f) => setTimeout(f, 180);
+    if (m.cmd === 'setup_scan') {
+      later(() => window.vimp.setupFound([{ family: 'larp', label: 'vodka · VODKA', root: 'C:\\Games\\VODKA', exe: 'C:\\Games\\VODKA\\vodka.exe' }]));
+    } else if (m.cmd === 'browse' && (m.what === 'larp' || m.what === 'game')) {
+      const path = m.what === 'game' ? 'D:\\XboxGames\\GTA VI\\Content\\game_scarlett_master.exe'
+        : { victory: 'C:\\Games\\VIctory-Raptor', darner: 'C:\\Games\\Darner' }[m.runtime] || 'C:\\Larp';
+      later(() => window.vimp.picked({ what: m.what, path }));
+    } else if (m.cmd === 'setup_check') {
+      const p = m.larp.trim(), names = { larp: 'larp', victory: 'VIctory', darner: 'Darner' };
+      const fam = /vodka|larp/i.test(p) ? 'larp' : /raptor|victory/i.test(p) ? 'victory' : /darner/i.test(p) ? 'darner' : null;
+      let layer;
+      if (!p) layer = { ok: false, text: 'No folder yet.', other: null };
+      else if (!fam) layer = { ok: false, text: `${p} is not a game folder VI:MP knows: no bin\\larp.exe, vodka.exe, bin\\darner.exe or victory.exe`, other: null };
+      else if (m.runtime && m.runtime !== fam) layer = { ok: false, text: `This is a ${names[fam]} folder, not ${names[m.runtime]}.`, other: fam };
+      else {
+        const exe = fam === 'victory' ? 'victory.exe' : fam === 'darner' ? 'bin\\darner.exe' : /vodka/i.test(p) ? 'vodka.exe' : 'bin\\larp.exe';
+        layer = { ok: true, text: `${names[fam]} found: ${p}\\${exe}`, family: fam, label: `${exe.replace(/^bin\\|\.exe$/g, '')} · ${p.split('\\').pop()}`, root: p, mods: `${p}\\mods` };
+      }
+      const first = { ok: false, text: 'Pick the game folder first.' };
+      const game = !layer.ok ? first : m.game.trim() ? (/\.exe$/i.test(m.game) ? { ok: true, text: 'game_scarlett_master.exe picked.', path: m.game.trim(), auto: false } : { ok: false, text: `${m.game} is not a file.` })
+        : /vodka/i.test(p) ? { ok: true, text: 'Found by itself: D:\\XboxGames\\GTA VI\\Content\\game_scarlett_master.exe', path: 'D:\\XboxGames\\GTA VI\\Content\\game_scarlett_master.exe', auto: true }
+        : { ok: false, text: `${names[fam]} does not say where the game is: pick game_scarlett_master.exe.` };
+      const client = layer.ok ? { ok: true, text: `ViceHook.dll, vimp.asi: VI:MP puts them in ${layer.mods} when you connect.` } : first;
+      const n = m.name.replace(/[=[\];#"]/g, '').trim().slice(0, 24);
+      const name = !n ? { ok: false, text: 'Type a name: up to 24 letters and numbers.' } : { ok: true, text: `The others see ${n} over your head and in the player list.`, value: n };
+      later(() => window.vimp.setupCheck({ seq: m.seq, layer, game, client, name }));
+    } else if (m.cmd === 'setup_done' || (m.cmd === 'settings' && m.setup)) {
+      st.sampleSetup = false;
+      if (m.setup) later(() => window.vimp.notice({ kind: 'ok', text: 'All set. Pick a server and press Connect.' }));
+    } else return false;
+    return true;
+  }
   // What the host would do with a message, on the sample data.
   function sample(m) {
     console.log('to host:', m);
+    if (sampleSetup(m)) return;
     const d = st.sample; if (!d) return;
     const by = (a) => d.servers.find((x) => x.addr === a || x.manual === a);
     if (m.cmd === 'manual' && m.on === false) { const x = by(m.addr); if (x) x.manual = null; }
