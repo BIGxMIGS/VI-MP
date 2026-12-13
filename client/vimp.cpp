@@ -161,6 +161,7 @@ struct Settings {
     float retaskSlow = 0.0f;                 // retask_slow: an order is never held back while the copy goes under this share (0: as beta.4;
                                              // 0.6 in beta.5/6, where walking and running looked worse: off by default since)
     float rateCap = 1.15f;                   // rate_cap: lead's walk animation rate at most this (the game drops a rate above 1.15; 0: as before)
+    float blendGain = 2.0f;                  // blend_gain: lead fits the copy's pace (walk..sprint) to its player's speed (0: the gait, as before)
     float leadGoalMinM = 5.0f;               // lead_goal_min_m: lead's walk order aims at least this far while its player moves (0: 1-2 m, as before)
     int catchupMovingEvery = 4;              // catchup_moving_every: a moving copy is slid one frame in this many (1: every frame)
     float maxRate = 1.4f;                    // max_rate: lead's fastest walk animation while catching up (1.6 crashed the game while sprinting)
@@ -180,7 +181,8 @@ struct Settings {
     // Animation sync (animsync.h, anim.h).
     bool pedGuard = true;                    // ped_guard=0: orders to remote peds without checking they can take them
     bool enterAnim = true;                   // enter_anim=0: remote players are put in and out of vehicles at once
-    bool enterNoJack = true;                 // enter_no_jack=0: a copy walks to a passenger seat past a player driver, as before
+    bool enterNoJack = true;
+    bool enterLockDoor = true;               // enter_lock_door=0: G walks in past a player driver with the driver's door open, as before                 // enter_no_jack=0: a copy walks to a passenger seat past a player driver, as before
     bool enterKeep = true;                   // enter_keep=0: a copy seated before its sender is pulled out again (as before)
     int leaveFlags = 1;                      // leave_flags: TASK_LEAVE_VEHICLE's flags for a remote getting out (1 or 0)
     float jumpVz = 2.5f;                     // jump_vz: rising faster than this on foot is a jump (0: IS_PED_JUMPING only)
@@ -659,6 +661,7 @@ void loadSettings() {
     g_cfg.blendAsSpeed = iniString("blend_as", "gait") == "speed";
     g_cfg.maxRate = static_cast<float>(std::atof(iniString("max_rate", "1.4").c_str()));
     g_cfg.rateCap = std::max(0.0f, static_cast<float>(std::atof(iniString("rate_cap", "1.15").c_str())));
+    g_cfg.blendGain = std::clamp(static_cast<float>(std::atof(iniString("blend_gain", "2").c_str())), 0.0f, 20.0f);
     g_cfg.leadGoalMinM = std::clamp(static_cast<float>(std::atof(iniString("lead_goal_min_m", "5").c_str())), 0.0f, 30.0f);
     // catchup_rate 1.5 by default (12-12 test, 0.2.7): without it a running copy fell 0.9-1.3 m behind and was placed half
     // way past 3 m 1.2-1.3 times a second, seen as running in place and jumping.
@@ -683,6 +686,7 @@ void loadSettings() {
     g_cfg.pedGuard = iniString("ped_guard", "1") != "0";
     g_cfg.enterAnim = iniString("enter_anim", "1") != "0";
     g_cfg.enterNoJack = iniString("enter_no_jack", "1") != "0";
+    g_cfg.enterLockDoor = iniString("enter_lock_door", "1") != "0";
     g_cfg.enterKeep = iniString("enter_keep", "1") != "0";
     g_cfg.leaveFlags = std::atoi(iniString("leave_flags", "1").c_str());
     g_cfg.jumpVz = static_cast<float>(std::atof(iniString("jump_vz", "2.5").c_str()));
@@ -843,8 +847,8 @@ void loadSettings() {
     logf("npcs: npc_sync %d, npc_damage %d, npc_outfit %d, npc_react %d, npc_max %d, npc_radius %.0f m, npc_rate %d, npc_show_max %d, npc_density %.2f", (int)g_cfg.npcSync,
          (int)g_cfg.npcDamage, (int)g_cfg.npcOutfit, (int)g_cfg.npcReact, g_cfg.npcMax, g_cfg.npcRadius, g_cfg.npcRate, g_cfg.npcShowMax, g_cfg.npcDensity);
     logf("catch-up: catchup_rate %.2f, from %.2f m to %.2f m, while moving from %.2f m to %.2f m, at least speed x %.2f s, slid one frame in %d (0: off, "
-         "the half-way placing past 3 m); retask_deg %.0f, retask_slow %.2f, rate_cap %.2f, lead_goal_min_m %.1f", g_cfg.catchupRate, g_cfg.catchupFromM, g_cfg.catchupToM, g_cfg.catchupMovingFromM,
-         g_cfg.catchupMovingToM, g_cfg.catchupMovingS, g_cfg.catchupMovingEvery, g_cfg.retaskDeg, g_cfg.retaskSlow, g_cfg.rateCap, g_cfg.leadGoalMinM);
+         "the half-way placing past 3 m); retask_deg %.0f, retask_slow %.2f, rate_cap %.2f, lead_goal_min_m %.1f, blend_gain %.1f", g_cfg.catchupRate, g_cfg.catchupFromM, g_cfg.catchupToM, g_cfg.catchupMovingFromM,
+         g_cfg.catchupMovingToM, g_cfg.catchupMovingS, g_cfg.catchupMovingEvery, g_cfg.retaskDeg, g_cfg.retaskSlow, g_cfg.rateCap, g_cfg.leadGoalMinM, g_cfg.blendGain);
     logf("placing: place_offset %d, car_snap_lift %.2f, car_snap_lift_moving %.2f", (int)g_cfg.placeOffset, g_cfg.carSnapLift,
          g_cfg.carSnapLiftMoving);
     logf("anim options: ped_guard %d, enter_anim %d, enter_keep %d, leave_flags %d, jump_mode %d, jump_vz %.1f, jump_hold_ms %d, "
@@ -1016,6 +1020,8 @@ struct Remote {
         int orders = 0, held = 0, slowOrders = 0;      // walk orders given, held back (retask_deg), given as it went slow
         int heldBase = -1, slowBase = -1;
         double behindSum = 0, besideSum = 0, rateSum = 0;
+        int blendN = 0;
+        double blendSum = 0;  // blend_gain: the pace held (1 walk, 2 run, 3 sprint)
     } diagMove;
     bool keptIn = false;                  // enter_keep: seated before its sender, left in (logged once)
     double diagErrSum = 0, diagErrMax = 0;
@@ -3823,6 +3829,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     fk.retaskSlowShare = g_cfg.retaskSlow;
     fk.rateCap = g_cfg.rateCap;
     fk.leadGoalMinM = g_cfg.leadGoalMinM;
+    fk.blendGain = g_cfg.blendGain;
     follow::Target tg{};
     for (int i = 0; i < 3; ++i) {
         tg.pos[i] = p.pos[i];
@@ -3951,6 +3958,13 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         bb(id, "stand");
         TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
         TASK::TASK_STAND_STILL(rm.ped, -1);
+    }
+    // blend_gain: the pace fitted to its player's speed, held every frame (no new order, no restarted stride).
+    if (o.moveBlend > 0 && !aimHolds) {
+        PED::SET_PED_MAX_MOVE_BLEND_RATIO(rm.ped, 3.0f);
+        TASK::SET_PED_DESIRED_MOVE_BLEND_RATIO(rm.ped, o.moveBlend);
+        ++rm.diagMove.blendN;
+        rm.diagMove.blendSum += o.moveBlend;
     }
     if (o.moveRate > 0 && !g_cfg.noRate) {
         ++rm.diagMove.rateN;
@@ -4490,9 +4504,10 @@ uint32_t g_resentSeen = 0;
 // "moving: 1.20 m behind, 0.30 m beside, placed 2, rate 1.35": where a moving copy is against its pose this second.
 std::string moveText(const Remote::MoveStats& m) {
     if (!m.n) return "";
-    char b[260];
-    std::snprintf(b, sizeof b, " | moving: %.2f m behind, %.2f m beside, placed %d, caught up %d frames, rate %.2f, orders %d (%d held back, %d as it went slow)",
-                  m.behindSum / m.n, m.besideSum / m.n, m.places, m.caught, m.rateN ? m.rateSum / m.rateN : 0.0, m.orders, m.held, m.slowOrders);
+    char b[300];
+    std::snprintf(b, sizeof b, " | moving: %.2f m behind, %.2f m beside, placed %d, caught up %d frames, rate %.2f, orders %d (%d held back, %d as it went slow), pace %.2f",
+                  m.behindSum / m.n, m.besideSum / m.n, m.places, m.caught, m.rateN ? m.rateSum / m.rateN : 0.0, m.orders, m.held, m.slowOrders,
+                  m.blendN ? m.blendSum / m.blendN : 0.0);
     return b;
 }
 

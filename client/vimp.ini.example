@@ -81,6 +81,11 @@ retask_slow=0
 ; 1.15 (it does nothing at all then), so a copy behind ran at its normal pace and was slid the rest, seen gliding
 ; without legs. Rates are kept at or under this. 0: not capped, as before.
 rate_cap=1.15
+; blend_gain (move=lead): a copy's walk and run are slower than a player's, so its own legs covered 56-73 % of its
+; player's way and the rest was slid (it never looked like walking or running). Its pace (1 walk, 2 run, 3 sprint and
+; anything between) is fitted to its player's speed every frame: this much pace a second per share of speed missing.
+; The log's "moving:" part shows the pace held. 0: the sender's gait only, as before.
+blend_gain=2
 ; lead_goal_min_m (move=lead): a copy's walk order aims at least this many metres away while its player moves. The
 ; game slows a ped down as it nears its goal, and the goal was 1-2 m ahead: in the 0.2.8-beta.8 logs copies went at
 ; 50-70 % of their player's speed (walking too), 1.4-1.9 m behind when running, and were slid in 60-75 % of the
@@ -262,6 +267,10 @@ enter_anim=1
 ; driver out (a G press threw the driver out of his own car). A copy seen pulling a player out is stopped and seated.
 ; 0: always with the animation, as before. [enter anim:]
 enter_no_jack=1
+; enter_lock_door=1: getting in by G as a passenger of a car a player drives, the driver's door is locked in your game
+; only, while you get in: your character went for that door and pulled the driver's copy out, then was thrown out
+; when it sat down again. Back as it was once you sit (or after 12 s). 0: as before. [passenger: the driver's door]
+enter_lock_door=1
 ; enter_keep=1: a copy that sits down before its sender (its animation was quicker) stays in until the sender's
 ; VEHICLE node comes; 0: pulled out and told to get in again, as before.
 enter_keep=1

@@ -39,7 +39,29 @@ struct State {
     uint64_t since = 0;
     bool sat = false, flagSet = false, saidOurs = false, saidKept = false;
     int putBack = 0, driversSeated = 0;
+    // enter_lock_door: the driver's door locked here while we get in past a player at the wheel, and how it was.
+    Vehicle lockedCar;
+    int doorWas = 0;
+    uint64_t lockedAt = 0;
 } g;
+
+// enter_lock_door (12-13 test of 0.2.9-beta.1): getting in by G past bcortezf at the wheel, our ped went for the
+// driver's door and started to pull his copy out (93 ms in); seated at once in our seat, we were thrown out 3.3 s later
+// when his copy was put back at the wheel. With that door locked here (only in our game) the way in is the passenger's.
+void lockDriverDoor(Vehicle v, uint64_t now) {
+    if (!g_cfg.enterLockDoor || !v.valid()) return;
+    g.doorWas = vh::invoke<int>(0xE972168150B97EF6ull, v, 0);  // GET_VEHICLE_INDIVIDUAL_DOOR_LOCK_STATUS
+    vh::invoke<void>(0x6A33BF09560E28AEull, v, 0, 2);          // SET_VEHICLE_INDIVIDUAL_DOORS_LOCKED: locked
+    g.lockedCar = v;
+    g.lockedAt = now;
+    logf("passenger: the driver's door of vehicle %u locked here while we get in (it was %d)", netOfVehicle(v), g.doorWas);
+}
+void unlockDriverDoor(const char* why) {
+    if (!g.lockedCar.valid()) return;
+    if (ENTITY::DOES_ENTITY_EXIST(g.lockedCar)) vh::invoke<void>(0x6A33BF09560E28AEull, g.lockedCar, 0, g.doorWas < 0 ? 0 : g.doorWas);
+    logf("passenger: the driver's door of vehicle %u back as it was (%s)", netOfVehicle(g.lockedCar), why);
+    g.lockedCar = Vehicle{};
+}
 
 bool seatFree(Vehicle v, int seat) {
     return vh::invoke<BOOL>(0x355B131B1FAD3E4Eull, v, seat) && !pedInSeat(v, seat).valid();  // IS_VEHICLE_SEAT_FREE
@@ -114,6 +136,12 @@ void setFlag(Ped me, bool on) {
 
 // passenger_stay: while we sit in the car we got in by G, in the seat we asked for.
 void stay(Ped me, uint64_t now) {
+    // enter_lock_door: the door back as it was once we sit, give up, or after 12 s.
+    if (g.lockedCar.valid()) {
+        if (!g.car.valid() || g.car != g.lockedCar) unlockDriverDoor("no longer getting in");
+        else if (PED::IS_PED_IN_VEHICLE(me, g.car, FALSE, FALSE, FALSE)) unlockDriverDoor("we sit");
+        else if (now - g.lockedAt > 12000) unlockDriverDoor("12 s passed");
+    }
     if (!g.car.valid()) return;
     bool exists = ENTITY::DOES_ENTITY_EXIST(g.car);
     bool inIt = exists && PED::IS_PED_IN_VEHICLE(me, g.car, FALSE, FALSE, FALSE);
@@ -129,7 +157,11 @@ void stay(Ped me, uint64_t now) {
             if (whom && seatFree(g.car, g.seat)) {
                 TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
                 vh::invoke<void>(0x61E3F9C208A4F29Dull, me, g.car, g.seat);  // SET_PED_INTO_VEHICLE
-                logf("passenger: getting in, we were pulling %s out of the wheel: stopped, seated in seat %d", whom, g.seat);
+                // Its copy back at the wheel at once: an empty wheel is where the game moves us, and seating it there
+                // later threw us out (12-13 test).
+                if (!pedInSeat(g.car, -1).valid()) vh::invoke<void>(0x61E3F9C208A4F29Dull, victim, g.car, -1);
+                logf("passenger: getting in, we were pulling %s out of the wheel: stopped, seated in seat %d, %s back at the wheel", whom,
+                     g.seat, whom);
                 return;
             }
         }
@@ -227,6 +259,12 @@ void step(Ped me, uint64_t now) {
             continue;
         }
         setFlag(me, true);
+        if (seat >= 0 && driverOther(v)) lockDriverDoor(v, now);
+        else if (seat >= 0) {  // a player's copy at the wheel the server has not told us of yet
+            Entity d = pedInSeat(v, -1);
+            for (auto& [n, r] : g_remotes)
+                if (d.valid() && r.kind == ENTITY_PLAYER && r.spawned && r.ped == d) lockDriverDoor(v, now);
+        }
         TASK::TASK_ENTER_VEHICLE(me, v, 10000, seat, 1.0f, 1);
         ++g.tries;
         g.car = v;
