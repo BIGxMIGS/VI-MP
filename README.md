@@ -62,6 +62,11 @@ uses them ([docs/releases/v0.2.8.md](docs/releases/v0.2.8.md)).
 ## Screenshots
 
 <p align="center">
+  <img width="900" alt="Captura de pantalla 2026-12-13 005515" src="https://github.com/user-attachments/assets/15e8d19f-82b7-4bf4-97cb-a4964eeacc14"><br>
+  <sub>A capture from a running game (13 December 2026).</sub>
+</p>
+
+<p align="center">
   <img src="design/screenshots/ingame.png" alt="In the game: other players with their name tags, the player list and the connection badge" width="900"><br>
   <sub>In the game: other players with their name tags (distance, armed or aiming), the player list (F3) and the
   connection badge in the corner.</sub>
