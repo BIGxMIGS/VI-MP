@@ -100,6 +100,12 @@ struct Params {
     uint32_t snapBehindMs = 1500;
     float snapStandM = 0.6f;
     uint32_t snapStandMs = 3000;
+    // ...and sooner behind a fast runner (13-12 Riviera logs of rp-sync-v2: a copy's sprint is slower than its
+    // player's, 42-81 %, so it fell from 5 to 8 m in under 1.5 s and was placed 8 m at once). Its player faster than
+    // snapFastSpeed: placed past snapFastM for snapFastMs, a 4 m jump instead of an 8 m one.
+    float snapFastSpeed = 3.5f;
+    float snapFastM = 4.0f;
+    uint32_t snapFastMs = 750;
 };
 
 struct Target {
@@ -186,10 +192,13 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
         // snap: placed only when the gap lasts (see Params::snap); never slid.
         bool goes = speed > 0.5f;
         // (not `far`: a macro of windef.h)
-        bool gapMoving = goes && herr > k.snapBehindM, gapStanding = !goes && herr > k.snapStandM;
+        bool fast = speed > k.snapFastSpeed;
+        float gapM = fast ? k.snapFastM : k.snapBehindM;
+        uint32_t gapMs = fast ? k.snapFastMs : k.snapBehindMs;
+        bool gapMoving = goes && herr > gapM, gapStanding = !goes && herr > k.snapStandM;
         s.farSince = gapMoving ? (s.farSince ? s.farSince : now) : 0;
         s.offSince = gapStanding ? (s.offSince ? s.offSince : now) : 0;
-        if ((gapMoving && now - s.farSince >= k.snapBehindMs) || (gapStanding && now - s.offSince >= k.snapStandMs)) {
+        if ((gapMoving && now - s.farSince >= gapMs) || (gapStanding && now - s.offSince >= k.snapStandMs)) {
             place(t.pos);
             s.farSince = s.offSince = 0;
             ++s.snaps;

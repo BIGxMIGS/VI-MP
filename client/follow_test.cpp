@@ -84,27 +84,27 @@ static bool snapRules() {
         follow::State s;
         bool early = false, slid = false;
         for (uint64_t t = 1000; t < 2400; t += 33) {
-            follow::Step o = stepAt(s, 6.0f, 4.0f, t);
+            follow::Step o = stepAt(s, 6.0f, 3.0f, t);
             early = early || o.place;
             slid = slid || o.caught;
         }
-        follow::Step o = stepAt(s, 6.0f, 4.0f, 2520);
+        follow::Step o = stepAt(s, 6.0f, 3.0f, 2520);
         expect(!early && !slid, "a moving copy 6 m behind was placed or slid before 1.5 s");
         expect(o.place && !o.caught && std::fabs(o.placePos[0] - 100.0f) < 0.01f && s.snaps == 1, "not placed at its pose after 1.5 s");
     }
     {  // a short gap does not count: 6 m for 1 s, back to 2 m, 6 m again for 1 s
         follow::State s;
         bool placed = false;
-        for (uint64_t t = 1000; t < 2000; t += 33) placed = stepAt(s, 6.0f, 4.0f, t).place || placed;
-        for (uint64_t t = 2000; t < 2300; t += 33) placed = stepAt(s, 2.0f, 4.0f, t).place || placed;
-        for (uint64_t t = 2300; t < 3300; t += 33) placed = stepAt(s, 6.0f, 4.0f, t).place || placed;
+        for (uint64_t t = 1000; t < 2000; t += 33) placed = stepAt(s, 6.0f, 3.0f, t).place || placed;
+        for (uint64_t t = 2000; t < 2300; t += 33) placed = stepAt(s, 2.0f, 3.0f, t).place || placed;
+        for (uint64_t t = 2300; t < 3300; t += 33) placed = stepAt(s, 6.0f, 3.0f, t).place || placed;
         expect(!placed, "two short gaps of 1 s added up to a placing");
     }
     {  // moving 3 m behind (under 5 m) for 5 s: never placed, never slid
         follow::State s;
         bool any = false;
         for (uint64_t t = 1000; t < 6000; t += 33) {
-            follow::Step o = stepAt(s, 3.0f, 4.0f, t);
+            follow::Step o = stepAt(s, 3.0f, 3.0f, t);
             any = any || o.place;
         }
         expect(!any, "a copy 3 m behind its moving player was placed or slid");
@@ -120,6 +120,19 @@ static bool snapRules() {
         for (uint64_t t = 3950; t < 9000; t += 33) near = stepAt(s2, 0.5f, 0.0f, t).place || near;
         expect(!early && late, "a standing copy 1 m off was not placed at 3 s (or placed before)");
         expect(!near, "a standing copy 0.5 m off was placed");
+    }
+    {  // running fast (6 m/s), 4.5 m behind: a copy that cannot keep up is placed after 0.75 s, before it reaches 8 m
+        follow::State s;
+        bool early = false;
+        for (uint64_t t = 1000; t < 1700; t += 33) early = stepAt(s, 4.5f, 6.0f, t).place || early;
+        follow::Step o = stepAt(s, 4.5f, 6.0f, 1790);
+        expect(!early && o.place && !o.caught, "a copy 4.5 m behind a runner at 6 m/s was not placed at 0.75 s (or before)");
+    }
+    {  // walking (2 m/s), 4.5 m behind: under the moving gap, never placed
+        follow::State s;
+        bool any = false;
+        for (uint64_t t = 1000; t < 6000; t += 33) any = stepAt(s, 4.5f, 2.0f, t).place || any;
+        expect(!any, "a copy 4.5 m behind a walker was placed");
     }
     {  // teleport_m still places at once
         follow::State s;

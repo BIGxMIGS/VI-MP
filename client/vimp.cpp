@@ -2549,15 +2549,16 @@ int senderIntervalMs(const Remote& rm) {
 }
 
 // walk_order=straight: a new go-straight order only when it changes something (each order restarts the stride): the
-// way turned past 20 deg, the copy is past half way to the last target, it is 1.5 m off the ordered line, the blend
-// ratio moved by 0.4, 3 s passed, or the order no longer moves the copy (a stop, a placing, a jump or a stance cleared
+// way turned past 20 deg, the copy is past half way to the last target, it is 1.5 m off the ordered line, 3 s passed,
+// or the order no longer moves the copy (a stop, a placing, a jump or a stance cleared
 // it): 0.6 s after it, the copy under 0.3 m/s while it should walk. Not GET_SCRIPT_TASK_STATUS: the probe logs never
 // showed what a running go-straight order answers (only 7, from copies that stood). True: keep the order running.
 bool keepStraight(Remote& rm, const float cur[3], float tx, float ty, float mbr, uint64_t now) {
     float dx = tx - cur[0], dy = ty - cur[1], dl = std::sqrt(dx * dx + dy * dy);
     if (dl < 0.1f) return true;
     float nx = dx / dl, ny = dy / dl;
-    bool renew = !rm.psAt || now - rm.psAt > 3000 || std::fabs(mbr - rm.psMbr) > 0.4f;
+    // The blend ratio is held every frame (drive), so a new one needs no new order.
+    bool renew = !rm.psAt || now - rm.psAt > 3000;
     if (!renew) {
         float cosA = nx * rm.psDir[0] + ny * rm.psDir[1];
         float ox = rm.psTarget[0] - cur[0], oy = rm.psTarget[1] - cur[1];
@@ -4249,6 +4250,10 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     // aim_sync: an aiming copy keeps its weapon up; its walk and stand orders become aim orders.
     bool aimHolds = aimsync::frame(id, rm, o, curA, p.pos[2], now);
     bool straightNow = g_cfg.walkStraight && g_cfg.move == follow::LEAD;
+    // walk_order=straight: the blend ratio for the speed the copy must make, a little more while behind (v + 0.6 x the
+    // gap along the way, at most 1.4 v + 1), worked out every frame: given with each order and held between them.
+    float spNow = std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]);
+    float straightMbr = mbrForSpeed(std::fmin(spNow + 0.6f * std::fmax(o.behind, 0.0f), 1.4f * spNow + 1.0f));
     if (o.task && !aimHolds) {
         // blend_as=speed: give the walk order the speed itself (m/s, a little more while behind), in case
         // this build reads that argument as a speed; gait (default): 1 walk, 2 run, 3 sprint as in GTA V.
@@ -4266,8 +4271,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             float horizon = std::fmax(8.0f, 2.0f * sp);
             float tx = o.goal[0], ty = o.goal[1];
             if (gl > 0.1f) { tx = curA[0] + gx / gl * horizon; ty = curA[1] + gy / gl * horizon; }
-            float want = std::fmin(sp + 0.6f * std::fmax(o.behind, 0.0f), 1.4f * sp + 1.0f);
-            float mbr = mbrForSpeed(want);
+            float mbr = straightMbr;
             if (!keepStraight(rm, curA, tx, ty, mbr, now)) {
                 float to[3] = {tx, ty, o.goal[2]};
                 bb(id, "straight", to, mbr);
@@ -4287,8 +4291,17 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
         TASK::TASK_STAND_STILL(rm.ped, -1);
     }
+    // walk_order=straight: under a running go-straight order, its blend ratio held every frame (as VI-MP by elaaabozak
+    // does): a copy that falls behind a runner speeds up at once, with no new order and no restarted stride. 13-12 logs
+    // without it: copies ran at 71-73 % of their player and sprinted at 42-81 %, and were placed 8 m.
+    if (straightNow && rm.psAt && spNow > 0.5f && !aimHolds) {
+        PED::SET_PED_MAX_MOVE_BLEND_RATIO(rm.ped, 3.0f);
+        TASK::SET_PED_DESIRED_MOVE_BLEND_RATIO(rm.ped, straightMbr);
+        ++rm.diagMove.blendN;
+        rm.diagMove.blendSum += straightMbr;
+    }
     // blend_gain: the pace fitted to its player's speed, held every frame (no new order, no restarted stride). Not under
-    // a go-straight order: its blend ratio is on its own scale (0-1 walk, 1-2 run, 2-3 sprint) and set with the order.
+    // a go-straight order, which holds its own (above).
     if (o.moveBlend > 0 && !aimHolds && !(straightNow && rm.psAt)) {
         PED::SET_PED_MAX_MOVE_BLEND_RATIO(rm.ped, 3.0f);
         TASK::SET_PED_DESIRED_MOVE_BLEND_RATIO(rm.ped, o.moveBlend);
