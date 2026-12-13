@@ -875,6 +875,7 @@ fn main() {
                 chat_commands: core.chat_commands(),
                 chat_tp: core.chat_tp(),
                 files: core.file_index(),
+                password: core.password(),
             });
         }
         while let Ok(line) = con_rx.try_recv() {

@@ -1063,13 +1063,13 @@ impl Host {
     /// Downloads the server's resources into the cache (rescache) before the game starts, with the progress in the
     /// join panel (0.08 to 0.84). A server that does not list its files, or a download that fails, is no stop: the
     /// game gets what is missing from the server, as before.
-    fn prefetch(&self, addr: &str, log: &mut Vec<String>) {
+    fn prefetch(&self, addr: &str, password: Option<&str>, log: &mut Vec<String>) {
         let Some(a) = resolve(addr) else { return };
         self.join_progress("Checking resources", "Asking the server which resources it runs…", 0.08, log);
         let dir = rescache::dir();
         let mut last = Instant::now() - Duration::from_secs(1);
         let mut shown = String::new();
-        let r = rescache::fetch(&a, &dir, |done, total, file| {
+        let r = rescache::fetch(&a, password, &dir, |done, total, file| {
             if !file.is_empty() && file != shown {
                 shown = file.to_string();
                 log.push(format!("Downloading {file}"));
@@ -1989,7 +1989,7 @@ impl Host {
             let label = server_label.as_deref().unwrap_or(&addr);
             let mut log = vec![format!("Connecting to {addr}"), format!("Profile: {name}")];
             me.join_progress("Preparing client", "Checking client files beside vimp.exe…", 0.06, &log);
-            me.prefetch(&addr, &mut log);
+            me.prefetch(&addr, password.as_deref(), &mut log);
             me.notice("info", &format!("Starting the game on {addr} as {name}..."));
             log.push("Starting vimp play…".into());
             me.join_progress("Installing mods", &format!("Joining {label}"), 0.86, &log);

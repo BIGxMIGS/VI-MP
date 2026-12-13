@@ -3,7 +3,8 @@
 //! Server lists, launchers and bots written for FiveM read these.
 //!
 //! VI:MP's own: `/vimp/files.json`, every client file of the started resources by its SHA-256, and
-//! `/vimp/file/<sha256>`, one of them: the launcher downloads them into its cache before the game starts.
+//! `/vimp/file/<sha256>`, one of them: the launcher downloads them into its cache before the game starts. On a
+//! server with a password (sv_password) both need it, in an `X-VIMP-Password` header: 401 without it.
 //!
 //! Std only and polled from the server's one thread, never waiting on a connection: a request is answered
 //! and closed as soon as it has all come. A file goes out on a thread of its own (a few at once), so a slow
@@ -33,6 +34,19 @@ pub struct Info {
     pub chat_tp: bool,
     /// The client files (Core::file_index), for `/vimp/files.json` and `/vimp/file/<sha256>`.
     pub files: Arc<FileIndex>,
+    /// sv_password: the client files are given only to a request that says it (`X-VIMP-Password`).
+    pub password: Option<String>,
+}
+
+/// The value of header `name` in a request (its first line skipped), trimmed.
+fn header<'a>(req: &'a str, name: &str) -> Option<&'a str> {
+    req.lines().skip(1).find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim()))
+}
+
+/// Whether two strings are the same, taking as long whichever byte differs (a password compared byte by byte must not
+/// say how much of it was right by how fast it answers).
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
 pub(crate) fn esc(s: &str) -> String {
@@ -234,8 +248,28 @@ impl Http {
 fn answer(p: Pending, info_now: &mut Option<Info>, info: &impl Fn() -> Info) {
     let Pending { mut s, buf, .. } = p;
     let (method, path) = request_line(&buf);
+    let bare = path.split('?').next().unwrap_or("");
+    if method == "GET" && bare.starts_with("/vimp/") {
+        let need = info_now.get_or_insert_with(info).password.clone().filter(|p| !p.is_empty());
+        if let Some(pw) = need {
+            let req = String::from_utf8_lossy(&buf);
+            if !header(&req, "x-vimp-password").is_some_and(|got| same(got, &pw)) {
+                let body = "{\"error\":\"password\"}";
+                let _ = s.set_nonblocking(false);
+                let _ = s.set_write_timeout(Some(Duration::from_millis(30)));
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+                return;
+            }
+        }
+    }
     if method == "GET" {
-        if let Some(hex) = path.split('?').next().unwrap_or("").strip_prefix("/vimp/file/") {
+        if let Some(hex) = bare.strip_prefix("/vimp/file/") {
             let file = sha256::from_hex(hex).and_then(|h| info_now.get_or_insert_with(info).files.by_hash.get(&h).cloned());
             return send_file(s, file);
         }
@@ -361,6 +395,36 @@ mod tests {
         );
         assert!(get(format!("/vimp/file/{}", "0".repeat(64))).starts_with("HTTP/1.1 404"));
         assert!(get("/vimp/file/nothex".into()).starts_with("HTTP/1.1 404"));
+    }
+
+    #[test]
+    fn a_locked_server_gives_its_files_only_with_the_password() {
+        let ask = |path: &'static str, pw: Option<&'static str>| {
+            let mut h = Http::bind("127.0.0.1:0").unwrap();
+            let addr = h.listener.local_addr().unwrap();
+            let t = std::thread::spawn(move || {
+                let mut s = TcpStream::connect(addr).unwrap();
+                let extra = pw.map(|p| format!("X-VIMP-Password: {p}\r\n")).unwrap_or_default();
+                s.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n{extra}\r\n").as_bytes()).unwrap();
+                let mut out = String::new();
+                s.read_to_string(&mut out).unwrap();
+                out
+            });
+            for _ in 0..400 {
+                h.poll(|| Info { password: Some("secreto".into()), ..Default::default() });
+                if t.is_finished() {
+                    return t.join().unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("no answer");
+        };
+        assert!(ask("/vimp/files.json", None).starts_with("HTTP/1.1 401"));
+        assert!(ask("/vimp/files.json", Some("otro")).starts_with("HTTP/1.1 401"));
+        assert!(ask(&*Box::leak(format!("/vimp/file/{}", "0".repeat(64)).into_boxed_str()), None).starts_with("HTTP/1.1 401"));
+        assert!(ask("/vimp/files.json", Some("secreto")).starts_with("HTTP/1.1 200"));
+        // FiveM's documents stay open: the server lists show a locked server too.
+        assert!(ask("/info.json", None).starts_with("HTTP/1.1 200"));
     }
 
     fn ask(first: Duration, gap: Duration, parts: &'static [&'static [u8]]) -> String {

@@ -8,6 +8,7 @@
 //! folder: the server sends it the hashes (blob::KIND_FILE_REF) and it asks only for the files it does not find.
 //!
 //! An older server answers 404 to `/vimp/files.json`: nothing is downloaded and the game gets the files as before.
+//! A server with a password answers 401 unless the request says it (`X-VIMP-Password`), as the game's HELLO does.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -128,11 +129,17 @@ pub fn parse_list(body: &str) -> Option<Vec<Listed>> {
 }
 
 /// An HTTP GET: the status and, for a 200, the body (at most `max` bytes).
-fn get(a: &SocketAddr, path: &str, max: u64) -> Result<(u16, Vec<u8>), String> {
+fn get(a: &SocketAddr, path: &str, password: Option<&str>, max: u64) -> Result<(u16, Vec<u8>), String> {
+    // A password on more than one line would end the headers: it cannot be right anyway.
+    let pw = match password.filter(|p| !p.is_empty()) {
+        Some(p) if p.contains(['\r', '\n']) => return Ok((401, Vec::new())),
+        Some(p) => format!("X-VIMP-Password: {p}\r\n"),
+        None => String::new(),
+    };
     let mut s = TcpStream::connect_timeout(a, CONNECT_WAIT).map_err(|e| format!("cannot reach {a}: {e}"))?;
     let _ = s.set_read_timeout(Some(READ_WAIT));
     let _ = s.set_write_timeout(Some(CONNECT_WAIT));
-    s.write_all(format!("GET {path} HTTP/1.0\r\nHost: vimp\r\nConnection: close\r\n\r\n").as_bytes())
+    s.write_all(format!("GET {path} HTTP/1.0\r\nHost: vimp\r\n{pw}Connection: close\r\n\r\n").as_bytes())
         .map_err(|e| format!("{a}: {e}"))?;
     let mut buf = Vec::new();
     s.take(max + 4096).read_to_end(&mut buf).map_err(|e| format!("{a}{path}: {e}"))?;
@@ -154,10 +161,18 @@ fn get(a: &SocketAddr, path: &str, max: u64) -> Result<(u16, Vec<u8>), String> {
 
 /// Downloads the server's client files that the cache does not have. `progress` is told, before each file and at the
 /// end, the bytes done of the bytes to fetch and the file (resource/path).
-pub fn fetch(a: &SocketAddr, dir: &Path, mut progress: impl FnMut(u64, u64, &str)) -> Result<Done, String> {
-    let (status, body) = get(a, "/vimp/files.json", 16 << 20)?;
+pub fn fetch(
+    a: &SocketAddr,
+    password: Option<&str>,
+    dir: &Path,
+    mut progress: impl FnMut(u64, u64, &str),
+) -> Result<Done, String> {
+    let (status, body) = get(a, "/vimp/files.json", password, 16 << 20)?;
     if status == 404 {
         return Ok(Done { unsupported: true, ..Default::default() });
+    }
+    if status == 401 {
+        return Err("the server's password is not right".into());
     }
     if status != 200 {
         return Err(format!("{a}: the file list answered {status}"));
@@ -185,7 +200,7 @@ pub fn fetch(a: &SocketAddr, dir: &Path, mut progress: impl FnMut(u64, u64, &str
             if k > 0 {
                 std::thread::sleep(Duration::from_millis(300 * k as u64));
             }
-            match get(a, &path, MAX_FILE) {
+            match get(a, &path, password, MAX_FILE) {
                 Ok((200, b)) if sha256::sha256(&b) == f.sha => {
                     got = Some(b);
                     break;
@@ -296,13 +311,13 @@ mod tests {
         };
         let a = serve(3, answer.clone());
         let mut seen = Vec::new();
-        let done = fetch(&a, &d, |x, t, n| seen.push((x, t, n.to_string()))).unwrap();
+        let done = fetch(&a, None, &d, |x, t, n| seen.push((x, t, n.to_string()))).unwrap();
         assert_eq!(done, Done { files: 3, fetched: 2, bytes: 10, unsupported: false });
         assert_eq!(seen, vec![(0, 10, "hud/a.lua".into()), (5, 10, "hud/b.lua".into()), (10, 10, String::new())]);
         assert_eq!(std::fs::read(path_of(&d, &sha256::sha256(b"B = 2"))).unwrap(), b"B = 2");
         // Again: all of it is in the cache, only the list is asked for.
         let a = serve(1, answer);
-        assert_eq!(fetch(&a, &d, |_, _, _| {}).unwrap().fetched, 0);
+        assert_eq!(fetch(&a, None, &d, |_, _, _| {}).unwrap().fetched, 0);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -313,10 +328,12 @@ mod tests {
         let a = serve(1 + TRIES as usize, move |p| {
             if p == "/vimp/files.json" { (200, list.clone().into_bytes()) } else { (200, b"evil".to_vec()) }
         });
-        assert!(fetch(&a, &d, |_, _, _| {}).unwrap_err().contains("other bytes"));
+        assert!(fetch(&a, None, &d, |_, _, _| {}).unwrap_err().contains("other bytes"));
         assert!(!path_of(&d, &sha256::sha256(b"A = 1")).exists());
         let a = serve(1, |_| (404, vec![]));
-        assert!(fetch(&a, &d, |_, _, _| {}).unwrap().unsupported);
+        assert!(fetch(&a, None, &d, |_, _, _| {}).unwrap().unsupported);
+        let a = serve(1, |_| (401, vec![]));
+        assert!(fetch(&a, Some("wrong"), &d, |_, _, _| {}).unwrap_err().contains("password"));
         // A cached file that went bad is dropped and not taken.
         let f = Listed { resource: "hud".into(), path: "a.lua".into(), sha: sha256::sha256(b"A = 1"), size: 5 };
         put(&d, &f.sha, b"A = 2").unwrap();

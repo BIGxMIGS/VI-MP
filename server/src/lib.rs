@@ -792,6 +792,11 @@ impl Core {
         true
     }
 
+    /// sv_password, for HTTP (`http::Info::password`): the client files need it too.
+    pub fn password(&self) -> Option<String> {
+        self.cfg.password.clone().filter(|p| !p.is_empty())
+    }
+
     /// The client files by their hash, for HTTP (`http::Info::files`).
     pub fn file_index(&self) -> Arc<FileIndex> {
         self.files.clone()
