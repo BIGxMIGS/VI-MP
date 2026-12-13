@@ -187,8 +187,12 @@ own turns VI:MP's off for its players with replicated convars in `server.cfg`:
 ```
 setr vimp_builtin_ui off      # all of them
 setr vimp_ui_chat off         # or one by one: vimp_ui_tags, vimp_ui_players, vimp_ui_notices,
-                              #                vimp_ui_chat, vimp_ui_voice, vimp_ui_badge
+                              #                vimp_ui_chat, vimp_ui_voice, vimp_ui_badge, vimp_ui_drops
 ```
+
+`vimp_ui_drops` is the tag over a weapon on the ground ("E: pick up"); picking it up stays. A resource that draws
+its own follows the server events `weaponDropped` (drop id, player, weapon as `"0x"` + 16 hex digits, rounds, x, y,
+z), `weaponPickedUp` (drop id, player) and `weaponDropGone` (drop id: it lay too long or made room for a newer one).
 
 A part's own convar wins over `vimp_builtin_ui`, so `setr vimp_builtin_ui off` with `setr vimp_ui_badge on` keeps
 only the badge. It holds while a player is on that server, whatever their `vimp.ini` says; a player can still turn

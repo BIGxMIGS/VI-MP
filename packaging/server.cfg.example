@@ -95,6 +95,7 @@
 #                     resource: chatMessage and ExecutePlayerCommand, docs/RESOURCES.md)
 #   vimp_ui_voice     the voice chip ("PUSH N TO TALK", who talks); the voice itself stays
 #   vimp_ui_badge     the connection badge, bottom left
+#   vimp_ui_drops     the tag over a weapon on the ground (picking it up with its key stays)
 # A part's own convar wins over vimp_builtin_ui (off with vimp_ui_badge on: only the badge stays). The join screen,
 # the connection-lost box and the settings menu always stay. Default: all on. Clients before this version ignore it.
 #setr vimp_builtin_ui off
