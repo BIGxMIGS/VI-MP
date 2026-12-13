@@ -63,6 +63,34 @@ extern "system" {
     fn IsIconic(hwnd: isize) -> i32;
     fn SetForegroundWindow(hwnd: isize) -> i32;
     fn SetLayeredWindowAttributes(hwnd: isize, key: u32, alpha: u8, flags: u32) -> i32;
+    fn GetWindow(hwnd: isize, cmd: u32) -> isize;
+    fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+}
+
+const GW_HWNDPREV: u32 = 3;
+
+/// Keeps the pages window in front of the game's window. Being owned by it is not enough across two
+/// processes: once a page gives the keyboard back (SetForegroundWindow on the game), the game's window can end
+/// up in front of this one, and a page that holds no focus (a chat, a HUD) is then drawn under the game. Seen
+/// on Windows 11 with the game borderless: front to back "ViceHook overlay, game, pages".
+/// Puts it just in front of the game, under whatever is in front of the game, so a program in front of the
+/// game still covers the pages. Does nothing while the order is already right.
+fn keep_above_game(me: isize, game: isize) {
+    unsafe {
+        let mut h = GetWindow(game, GW_HWNDPREV);
+        let mut n = 0;
+        while h != 0 && n < 4096 {
+            if h == me {
+                return;
+            }
+            h = GetWindow(h, GW_HWNDPREV);
+            n += 1;
+        }
+        // after: the window just in front of the game (0, HWND_TOP, when the game is the front one)
+        let above = GetWindow(game, GW_HWNDPREV);
+        // SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+        SetWindowPos(me, above, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
+    }
 }
 
 /// Whether the mouse goes through the window to the game. Through: tao makes the window layered
@@ -218,6 +246,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     GetClientRect(game, &mut r);
                     ClientToScreen(game, &mut p);
                 }
+                keep_above_game(window.hwnd() as isize, game);
                 let now = (p.x, p.y, r.right - r.left, r.bottom - r.top);
                 if now != last && now.2 > 0 && now.3 > 0 {
                     last = now;
