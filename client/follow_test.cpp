@@ -57,6 +57,7 @@ struct Result {
     int n = 0, nRun = 0, placed = 0;
     int nMoving = 0, slidMoving = 0;  // frames its player moved, and of them the ones the catch-up slid
     int skipped = 0, issued = 0, kills = 0, slowRetasks = 0;
+    double legRun = 0, wantRun = 0;  // running: metres its legs ran (frames not placed) and its player's in the same frames
     int jumps = 0;  // placings under teleportM that moved the ped over 0.5 m at once (seen as a jump)
 };
 
@@ -83,6 +84,8 @@ static Row aheadOf(const std::vector<Row>& rows, const Row& r, double t, double 
 static double g_aheadMs = 700;
 static bool g_placeKills = false;   // a placed frame ends the walk order (the ped stands until the next one)
 static float g_retaskSlow = 0.0f;   // follow::Params::retaskSlowShare
+static float g_rateCap = 0.0f;      // follow::Params::rateCap
+static bool g_gameRate = false;     // a move rate above 1.15 is dropped, as the game does (0x4be35c0)
 static bool g_adapt = false;
 
 // rateWorks=false: SET_PED_MOVE_RATE_OVERRIDE plays the animation faster but the ped covers no more ground (what the
@@ -97,6 +100,7 @@ static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWork
     k.catchupMovingS = movingS;
     k.catchupMovingEvery = movingEvery;
     k.retaskSlowShare = g_retaskSlow;
+    k.rateCap = g_rateCap;
     k.retaskTurnDeg = 12.0f;
     k.catchupRate = catchupRate;
     if (movingFromM >= 0) k.catchupMovingFromM = movingFromM;
@@ -153,7 +157,8 @@ static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWork
             walking = false;
             startAt = -1;
         }
-        if (o.moveRate > 0 && rateWorks) gaitSpeed = baseSpeed * o.moveRate;
+        if (o.moveRate > 0 && rateWorks && !(g_gameRate && o.moveRate > 1.15f)) gaitSpeed = baseSpeed * o.moveRate;
+        else if (g_gameRate) gaitSpeed = baseSpeed;  // dropped: the ped keeps its own rate
         bool started = walking && (startAt < 0 || t >= startAt);
         // The animation: toward the goal at the gait's speed, 6 m/s² at most.
         float want[2] = {0, 0};
@@ -186,6 +191,10 @@ static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWork
         if ((r.flags & 3) >= 2) {
             res.avgRun += e;
             ++res.nRun;
+            if (!placedNow) {  // what its own legs ran, against its player
+                res.legRun += std::hypot(step[0], step[1]) * dt;
+                res.wantRun += std::hypot(r.vel[0], r.vel[1]) * dt;
+            }
         }
     }
     res.skipped = s.skipped;
@@ -283,6 +292,26 @@ int main(int argc, char** argv) {
                 held.skipped, held.kills, again.issued, again.skipped, again.slowRetasks, again.kills);
     if (!slowOk) std::printf("  FAILED: an order given again while the copy is slow should do no harm\n");
     catchupOk = catchupOk && slowOk;
+    // 12-12 test of 0.2.8-beta.5/6: running copies still slid, legs at 52-82 % of their player. The game drops any move
+    // rate above 1.15 (RE): a ped as the game's, a rate above 1.15 ignored, at or under it applied. Asked for up to 1.4
+    // (as before) against capped at 1.15 (rate_cap).
+    auto legs = [](const Result& r) { return r.wantRun > 0 ? 100.0 * r.legRun / r.wantRun : 0.0; };
+    g_gameRate = true;
+    Result r14 = run(rows, follow::LEAD, true, 300, 1.5f, true, 1.0f, -1, -1, 0.6f, 4),
+           r14Slow = run(rows, follow::LEAD, true, 300, 1.5f, true, 0.85f, -1, -1, 0.6f, 4);
+    g_rateCap = 1.15f;
+    Result cap = run(rows, follow::LEAD, true, 300, 1.5f, true, 1.0f, -1, -1, 0.6f, 4),
+           capSlow = run(rows, follow::LEAD, true, 300, 1.5f, true, 0.85f, -1, -1, 0.6f, 4);
+    g_rateCap = 0.0f;
+    g_gameRate = false;
+    std::printf("  rates over 1.15 dropped, as the game does: asked up to 1.4: legs %.0f %% of its player, running off %.2f m, slid %.0f %% "
+                "(15 %% slow: %.0f %%, %.2f m, slid %.0f %%); capped at 1.15: %.0f %%, %.2f m, slid %.0f %% (%.0f %%, %.2f m, slid %.0f %%), jumps %d %d\n",
+                legs(r14), r14.avgRun, share(r14), legs(r14Slow), r14Slow.avgRun, share(r14Slow), legs(cap), cap.avgRun, share(cap),
+                legs(capSlow), capSlow.avgRun, share(capSlow), cap.jumps, capSlow.jumps);
+    bool capOk = legs(cap) > legs(r14) && legs(capSlow) > legs(r14Slow) && share(cap) <= share(r14) && share(capSlow) < share(r14Slow) &&
+                 cap.avgRun <= r14.avgRun + 0.01 && capSlow.avgRun <= r14Slow.avgRun + 0.01 && cap.jumps == 0 && capSlow.jumps == 0;
+    if (!capOk) std::printf("  FAILED: a rate kept under 1.15 should run more on its own legs and be slid less\n");
+    catchupOk = catchupOk && capOk;
     bool ok = catchupOk && blend.avg < task.avg && blend.avgRun < task.avgRun && blend.avg < 0.5 && blend.placed <= task.placed &&
               lead.avg < task.avg;
     std::printf("follow_test: %s\n", ok ? "all ok (blend and lead follow closer than task)" : "FAILED");

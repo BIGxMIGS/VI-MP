@@ -61,6 +61,11 @@ struct Params {
     // test of 0.2.8-beta.4: a sprinting copy whose order was held back stood still between orders, 1.4 m/s one
     // second and placed 3 m on the next, while a walking one was fine). 0: held back whatever its speed, as beta.4.
     float retaskSlowShare = 0.0f;
+    // lead: the walk animation's rate is kept at or under this (vimp.ini rate_cap). The game drops a
+    // SET_PED_MOVE_RATE_OVERRIDE above 1.15 altogether (0x4be35c0: `if (rate < 0 || rate > 1.15) return`), so a copy
+    // behind, asked for up to 1.4, ran at 1.0 and was slid the rest (12-12 test of 0.2.8-beta.5: legs at 52-82 % of
+    // its player, "no legs" seen). 0: not capped, as before.
+    float rateCap = 0.0f;
 };
 
 struct Target {
@@ -227,6 +232,7 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
     s.lastStep = now;
     if (mode == LEAD) {
         o.moveRate = moving && speed > 0.5f ? std::fmin(std::fmax(1.0f + 0.3f * o.behind, k.minRate), k.maxRate) : 1.0f;
+        if (k.rateCap > 0 && o.moveRate > k.rateCap) o.moveRate = k.rateCap;
         return o;
     }
     if (mode != BLEND) return o;

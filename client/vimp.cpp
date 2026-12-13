@@ -155,7 +155,9 @@ struct Settings {
     float catchupMovingFromM = 2.5f;         // catchup_moving_from_m / _to_m: the same while its player moves (a slid
     float catchupMovingToM = 1.5f;           // frame shows no legs; 1.0 / 0.4: as in 0.2.8-beta.1)
     float catchupMovingS = 0.6f;             // catchup_moving_s: the moving gaps are at least speed x this (0: fixed, as beta.3)
-    float retaskSlow = 0.6f;                 // retask_slow: an order is never held back while the copy goes under this share (0: as beta.4)
+    float retaskSlow = 0.0f;                 // retask_slow: an order is never held back while the copy goes under this share (0: as beta.4;
+                                             // 0.6 in beta.5/6, where walking and running looked worse: off by default since)
+    float rateCap = 1.15f;                   // rate_cap: lead's walk animation rate at most this (the game drops a rate above 1.15; 0: as before)
     int catchupMovingEvery = 4;              // catchup_moving_every: a moving copy is slid one frame in this many (1: every frame)
     float maxRate = 1.4f;                    // max_rate: lead's fastest walk animation while catching up (1.6 crashed the game while sprinting)
     bool blendAsSpeed = false;               // blend_as=speed (see drive)
@@ -651,6 +653,7 @@ void loadSettings() {
     g_cfg.placeClear = iniString("place_clear", "0") == "1";
     g_cfg.blendAsSpeed = iniString("blend_as", "gait") == "speed";
     g_cfg.maxRate = static_cast<float>(std::atof(iniString("max_rate", "1.4").c_str()));
+    g_cfg.rateCap = std::max(0.0f, static_cast<float>(std::atof(iniString("rate_cap", "1.15").c_str())));
     // catchup_rate 1.5 by default (12-12 test, 0.2.7): without it a running copy fell 0.9-1.3 m behind and was placed half
     // way past 3 m 1.2-1.3 times a second, seen as running in place and jumping.
     g_cfg.catchupRate = std::max(0.0f, std::min(10.0f, static_cast<float>(std::atof(iniString("catchup_rate", "1.5").c_str()))));
@@ -661,7 +664,7 @@ void loadSettings() {
                                                      static_cast<float>(std::atof(iniString("catchup_moving_to_m", "1.5").c_str()))));
     g_cfg.catchupMovingS = std::max(0.0f, std::min(2.0f, static_cast<float>(std::atof(iniString("catchup_moving_s", "0.6").c_str()))));
     g_cfg.catchupMovingEvery = std::max(1, std::min(10, std::atoi(iniString("catchup_moving_every", "4").c_str())));
-    g_cfg.retaskSlow = std::max(0.0f, std::min(1.0f, static_cast<float>(std::atof(iniString("retask_slow", "0.6").c_str()))));
+    g_cfg.retaskSlow = std::max(0.0f, std::min(1.0f, static_cast<float>(std::atof(iniString("retask_slow", "0").c_str()))));
     {
         std::string k = iniString("debug_key", "F11");
         int fnum = (k.size() > 1 && (k[0] == 'F' || k[0] == 'f')) ? std::atoi(k.c_str() + 1) : 0;
@@ -833,8 +836,8 @@ void loadSettings() {
     logf("npcs: npc_sync %d, npc_damage %d, npc_outfit %d, npc_react %d, npc_max %d, npc_radius %.0f m, npc_rate %d, npc_show_max %d, npc_density %.2f", (int)g_cfg.npcSync,
          (int)g_cfg.npcDamage, (int)g_cfg.npcOutfit, (int)g_cfg.npcReact, g_cfg.npcMax, g_cfg.npcRadius, g_cfg.npcRate, g_cfg.npcShowMax, g_cfg.npcDensity);
     logf("catch-up: catchup_rate %.2f, from %.2f m to %.2f m, while moving from %.2f m to %.2f m, at least speed x %.2f s, slid one frame in %d (0: off, "
-         "the half-way placing past 3 m); retask_deg %.0f, retask_slow %.2f", g_cfg.catchupRate, g_cfg.catchupFromM, g_cfg.catchupToM, g_cfg.catchupMovingFromM,
-         g_cfg.catchupMovingToM, g_cfg.catchupMovingS, g_cfg.catchupMovingEvery, g_cfg.retaskDeg, g_cfg.retaskSlow);
+         "the half-way placing past 3 m); retask_deg %.0f, retask_slow %.2f, rate_cap %.2f", g_cfg.catchupRate, g_cfg.catchupFromM, g_cfg.catchupToM, g_cfg.catchupMovingFromM,
+         g_cfg.catchupMovingToM, g_cfg.catchupMovingS, g_cfg.catchupMovingEvery, g_cfg.retaskDeg, g_cfg.retaskSlow, g_cfg.rateCap);
     logf("placing: place_offset %d, car_snap_lift %.2f, car_snap_lift_moving %.2f", (int)g_cfg.placeOffset, g_cfg.carSnapLift,
          g_cfg.carSnapLiftMoving);
     logf("anim options: ped_guard %d, enter_anim %d, enter_keep %d, leave_flags %d, jump_mode %d, jump_vz %.1f, jump_hold_ms %d, "
@@ -3803,6 +3806,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     fk.catchupMovingS = g_cfg.catchupMovingS;
     fk.catchupMovingEvery = g_cfg.catchupMovingEvery;
     fk.retaskSlowShare = g_cfg.retaskSlow;
+    fk.rateCap = g_cfg.rateCap;
     follow::Target tg{};
     for (int i = 0; i < 3; ++i) {
         tg.pos[i] = p.pos[i];
