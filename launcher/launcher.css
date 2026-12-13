@@ -386,3 +386,21 @@ body.in-setup #toasts { z-index: 40; }
 .su-actions .skip:hover { color: var(--sand); }
 .su-actions .btn2 { height: 48px; }
 .su-actions .connect { flex: none; width: 240px; height: 48px; font-size: 24px; }
+
+/* ---- version to play: Settings > Updates, and a server that runs another version ---- */
+footer a.ver { color: inherit; cursor: pointer; } footer a.ver:hover b { color: var(--flamingo); }
+em.beta.pin { background: var(--warn); }
+.btn2.off { color: var(--mist-2); border-color: var(--night-3); pointer-events: none; }
+.btn2.ghost { color: var(--mist); }
+.settings .row .note.err { color: var(--danger); }
+.settings select:disabled { color: var(--mist-2); cursor: default; }
+.settings optgroup { background: var(--night-0); color: var(--mist-2); font-style: normal; }
+.ver-confirm { grid-column: 2 / -1; display: flex; align-items: center; gap: 10px; padding: 10px 12px; color: var(--mist); font-size: 13px; line-height: 1.4;
+  background: rgba(255, 154, 77, .07); border: 1px solid rgba(255, 154, 77, .45); border-left: 4px solid var(--warn); }
+.ver-confirm span { flex: 1; } .ver-confirm b { color: var(--sand); font-weight: 600; }
+.vermatch { border: 1px solid rgba(255, 154, 77, .45); border-left: 4px solid var(--warn); background: rgba(255, 154, 77, .05); }
+.vermatch .vm-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; }
+.vermatch .vm-row > div:first-child { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.vermatch b { color: var(--warn); font-family: var(--display); font-weight: 700; font-size: 16px; letter-spacing: .04em; text-transform: uppercase; }
+.vermatch span, .vermatch .note { color: var(--mist-2); font-size: 12px; }
+.vermatch .ver-confirm { border: 0; border-top: 1px solid rgba(255, 154, 77, .3); background: none; }

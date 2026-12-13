@@ -989,6 +989,8 @@ struct Host {
     /// The newer release the last check found.
     release: Mutex<Option<Release>>,
     updating: AtomicBool,
+    /// GitHub's releases that can be picked (Settings > Updates > Version to play), and when they came.
+    versions: Mutex<Option<(Instant, Vec<Release>)>>,
     /// The masterlist, as last fetched (Servers > Public).
     public: Mutex<masterlist::Public>,
     public_busy: AtomicBool,
@@ -1049,6 +1051,16 @@ impl Host {
             "update_restart" => {
                 let me = self.clone();
                 std::thread::spawn(move || me.restart());
+            }
+            "versions" => {
+                let me = self.clone();
+                let force = field(msg, "force").as_deref() == Some("true");
+                std::thread::spawn(move || me.send_versions(force));
+            }
+            "version_use" => {
+                let Some(to) = field(msg, "to") else { return };
+                let me = self.clone();
+                std::thread::spawn(move || me.switch_version(&to));
             }
             "play" | "direct" => {
                 let Some(addr) = field(msg, if cmd == "play" { "id" } else { "addr" }) else { return };
@@ -1378,16 +1390,20 @@ impl Host {
         }
     }
 
-    /// The page's `update`: { status, current, latest, beta, page, notes, progress, error, mode, channel }.
-    /// beta: the release found is a pre-release. status: checking,
-    /// current, available, downloading, installing, restarting, error, off (auto_update=off) or dev (a build
-    /// from the repo, which does not update itself).
+    /// The page's `update`: { status, current, latest, beta, page, notes, progress, error, mode, channel, pin }.
+    /// beta: the release found is a pre-release. pin: the version picked to stay on (this one), or null.
+    /// status: checking, current, available, pinned (a newer one is out, but this version was picked),
+    /// downloading, installing, restarting, error, off (auto_update=off) or dev (a build from the repo, which
+    /// does not update itself).
     fn set_update(&self, status: &str, extra: &[(&str, String)]) {
+        let mut ctx = Ctx::load();
+        let pin = crate::pinned(&mut ctx);
         let mut f = vec![
             format!("\"status\":{}", jstr(status)),
             format!("\"current\":{}", jstr(&update::current())),
-            format!("\"mode\":{}", jstr(update::mode(Ctx::load().get("auto_update")))),
-            format!("\"channel\":{}", jstr(update::channel(Ctx::load().get("update_channel")))),
+            format!("\"mode\":{}", jstr(update::mode(ctx.get("auto_update")))),
+            format!("\"channel\":{}", jstr(update::channel(ctx.get("update_channel")))),
+            format!("\"pin\":{}", pin.as_deref().map(jstr).unwrap_or_else(|| "null".into())),
         ];
         if let Some(r) = self.release.lock().unwrap().as_ref() {
             f.push(format!("\"latest\":{},\"page\":{},\"beta\":{}", jstr(r.tag.trim_start_matches('v')), jstr(&r.page), r.prerelease));
@@ -1413,6 +1429,8 @@ impl Host {
             }
             return;
         }
+        // First: a pin left from another version goes, and auto_update gets its mode back.
+        let pin = crate::pinned(&mut Ctx::load());
         let mode = update::mode(Ctx::load().get("auto_update"));
         if !manual && mode == "off" {
             return self.set_update("off", &[]);
@@ -1424,6 +1442,18 @@ impl Host {
                 self.set_update("error", &[("error", jstr(&e))]);
                 if manual {
                     self.notice("bad", &format!("Cannot check for updates: {e}"));
+                }
+            }
+            // A version picked to stay on: it is said, never installed by itself.
+            Ok(rel) if update::newer(&rel.tag, &cur) && pin.is_some() => {
+                let tag = rel.tag.clone();
+                *self.release.lock().unwrap() = Some(rel);
+                self.set_update("pinned", &[]);
+                if manual {
+                    self.notice(
+                        "info",
+                        &format!("VI:MP {tag} is out. You stay on {cur}, the version you picked: Settings > Updates > Version to play moves on."),
+                    );
                 }
             }
             Ok(rel) if update::newer(&rel.tag, &cur) => {
@@ -1464,6 +1494,107 @@ impl Host {
 
     fn install_update(self: &Arc<Self>) {
         let Some(rel) = self.release.lock().unwrap().clone() else { return self.check_update(true) };
+        // Update now on a version picked to stay on: the newest of the channel, so the pin goes.
+        self.install(rel, || {
+            let mut ctx = Ctx::load();
+            if crate::unpin(&mut ctx) {
+                let _ = ctx.save();
+            }
+        });
+    }
+
+    /// GitHub's releases that can be picked: the ones fetched less than 5 minutes ago (GitHub allows 60
+    /// questions an hour), unless `force`.
+    fn release_list(&self, force: bool) -> Result<Vec<Release>, String> {
+        if let Some((at, list)) = self.versions.lock().unwrap().as_ref() {
+            if !force && at.elapsed() < Duration::from_secs(300) {
+                return Ok(list.clone());
+            }
+        }
+        let list = update::releases()?;
+        *self.versions.lock().unwrap() = Some((Instant::now(), list.clone()));
+        Ok(list)
+    }
+
+    /// The page's `versions`: { current, channel, pin, dev, stable, staging, list: [{ v, beta, date, page }],
+    /// error }. stable / staging: the version each would install (null when there is none).
+    fn send_versions(&self, force: bool) {
+        let mut ctx = Ctx::load();
+        let pin = crate::pinned(&mut ctx);
+        let head = format!(
+            "\"current\":{},\"channel\":{},\"pin\":{},\"dev\":{}",
+            jstr(&update::current()),
+            jstr(update::channel(ctx.get("update_channel"))),
+            pin.as_deref().map(jstr).unwrap_or_else(|| "null".into()),
+            update::dev_build(&exe_dir()),
+        );
+        let v = |r: &Release| jstr(r.tag.trim_start_matches(['v', 'V']));
+        let json = match self.release_list(force) {
+            Err(e) => format!("{{{head},\"list\":[],\"error\":{}}}", jstr(&e)),
+            Ok(list) => {
+                let stable = update::pick(&list, &update::Want::Latest("stable")).ok().map(v);
+                let staging = update::pick(&list, &update::Want::Latest("beta")).ok().map(v);
+                let items: Vec<String> = list
+                    .iter()
+                    .map(|r| format!("{{\"v\":{},\"beta\":{},\"date\":{},\"page\":{}}}", v(r), r.prerelease, jstr(&r.date), jstr(&r.page)))
+                    .collect();
+                format!(
+                    "{{{head},\"stable\":{},\"staging\":{},\"list\":[{}]}}",
+                    stable.unwrap_or_else(|| "null".into()),
+                    staging.unwrap_or_else(|| "null".into()),
+                    items.join(",")
+                )
+            }
+        };
+        self.eval(format!("window.vimp.versions&&window.vimp.versions({json})"));
+    }
+
+    /// Settings > Updates > Version to play, and a server's "Play its version": installs the release `to`
+    /// names (stable, staging or a version), older than this one or not, and restarts. The settings follow
+    /// (`crate::set_pick`) once its files are in place.
+    fn switch_version(self: &Arc<Self>, to: &str) {
+        if self.updating.load(Ordering::SeqCst) {
+            return;
+        }
+        if update::dev_build(&exe_dir()) {
+            return self.notice("info", "This vimp.exe was built from the repo, so it does not switch versions. Releases do.");
+        }
+        let want = match update::want(to) {
+            Ok(w) => w,
+            Err(e) => return self.notice("bad", &e),
+        };
+        let list = match self.release_list(false) {
+            Ok(l) => l,
+            Err(e) => return self.notice("bad", &format!("Cannot ask GitHub for its versions: {e}")),
+        };
+        let rel = match update::pick(&list, &want) {
+            Ok(r) => r.clone(),
+            Err(e) => return self.notice("bad", &e),
+        };
+        let tag = rel.tag.trim_start_matches(['v', 'V']).to_string();
+        let save = move || {
+            let mut ctx = Ctx::load();
+            crate::set_pick(&mut ctx, &want, &tag);
+            if let Err(e) = ctx.save() {
+                eprintln!("version pick: {e}");
+            }
+        };
+        if update::compare(&rel.tag, &update::current()) == std::cmp::Ordering::Equal {
+            save();
+            self.notice("ok", &format!("You have VI:MP {} already.", update::current()));
+            *self.release.lock().unwrap() = None;
+            self.send_versions(false);
+            let _ = self.refresh.send(());
+            // The footer and Settings follow the new channel or pin.
+            return self.check_update(false);
+        }
+        self.notice("info", &format!("Switching to VI:MP {}...", rel.tag.trim_start_matches('v')));
+        *self.release.lock().unwrap() = Some(rel.clone());
+        self.install(rel, save);
+    }
+
+    /// Downloads and installs `rel` over these files; `done` runs once they are in place, then VI:MP restarts.
+    fn install(self: &Arc<Self>, rel: Release, after: impl FnOnce()) {
         if self.updating.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -1489,12 +1620,22 @@ impl Host {
         );
         match result {
             // `updating` stays set: this process is the old version now, and must not check or install again.
-            Ok(_) => self.restart(),
+            Ok(_) => {
+                after();
+                self.restart()
+            }
             Err(e) => {
                 self.updating.store(false, Ordering::SeqCst);
                 self.acquire_client_hold();
-                self.set_update("available", &[("error", jstr(&e))]);
-                self.notice("bad", &format!("The update failed: {e}"));
+                if update::newer(&rel.tag, &update::current()) {
+                    self.set_update("available", &[("error", jstr(&e))]);
+                    self.notice("bad", &format!("The update failed: {e}"));
+                } else {
+                    // Going back failed: this version stays, as it was.
+                    *self.release.lock().unwrap() = None;
+                    self.set_update("current", &[]);
+                    self.notice("bad", &format!("Could not switch to {}: {e}", rel.tag));
+                }
             }
         }
     }
@@ -1912,6 +2053,7 @@ pub fn run(from_explorer: bool) -> Result<(), String> {
         update: Mutex::new(String::new()),
         release: Mutex::new(None),
         updating: AtomicBool::new(false),
+        versions: Mutex::new(None),
         public: Mutex::new(masterlist::Public::default()),
         public_busy: AtomicBool::new(false),
         public_open: AtomicBool::new(false),

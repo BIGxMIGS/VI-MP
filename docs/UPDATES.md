@@ -12,11 +12,31 @@
   included. When the stable `v0.2.3` comes out it is newer than every `v0.2.3-beta.N`, so testers land
   on it too.
 - Versions compare as semver: `0.2.3-beta.1 < 0.2.3-beta.2 < 0.2.3-rc.1 < 0.2.3 < 0.2.4-beta.1`.
-- Nothing goes backwards: a tester on `0.2.3-beta.2` who goes back to Stable stays there until a stable
-  version newer than that comes out (`0.2.3`).
+- Updates never go backwards: a tester on `0.2.3-beta.2` who goes back to Stable stays there until a stable
+  version newer than that comes out (`0.2.3`). Picking a version (below) is what goes back.
 
 Testers pick the channel in Settings > Updates > Channel, or with `vimp config update_channel beta`
 (`stable` to go back). `vimp update --beta` / `--stable` uses a channel for one run.
+
+## Picking a version (Stable, Staging, or one release)
+
+To play on a server that runs another version, or to leave a beta for Stable at once, a player picks the
+version to play: Settings > Updates > Version to play (the version in the footer opens it), "Play vX.Y.Z"
+in the details of a server that runs another version, or `vimp update --to stable|staging|X.Y.Z`
+(`vimp update --list` shows them). The pick is installed like an update (same SHA-256 checks), older than
+this one or not, and VI:MP restarts on it.
+
+- **Stable** / **Staging** (beta): the newest release of that channel. `update_channel` becomes `stable`
+  or `beta`, so it keeps following that channel.
+- **One version**: `update_pin=X.Y.Z` in config.ini, and nothing updates it away (the window says a newer
+  one is out, status `pinned`). Because an older vimp.exe knows no pin, `auto_update=auto` becomes
+  `notify` meanwhile (the old mode waits in `update_pin_mode`). Picking Stable or Staging again takes the
+  pin away and gives the mode back; so does any other way of leaving that version (a pin that is not the
+  running version is dropped when the window or `vimp update` starts).
+- Releases older than 0.2.2 (`OLDEST_PICK` in `cli/src/update.rs`) cannot be picked: they have no updater,
+  so VI:MP could not come back from them.
+- The game's client (vimp.asi, ViceHook.dll in the layer's mods) follows on the next Connect, as after any
+  update: a file that differs from the one beside vimp.exe is replaced, older or newer.
 
 ## Branches
 

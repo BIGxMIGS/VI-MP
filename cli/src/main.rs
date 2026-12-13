@@ -64,6 +64,12 @@ vimp: VI:MP for larp, its forks, VIctory and Darner (GTA VI multiplayer)
                                          say if there is one; --beta: pre-releases too, for this run). The
                                          window checks when it opens: `vimp config auto_update auto|notify|off`
                                          (default auto), `vimp config update_channel stable|beta` (default stable)
+  vimp update --to stable|staging|VERSION [--check]
+                                         play another version, older ones too (to join a server that runs it):
+                                         stable or staging (beta) is the newest of that channel and follows it
+                                         from then on; a VERSION (e.g. 0.2.7) stays until you pick stable or
+                                         staging again (no automatic updates meanwhile)
+  vimp update --list                     the versions that can be picked
 
 play options:
   server               a saved name, host or host:port (default: config server, else 127.0.0.1:7788)
@@ -1370,9 +1376,157 @@ fn cmd_host(a: &mut Args) -> ExitCode {
 
 // ---- update -------------------------------------------------------------------------------------
 
-fn cmd_update(ctx: &Ctx, a: &mut Args) -> ExitCode {
+/// After a pick (`vimp update --to`, the window's Version to play): Stable or Staging is that channel from
+/// now on; one version of its own is pinned (`update_pin`), so nothing updates it away. A pin also turns
+/// auto_update=auto into notify, because the older vimp.exe it installs may know no pin and would update
+/// itself straight back; the mode it had waits in update_pin_mode and comes back with `unpin`.
+fn set_pick(ctx: &mut Ctx, want: &update::Want, tag: &str) {
+    match want {
+        update::Want::Latest(channel) => {
+            unpin(ctx);
+            if *channel == "beta" {
+                ctx.cfg.set("vimp", "update_channel", "beta");
+            } else {
+                ctx.cfg.remove("vimp", "update_channel");
+            }
+        }
+        update::Want::Exact(_) => {
+            if ctx.get("update_pin").is_none() && update::mode(ctx.get("auto_update")) == "auto" {
+                ctx.cfg.set("vimp", "update_pin_mode", "auto");
+                ctx.cfg.set("vimp", "auto_update", "notify");
+            }
+            ctx.cfg.set("vimp", "update_pin", tag.trim_start_matches(['v', 'V']));
+        }
+    }
+}
+
+/// Takes the pin away, and gives auto_update back the mode it had before it (unless it was changed since).
+/// Whether there was one.
+fn unpin(ctx: &mut Ctx) -> bool {
+    let had = ctx.cfg.remove("vimp", "update_pin");
+    if ctx.get("update_pin_mode").is_some() {
+        ctx.cfg.remove("vimp", "update_pin_mode");
+        if update::mode(ctx.get("auto_update")) == "notify" {
+            ctx.cfg.remove("vimp", "auto_update");
+        }
+    }
+    had
+}
+
+/// The version this vimp.exe is pinned to, if it is this one; a pin to another version (an older vimp.exe
+/// updated meanwhile) is taken away here, and saved.
+fn pinned(ctx: &mut Ctx) -> Option<String> {
+    let pin = ctx.get("update_pin")?;
+    if update::compare(&pin, &update::current()) == std::cmp::Ordering::Equal {
+        return Some(pin);
+    }
+    if unpin(ctx) {
+        let _ = ctx.save();
+    }
+    None
+}
+
+/// `vimp update --to` and `--list`.
+fn cmd_pick(ctx: &mut Ctx, to: Option<String>, check: bool, force: bool) -> ExitCode {
+    let cur = update::current();
+    println!("VI:MP {cur}: asking GitHub ({}) for its releases...", update::REPO);
+    let list = match update::releases() {
+        Ok(l) => l,
+        Err(e) => return fail(e),
+    };
+    let Some(to) = to else {
+        let stable = list.iter().find(|r| !r.prerelease).map(|r| r.tag.clone());
+        let staging = list.first().map(|r| r.tag.clone());
+        let pin = pinned(ctx);
+        for r in &list {
+            let mut notes = Vec::new();
+            if Some(&r.tag) == stable.as_ref() {
+                notes.push("vimp update --to stable");
+            }
+            if Some(&r.tag) == staging.as_ref() {
+                notes.push("vimp update --to staging");
+            }
+            if update::compare(&r.tag, &cur) == std::cmp::Ordering::Equal {
+                notes.push(if pin.is_some() { "you have it (pinned)" } else { "you have it" });
+            }
+            let kind = if r.prerelease { "staging" } else { "stable" };
+            println!("  {:<16} {kind:<8} {:<10}  {}", r.tag, r.date, notes.join(", "));
+        }
+        println!("Older than {} cannot be picked (no updater).", update::OLDEST_PICK);
+        return ExitCode::SUCCESS;
+    };
+    let want = match update::want(&to) {
+        Ok(w) => w,
+        Err(e) => return fail(e),
+    };
+    let rel = match update::pick(&list, &want) {
+        Ok(r) => r.clone(),
+        Err(e) => return fail(e),
+    };
+    let same = update::compare(&rel.tag, &cur) == std::cmp::Ordering::Equal;
+    if check {
+        println!("--to {to}: {}{}", rel.tag, if same { ", the one you have" } else { "" });
+        return ExitCode::SUCCESS;
+    }
+    let after = |ctx: &mut Ctx| {
+        set_pick(ctx, &want, &rel.tag);
+        if let Err(e) = ctx.save() {
+            eprintln!("vimp: {e}");
+        }
+        match &want {
+            update::Want::Latest("beta") => println!("Update channel: staging (beta)."),
+            update::Want::Latest(_) => println!("Update channel: stable."),
+            update::Want::Exact(_) => {
+                println!("Pinned to {}: no updates until `vimp update --to stable` (or staging).", rel.tag)
+            }
+        }
+    };
+    if same && !force {
+        println!("You have {} already.", rel.tag);
+        after(ctx);
+        return ExitCode::SUCCESS;
+    }
+    let mut shown = 0;
+    let done = update::update(&rel, &exe_dir(), |s| println!("{s}"), |d, t| {
+        let pct = if t > 0 { d * 100 / t } else { 0 };
+        if pct >= shown + 10 || d == t {
+            shown = pct;
+            println!("  {pct}%  {:.1} of {:.1} MB", d as f64 / 1e6, t as f64 / 1e6);
+        }
+    });
+    match done {
+        Ok(done) => {
+            println!("Now on {} (was {cur}): {} replaced, {} new.", rel.tag, done.replaced.len(), done.added.len());
+            after(ctx);
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(e),
+    }
+}
+
+fn cmd_update(ctx: &mut Ctx, a: &mut Args) -> ExitCode {
     let check = a.flag("--check");
     let force = a.flag("--force");
+    let list = a.flag("--list");
+    let to = a.opt("--to");
+    if list || to.is_some() {
+        a.done();
+        if update::dev_build(&exe_dir()) && !force && to.is_some() && !check {
+            return fail(format!(
+                "this vimp.exe was built from the repo ({}), so it does not switch versions (--force installs the release over it)",
+                exe_dir().display()
+            ));
+        }
+        return cmd_pick(ctx, to, check, force);
+    }
+    if !force {
+        if let Some(pin) = pinned(ctx) {
+            println!(
+                "Pinned to {pin} (picked with --to or in the window): `vimp update --to stable` or `--to staging` moves on."
+            );
+            return ExitCode::SUCCESS;
+        }
+    }
     let channel = if a.flag("--beta") {
         "beta"
     } else if a.flag("--stable") {
@@ -1563,7 +1717,7 @@ fn main() -> ExitCode {
         "host" => cmd_host(&mut a),
         "bots" => run_beside("vimp-bot.exe", &a.0.clone()),
         "config" => cmd_config(&mut ctx, &mut a),
-        "update" | "upgrade" => cmd_update(&ctx, &mut a),
+        "update" | "upgrade" => cmd_update(&mut ctx, &mut a),
         // Started by vimp.asi for resource pages (cli/src/nui.rs); not for people.
         #[cfg(windows)]
         "nui" => match nui::run(&a.0) {

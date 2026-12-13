@@ -295,6 +295,8 @@ pub struct Release {
     pub sums_url: Option<String>,
     /// A GitHub pre-release (the beta channel's).
     pub prerelease: bool,
+    /// When it came out (YYYY-MM-DD), "" when GitHub did not say.
+    pub date: String,
 }
 
 /// The release to install from GitHub's answer: one release (/releases/latest) or a list (/releases), for
@@ -362,6 +364,7 @@ fn release_of(j: &Json) -> Result<Release, String> {
         sha256,
         sums_url,
         prerelease: j.truthy("prerelease"),
+        date: j.str("published_at").map(|d| d.chars().take(10).collect()).unwrap_or_default(),
         tag,
     })
 }
@@ -456,9 +459,9 @@ fn curl(url: &str) -> Command {
     c
 }
 
-/// Asks GitHub for the latest release of a channel (10 s at most).
-pub fn latest(channel: &str) -> Result<Release, String> {
-    let out = curl(&api_url(channel))
+/// GitHub's API answer at `url` (10 s at most). `none`: what to say when it is a 404.
+fn api_get(url: &str, none: &str) -> Result<String, String> {
+    let out = curl(url)
         .args(["-H", "Accept: application/vnd.github+json", "--max-time", "10"])
         .output()
         .map_err(|e| format!("cannot run curl.exe ({e}); it comes with Windows 10 and 11"))?;
@@ -466,15 +469,104 @@ pub fn latest(channel: &str) -> Result<Release, String> {
         let err = String::from_utf8_lossy(&out.stderr);
         let err = err.trim();
         return Err(if err.contains("404") {
-            // /releases/latest skips pre-releases: 404 there can mean "only betas so far".
-            format!("{REPO} has no {channel} release yet")
+            none.to_string()
         } else if err.contains("403") || err.contains("429") {
             "GitHub said too many checks from this network; try again in an hour".into()
         } else {
             format!("cannot reach GitHub: {}", if err.is_empty() { "no answer" } else { err })
         });
     }
-    release_from(&String::from_utf8_lossy(&out.stdout), channel)
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Asks GitHub for the latest release of a channel (10 s at most).
+pub fn latest(channel: &str) -> Result<Release, String> {
+    // /releases/latest skips pre-releases: 404 there can mean "only betas so far".
+    let body = api_get(&api_url(channel), &format!("{REPO} has no {channel} release yet"))?;
+    release_from(&body, channel)
+}
+
+// ---- picking a version (Settings > Updates > Version to play, `vimp update --to`) ------------------
+//
+// Unlike the updates above, a pick may go back: Stable after a beta, or the exact version a server runs.
+
+/// The oldest release that can be picked: the first one that updates itself, so VI:MP can always come
+/// back from it.
+pub const OLDEST_PICK: &str = "0.2.2";
+
+/// What a pick asks for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Want {
+    /// The newest release of a channel ("stable" or "beta"), older than this one or not.
+    Latest(&'static str),
+    /// One version, without the v ("0.2.7", "0.2.8-beta.3").
+    Exact(String),
+}
+
+/// `stable`, `staging` (or `beta`), or a version such as `0.2.7` / `v0.2.8-beta.3`.
+pub fn want(s: &str) -> Result<Want, String> {
+    let t = s.trim();
+    match t.to_ascii_lowercase().as_str() {
+        "stable" | "main" => return Ok(Want::Latest("stable")),
+        "beta" | "staging" | "pre" | "prerelease" | "develop" => return Ok(Want::Latest("beta")),
+        _ => {}
+    }
+    let v = t.trim_start_matches(['v', 'V']);
+    let ok = v.len() <= 32
+        && v.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        && v.chars().all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c));
+    if ok {
+        Ok(Want::Exact(v.to_string()))
+    } else {
+        Err(format!("\"{t}\" is not a version: stable, staging (beta) or a number such as 0.2.7"))
+    }
+}
+
+/// The releases in GitHub's answer that can be picked, the newest version first: no drafts, none without a
+/// Windows zip, none older than OLDEST_PICK.
+pub fn releases_from(json: &str) -> Result<Vec<Release>, String> {
+    let j = Json::parse(json).ok_or("GitHub's answer is not JSON")?;
+    if let Some(m) = j.str("message") {
+        return Err(format!("GitHub: {m}"));
+    }
+    let list = match &j {
+        Json::Arr(a) => a.iter().collect::<Vec<_>>(),
+        one => vec![one],
+    };
+    let mut out: Vec<Release> = list
+        .into_iter()
+        .filter_map(|r| release_of(r).ok())
+        .filter(|r| compare(&r.tag, OLDEST_PICK) != std::cmp::Ordering::Less)
+        .collect();
+    out.sort_by(|a, b| compare(&b.tag, &a.tag));
+    out.dedup_by(|a, b| compare(&a.tag, &b.tag) == std::cmp::Ordering::Equal);
+    Ok(out)
+}
+
+/// The release `want` names in a list from `releases_from` (newest first).
+pub fn pick<'a>(list: &'a [Release], want: &Want) -> Result<&'a Release, String> {
+    match want {
+        Want::Latest(ch) => list
+            .iter()
+            .find(|r| *ch == "beta" || !r.prerelease)
+            .ok_or_else(|| format!("{REPO} has no {} release yet", if *ch == "beta" { "staging (beta)" } else { "stable" })),
+        Want::Exact(v) => list.iter().find(|r| compare(&r.tag, v) == std::cmp::Ordering::Equal).ok_or_else(|| {
+            if compare(v, OLDEST_PICK) == std::cmp::Ordering::Less {
+                format!("VI:MP {v} is older than {OLDEST_PICK}, the first that updates itself: it cannot be picked")
+            } else {
+                format!("VI:MP {v} is not among the releases on GitHub (a build that was never published?)")
+            }
+        }),
+    }
+}
+
+/// The releases on GitHub that can be picked (its last 100), newest first.
+pub fn releases() -> Result<Vec<Release>, String> {
+    let url = std::env::var("VIMP_UPDATE_URL")
+        .ok()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| format!("https://api.github.com/repos/{REPO}/releases?per_page=100"));
+    releases_from(&api_get(&url, &format!("{REPO} has no releases yet"))?)
 }
 
 // ---- download -----------------------------------------------------------------------------------
@@ -967,6 +1059,55 @@ mod tests {
         assert_eq!(release_from(&list, "stable").unwrap().tag, "v0.2.4");
         assert!(!newer(&release_from(&list, "stable").unwrap().tag, "0.2.4"));
         assert!(!newer("v0.2.4", "0.2.5-beta.1"));
+    }
+
+    #[test]
+    fn wants() {
+        assert_eq!(want("stable"), Ok(Want::Latest("stable")));
+        assert_eq!(want(" Staging "), Ok(Want::Latest("beta")));
+        assert_eq!(want("beta"), Ok(Want::Latest("beta")));
+        assert_eq!(want("v0.2.7"), Ok(Want::Exact("0.2.7".into())));
+        assert_eq!(want("0.2.8-beta.3"), Ok(Want::Exact("0.2.8-beta.3".into())));
+        assert!(want("").is_err());
+        assert!(want("nightly").is_err());
+        assert!(want("0.2.7; del x").is_err());
+    }
+
+    #[test]
+    fn picks_go_back_too() {
+        let rel = |tag: &str, pre: bool| {
+            format!(
+                r#"{{"tag_name":"{tag}","prerelease":{pre},"draft":false,"html_url":"h","body":"","published_at":"2026-12-12T10:00:00Z",
+                "assets":[{{"name":"VI-MP-{tag}-windows-x64.zip","size":1,"browser_download_url":"https://x/{tag}.zip"}}]}}"#
+            )
+        };
+        // As GitHub lists them: by date, not by version (beta.10 after beta.2), a draft, and ones too old.
+        let list = format!(
+            "[{},{},{},{},{},{},{},{}]",
+            rel("v0.2.8-beta.2", true),
+            rel("v0.2.8-beta.10", true),
+            rel("v0.2.7", false),
+            r#"{"tag_name":"v0.2.9-beta.1","prerelease":true,"draft":true,"assets":[]}"#,
+            rel("v0.2.7-beta.9", true),
+            rel("v0.2.6", false),
+            rel("v0.2.1", true),
+            rel("v0.1.0", true)
+        );
+        let l = releases_from(&list).unwrap();
+        let tags: Vec<&str> = l.iter().map(|r| r.tag.as_str()).collect();
+        assert_eq!(tags, ["v0.2.8-beta.10", "v0.2.8-beta.2", "v0.2.7", "v0.2.7-beta.9", "v0.2.6"]);
+        assert_eq!(l[0].date, "2026-12-12");
+        // Stable from a newer beta: back to the newest stable release.
+        assert_eq!(pick(&l, &Want::Latest("stable")).unwrap().tag, "v0.2.7");
+        assert_eq!(pick(&l, &Want::Latest("beta")).unwrap().tag, "v0.2.8-beta.10");
+        assert_eq!(pick(&l, &want("0.2.7-beta.9").unwrap()).unwrap().tag, "v0.2.7-beta.9");
+        assert_eq!(pick(&l, &want("v0.2.6").unwrap()).unwrap().tag, "v0.2.6");
+        assert!(pick(&l, &want("0.2.1").unwrap()).unwrap_err().contains("older than 0.2.2"));
+        assert!(pick(&l, &want("0.2.8-beta.7").unwrap()).unwrap_err().contains("not among the releases"));
+        // Only betas: Stable has nothing.
+        let l = releases_from(&format!("[{}]", rel("v0.2.8-beta.1", true))).unwrap();
+        assert!(pick(&l, &Want::Latest("stable")).unwrap_err().contains("no stable release"));
+        assert!(releases_from(r#"{"message":"API rate limit exceeded"}"#).unwrap_err().contains("rate limit"));
     }
 
     fn tmp(name: &str) -> PathBuf {

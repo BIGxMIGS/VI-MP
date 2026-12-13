@@ -29,8 +29,14 @@
 //                    { cmd: 'sound_test', output }   a two-note chime on those speakers
 //   Updates (GitHub releases): { cmd: 'update_check' } | { cmd: 'update_install' } | { cmd: 'update_restart' }
 //                    -> window.vimp.update({ status, current, latest, beta, page, notes, progress, error, mode, channel })
-//                    status: checking|current|available|downloading|installing|restarting|updated|error|off|dev
+//                    status: checking|current|available|pinned|downloading|installing|restarting|updated|error|off|dev
 //                    (updated: the new files are in place but it could not restart by itself: Restart now)
+//                    (pin: the version picked to stay on, or null; pinned: a newer one is out, but it stays)
+//   Versions (Settings > Updates > Version to play, and a server that runs another version):
+//                    { cmd: 'versions', force } -> window.vimp.versions({ current, channel, pin, dev, stable, staging,
+//                    list: [{ v, beta, date, page }], error })   stable/staging: what each would install
+//                    { cmd: 'version_use', to: 'stable'|'staging'|'<version>' }: installs it, older ones too, and
+//                    restarts. stable/staging follow that channel from then on; a version stays (pin) until the next pick
 //   Quick setup (first run): state.setup is true until it is finished or skipped, while there is no game folder.
 //                    { cmd: 'setup_check', seq, larp, game, runtime, name } -> window.vimp.setupCheck({ seq,
 //                      layer: { ok, text, family, label, root, mods, other }, game: { ok, text, path, auto, warn },
@@ -59,7 +65,7 @@
   ];
   let savedSrc = null;
   try { savedSrc = localStorage.getItem('vimp.source'); } catch (_) { /* no storage */ }
-  const st = { servers: [], sel: null, view: 'all', src: SOURCES.some((x) => x[0] === savedSrc) ? savedSrc : null, filter: 'all', q: '', info: {}, update: null, updHidden: false, confirm: null, gone: { manual: new Set(), recent: new Set() }, join: null, joinTick: null };
+  const st = { servers: [], sel: null, view: 'all', src: SOURCES.some((x) => x[0] === savedSrc) ? savedSrc : null, filter: 'all', q: '', info: {}, update: null, updHidden: false, confirm: null, versions: null, verAsked: false, verPick: null, verConfirm: null, gone: { manual: new Set(), recent: new Set() }, join: null, joinTick: null };
   const JOIN_STEPS = [
     ['Preparing client', 'Verifying vimp.asi and ViceHook…'],
     ['Installing mods', 'Copying the client into the game layer…'],
@@ -106,7 +112,7 @@
       const rm = removable(s) ? `<span class="rm" data-rm title="${st.view === 'recent' ? 'Take it out of Recent' : 'Remove it from Added'}">✕</span>` : '';
       return `<tr data-id="${esc(s.id)}" class="${s.id === st.sel ? 'sel' : ''} ${alive(s) ? '' : 'offline'}">
         <td><span class="fav ${s.fav ? 'on' : ''}" data-fav title="${s.fav ? 'Take it out of Favorites' : 'Add to Favorites'}">${s.fav ? '★' : '☆'}</span></td>
-        <td class="name"><b>${esc(s.name)}</b>${s.locked ? '<span class="lock">LOCKED</span>' : ''}${s.otherVersion ? `<span class="tag warn" title="This server runs ${esc(s.version)}; you have ${esc(st.clientVersion || 'another version')}.">v${esc(s.version)}</span>` : ''}${s.manual && !inAdded ? '<span class="tag" title="You added it by hand">ADDED</span>' : ''}<small>${esc(s.sub || s.addr)}${s.version && !s.otherVersion ? ` · v${esc(s.version)}` : ''}</small></td>
+        <td class="name"><b>${esc(s.name)}</b>${s.locked ? '<span class="lock">LOCKED</span>' : ''}${s.otherVersion ? `<span class="tag warn" title="This server runs ${esc(s.version)}; you have ${esc(st.info.clientVersion || 'another version')}.">v${esc(s.version)}</span>` : ''}${s.manual && !inAdded ? '<span class="tag" title="You added it by hand">ADDED</span>' : ''}<small>${esc(s.sub || s.addr)}${s.version && !s.otherVersion ? ` · v${esc(s.version)}` : ''}</small></td>
         <td class="mode ${m[1]}">${esc(m[0])}</td>
         <td><div class="players"><span class="num">${alive(s) ? `${s.players}<em>/${s.slots}</em>` : '–'}</span>
           <div class="slots ${full ? 'full' : ''}"><i style="width:${alive(s) ? Math.round((100 * s.players) / Math.max(1, s.slots)) : 0}%"></i></div></div></td>
@@ -223,6 +229,7 @@
           <div><small>Version</small><b class="${s.otherVersion ? 'warn' : ''}" style="font-size:20px">${s.version ? esc(s.version) : '–'}</b></div>
         </div>
         <p>${esc(s.description || (alive(s) ? 'This server has no description.' : 'No answer. It may be off or behind a firewall.'))}</p>
+        ${s.otherVersion && s.version ? serverVersion(s) : ''}
         ${res.length ? `<div><h3>Resources it downloads</h3><div class="resources">${res.slice(0, 5).map((r) => `<span>${esc(r)}</span>`).join('')}${res.length > 5 ? `<span>+${res.length - 5}</span>` : ''}</div></div>` : ''}
         ${shown.length ? `<div><h3>Playing now</h3><div class="who">${shown.map((p) => `<div>${esc(p.name)}${p.ping > 0 ? ` <span>${p.ping} ms</span>` : ''}</div>`).join('')}${more > 0 ? `<div>and ${more} more</div>` : ''}</div></div>` : ''}
       </div>
@@ -288,8 +295,9 @@
       ${pick('fg', 'Frame generation', 'Needs DLSS or FSR.')}${pick('controls', 'Controls')}
       ${pick('skip_intro', 'Intro movies', 'The logos and movies when the game starts. Skip goes straight to the game (larp and its forks).')}
       <h2>Updates</h2>${pick('auto_update', 'New versions', 'VI:MP looks for a new release on GitHub when it opens. Your config.ini, vimp.ini and server.cfg are never touched.')}
-      ${pick('update_channel', 'Channel', 'Stable: the releases everyone plays. Beta: test versions from the develop branch before they reach Stable; they can break. Going back to Stable waits for the next stable version.')}
+      ${pick('update_channel', 'Channel', 'Stable: the releases everyone plays. Beta: test versions from the develop branch before they reach Stable; they can break. The channel alone never goes back to an older version: Version to play does.')}
       <div class="row"><label>Version</label><span class="note" id="upd-note">${esc(updNote())}</span><div class="btn2" id="upd-check2">Check now</div></div>
+      <div id="ver-row">${versionRow()}</div>
       <h2>In game</h2>${v.ingame ? '<div class="hint">Also in the game: F2. Saving here changes a running game within a second.</div>' + GAME.map((r) => gamePick(v.ingame, r)).join('') + audioRows(v.ingame) : '<div class="hint">Pick the game folder first: these live in vimp.ini, in its mods folder.</div>'}
       <div class="save"><div class="connect" id="s-save"><span>Save</span></div></div>`;
   }
@@ -481,7 +489,7 @@
     m.classList.toggle('only-settings', set); m.classList.toggle('only-host', host);
     $('#settings').hidden = !set; $('#hostpage').hidden = !host;
     if (!set && st.micOn) micTest(false);
-    if (set) send({ cmd: 'audio_devices' });
+    if (set) { send({ cmd: 'audio_devices' }); askVersions(); st.verPick = null; if (st.verConfirm && st.verConfirm.from === 'settings') st.verConfirm = null; }
     if (set) drawSettings(); else if (host) openHost();
     else { $('#title').textContent = document.querySelector(`#nav a[data-view="${view}"]`).textContent; drawList(); }
   }
@@ -679,7 +687,8 @@
     const u = st.update; if (!u) return '';
     const cur = `You have v${u.current}.`;
     return {
-      checking: `${cur} Checking GitHub...`, current: `${cur} It is the latest.`, available: `${cur} v${u.latest} is out.`,
+      checking: `${cur} Checking GitHub...`, current: u.pin ? `${cur} You picked it, so it stays.` : `${cur} It is the latest.`, available: `${cur} v${u.latest} is out.`,
+      pinned: `${cur} You picked it, so it stays (v${u.latest} is out).`,
       downloading: `Downloading v${u.latest}: ${pct(u.progress)}`, installing: `Installing v${u.latest}...`, restarting: 'Restarting...',
       updated: `v${u.latest} is installed. Restart VI:MP to use it.`,
       error: `${cur} Could not check: ${u.error || 'no answer'}`, off: `${cur} Checking is off.`, dev: `${cur} A build from the repo: it does not update itself.`,
@@ -688,11 +697,83 @@
   function updFooter() {
     const u = st.update; if (!u) return '';
     const link = u.status === 'available' ? `<a class="upd new" id="upd-install">Update to v${esc(u.latest)}</a>`
+      : u.status === 'pinned' ? `<a class="upd" data-veropen title="Settings > Updates > Version to play">v${esc(u.latest)} is out · Change version</a>`
       : u.status === 'downloading' ? `<a class="upd">Downloading ${pct(u.progress)}</a>`
       : u.status === 'updated' ? `<a class="upd new" id="upd-restart">Restart now for v${esc(u.latest)}</a>`
       : u.status === 'installing' || u.status === 'restarting' ? `<a class="upd">${u.status === 'installing' ? 'Installing...' : 'Restarting...'}</a>`
       : u.status === 'checking' ? '<a class="upd">Checking...</a>' : u.status === 'dev' ? '<a class="upd">Dev build</a>' : '<a class="upd" id="upd-check">Check for updates</a>';
-    return `<span>VI:MP <b>v${esc(u.current)}</b>${u.channel === 'beta' ? ' <em class="beta">Beta</em>' : ''} · ${link}</span>`;
+    const chip = u.pin ? ' <em class="beta pin" title="The version you picked: it stays until you pick Stable or Staging">Pinned</em>'
+      : u.channel === 'beta' ? ' <em class="beta">Beta</em>' : '';
+    return `<span>VI:MP <a class="ver" data-veropen title="Version to play"><b>v${esc(u.current)}</b></a>${chip} · ${link}</span>`;
+  }
+
+  // ---- version to play (Settings > Updates, and a server that runs another version) ----
+  const bare = (v) => String(v || '').trim().replace(/^v/i, '');
+  // Semver order, as cli/src/update.rs: 0.2.8-beta.2 < 0.2.8-beta.10 < 0.2.8.
+  const cmpVer = (a, b) => {
+    const parse = (v) => { const [core, pre] = bare(v).split('+')[0].split(/-(.*)/s); return [core.split('.').map((n) => Number(n) || 0), pre ? pre.split('.') : []]; };
+    const [an, ap] = parse(a), [bn, bp] = parse(b);
+    for (let i = 0; i < Math.max(an.length, bn.length); i++) { const d = (an[i] || 0) - (bn[i] || 0); if (d) return Math.sign(d); }
+    if (!ap.length || !bp.length) return ap.length === bp.length ? 0 : ap.length ? -1 : 1;
+    for (let i = 0; i < Math.min(ap.length, bp.length); i++) {
+      const x = ap[i], y = bp[i], nx = /^\d+$/.test(x), ny = /^\d+$/.test(y);
+      const d = nx && ny ? Number(x) - Number(y) : nx ? -1 : ny ? 1 : x < y ? -1 : x > y ? 1 : 0;
+      if (d) return Math.sign(d);
+    }
+    return Math.sign(ap.length - bp.length);
+  };
+  const sameVer = (a, b) => !!bare(a) && !!bare(b) && cmpVer(a, b) === 0;
+  // What a pick installs: stable / staging are the newest release of that channel.
+  const verOf = (pick) => { const v = st.versions || {}; return pick === 'stable' ? v.stable : pick === 'staging' ? v.staging : pick; };
+  // The pick the settings say now: the pinned version, else the channel.
+  const verNow = () => { const v = st.versions || {}; return v.pin ? bare(v.pin) : v.channel === 'beta' ? 'staging' : 'stable'; };
+  // A server's version as a pick: its channel when it is the newest of it, so VI:MP keeps following.
+  const pickFor = (ver) => { const v = st.versions || {}; return sameVer(ver, v.stable) ? 'stable' : sameVer(ver, v.staging) ? 'staging' : bare(ver); };
+  const askVersions = (force) => { st.verAsked = true; send({ cmd: 'versions', force: !!force }); };
+  const hostingNote = () => (st.info.hosting && st.info.hosting.running ? '; the server you host stops' : '');
+  function verConfirm(c) {
+    const cur = (st.versions || {}).current || st.info.clientVersion;
+    const back = cur && cmpVer(c.v, cur) < 0;
+    return `<div class="ver-confirm"><span>VI:MP restarts as <b>v${esc(bare(c.v))}</b>${back ? ', older than yours' : ''}${c.from === 'server' ? ', then press Connect again' : ''}. Your settings stay${hostingNote()}.</span>
+      <div class="btn2 sm" id="ver-yes">Switch</div><div class="btn2 sm ghost" id="ver-no">Cancel</div></div>`;
+  }
+  function versionRow() {
+    const v = st.versions, label = '<label for="s-version">Version to play</label>';
+    if (!v) return `<div class="row">${label}<select id="s-version" disabled><option>Asking GitHub for its versions...</option></select><span></span></div>`;
+    if (!(v.list || []).length) return `<div class="row">${label}<span class="note err">Could not get the versions: ${esc(v.error || 'GitHub listed none')}</span><div class="btn2" id="ver-retry">Retry</div></div>`;
+    const pick = st.verPick || verNow(), target = verOf(pick);
+    const yours = (x) => (sameVer(x, v.current) ? ' · yours' : '');
+    const opt = ([val, l]) => `<option value="${esc(val)}" ${val === pick ? 'selected' : ''}>${esc(l)}</option>`;
+    const main = [v.stable && ['stable', `Stable · v${v.stable}${yours(v.stable)}`], v.staging && ['staging', `Staging (beta) · v${v.staging}${yours(v.staging)}`]].filter(Boolean);
+    const others = v.list.map((r) => [r.v, `v${r.v} · ${r.beta ? 'beta' : 'stable'}${r.date ? ` · ${r.date}` : ''}${yours(r.v)}`]);
+    // In use: this version, picked the way the settings already say. The same version picked another way (a
+    // pin, or following a channel) only changes the settings.
+    const inUse = sameVer(target, v.current) && pick === verNow();
+    const c = st.verConfirm && st.verConfirm.from === 'settings' ? st.verConfirm : null;
+    const btn = v.dev ? '<div class="btn2 off" title="A build from the repo does not switch versions">Switch</div>'
+      : inUse ? '<div class="btn2 off">In use</div>'
+      : c ? '<div class="btn2 off">Switch</div>'
+      : `<div class="btn2" id="ver-use">${sameVer(target, v.current) ? 'Use' : 'Switch'}</div>`;
+    const what = pick === 'stable' || pick === 'staging'
+      ? `Installs the newest ${pick === 'stable' ? 'stable release' : 'beta'}${target && cmpVer(target, v.current) < 0 ? ', going back from yours,' : ''} and follows that channel from then on.`
+      : `Stays on v${esc(pick)}: no updates until you pick Stable or Staging again.`;
+    return `<div class="row">${label}<select id="s-version">${main.map(opt).join('')}<optgroup label="Another version">${others.map(opt).join('')}</optgroup></select>${btn}
+      ${c ? verConfirm(c) : `<div class="hint">${what} To join a server, play the version it runs. Older than 0.2.2 cannot be picked.</div>`}</div>`;
+  }
+  function drawVersionRow() { const el = $('#ver-row'); if (el) el.innerHTML = versionRow(); }
+  // In a server's details: it runs another version than yours, and a button to play that one.
+  function serverVersion(s) {
+    const v = st.versions;
+    if (!v && !st.verAsked) askVersions();
+    const mine = (v && v.current) || st.info.clientVersion || '';
+    const known = !!v && (v.list || []).some((r) => sameVer(r.v, s.version));
+    const c = st.verConfirm && st.verConfirm.from === 'server' && sameVer(st.verConfirm.v, s.version) ? st.verConfirm : null;
+    const act = c ? '' : !v ? '<span class="note">Looking for it on GitHub...</span>'
+      : !(v.list || []).length ? `<span class="note">Could not ask GitHub: ${esc(v.error || 'no answer')}</span>`
+      : v.dev ? '<span class="note">A build from the repo does not switch versions.</span>'
+      : known ? `<div class="btn2 sm" id="srv-ver" data-v="${esc(s.version)}">Play v${esc(s.version)}</div>`
+      : '<span class="note">Not among the releases on GitHub.</span>';
+    return `<div class="vermatch"><div class="vm-row"><div><b>Runs VI:MP v${esc(s.version)}</b><span>You have v${esc(mine)}</span></div>${act}</div>${c ? verConfirm(c) : ''}</div>`;
   }
   function drawUpdate() {
     const u = st.update || {}, bar = $('#updbar');
@@ -904,6 +985,18 @@
     if (t.closest('#upd-restart') || t.closest('#upd-restart2')) return send({ cmd: 'update_restart' });
     if (t.closest('#upd-install') || t.closest('#upd-install2')) { st.updHidden = false; return send({ cmd: 'update_install' }); }
     if (t.closest('#upd-later')) { st.updHidden = true; return drawUpdate(); }
+    if (t.closest('[data-veropen]')) { if (st.view !== 'settings') showView('settings'); const r = $('#ver-row'); if (r) r.scrollIntoView({ block: 'center' }); return; }
+    if (t.closest('#ver-retry')) { st.versions = null; drawVersionRow(); return askVersions(true); }
+    if (t.closest('#ver-use')) {
+      const p = ($('#s-version') || {}).value; if (!p) return;
+      st.verPick = p;
+      // Only the settings change (same version): no restart, nothing to confirm.
+      if (sameVer(verOf(p), (st.versions || {}).current)) { st.verPick = null; return send({ cmd: 'version_use', to: p }); }
+      st.verConfirm = { to: p, v: verOf(p), from: 'settings' }; return drawVersionRow();
+    }
+    if (t.closest('#srv-ver')) { const v = t.closest('#srv-ver').dataset.v; st.verConfirm = { to: pickFor(v), v, from: 'server' }; return drawDetail(); }
+    if (t.closest('#ver-yes')) { const c = st.verConfirm; st.verConfirm = null; st.verPick = null; drawVersionRow(); drawDetail(); if (c) send({ cmd: 'version_use', to: c.to }); return; }
+    if (t.closest('#ver-no')) { st.verConfirm = null; drawVersionRow(); return drawDetail(); }
     if (t.closest('#s-save')) return saveSettings();
     if (t.closest('#a-mic')) return micTest(!st.micOn);
     if (t.closest('#a-play')) return send({ cmd: 'sound_test', output: ($('#g-voice_output_device') || {}).value || '' });
@@ -941,6 +1034,7 @@
   });
   // Another microphone or speakers, hearing yourself or the gain: the running test follows.
   document.addEventListener('change', (e) => {
+    if (e.target.id === 's-version') { st.verPick = e.target.value; st.verConfirm = null; drawVersionRow(); return; }
     if (e.target.id === 'a-monitor') st.monitor = e.target.checked;
     if (st.micOn && (e.target.id === 'a-monitor' || e.target.matches('[data-dev]') || e.target.id === 'g-mic_gain')) micTest(true);
   });
@@ -1055,6 +1149,19 @@
       if (u.status === 'available' && was !== 'available' && was !== 'checking') st.updHidden = false;
       drawFooter(); drawUpdate();
       const n = $('#upd-note'); if (n) n.textContent = updNote();
+      // config.ini changed under the form (a version picked: channel, or auto -> notify for a pin): Settings
+      // follows, so Save does not write the old values back. Only what changed there, not what is being edited.
+      const had = st.updCfg; st.updCfg = { mode: u.mode, channel: u.channel };
+      if (had) [['mode', 'auto_update'], ['channel', 'update_channel']].forEach(([k, id]) => {
+        const el = $(`#s-${id}`);
+        if (u[k] && had[k] !== u[k] && el) el.value = u[k];
+        if (u[k] && st.info.settings) st.info.settings[id] = u[k];
+      });
+    },
+    versions(v) {
+      st.versions = v;
+      drawVersionRow();
+      if (st.view !== 'settings' && st.view !== 'host') drawDetail();
     },
     server(s) { const i = st.servers.findIndex((x) => x.id === s.id); if (i < 0) st.servers.push(s); else Object.assign(st.servers[i], s); drawList(); },
   };
@@ -1062,7 +1169,8 @@
   if (webview) { webview.addEventListener('message', (e) => { const m = e.data; if (m && window.vimp[m.fn]) window.vimp[m.fn](m.arg); }); send({ cmd: 'ready' }); }
   else {
     // Sample data, and a pretend host that keeps it (opened in a browser, for design work).
-    window.vimp.update({ status: 'available', current: '0.2.1', latest: '0.2.2', mode: 'auto', page: 'https://github.com/bcortezf/VI-MP/releases/tag/v0.2.2',
+    window.vimp.update({ status: 'available', current: '0.2.8-beta.5', latest: '0.2.8-beta.6', mode: 'auto', channel: 'beta', pin: null, beta: true,
+      page: 'https://github.com/bcortezf/VI-MP/releases/tag/v0.2.8-beta.6',
       notes: "## What's new\n- Updates itself from GitHub\n- Voice: mic test in Settings\n- Fixes for the server list" });
     window.vimp.audio({ inputs: [{ id: 'mic-1', name: 'Headset Microphone (Arctis 7 Chat)', default: true }, { id: 'mic-2', name: 'Microphone (Realtek(R) Audio)' }],
       outputs: [{ id: 'spk-1', name: 'Speakers (Realtek(R) Audio)', default: true }, { id: 'spk-2', name: 'Headphones (Arctis 7 Game)' }] });
@@ -1076,16 +1184,16 @@
     const pub = (x) => ({ public: true, from: 'public', ...x });
     const servers = kind === 'empty' ? [] : [
       { id: 'home', name: 'Home', addr: '192.168.1.10:7788', sub: '192.168.1.10:7788 · local network', mode: 'free', players: 3, slots: 32, ping: 2, fav: true, recent: true, lan: true, from: 'fav' },
-      pub({ id: 'leonida', name: 'Leonida Roleplay', addr: '203.0.113.7:7788', sub: '203.0.113.7:7788 · internet', mode: 'rp', language: 'English', players: 48, slots: 64, ping: 38, fav: true, recent: true, from: 'fav',
+      pub({ id: 'leonida', version: '0.2.8-beta.5', name: 'Leonida Roleplay', addr: '203.0.113.7:7788', sub: '203.0.113.7:7788 · internet', mode: 'rp', language: 'English', players: 48, slots: 64, ping: 38, fav: true, recent: true, from: 'fav',
         description: 'Roleplay across all of Leonida. Proximity voice, radio and phone. Bring your character or make one when you arrive.',
         resources: ['pma-voice', 'chat', 'spawnmanager', 'economy', 'jobs', ...Array(18).fill('x')],
         who: [{ name: 'Lucia', ping: 12 }, { name: 'Mateo', ping: 44 }, { name: 'Sofia', ping: 31 }, { name: 'Tomas R.', ping: 58 }, { name: 'Vale', ping: 27 }] }),
       { id: 'friend', name: "Lucia's server", addr: 'play.example.com:7788', sub: 'play.example.com:7788 · internet', mode: 'free', players: 2, slots: 32, ping: 74, manual: 'play.example.com:7788', from: 'manual' },
       { id: 'm2', name: '198.51.100.40:7788', addr: '198.51.100.40:7788', sub: '198.51.100.40:7788 · internet', mode: 'free', players: 0, slots: 0, ping: null, manual: '198.51.100.40:7788', from: 'manual' },
       { id: 'm3', name: 'Garage (Nico)', addr: '198.51.100.77:7790', sub: '198.51.100.77:7790 · internet', mode: 'free', players: 0, slots: 0, ping: null, manual: '198.51.100.77:7790', from: 'manual', fav: true },
-      pub({ id: 'ocean', name: 'Ocean Beach Freeroam', addr: '203.0.113.9:7788', sub: 'no police · free cars · events every hour', mode: 'free', players: 31, slots: 48, ping: 61, manual: '203.0.113.9:7788' }),
+      pub({ id: 'ocean', version: '0.2.7', name: 'Ocean Beach Freeroam', addr: '203.0.113.9:7788', sub: 'no police · free cars · events every hour', mode: 'free', players: 31, slots: 48, ping: 61, manual: '203.0.113.9:7788' }),
       pub({ id: 'drag', name: 'Port Gellhorn Drag Club', addr: '203.0.113.3:7788', sub: 'quarter-mile races · leaderboard', mode: 'races', players: 16, slots: 16, ping: 112, locked: true }),
-      pub({ id: 'grass', name: 'Grassrivers Survival', addr: '198.51.100.2:7788', sub: 'swamp · survival', mode: 'Survival', players: 22, slots: 40, ping: 148 }),
+      pub({ id: 'grass', version: '0.2.8-beta.7', name: 'Grassrivers Survival', addr: '198.51.100.2:7788', sub: 'swamp · survival', mode: 'Survival', players: 22, slots: 40, ping: 148 }),
       pub({ id: 'nights', name: 'Vice City Nights', addr: '198.51.100.1:7788', sub: 'serious roleplay · waiting list', mode: 'rp', players: 20, slots: 64, ping: 203 }),
       { id: 'local', name: 'Test server', addr: '127.0.0.1:7799', sub: '127.0.0.1:7799 · this PC', mode: 'free', players: 3, slots: 8, ping: 0, recent: true, local: true, from: 'scan' },
       pub({ id: 'keys', name: 'Keys Cruisers', addr: '198.51.100.22:7788', sub: 'no answer since yesterday', mode: 'free', players: 0, slots: 32, ping: null, fav: true, from: 'fav' }),
@@ -1093,20 +1201,50 @@
     ];
     const publicList = kind === 'offline' ? { open: true, tried: true, count: 0, error: 'Could not resolve host: masterlist.vimp.app' } : { open: true, tried: true, count: servers.filter((x) => x.public).length, error: null };
     if (kind === 'offline') servers.forEach((x) => { x.public = false; });
-    return { servers, publicList };
+    return { servers, publicList, current: '0.2.8-beta.5' };
   }
   function sampleState() {
     if (!st.sample) st.sample = sampleData();
     const d = st.sample;
     // ?setup: a first run, with the quick setup.
     if (st.sampleSetup == null) st.sampleSetup = new URLSearchParams(location.search).has('setup');
-    window.vimp.state({ profile: 'Alex', setup: st.sampleSetup, settings: { name: 'Alex', ingame: { debug: '0', tags: '1', tag_range: '150', players_list: '1', notices: '1', chat: '1', ui_scale: '1', voice: '1', voice_mode: 'ptt', voice_volume: '1', mic_gain: '1', voice_input_device: 'mic-2', voice_output_device: '' } },
+    window.vimp.state({ profile: 'Alex', setup: st.sampleSetup, settings: { name: 'Alex', update_channel: (st.update || {}).channel || 'stable', ingame: { debug: '0', tags: '1', tag_range: '150', players_list: '1', notices: '1', chat: '1', ui_scale: '1', voice: '1', voice_mode: 'ptt', voice_volume: '1', mic_gain: '1', voice_input_device: 'mic-2', voice_output_device: '' } },
       game: 'larp 1.3.0 · GTA VI 1.0.2.1', client: 'vimp.asi 0.1 installed', vicehook: '0.3.2',
       host: { name: "Alex's server", port: 7788, lan: false, max: 32, password: '', spawn: '-2283.9,-5936.5,2.9,0', defaultSpawn: '-2283.9,-5936.5,2.9,0', resources: '',
         ensure: ['chat', 'hello'], convars: [['game_mode', 'freeroam']], path: 'C:\\Users\\alex\\AppData\\Roaming\\ViMP\\server\\server.cfg', saved: true,
         resdir: 'C:\\Users\\alex\\AppData\\Roaming\\ViMP\\server\\resources', available: ['chat', 'hello', 'pma-voice', 'spawnmanager'],
         tickHz: 20, range: 300, advanced: { tickHz: [10, 20, 30], range: [50, 300, 1000] } },
-      hosting: null, publicList: d.publicList, servers: d.servers.map((x) => ({ ...x })).filter((x) => x.fav || x.manual || x.public || x.recent || x.local || x.lan) });
+      hosting: null, publicList: d.publicList, clientVersion: d.current,
+      servers: d.servers.map((x) => ({ ...x, otherVersion: !!x.version && !sameVer(x.version, d.current) })).filter((x) => x.fav || x.manual || x.public || x.recent || x.local || x.lan) });
+  }
+  // GitHub's releases, as the host would list them (?sample=noversions: GitHub does not answer).
+  function sampleVersions() {
+    const d = st.sample, u = st.update || {};
+    const head = { current: d.current, channel: u.channel || 'stable', pin: u.pin || null, dev: false };
+    if (new URLSearchParams(location.search).get('sample') === 'noversions') return { ...head, list: [], error: 'GitHub said too many checks from this network; try again in an hour' };
+    const list = [6, 5, 4, 3, 2, 1].map((n) => ({ v: `0.2.8-beta.${n}`, beta: true, date: '2026-12-12' }))
+      .concat([{ v: '0.2.7', beta: false, date: '2026-12-12' }], [10, 9, 8, 7].map((n) => ({ v: `0.2.7-beta.${n}`, beta: true, date: '2026-12-12' })),
+        [{ v: '0.2.6', beta: false, date: '2026-12-11' }, { v: '0.2.5', beta: false, date: '2026-12-11' }, { v: '0.2.4', beta: false, date: '2026-12-10' }]);
+    return { ...head, stable: '0.2.7', staging: '0.2.8-beta.6', list };
+  }
+  // A pretend switch: download, restart, and the new version's state.
+  function sampleSwitch(to) {
+    const d = st.sample, v = verOf(to) || to, u = st.update || {};
+    const channel = to === 'staging' ? 'beta' : to === 'stable' ? 'stable' : u.channel, pin = to === 'stable' || to === 'staging' ? null : v;
+    const done = () => {
+      d.current = v;
+      window.vimp.update({ status: 'current', current: v, mode: pin ? 'notify' : 'auto', channel, pin });
+      window.vimp.versions(sampleVersions()); sampleState();
+    };
+    if (sameVer(v, d.current)) { window.vimp.notice({ kind: 'ok', text: `You have VI:MP ${v} already.` }); return setTimeout(done, 100); }
+    window.vimp.notice({ kind: 'info', text: `Switching to VI:MP ${v}...` });
+    let p = 0;
+    const tick = () => {
+      p = Math.min(1, p + 0.25);
+      window.vimp.update({ ...u, status: p < 1 ? 'downloading' : 'restarting', latest: v, progress: p, beta: /-/.test(v) });
+      if (p < 1) setTimeout(tick, 300); else setTimeout(done, 700);
+    };
+    tick();
   }
   // The quick setup on sample data: a folder is the build its name says (larp, vodka, raptor, victory, darner);
   // VODKA knows the game, the others need it picked.
@@ -1148,6 +1286,8 @@
     console.log('to host:', m);
     if (sampleSetup(m)) return;
     const d = st.sample; if (!d) return;
+    if (m.cmd === 'versions') { setTimeout(() => window.vimp.versions(sampleVersions()), 500); return; }
+    if (m.cmd === 'version_use') return sampleSwitch(m.to);
     const by = (a) => d.servers.find((x) => x.addr === a || x.manual === a);
     if (m.cmd === 'manual' && m.on === false) { const x = by(m.addr); if (x) x.manual = null; }
     else if (m.cmd === 'manual') {

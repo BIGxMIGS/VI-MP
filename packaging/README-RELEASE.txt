@@ -78,7 +78,16 @@ Update channel: Stable (the default) gets only normal releases. Beta also gets t
 Settings > Updates > Channel, or from a terminal:
     vimp config update_channel beta      (back to Stable: vimp config update_channel stable)
     vimp update --beta                   (look on the Beta channel for this one run)
-Going back to Stable does not downgrade: you stay on the beta until a newer stable release is out.
+Changing the channel alone does not downgrade: you stay on the beta until a newer stable release is out.
+
+Version to play (to join a server that runs another version, or to go back from a beta): in the
+window, Settings > Updates > Version to play, or press the VI:MP version in the footer. A server
+that runs another version than yours also shows "Play vX.Y.Z" in its details. Stable or Staging
+installs the newest release of that channel (older than yours too) and follows it from then on;
+one version of its own stays until you pick Stable or Staging again (automatic updates wait
+meanwhile). VI:MP restarts on the version you picked; your settings stay. From a terminal:
+    vimp update --list                   the versions you can pick
+    vimp update --to stable              (or --to staging, or --to 0.2.7)
 If VI:MP cannot open itself again after an update, it shows "Restart now"; or just open vimp.exe
 again.
 
