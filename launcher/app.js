@@ -1194,6 +1194,9 @@
     join(j) {
       if (!st.join) return;
       if (j.active === false) return endJoin();
+      // The host says how far it really is (the resources it downloads first): the made-up steps stop.
+      clearInterval(st.joinTick);
+      st.joinTick = null;
       if (j.step) st.join.step = j.step;
       if (j.sub) st.join.sub = j.sub;
       if (j.progress != null) st.join.progress = j.progress;

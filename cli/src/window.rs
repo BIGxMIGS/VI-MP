@@ -26,6 +26,7 @@ use crate::hostcfg::{self, HostCfg};
 use crate::hub;
 use crate::ini::Ini;
 use crate::masterlist;
+use crate::rescache;
 use crate::update::{self, Release};
 use crate::{config_path, exe_dir, game_exe, host_cfg_path, jstr, now_ms, personal_dir, resolve, Ctx};
 use vimp_proto::{
@@ -1059,6 +1060,50 @@ impl Host {
         self.eval(format!("window.vimp.notice&&window.vimp.notice({{kind:{},text:{}}})", jstr(kind), jstr(text)));
     }
 
+    /// Downloads the server's resources into the cache (rescache) before the game starts, with the progress in the
+    /// join panel (0.08 to 0.84). A server that does not list its files, or a download that fails, is no stop: the
+    /// game gets what is missing from the server, as before.
+    fn prefetch(&self, addr: &str, log: &mut Vec<String>) {
+        let Some(a) = resolve(addr) else { return };
+        self.join_progress("Checking resources", "Asking the server which resources it runs…", 0.08, log);
+        let dir = rescache::dir();
+        let mut last = Instant::now() - Duration::from_secs(1);
+        let mut shown = String::new();
+        let r = rescache::fetch(&a, &dir, |done, total, file| {
+            if !file.is_empty() && file != shown {
+                shown = file.to_string();
+                log.push(format!("Downloading {file}"));
+                if log.len() > 40 {
+                    log.drain(..log.len() - 40);
+                }
+            }
+            // At most ten updates a second: a page eval per file of a big server would be too many.
+            if last.elapsed() < Duration::from_millis(100) && !file.is_empty() {
+                return;
+            }
+            last = Instant::now();
+            let part = if total == 0 { 1.0 } else { done as f64 / total as f64 };
+            let sub = if file.is_empty() {
+                "Resources ready".to_string()
+            } else {
+                format!("{file} · {:.1} of {:.1} MB", done as f64 / 1048576.0, total as f64 / 1048576.0)
+            };
+            self.join_progress("Downloading resources", &sub, 0.10 + 0.74 * part, log);
+        });
+        match r {
+            Ok(d) if d.unsupported => log.push("The server sends its resources in game (an older server)".into()),
+            Ok(d) if d.fetched == 0 => log.push(format!("Resources up to date ({} files in the cache)", d.files)),
+            Ok(d) => log.push(format!(
+                "Downloaded {} of {} files ({:.1} MB); the rest were in the cache",
+                d.fetched,
+                d.files,
+                d.bytes as f64 / 1048576.0
+            )),
+            Err(e) => log.push(format!("Resources: {e}; the game downloads them instead")),
+        }
+        self.join_progress("Resources ready", "Starting the game…", 0.84, log);
+    }
+
     fn join_progress(&self, step: &str, sub: &str, progress: f64, log: &[String]) {
         let lines: String = log.iter().map(|l| jstr(l).to_string()).collect::<Vec<_>>().join(",");
         let log_js = if lines.is_empty() { "[]".into() } else { format!("[{lines}]") };
@@ -1943,10 +1988,11 @@ impl Host {
             let name = profile_name(&ctx);
             let label = server_label.as_deref().unwrap_or(&addr);
             let mut log = vec![format!("Connecting to {addr}"), format!("Profile: {name}")];
-            me.join_progress("Preparing client", "Checking client files beside vimp.exe…", 0.12, &log);
+            me.join_progress("Preparing client", "Checking client files beside vimp.exe…", 0.06, &log);
+            me.prefetch(&addr, &mut log);
             me.notice("info", &format!("Starting the game on {addr} as {name}..."));
             log.push("Starting vimp play…".into());
-            me.join_progress("Installing mods", &format!("Joining {label}"), 0.28, &log);
+            me.join_progress("Installing mods", &format!("Joining {label}"), 0.86, &log);
             let out = Command::new(std::env::current_exe().unwrap_or_else(|_| exe_dir().join("vimp.exe")))
                 .args(["play", &addr, "--name", &name])
                 .args(password.iter().flat_map(|p| ["--password".to_string(), p.clone()]))

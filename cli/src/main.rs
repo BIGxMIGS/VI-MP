@@ -22,6 +22,7 @@ mod hub;
 mod ini;
 mod masterlist;
 mod modguard;
+mod rescache;
 mod runtime;
 mod update;
 #[cfg(windows)]
@@ -1038,6 +1039,9 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     }
     // And shows the player's own pages and theme from here (client/personal.h).
     env.insert("VIMP_PERSONAL_DIR".into(), personal_dir().display().to_string());
+    // The resources the launcher downloaded (rescache): the game takes them from here and asks the server only for
+    // the ones it does not find.
+    env.insert("VIMP_CACHE_DIR".into(), rescache::dir().display().to_string());
     for (k, v) in vimp {
         env.insert(k, v);
     }
