@@ -42,6 +42,7 @@
 #include "ui_kit.h"
 #include "native_prompts.h"
 #include "scripts.h"
+#include "nui.h"
 #include "voice.h"
 #include "pending.h"
 #include "pads.h"
@@ -141,6 +142,7 @@ struct Settings {
     int carRot = 0;                          // car_rot: 0 rad, 1 deg, 2 flat (heading only)
     int carSpin = 1;                         // car_spin: 0 off, 1 world, 2 local (the axes of the angular velocity)
     float carSpinPull = 4.0f;                // car_spin_pull: how hard a copy is turned toward its pose's angles (1/s)
+    bool carSpinWrite = false;               // car_spin_write=1: also SET_ENTITY_ANGULAR_VELOCITY on the copy (0.2.9-beta.4)
     int jumpMode = 5;                        // jump_mode=5 (follow the sender's height: 3 of 3 in game), test, or 0..5
     bool placeClear = false;                 // place_clear=1: clear the walk order before placing from far
     bool aimFace = true;                     // aim_face=0: the copy does not turn to the aim point
@@ -286,6 +288,7 @@ struct Settings {
     int mapKey = VK_DOWN;                    // map_key: the game's key for its minimap (none: the badge never moves)
     int mapShowMs = 8000;                    // map_show_s: how long the minimap stays up after that key
     int mapLift = 200;                       // map_lift: how far the badge and the chat go up meanwhile (0: as before)
+    bool mapLiftVehicle = true;              // map_lift_vehicle=0: not lifted in a vehicle (the minimap is up there)
     int passengerKey = 'G';                  // passenger_key: into the nearest car's free passenger seat (none: off)
     int passengerSeats = 1;                  // passenger_seats=model (1): no more people than the model's seats; max (0): as beta.3
     bool passengerStay = true;               // passenger_stay=0: the game may move a passenger to an empty driver's seat, as beta.3
@@ -574,6 +577,7 @@ void loadSettings() {
         std::string cs = iniString("car_spin", "world");
         g_cfg.carSpin = cs == "off" || cs == "0" ? 0 : cs == "local" ? 2 : 1;
         g_cfg.carSpinPull = std::clamp(static_cast<float>(std::atof(iniString("car_spin_pull", "4").c_str())), 0.0f, 10.0f);
+        g_cfg.carSpinWrite = iniString("car_spin_write", "0") == "1";
     }
     {
         std::string dp = iniString("disable_phone", "1");
@@ -761,6 +765,7 @@ void loadSettings() {
     g_cfg.mapKey = keyByName(iniString("map_key", "DOWN"));
     g_cfg.mapShowMs = static_cast<int>(std::clamp(std::atof(iniString("map_show_s", "8").c_str()), 0.0, 60.0) * 1000);
     g_cfg.mapLift = std::clamp(std::atoi(iniString("map_lift", "200").c_str()), 0, 600);
+    g_cfg.mapLiftVehicle = iniString("map_lift_vehicle", "1") != "0";
     g_cfg.passengerSeats = iniString("passenger_seats", "model") == "max" ? 0 : 1;
     g_cfg.passengerStay = iniString("passenger_stay", "1") != "0";
     g_cfg.passengerFlag = std::max(0, std::min(1000, std::atoi(iniString("passenger_flag", "184").c_str())));
@@ -1828,6 +1833,11 @@ void enterWatch(Ped me, uint64_t now, Vehicle v, int seat, bool inCar) {
     // Getting out: a front or back door of ours fully open while we sit.
     if (inCar) {
         Vehicle cur = vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE);  // GET_VEHICLE_PED_IS_USING
+        // The leave key as Windows has it, so a leave that never starts (no door opens) shows too (12-13).
+        static bool exitKey = false;
+        bool ek = (GetAsyncKeyState('F') & 0x8000) || (GetAsyncKeyState('E') & 0x8000);
+        if (ek && !exitKey) logf("seat: F/E down while we sit in vehicle %u (game window in front %d)", netOfLocal(cur), (int)gameInFront());
+        exitKey = ek;
         bool open = false;
         for (int d = 0; d < 4 && cur.valid(); ++d) {
             bool o = false;
@@ -3186,7 +3196,11 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
         float k = g_cfg.carRot == 1 ? 57.29578f : 1.0f;
         Vector3 rn = vh::invoke<Vector3>(0x3CD34B701F635079ull, rm.ped, 2);  // GET_ENTITY_ROTATION
         float yawNow = rn.z / k;
-        if (g_cfg.carSpin && p.hasSpin && !snap && !still && g_cfg.carRot != 2) {
+        // car_spin_write=0 (default since 12-13): not written. In 0.2.9-beta.4 two players could not get out of their
+        // cars while it was written on the other's copy near them (the door opened, the leave was cancelled; the one
+        // leave that worked came while nothing was written), and ViceHook has this native as inferred, not checked.
+        // The spin still shapes the angles between poses and past the newest (above).
+        if (g_cfg.carSpin && g_cfg.carSpinWrite && p.hasSpin && !snap && !still && g_cfg.carRot != 2) {
             float off[3] = {std::remainder(p.rot[0] - rn.x / k, 6.2831853f), std::remainder(p.rot[1] - rn.y / k, 6.2831853f),
                             std::remainder(p.heading - yawNow, 6.2831853f)};
             float w[3];
@@ -3237,8 +3251,9 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
         // Turning with its spin (car_spin): the copy should turn as far as its pose's spin did, with the rotation
         // written above (2 degrees off) less often than before. An older driver's client sends no spin: no line.
         if (cs.spinN)
-            logf("car %u: spin: its copy turned %.3f rad, its pose's spin %.3f rad; angular velocity written %d%% (car_spin=%s)",
-                 id, cs.yawShown, cs.yawSent, cs.spun * 100 / cs.n, g_cfg.carSpin == 0 ? "off" : g_cfg.carSpin == 2 ? "local" : "world");
+            logf("car %u: spin: its copy turned %.3f rad, its pose's spin %.3f rad; angular velocity written %d%% (car_spin=%s, car_spin_write %d)",
+                 id, cs.yawShown, cs.yawSent, cs.spun * 100 / cs.n, g_cfg.carSpin == 0 ? "off" : g_cfg.carSpin == 2 ? "local" : "world",
+                 (int)g_cfg.carSpinWrite);
         rm.carAirN = 0;
         cs = {};
         rm.carSince = now;
@@ -6696,6 +6711,7 @@ void scriptMain() {
         };
         // Resource pages (nui.h): the vimp.exe that started the game says where it is (VIMP_NUI_HOST).
         env.nuiHost = iniString("nui_host", "");
+        env.pauseMenu = []() { return pausekeep::menuUp(); };
         // Convars the client sets for its resources (vimp_client_*): what it already does itself.
         env.clientConvar = [](const std::string& name) -> std::string {
             if (name == "vimp_client_player_blips") return g_cfg.playerBlips ? "1" : "0";
@@ -6752,6 +6768,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         scriptUnregister(module);
         if (g_sock != INVALID_SOCKET) closesocket(g_sock);
         if (!reserved) pads::restore();  // unloaded while the game goes on: its imports point back at XInput
+        if (!reserved) keyfilter::restore();  // and GetAsyncKeyState's at user32 (phone_key)
+        if (!reserved) nui::shutdown();  // and the page window goes (ViceHook's reload: else two of each page)
         if (g_log) fclose(g_log);
         if (!g_sessionMark.empty()) DeleteFileA(g_sessionMark.c_str());  // closed cleanly (keepPreviousLog)
     }

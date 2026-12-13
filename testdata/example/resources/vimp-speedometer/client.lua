@@ -31,6 +31,13 @@ local function vehicleOf(ped)
 	return veh
 end
 
+-- The game's pause menu (Escape) is up. VI:MP clients after 0.2.9-beta.4 tell it (IsPauseMenuActive); an older
+-- client has no answer, and then it never counts.
+local function pauseMenu()
+	local ok, up = pcall(function() return IsPauseMenuActive() end)
+	return ok and up == true
+end
+
 -- Shown at once; hidden only once the player has not been driving for HIDE_MS, so one frame in which the game
 -- does not answer does not blink it away (12-13: it came and went while driving).
 local HIDE_MS = 800
@@ -42,6 +49,8 @@ CreateThread(function()
 	while true do
 		local veh, why = vehicleOf(PlayerPedId())
 		if veh ~= 0 and IsScreenFadedOut() then veh, why = 0, 'screen faded out' end
+		local paused = veh ~= 0 and pauseMenu()
+		if paused then veh, why = 0, 'pause menu' end
 		local now = GetGameTimer()
 		if veh ~= 0 then
 			lostAt = 0
@@ -65,7 +74,7 @@ CreateThread(function()
 		else
 			if shown then
 				if lostAt == 0 then lostAt = now end
-				if now - lostAt >= HIDE_MS then
+				if paused or now - lostAt >= HIDE_MS then
 					shown, lastVeh, lostAt = false, 0, 0
 					print(('speedometer: hidden (%s)'):format(why or '?'))
 					SendNUIMessage({ type = 'hide' })

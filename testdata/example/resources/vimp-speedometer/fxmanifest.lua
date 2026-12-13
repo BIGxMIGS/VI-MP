@@ -4,7 +4,7 @@ lua54 'yes'
 
 name 'vimp-speedometer'
 description 'A sports-car speedometer for the driver: speed, a rev counter and gear worked out from the speed, engine and body'
-version '1.0.2'
+version '1.0.3'
 
 shared_script 'config.lua'
 client_script 'client.lua'

@@ -41,6 +41,8 @@ struct Env {
     // A convar the client itself sets (vimp_client_*, what it does on its own, e.g. player blips); "": not one.
     // GetConvar reads it before the server's.
     std::string (*clientConvar)(const std::string& name) = nullptr;
+    // IsPauseMenuActive: the game's pause menu is up (pausekeep.h sees the game ask to pause); null: never.
+    bool (*pauseMenu)() = nullptr;
     // scripts=0 in vimp.ini: onBlob takes nothing.
     bool enabled = true;
 };

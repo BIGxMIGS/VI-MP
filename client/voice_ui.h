@@ -39,7 +39,12 @@ void draw(uint64_t now) {
     kit::VoiceView v;
     v.mic = g_voice.micState.load();
     v.level = g_voice.micLevel.load();
-    v.talking = g_voice.selfTalking(now);
+    // Lit while the key is held, not only in the quarter second after a frame went out, and 300 ms past the last
+    // moment of either: 12-13, holding N, the loudspeaker went on and off by itself.
+    static uint64_t litUntil = 0;
+    bool muted = (sc.active && sc.muted) || g_voice.muted.load();
+    if (!muted && (g_voice.selfTalking(now) || g_voice.transmitting(now))) litUntil = now + 300;
+    v.talking = now < litUntil;
     if (v.level > 0.004f) g_loudAt = now;
     if (v.talking && !g_talkSince) { g_talkSince = now; g_loudAt = now; }
     if (!v.talking) g_talkSince = 0;

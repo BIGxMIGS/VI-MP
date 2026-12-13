@@ -1485,6 +1485,11 @@ int h_voice_talking(lua_State* L) {
     return 1;
 }
 
+int h_pause_menu(lua_State* L) {
+    lua_pushboolean(L, g_env.pauseMenu && g_env.pauseMenu());
+    return 1;
+}
+
 // ---- NUI (nui.h) -------------------------------------------------------------------------------------
 int h_nui_message(lua_State* L) {
     nui::message(vmOf(L)->name, luaL_checkstring(L, 1));
@@ -1662,7 +1667,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"key_mapping", h_key_mapping}, {"raw_keymap", h_raw_keymap}, {"kvp_get", h_kvp_get}, {"kvp_set", h_kvp_set},
         {"nui_message", h_nui_message}, {"nui_focus", h_nui_focus}, {"nui_reply", h_nui_reply},
         {"nui_has_page", h_nui_has_page}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"spawn_result", h_spawn_result},
-        {"delete_entity", h_delete_entity}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model},
+        {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model},
     };
     lua_newtable(L);
     for (auto& f : fns) {

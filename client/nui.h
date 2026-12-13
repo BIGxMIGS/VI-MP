@@ -32,5 +32,9 @@ void reply(uint32_t id, const std::string& text);
 void poll(const std::function<void(const std::string&, const std::string&, const std::string&, uint32_t)>& call);
 // The server dropped us: every page goes (the helper stays for the next server).
 void reset();
+// vimp.asi is unloaded while the game goes on (ViceHook's reload, the Insert key): the page window goes with it.
+// Without this the old window stayed over the game beside the new one's (12-13: two speedometers, the old one
+// shown on foot). Takes no lock and allocates nothing: it runs in DllMain.
+void shutdown();
 
 }  // namespace nui

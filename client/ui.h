@@ -449,6 +449,16 @@ void liftOverMap(uint64_t now) {
         if (down && !g_mapKeyDown) logf("hud: the minimap key, the badge and the chat go up for %d ms", g_cfg.mapShowMs);
         g_mapKeyDown = down;
     }
+    // map_lift_vehicle: in a vehicle the game shows its minimap the whole time (12-13 screenshot), so they stay up
+    // while we sit in one, and come down when we get out (the minimap goes with us).
+    if (g_cfg.mapLiftVehicle && g_cfg.mapLift > 0) {
+        static bool was = false;
+        Ped me = PLAYER::PLAYER_PED_ID();
+        bool in = me.valid() && PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
+        if (in) g_mapUntil = std::max(g_mapUntil, now + 100);
+        if (in != was) logf("hud: %s a vehicle: the badge and the chat %s", in ? "in" : "out of", in ? "go up over its minimap" : "come back down");
+        was = in;
+    }
     static uint64_t last = 0;
     float dt = last && now > last ? std::fmin((now - last) / 1000.0f, 0.1f) : 0.0f;
     last = now;
