@@ -409,6 +409,34 @@ fn a_claimed_vehicle_is_shared_and_goes_with_its_owner() {
     assert!(w.cl[b].remotes.is_empty(), "{:?}", w.cl[b].remotes.keys().collect::<Vec<_>>());
 }
 
+/// A car's spin (how fast its heading, pitch and roll turn) goes from its owner to whoever sees it, over a lossy
+/// network, and a pose without one (a ped, an older client) arrives without one.
+#[test]
+fn a_cars_spin_reaches_the_others_with_its_pose() {
+    let mut w = World::new(Conditions::bad(0.30), 17);
+    let (a, b) = (w.add("Ana"), w.add("Beto"));
+    w.run(2000, |w| w.walk(a, at(0.0)));
+    w.cl[a].claim(7, ENTITY_VEHICLE);
+    w.run(3000, |w| w.walk(a, at(0.0)));
+    let car = *w.cl[a].mine.get(&7).expect("A got a network id for its car");
+    let spin = Some([0.125, -0.25, 1.5]);
+    w.run(3000, |w| {
+        w.walk(a, at(0.0));
+        if w.now % 50 == 0 {
+            let l = w.local(a);
+            w.cl[a].send_vehicle_move(car, Pose { spin, ..at(3.0) }, l);
+        }
+    });
+    let tl = &w.cl[b].remotes[&car].timeline;
+    assert!(tl.len() > 10);
+    for i in 0..tl.len() {
+        assert_eq!(tl.nth(i).unwrap().1.spin, spin, "pose {i} of the car");
+    }
+    let ida = w.id(a);
+    let me = &w.cl[b].remotes[&ida].timeline;
+    assert!(me.len() > 10 && (0..me.len()).all(|i| me.nth(i).unwrap().1.spin.is_none()), "Ana walks: no spin");
+}
+
 /// The in-game player list (KIND_HELLO_PLAYERS): the whole server, a player out of range too, and again at every
 /// join and leave. Before (2026-12-12) the list knew only the players in range, so one 300 m away was gone from it.
 #[test]

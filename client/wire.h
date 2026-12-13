@@ -24,6 +24,10 @@ enum : uint8_t { ENTITY_PLAYER = 1, ENTITY_VEHICLE = 2, ENTITY_PED = 3 };
 enum : uint8_t { NODE_IDENTITY = 1, NODE_APPEARANCE = 2, NODE_WEAPON = 3, NODE_VEHICLE = 4, NODE_HEALTH = 5 };
 enum : uint8_t { EVENT_JUMP = 1, EVENT_ENTER_VEHICLE = 2, EVENT_LEAVE_VEHICLE = 3, EVENT_SHOOT = 4 };
 constexpr size_t kMaxData = 200;
+// A vehicle's spin (proto/src/lib.rs, Pose::spin): after the epoch of its MOVE, and in a snapshot's tail
+// (SNAP_SPIN, u8 n, n times u8 entry index + spin), as i16 thousandths of a rad/s.
+constexpr uint8_t SNAP_SPIN = 1;
+constexpr float kSpinMax = 32.767f;
 
 // `a - b` for shared-clock times (wrapping u32 milliseconds).
 int32_t tdiff(uint32_t a, uint32_t b) { return static_cast<int32_t>(a - b); }
@@ -45,6 +49,11 @@ struct Pose {
     float vel[3] = {0, 0, 0};
     uint8_t flags = 0;
     float rot[2] = {0, 0};  // pitch, roll (degrees): a vehicle on a slope
+    // How fast pitch, roll and heading turn (rad/s), as the vehicle's owner measured them. Not in the 37 bytes of
+    // pose(): spin() writes it after a vehicle MOVE's epoch, and a snapshot carries it in its tail. hasSpin false: a
+    // ped, or from an older client.
+    bool hasSpin = false;
+    float spin[3] = {0, 0, 0};
 };
 
 struct Writer {
@@ -67,6 +76,12 @@ struct Writer {
         put(p.flags);
         put(p.rot[0]);
         put(p.rot[1]);
+    }
+    void spin(const float s[3]) {
+        for (int k = 0; k < 3; ++k) {
+            float v = std::isfinite(s[k]) ? std::max(-kSpinMax, std::min(s[k], kSpinMax)) : 0.0f;
+            put<int16_t>(static_cast<int16_t>(std::lround(v * 1000.0f)));
+        }
     }
     void bytes(const std::vector<uint8_t>& d) {
         size_t n = d.size() > kMaxData ? kMaxData : d.size();
@@ -120,6 +135,9 @@ struct Reader {
         q.rot[0] = f();
         q.rot[1] = f();
         return q;
+    }
+    void spin(float out[3]) {
+        for (int k = 0; k < 3; ++k) out[k] = static_cast<float>(get<int16_t>()) / 1000.0f;
     }
     std::vector<uint8_t> bytes() {
         uint8_t len = get<uint8_t>();

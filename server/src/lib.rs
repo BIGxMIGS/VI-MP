@@ -61,7 +61,8 @@ fn identifiers_of(from: SocketAddr, name: &str, license: Option<&str>) -> Vec<St
     v.push(format!("ip:{}", from.ip()));
     v
 }
-/// Entries per snapshot datagram (43 bytes each: under 1200 bytes).
+/// Entries per snapshot datagram at most (43 bytes each: under 1200 bytes; fewer when vehicles' spins ride along,
+/// vimp_proto::snapshot_chunks).
 pub const PER_PACKET: usize = 27;
 /// Entities a player may claim besides its own.
 pub const MAX_CLAIMS: usize = 16;
@@ -1083,7 +1084,7 @@ impl Core {
             // Still seen and still there (a pose after its entity's GONE would bring it back).
             moved.retain(|m| p.sees.contains(&m.net) && self.entities.contains_key(&m.net));
             let a = p.addr;
-            for chunk in moved.chunks(PER_PACKET) {
+            for chunk in vimp_proto::snapshot_chunks(&moved, PER_PACKET, vimp_proto::SNAPSHOT_MAX_BYTES) {
                 let m = Msg::Snapshot { tick: self.tick, moved: chunk.to_vec() };
                 self.send(a, &m);
             }
@@ -2339,7 +2340,7 @@ impl Core {
             if moved.is_empty() {
                 out.push(Msg::Snapshot { tick: self.tick, moved: vec![] });
             }
-            for chunk in moved.chunks(PER_PACKET) {
+            for chunk in vimp_proto::snapshot_chunks(&moved, PER_PACKET, vimp_proto::SNAPSHOT_MAX_BYTES) {
                 out.push(Msg::Snapshot { tick: self.tick, moved: chunk.to_vec() });
             }
             out.extend(p.tx.due(now, 64));
