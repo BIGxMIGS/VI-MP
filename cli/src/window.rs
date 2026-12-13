@@ -33,6 +33,18 @@ use vimp_proto::{
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// The community links in the page's footer. The page asks for one by name (`{cmd:'open', link}`); it cannot
+/// make us open any other address.
+const LINKS: [(&str, &str); 3] = [
+    ("discord", "https://discord.gg/PAAVfqVw6M"),
+    ("fluxer", "https://fluxer.gg/d1mOVKb1"),
+    ("github", "https://github.com/bcortezf/VI-MP"),
+];
+
+fn link_url(name: &str) -> Option<&'static str> {
+    LINKS.iter().find(|(k, _)| *k == name).map(|(_, url)| *url)
+}
+
 /// Ports we look at on this PC: the default one and the ones around it, and the test range.
 const LOCAL_PORTS: [std::ops::RangeInclusive<u16>; 2] = [7700..=7999, 17900..=17999];
 
@@ -933,6 +945,12 @@ impl Host {
                 }
                 let _ = self.refresh.send(());
             }
+            "open" => {
+                let Some(url) = field(msg, "link").as_deref().and_then(link_url) else { return };
+                if !open_url(url) {
+                    self.notice("bad", &format!("Could not open {url}"));
+                }
+            }
             "copy" => {
                 if let Some(t) = field(msg, "text") {
                     if clipboard(&t) {
@@ -1609,6 +1627,23 @@ struct BrowseInfo {
 extern "system" {
     fn SHBrowseForFolderW(bi: *mut BrowseInfo) -> *mut core::ffi::c_void;
     fn SHGetPathFromIDListW(pidl: *const core::ffi::c_void, path: *mut u16) -> i32;
+    fn ShellExecuteW(
+        hwnd: *mut core::ffi::c_void,
+        op: *const u16,
+        file: *const u16,
+        params: *const u16,
+        dir: *const u16,
+        show: i32,
+    ) -> *mut core::ffi::c_void;
+}
+
+/// Opens a web address in the default browser.
+fn open_url(url: &str) -> bool {
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (op, file) = (wide("open"), wide(url));
+    let null = std::ptr::null();
+    // SW_SHOWNORMAL; anything above 32 means it worked
+    unsafe { ShellExecuteW(std::ptr::null_mut(), op.as_ptr(), file.as_ptr(), null, null, 1) as isize > 32 }
 }
 
 #[link(name = "ole32")]
@@ -1823,6 +1858,16 @@ mod tests {
         let got = server_players(&[addr]);
         t.join().unwrap();
         assert_eq!(got.get(&addr), Some(&vec![("Ana".to_string(), None)]));
+    }
+
+    #[test]
+    fn only_listed_links_open() {
+        assert_eq!(link_url("discord"), Some("https://discord.gg/PAAVfqVw6M"));
+        assert_eq!(link_url("fluxer"), Some("https://fluxer.gg/d1mOVKb1"));
+        assert_eq!(link_url("github"), Some("https://github.com/bcortezf/VI-MP"));
+        assert_eq!(link_url("https://example.com"), None);
+        assert_eq!(link_url(""), None);
+        assert!(LINKS.iter().all(|(_, url)| url.starts_with("https://")));
     }
 
     #[test]

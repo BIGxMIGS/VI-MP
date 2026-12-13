@@ -108,6 +108,13 @@ h3 { font-family: var(--display); font-weight: 700; font-size: 12px; letter-spac
 footer { display: flex; align-items: center; gap: 22px; padding: 0 18px; background: var(--night-0); border-top: 1px solid var(--night-2); color: var(--mist); font-size: 12px; }
 footer b { color: var(--sand); font-weight: 500; } footer .p { width: 7px; height: 7px; background: var(--ok); display: inline-block; margin-right: 7px; transform: skewX(-12deg); }
 footer .end { margin-left: auto; color: var(--mist-2); }
+/* When the window is narrow, only the game's status and the disclaimer break into two lines. */
+footer > span { flex-shrink: 0; white-space: nowrap; }
+footer > span:first-child, footer .end { flex-shrink: 1; min-width: 0; white-space: normal; line-height: 1.25; }
+footer .end { text-align: right; }
+footer .links { margin-left: auto; display: flex; gap: 16px; } footer .links + .end { margin-left: 0; }
+footer .links a { font-family: var(--display); font-weight: 700; text-transform: uppercase; letter-spacing: .1em; color: var(--mist); cursor: pointer; }
+footer .links a:hover { color: var(--aqua); }
 
 /* ---- live states ---- */
 .titlebar { -webkit-app-region: drag; } .titlebar nav, .titlebar .profile, .titlebar .win { -webkit-app-region: no-drag; }
