@@ -17,6 +17,9 @@
 //! beside it, saves, settings.ini and caches where its launcher puts them (`paths.dataDir` / `cacheDir` in
 //! `%APPDATA%\app.skuza.vodka\launcher-config.json`, by default that folder's `data` and `cache`), else in
 //! `%LOCALAPPDATA%\larp` (`vodka.exe config`).
+//! Other forks that renamed the program (minixs, ...) are found by what is inside it: a program that reads
+//! `LARP_DATA_DIR` is larp, `DARNER_DATA_DIR` Darner, `VICTORY_DATA_DIR` VIctory (`family_by_signature`), so a
+//! new fork plays without a VI:MP release; the names above are only the quick way.
 //! All three programs start the game the same way: `<exe> run <game> --console series-x --execute`.
 //! Their networks only cut the game's own connections; vimp.asi's Winsock is the host's and goes out.
 //!
@@ -58,7 +61,7 @@ impl Family {
     /// The program's file names (larp's forks that renamed it too).
     fn exe_names(self) -> &'static [&'static str] {
         match self {
-            Family::Larp => &["larp.exe", "vodka.exe"],
+            Family::Larp => &["larp.exe", "vodka.exe", "minixs.exe"],
             Family::Victory => &["victory.exe"],
             Family::Darner => &["darner.exe"],
             Family::Custom => &[],
@@ -99,13 +102,50 @@ pub struct Runtime {
     pub command: Option<String>,
 }
 
-/// The program of `family` in `dir`, or in the usual places under it.
+/// The places a layer keeps its program: `bin\`, the folder itself, `target\release\`.
+fn places(dir: &Path) -> [PathBuf; 3] {
+    [dir.join("bin"), dir.to_path_buf(), dir.join("target").join("release")]
+}
+
+/// The program of `family` in `dir`, or in the usual places under it, by its known names.
 fn find_exe(dir: &Path, family: Family) -> Option<PathBuf> {
-    family
-        .exe_names()
-        .iter()
-        .flat_map(|name| [dir.join("bin").join(name), dir.join(name), dir.join("target").join("release").join(name)])
-        .find(|p| p.is_file())
+    let places = places(dir);
+    family.exe_names().iter().flat_map(|name| places.iter().map(move |d| d.join(name))).find(|p| p.is_file())
+}
+
+/// A program in the usual places under `dir` whose signature is one of `families` (a fork that renamed it),
+/// earlier families first. Each program is read once.
+fn find_by_signature(dir: &Path, families: &[Family]) -> Option<(Family, PathBuf)> {
+    let found: Vec<(Family, PathBuf)> =
+        places(dir).iter().flat_map(|d| candidates(d)).filter_map(|p| family_by_signature(&p).map(|f| (f, p))).collect();
+    families.iter().find_map(|w| found.iter().find(|(f, _)| f == w).cloned())
+}
+
+/// Programs that are surely not a game layer: the game, VI:MP itself, installers and runtimes.
+fn not_a_layer(name: &str) -> bool {
+    const SKIP: [&str; 6] = ["game_scarlett_master", "vimp", "unins", "vc_redist", "dxsetup", "crashpad"];
+    SKIP.iter().any(|s| name.starts_with(s))
+}
+
+/// The .exe files in `dir` that could be a layer's program, by name, at most a few (each one is read whole).
+fn candidates(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut exes: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")) && p.is_file())
+        .filter(|p| !not_a_layer(&p.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase()))
+        .collect();
+    exes.sort();
+    exes.truncate(8);
+    exes
+}
+
+/// Which family a program is by what it reads: the data folder variable of each family (`LARP_DATA_DIR`...).
+/// larp first: it comes from VIctory and may still hold VIctory's names.
+pub fn family_by_signature(exe: &Path) -> Option<Family> {
+    let Ok(bytes) = std::fs::read(exe) else { return None };
+    [Family::Larp, Family::Darner, Family::Victory].into_iter().find(|f| bytes_have(&bytes, &format!("{}DATA_DIR", f.prefix())))
 }
 
 /// The folder people mean for a program: the one above `bin` or `target\release`, else its own.
@@ -121,17 +161,24 @@ fn root_of(exe: &Path) -> PathBuf {
     dir
 }
 
-/// Which family a program is, by its file name.
+/// Which family a program is: by its file name, else by its signature.
 fn family_of_exe(exe: &Path) -> Option<Family> {
     let n = exe.file_name()?.to_string_lossy().to_ascii_lowercase();
-    [Family::Larp, Family::Victory, Family::Darner].into_iter().find(|f| f.exe_names().contains(&n.as_str()))
+    [Family::Larp, Family::Victory, Family::Darner]
+        .into_iter()
+        .find(|f| f.exe_names().contains(&n.as_str()))
+        .or_else(|| family_by_signature(exe))
 }
 
 /// Finds the layer in `path` (its folder, or its program): the family asked for, else the first that is there
 /// (larp, then Darner, then VIctory).
 pub fn detect(path: &Path, want: Option<Family>) -> Result<(Family, PathBuf, PathBuf), String> {
     if path.is_file() {
-        let f = family_of_exe(path).ok_or_else(|| format!("{} is not larp.exe, vodka.exe, victory.exe or darner.exe", path.display()))?;
+        let f = family_of_exe(path).ok_or_else(|| format!(
+                "{} is not a game layer VI:MP knows: not larp (or a fork of it), VIctory or Darner (for another layer, \
+                 `vimp config runtime custom` with runtime_command and runtime_mods)",
+                path.display()
+            ))?;
         if want.is_some_and(|w| w != f && w != Family::Custom) {
             return Err(format!("{} is {}, not {}", path.display(), f.word(), want.unwrap().word()));
         }
@@ -141,15 +188,24 @@ pub fn detect(path: &Path, want: Option<Family>) -> Result<(Family, PathBuf, Pat
         Some(f) => vec![f],
         None => vec![Family::Larp, Family::Darner, Family::Victory],
     };
-    for f in order {
+    for &f in &order {
         if let Some(exe) = find_exe(path, f) {
             return Ok((f, path.to_path_buf(), exe));
         }
     }
+    if let Some((f, exe)) = find_by_signature(path, &order) {
+        return Ok((f, path.to_path_buf(), exe));
+    }
     Err(match want {
-        Some(f) => format!("{} has no {} (looked in bin\\, the folder and target\\release\\)", path.display(), f.exe_names().join(" or ")),
+        Some(f) => format!(
+            "{} has no {} nor another {} program (looked in bin\\, the folder and target\\release\\)",
+            path.display(),
+            f.exe_names().join(" or "),
+            f.word()
+        ),
         None => format!(
-            "{} is not a game folder VI:MP knows: no bin\\larp.exe, vodka.exe, bin\\darner.exe or victory.exe (for another layer, \
+            "{} is not a game folder VI:MP knows: no larp (or a fork of it, such as VODKA or minixs), VIctory or Darner in it, \
+             its bin\\ or target\\release\\ (for another layer, \
              `vimp config runtime custom` with runtime_command and runtime_mods)",
             path.display()
         ),
@@ -159,7 +215,11 @@ pub fn detect(path: &Path, want: Option<Family>) -> Result<(Family, PathBuf, Pat
 /// Whether `file` holds `needle` (ASCII or UTF-16): how we tell a larp with its own mods loader, and ViceHook's
 /// loader from another xinput1_4.dll.
 pub fn file_has(file: &Path, needle: &str) -> bool {
-    let Ok(bytes) = std::fs::read(file) else { return false };
+    std::fs::read(file).is_ok_and(|bytes| bytes_have(&bytes, needle))
+}
+
+/// Whether `bytes` hold `needle`, in ASCII or UTF-16.
+fn bytes_have(bytes: &[u8], needle: &str) -> bool {
     let a = needle.as_bytes();
     let w: Vec<u8> = needle.bytes().flat_map(|b| [b, 0]).collect();
     bytes.windows(a.len()).any(|x| x == a) || bytes.windows(w.len()).any(|x| x == w.as_slice())
@@ -207,9 +267,10 @@ impl Runtime {
     }
 
     /// A fork that keeps its graphics and controls in its own settings.ini (VODKA, set from its launcher): VI:MP
-    /// passes only what the person set in VI:MP's Settings, not its own defaults (1440p, no upscaler...).
+    /// passes only what the person set in VI:MP's Settings, not its own defaults (1440p, no upscaler...). Other
+    /// forks (minixs: its launcher passes everything on the command line each time) get them all, as larp does.
     pub fn keeps_own_graphics(&self) -> bool {
-        self.family == Family::Larp && self.variant() != "larp"
+        self.family == Family::Larp && self.variant() == "vodka"
     }
 
     /// The layer's own name for a setting (`DATA_DIR` -> `LARP_DATA_DIR`); None when it has no such variable.
@@ -434,6 +495,37 @@ mod tests {
         assert!(rt.label().starts_with("vodka · "));
         assert_eq!(Runtime::open(&vodka.join("vodka.exe"), None, None, None).unwrap().root, vodka);
         let _ = std::fs::remove_dir_all(&vodka);
+
+        // A larp fork with a name VI:MP does not know: found by its signature, beside the other programs.
+        let fork = tmp("fork");
+        std::fs::create_dir_all(fork.join("bin")).unwrap();
+        std::fs::write(fork.join("bin").join("game_scarlett_master.exe"), b"..LARP_DATA_DIR..").unwrap();
+        std::fs::write(fork.join("bin").join("helper.exe"), b"nothing").unwrap();
+        std::fs::write(fork.join("bin").join("newfork.exe"), b"..L\0A\0R\0P\0_\0D\0A\0T\0A\0_\0D\0I\0R\0..LARP_NO_MODS..").unwrap();
+        let rt = Runtime::open(&fork, None, None, None).unwrap();
+        assert_eq!(rt.family, Family::Larp);
+        assert_eq!(rt.exe, fork.join("bin").join("newfork.exe"));
+        assert_eq!(rt.root, fork);
+        assert_eq!(rt.mods, fork.join("mods"));
+        assert!(!rt.loader);
+        assert_eq!(rt.variant(), "newfork");
+        assert!(!rt.keeps_own_graphics(), "only VODKA keeps its own graphics");
+        assert!(Runtime::open(&fork, Some(Family::Larp), None, None).is_ok());
+        assert!(Runtime::open(&fork, Some(Family::Victory), None, None).is_err());
+        // Picking it by hand gives the same.
+        let rt = Runtime::open(&fork.join("bin").join("newfork.exe"), None, None, None).unwrap();
+        assert_eq!((rt.family, rt.root.clone()), (Family::Larp, fork.clone()));
+        // A program that is no layer is refused.
+        assert!(Runtime::open(&fork.join("bin").join("helper.exe"), None, None, None).is_err());
+        let _ = std::fs::remove_dir_all(&fork);
+
+        // A larp fork that kept VIctory's names inside is still larp; a VIctory fork is VIctory.
+        let both = tmp("both");
+        std::fs::write(both.join("x.exe"), b"VICTORY_DATA_DIR LARP_DATA_DIR").unwrap();
+        assert_eq!(Runtime::open(&both, None, None, None).unwrap().family, Family::Larp);
+        std::fs::write(both.join("x.exe"), b"VICTORY_DATA_DIR").unwrap();
+        assert_eq!(Runtime::open(&both, None, None, None).unwrap().family, Family::Victory);
+        let _ = std::fs::remove_dir_all(&both);
 
         assert!(Runtime::open(&tmp("empty"), None, None, None).is_err());
         for d in [larp, vic, flat] {

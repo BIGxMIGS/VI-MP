@@ -261,7 +261,7 @@
     quality: [['', "The game's default"], ['native', 'Native'], ['quality', 'Quality'], ['balanced', 'Balanced'], ['performance', 'Performance'], ['ultra-performance', 'Ultra performance']],
     fg: [['', "The game's default"], ['off', 'Off'], ['2x', '2×'], ['3x', '3×'], ['4x', '4×']],
     controls: [['', "The game's default"], ['mnk', 'Mouse and keyboard'], ['pad', 'Controller']],
-    runtime: [['', 'Find it in the folder'], ['larp', 'larp or a larp fork (larp-amd, GIMZZY, VODKA...)'], ['victory', 'VIctory or a fork (Raptor...)'], ['darner', 'Darner'], ['custom', 'Custom command (config.ini)']],
+    runtime: [['', 'Find it in the folder'], ['larp', 'larp or a larp fork (larp-amd, GIMZZY, VODKA, minixs...)'], ['victory', 'VIctory or a fork (Raptor...)'], ['darner', 'Darner'], ['custom', 'Custom command (config.ini)']],
     skip_intro: [['on', 'Skip'], ['off', 'Play them']],
     auto_update: [['auto', 'Install automatically'], ['notify', 'Tell me first'], ['off', 'Never check']],
     update_channel: [['stable', 'Stable'], ['beta', 'Beta (test versions)']],
@@ -300,7 +300,7 @@
     $('#settings').innerHTML = `<h1>Settings</h1>
       <div class="row"><label>Quick setup</label><span class="note">Build, game folder, game and name, one step at a time, with a check on each.</span><div class="btn2" id="s-setup">Run quick setup</div></div>
       <h2>Profile</h2>${text('name', 'Name', 'Shown over your head and in the player list.')}
-      <h2>Game</h2>${text('larp', 'Game folder', 'The folder of larp (or a fork of it, such as VODKA), VIctory or Darner: the one with bin\\larp.exe, vodka.exe, bin\\darner.exe or victory.exe. Browse: pick the program.', true)}
+      <h2>Game</h2>${text('larp', 'Game folder', 'The folder of larp (or a fork of it, such as VODKA or minixs), VIctory or Darner: the one with its program (bin\\larp.exe, vodka.exe, minixs.exe, victory.exe...). A fork with another name is found too. Browse: pick the program.', true)}
       ${pick('runtime', 'Build', 'Which one that folder is. Found by itself; pick one when a folder has more than one. Custom: runtime_command and runtime_mods in config.ini.')}
       ${text('game', 'Game', 'game_scarlett_master.exe (1.0.2.1). Empty: the one the build knows (game-dir.txt or game-path.txt).', true)}
       <h2>Graphics and controls</h2><div class="hint">larp and Darner. VIctory forks such as Raptor keep their own graphics switches.</div>${pick('resolution', 'Resolution')}${pick('upscaler', 'Upscaler')}${pick('quality', 'Upscaler quality')}
@@ -567,17 +567,17 @@
   // the game, its folder, the game and a name. It opens by itself on the first run and from Settings.
   const SETUP_STEPS = ['Build', 'Game folder', 'Game', 'Name', 'Ready'];
   const BUILDS = [
-    ['larp', 'larp', 'larp and its forks: larp-amd, GIMZZY, VODKA.', 'bin\\larp.exe · vodka.exe'],
+    ['larp', 'larp', 'larp and its forks: larp-amd, GIMZZY, VODKA, minixs...', 'bin\\larp.exe · vodka.exe · minixs.exe · any fork'],
     ['victory', 'VIctory', 'VIctory and its forks, such as Raptor.', 'victory.exe'],
     ['darner', 'Darner', 'The Darner build.', 'bin\\darner.exe'],
     ['', 'Not sure', 'Pick the folder and VI:MP finds out which one it is.', 'any of them'],
   ];
   const buildName = (k) => (BUILDS.find((b) => b[0] === k) || [])[1] || k;
   const FOLDER_HINT = {
-    larp: 'The folder with <b>bin\\larp.exe</b> (larp, larp-amd, GIMZZY) or <b>vodka.exe</b> (VODKA). Browse and pick the program: VI:MP takes its folder.',
+    larp: 'The folder with <b>bin\\larp.exe</b> (larp, larp-amd, GIMZZY), <b>vodka.exe</b> (VODKA), <b>minixs.exe</b> or another fork\'s program: VI:MP tells a larp fork by what is inside it, whatever its name. Browse and pick the program: VI:MP takes its folder.',
     victory: 'The folder with <b>victory.exe</b> (in it, in bin\\ or in target\\release\\). Forks such as Raptor too.',
     darner: 'The folder with <b>bin\\darner.exe</b>.',
-    '': 'The folder of your build: the one with bin\\larp.exe, vodka.exe, victory.exe or bin\\darner.exe. VI:MP finds out which one it is.',
+    '': 'The folder of your build: the one with bin\\larp.exe, vodka.exe, minixs.exe (or another larp fork), victory.exe or bin\\darner.exe. VI:MP finds out which one it is.',
   };
   // Whether step i is done: a build picked, then what the host's last check says.
   const suOk = (i) => {
@@ -1336,7 +1336,7 @@
       later(() => window.vimp.picked({ what: m.what, path }));
     } else if (m.cmd === 'setup_check') {
       const p = m.larp.trim(), names = { larp: 'larp', victory: 'VIctory', darner: 'Darner' };
-      const fam = /vodka|larp/i.test(p) ? 'larp' : /raptor|victory/i.test(p) ? 'victory' : /darner/i.test(p) ? 'darner' : null;
+      const fam = /vodka|larp|minixs/i.test(p) ? 'larp' : /raptor|victory/i.test(p) ? 'victory' : /darner/i.test(p) ? 'darner' : null;
       let layer;
       if (!p) layer = { ok: false, text: 'No folder yet.', other: null };
       else if (!fam) layer = { ok: false, text: `${p} is not a game folder VI:MP knows: no bin\\larp.exe, vodka.exe, bin\\darner.exe or victory.exe`, other: null };

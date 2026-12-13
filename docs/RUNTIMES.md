@@ -8,10 +8,16 @@ the same everywhere. Only `vimp.exe` needs to know which layer it starts (`cli/s
 |---|---|---|---|---|
 | larp (larpcity/larp, "CNF") and its forks: larp-amd, GIMZZY's... | `bin\larp.exe` | `LARP_*` | `<folder>\mods` (larp loads it) | yes |
 | VODKA (skuza's larp fork) | `vodka.exe` (alone in its folder) | `LARP_*` | `mods` beside `vodka.exe`; saves, settings.ini and caches where its launcher puts them (`%APPDATA%\app.skuza.vodka\data` and `cache` by default, read from its `launcher-config.json`), else `%LOCALAPPDATA%\larp`; graphics from its own settings.ini | yes |
+| minixs and any other larp fork that renamed its program | `minixs.exe`, or any program that reads `LARP_DATA_DIR` (`bin\`, the folder or `target\release\`) | `LARP_*` | `mods` by the program | no |
 | an older larp without its own mods loader | `bin\larp.exe` | `LARP_*` | `<folder>\mods` + ViceHook's loader `bin\xinput1_4.dll` | no |
 | VIctory and its forks (VIctory Raptor, VIcious Scarlett...) | `victory.exe` (the folder, `bin\` or `target\release\`) | `VICTORY_*` | `mods` by the program + ViceHook's loader beside it | no |
 | Darner | `bin\darner.exe` | `DARNER_*` | `%DARNER_HOME%\mods`, else `%LOCALAPPDATA%\darner\mods` | no |
 | anything else | `runtime_command` | - | `runtime_mods` | no |
+
+A program with a name VI:MP does not know is told by what is inside it: one that reads `LARP_DATA_DIR` is larp,
+`DARNER_DATA_DIR` Darner, `VICTORY_DATA_DIR` VIctory (larp first, since larp forks may keep VIctory's names). So a
+new larp fork plays without a VI:MP release; the names in the table are only the quick way. VI:MP looks at up to 8
+programs in each place, skipping the game, `vimp*.exe` and installers.
 
 All three programs start the game the same way: `<program> run <game> --console series-x --execute`.
 

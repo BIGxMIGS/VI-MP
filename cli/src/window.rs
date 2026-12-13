@@ -760,7 +760,7 @@ fn check_setting(key: &str, value: &str) -> Result<Option<String>, String> {
     match key {
         "name" => Ok(Some(clean_name(v)).filter(|n| !n.is_empty())),
         "larp" if crate::is_layer(std::path::Path::new(v)) => Ok(Some(v.to_string())),
-        "larp" => Err(format!("{v} is not a game folder VI:MP knows (bin\\larp.exe, vodka.exe, bin\\darner.exe or victory.exe)")),
+        "larp" => Err(format!("{v} is not a game folder VI:MP knows: no larp (or a fork of it), VIctory or Darner in it")),
         "runtime" => crate::Family::parse(v).map(|f| f.map(|f| f.word().to_string())),
         "game" if std::path::Path::new(v).is_file() => Ok(Some(v.to_string())),
         "game" => Err(format!("{v} is not a file")),
@@ -913,11 +913,11 @@ extern "system" {
     fn GetDriveTypeW(root: *const u16) -> u32;
 }
 
-/// Game layers already on this PC, for the quick setup to offer: folders named like one (larp, VODKA, VIctory,
+/// Game layers already on this PC, for the quick setup to offer: folders named like one (larp, VODKA, minixs, VIctory,
 /// Raptor, Darner) at the top of each local disk and in its Games folder, and on the desktop, in Downloads and in
 /// Documents. Local disks only: a network drive that is gone would hang the look.
 fn find_layers() -> Vec<crate::runtime::Runtime> {
-    const WORDS: [&str; 5] = ["larp", "vodka", "victory", "raptor", "darner"];
+    const WORDS: [&str; 6] = ["larp", "vodka", "minixs", "victory", "raptor", "darner"];
     const DRIVE_FIXED: u32 = 3;
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mask = unsafe { GetLogicalDrives() };
@@ -1367,12 +1367,15 @@ impl Host {
                 let what = field(msg, "what").unwrap_or_default();
                 // The quick setup says which build it is looking for: only that program in the list.
                 let (filter, title) = match field(msg, "runtime").as_deref() {
-                    Some("larp") => ("larp or a fork (larp.exe, vodka.exe)\0larp.exe;vodka.exe\0\0", "Pick larp.exe (in larp's bin folder) or vodka.exe"),
+                    Some("larp") => (
+                        "larp or a fork (larp.exe, vodka.exe, minixs.exe...)\0*.exe\0\0",
+                        "Pick larp.exe (in larp's bin folder) or your fork's program (vodka.exe, minixs.exe...)",
+                    ),
                     Some("victory") => ("VIctory or a fork (victory.exe)\0victory.exe\0\0", "Pick victory.exe (VIctory, or a fork such as Raptor)"),
                     Some("darner") => ("Darner (darner.exe)\0darner.exe\0\0", "Pick darner.exe (in Darner's bin folder)"),
                     _ => (
-                        "Game layer (larp, VODKA, VIctory, Darner)\0larp.exe;vodka.exe;victory.exe;darner.exe\0\0",
-                        "Pick the game layer's program: larp.exe (larp and its forks), vodka.exe, victory.exe or darner.exe",
+                        "Game layer (larp and its forks, VIctory, Darner)\0*.exe\0\0",
+                        "Pick the game layer's program: larp.exe or a fork's (vodka.exe, minixs.exe...), victory.exe or darner.exe",
                     ),
                 };
                 let picked = match what.as_str() {
