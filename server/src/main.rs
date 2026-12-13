@@ -363,7 +363,27 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>)
     core.ask_before_joining(true);
     core.script_damage = true;
     core.script_chat = true;
-    let rt = Runtime::new(loaded.convars.clone());
+    let mut rt = Runtime::new(loaded.convars.clone());
+    // What the resources keep (server KVP, VimpDbQuery, oxmysql): vimp.db beside server.cfg, or vimp_db's file;
+    // "off": in memory, nothing kept past this run.
+    let want = loaded.convars.get("vimp_db").map(|c| c.0.trim().to_string()).unwrap_or_default();
+    if matches!(want.to_ascii_lowercase().as_str(), "off" | "0" | "memory" | "none") {
+        log("database: in memory (vimp_db off): what resources save is gone when the server stops");
+    } else {
+        let base = cfg_path.parent().unwrap_or(std::path::Path::new("."));
+        let file = if want.is_empty() { base.join("vimp.db") } else { base.join(&want) };
+        match vimp_server::db::Db::open(Some(&file)) {
+            Ok(db) => {
+                log(&format!("database: {} (SQLite; server KVP, VimpDbQuery and the oxmysql resource)", file.display()));
+                rt.set_db(db);
+            }
+            Err(e) => {
+                // Starting with a database in memory would let players play and lose everything they did.
+                log(&format!("database: {e}: stopping. Fix it, or set vimp_db off in server.cfg to keep nothing"));
+                std::process::exit(1);
+            }
+        }
+    }
     let mut started = Vec::new();
     let mut s = Scripts { rt, mgr: Manager::new(root.clone(), Vec::new()) };
     for l in cfg.ignored.iter().filter(|l| is_ace(l)) {

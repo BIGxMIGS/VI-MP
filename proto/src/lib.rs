@@ -50,11 +50,8 @@ pub fn version_cmp(a: &str, b: &str) -> Option<std::cmp::Ordering> {
         if it.next().is_some() {
             return None;
         }
-        let pre = match pre {
-            None => None,
-            // "beta.3", "rc.1": the number after the last dot; a tag with none counts as 0.
-            Some(p) => Some(p.rsplit('.').next().and_then(|n| n.parse().ok()).unwrap_or(0)),
-        };
+        // "beta.3", "rc.1": the number after the last dot; a tag with none counts as 0.
+        let pre = pre.map(|p| p.rsplit('.').next().and_then(|n| n.parse().ok()).unwrap_or(0));
         Some((ma, mi, pa, pre))
     }
     let (x, y) = (parse(a)?, parse(b)?);

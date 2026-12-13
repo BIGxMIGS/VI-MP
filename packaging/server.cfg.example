@@ -88,6 +88,9 @@
 # Datagrams read in one pass of the server's loop (those already waiting). 1 to 1024; 1: one a pass, as before 0.2.9.
 # Default: 64.
 #set vimp_recv_batch 64
+# Where the resources keep their data (server KVP, VimpDbQuery, the oxmysql resource): an SQLite file, beside this
+# file unless a full path is given; off: in memory, nothing kept past the run. Default: vimp.db.
+#set vimp_db "vimp.db"
 # The least VI:MP version a player's game may have to join: server (this server's own version), off (any), or a
 # version like 0.2.9-beta.2. Games before 0.2.9-beta.2 say no version, and count as older. Default: server.
 #set vimp_min_client_version "server"
