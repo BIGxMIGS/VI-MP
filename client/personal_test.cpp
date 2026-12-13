@@ -62,16 +62,21 @@ int main() {
         t[1].meta.name = "new", t[1].installed = 2;
         check(pickTheme(t, "") == 1 && pickTheme(t, "old") == 0 && pickTheme(t, "none") == -1 && pickTheme(t, "gone") == -1, "which theme");
     }
+    check(std::fabs(headingDegrees(1.5707963f) - 90.0f) < 0.01f && std::fabs(headingDegrees(-1.5707963f) - 270.0f) < 0.01f &&
+              headingDegrees(0.0f) == 0.0f && headingDegrees(6.2831853f) == 0.0f && headingDegrees(std::nanf("")) == 0.0f,
+          "headings: the game's radians become degrees 0 to 360");
     check(joaat("am_clear") == joaat("AM_CLEAR") && weatherName(joaat("am_rain")) == "am_rain" && weatherName(123).empty(), "weather names");
     {
         State s;
         s.health = 150, s.maxHealth = 200, s.speed = 10, s.inVehicle = true, s.driver = true, s.engine = 1000, s.body = 950.4f;
+        s.heading = 90, s.camHeading = 180.5f;
         s.hour = 7, s.minute = 5, s.weatherHash = joaat("am_sunny"), s.voiceOn = true, s.voiceRange = 15;
         std::string j = stateJson(s);
         Json parsed;
         check(parseJson(j, parsed), "the feed is JSON");
         check(parsed.str("type") == "vimp:state" && parsed.get("kmh")->n == 36 && parsed.get("vehicle")->get("body")->n == 950 &&
-                  parsed.str("weather") == "am_sunny" && parsed.get("voice")->str("mode") == "ptt",
+                  parsed.str("weather") == "am_sunny" && parsed.get("voice")->str("mode") == "ptt" &&
+                  parsed.get("heading")->n == 90 && parsed.get("camHeading")->n == 180.5,
               "the feed's values");
         check(j.find("players") == std::string::npos && j.find("remote") == std::string::npos, "nothing about other players");
         s.inVehicle = false;

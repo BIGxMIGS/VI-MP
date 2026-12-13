@@ -471,7 +471,9 @@ inline std::string weatherName(uint32_t hash) {
 struct State {
     bool alive = true;
     int health = 0, maxHealth = 0;
-    float x = 0, y = 0, z = 0, heading = 0;
+    float x = 0, y = 0, z = 0;
+    float heading = 0;           // the character's, in degrees 0 to 360, the game's way (90 is west, as in GTA V)
+    float camHeading = 0;        // the camera's, the same way: where the player looks (what a compass shows)
     float speed = 0;             // metres a second, on foot or in a vehicle
     bool inVehicle = false, driver = false;
     float engine = -1, body = -1;  // the vehicle's health, 0 to 1000 (-1: on foot)
@@ -481,6 +483,14 @@ struct State {
     float voiceRange = 0;
     bool paused = false;
 };
+
+// A heading for the feed: this build gives angles in radians; pages get degrees, 0 to 360 (as documented).
+inline float headingDegrees(float radians) {
+    if (!std::isfinite(radians)) return 0.0f;
+    float d = std::fmod(radians * 57.2957795f, 360.0f);
+    if (d < 0) d += 360.0f;
+    return d >= 359.95f ? 0.0f : d;  // so it never prints as 360.0
+}
 
 inline std::string jsonNumber(double v, int decimals) {
     if (!std::isfinite(v)) return "0";
@@ -495,7 +505,7 @@ inline std::string stateJson(const State& s) {
     o += ",\"alive\":" + std::string(s.alive ? "true" : "false");
     o += ",\"health\":" + std::to_string(s.health) + ",\"maxHealth\":" + std::to_string(s.maxHealth);
     o += ",\"position\":[" + jsonNumber(s.x, 2) + "," + jsonNumber(s.y, 2) + "," + jsonNumber(s.z, 2) + "]";
-    o += ",\"heading\":" + jsonNumber(s.heading, 1);
+    o += ",\"heading\":" + jsonNumber(s.heading, 1) + ",\"camHeading\":" + jsonNumber(s.camHeading, 1);
     o += ",\"speed\":" + jsonNumber(s.speed, 2) + ",\"kmh\":" + jsonNumber(s.speed * 3.6, 0) + ",\"mph\":" + jsonNumber(s.speed * 2.236936, 0);
     o += ",\"vehicle\":";
     if (s.inVehicle)

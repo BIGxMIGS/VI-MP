@@ -67,12 +67,15 @@ another one), and the game shows what is installed there (`client/personal.h`):
 
   ```json
   {"type": "vimp:state", "version": 1, "alive": true, "health": 200, "maxHealth": 200,
-   "position": [123.45, -678.9, 21.3], "heading": 90.0, "speed": 12.5, "kmh": 45, "mph": 28,
+   "position": [123.45, -678.9, 21.3], "heading": 90.0, "camHeading": 75.5, "speed": 12.5, "kmh": 45, "mph": 28,
    "vehicle": {"driver": true, "engine": 1000, "body": 987}, "time": {"hour": 14, "minute": 5},
    "weather": "am_sunny", "weatherHash": 1234567, "voice": {"on": true, "talking": false, "mode": "ptt", "range": 15},
    "paused": false}
   ```
 
+  `heading` is where your character faces and `camHeading` where the camera looks (what a compass shows), both in
+  degrees from 0 to 360, the game's way (in GTA V 90 is west; the official compass checks it against how you move).
+  Clients up to 0.3.0-beta.3 sent `heading` in radians and no `camHeading`: a page can tell them apart by that.
   `vehicle` is `null` on foot; `weather` is `null` for a weather not in the trainer's list (`weatherHash` is the
   game's). A page reads it with `addEventListener('message', e => { if (e.data.type === 'vimp:state') ... })`.
   A server turns them off for its players with `setr vimp_personal 0`; you with `personal_pages=0` in vimp.ini.
