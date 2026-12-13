@@ -2655,3 +2655,22 @@ fn people_are_shared_after_hello_npcs_within_their_own_limit() {
         assert_eq!(hurt(items(&mut core, addr(1))), None);
     }
 }
+
+/// info.json's "vimpChat": the commands the server answers (PvP ones only with vimp_pvp_commands on, the admin
+/// ones, the resources'), each once, and whether /tp is allowed (vimp_chat_tp, off by default).
+#[test]
+fn the_chat_commands_the_server_lists() {
+    let mut w = World::new(Conditions::PERFECT, 32);
+    assert!(!w.core.chat_tp());
+    let c = w.core.chat_commands();
+    assert_eq!(&c[..3], &["passive", "pvp", "team"]);
+    assert!(c.contains(&"kick".to_string()) && c.contains(&"banlist".to_string()));
+    w.core.set_script_commands(["car".to_string(), "kick".to_string(), "atm".to_string()]);
+    w.core.cfg.pvp_commands = false;
+    w.core.cfg.chat_tp = true;
+    let c = w.core.chat_commands();
+    assert!(!c.contains(&"passive".to_string()));
+    assert_eq!(c.iter().filter(|x| *x == "kick").count(), 1);
+    assert_eq!(&c[c.len() - 2..], &["atm", "car"]);
+    assert!(w.core.chat_tp());
+}
