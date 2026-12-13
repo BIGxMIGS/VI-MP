@@ -230,6 +230,8 @@ struct Player {
     scripts: bool,
     /// It said it shows chat (HELLO_CHAT): it is sent chat lines.
     chat: bool,
+    /// It said it lists every player (HELLO_PLAYERS): it is sent KIND_PLAYERS then and at every join and leave.
+    roster: bool,
     /// When its last chat lines arrived (for the rate limit).
     said: VecDeque<u64>,
     /// Voice: the channel this player is in (0: none), the ones they listen to, and the rate limit
@@ -1211,6 +1213,7 @@ impl Core {
                 latent_in: latent::Inbox::default(),
                 scripts: false,
                 chat: false,
+                roster: false,
                 said: VecDeque::new(),
                 voice_channel: 0,
                 voice_listens: HashSet::new(),
@@ -1237,6 +1240,7 @@ impl Core {
         let key = self.pvp_key(id);
         self.pvp.join(&key, now);
         self.say(&format!("{name} joined"));
+        self.roster_news();
         self.script_in.push(ScriptIn::Joined { id, name, old });
         self.by_addr.insert(from, id);
         self.welcome(from, id, now);
@@ -1357,6 +1361,11 @@ impl Core {
                         self.chat_to(id, 0, "", &hi);
                     }
                     blob::KIND_CHAT => self.on_chat(id, &body),
+                    blob::KIND_HELLO_PLAYERS if !p.roster => {
+                        p.roster = true;
+                        let body = self.roster();
+                        self.blob_to(id, blob::KIND_PLAYERS, &body);
+                    }
                     blob::KIND_HELLO_VEHICLES if !p.vehicles => {
                         p.vehicles = true;
                         self.blob_to(id, blob::KIND_HELLO_VEHICLES, &[]);
@@ -1795,6 +1804,21 @@ impl Core {
         }
     }
 
+    /// Every player in the server, as KIND_PLAYERS carries them: the in-game list shows the far ones too.
+    fn roster(&self) -> Vec<u8> {
+        blob::players(self.players.iter().map(|(&id, p)| (id, p.name.as_str())))
+    }
+
+    /// Someone joined or left: the whole list again to every player that lists them (HELLO_PLAYERS). A name is
+    /// about 20 bytes, so even a full server's list is a few blob pieces, and only on a join or a leave.
+    fn roster_news(&mut self) {
+        let body = self.roster();
+        let to: Vec<u16> = self.players.iter().filter(|(_, p)| p.roster).map(|(&i, _)| i).collect();
+        for i in to {
+            self.blob_to(i, blob::KIND_PLAYERS, &body);
+        }
+    }
+
     fn chat_to(&mut self, id: u16, from: u16, name: &str, line: &str) {
         if self.players.get(&id).is_some_and(|p| p.chat) {
             self.blob_to(id, blob::KIND_CHAT, &blob::chat(from, name, line));
@@ -1830,6 +1854,7 @@ impl Core {
         if why != RECONNECTED {
             self.say(&format!("{} {}", p.name, if why == "timed out" { "lost connection" } else { "left" }));
         }
+        self.roster_news();
         self.script_in.push(ScriptIn::Dropped { id, reason: why.to_string() });
         // Its seats go free.
         let mut freed = Vec::new();

@@ -99,6 +99,37 @@ pub fn read_npc_hurt(b: &[u8]) -> Option<(u16, u16, u16, u64)> {
     Some((u16::from_le_bytes(b.get(0..2)?.try_into().ok()?), attacker, damage, weapon))
 }
 
+/// Client to server (empty): we list every player in the server, near or not (the in-game player list knew only the
+/// players in range before, 2026-12-12). The server answers with KIND_PLAYERS at once and again whenever someone
+/// joins or leaves. An older server ignores it, and the client lists the players in range, as before.
+pub const KIND_HELLO_PLAYERS: u8 = 30;
+/// Server to client, after its KIND_HELLO_PLAYERS: everyone in the server now (see `players`).
+pub const KIND_PLAYERS: u8 = 31;
+
+/// KIND_PLAYERS: u16 count, then per player u16 id and its name (`put_str`): every player that joined, the receiver
+/// too, lowest id first.
+pub fn players<'a>(list: impl IntoIterator<Item = (u16, &'a str)>) -> Vec<u8> {
+    let list: Vec<(u16, &str)> = list.into_iter().collect();
+    let mut v = (list.len().min(u16::MAX as usize) as u16).to_le_bytes().to_vec();
+    for (id, name) in list.into_iter().take(u16::MAX as usize) {
+        v.extend_from_slice(&id.to_le_bytes());
+        put_str(&mut v, name);
+    }
+    v
+}
+
+pub fn read_players(b: &[u8]) -> Option<Vec<(u16, String)>> {
+    let n = u16::from_le_bytes(b.get(0..2)?.try_into().ok()?) as usize;
+    let mut rest = &b[2..];
+    let mut out = Vec::with_capacity(n.min(256));
+    for _ in 0..n {
+        let id = u16::from_le_bytes(rest.get(0..2)?.try_into().ok()?);
+        rest = &rest[2..];
+        out.push((id, take_str(&mut rest)?.to_string()));
+    }
+    Some(out)
+}
+
 /// The PvP rule in the KIND_HELLO_COMBAT answer.
 pub const PVP_OFF: u8 = 0;
 pub const PVP_OPT_IN: u8 = 1;
@@ -635,6 +666,17 @@ mod tests {
         let (r, p, b) = read_file(&got[1].1).unwrap();
         assert_eq!((r.as_str(), p.as_str(), b.len()), ("pma-voice", "client/main.lua", 500));
         assert_eq!(read_start(&got[2].1), Some(("pma-voice".into(), vec!["shared.lua".into(), "client/main.lua".into()])));
+    }
+
+    #[test]
+    fn players_round_trip_and_layout() {
+        let b = players([(1, "Ana"), (7, "Lucía")]);
+        // u16 count, then u16 id, u16 length and the name's bytes, per player.
+        assert_eq!(&b[..9], &[2, 0, 1, 0, 3, 0, b'A', b'n', b'a']);
+        assert_eq!(read_players(&b), Some(vec![(1, "Ana".into()), (7, "Lucía".into())]));
+        assert_eq!(read_players(&players([])), Some(vec![]));
+        assert_eq!(read_players(&b[..b.len() - 1]), None, "cut short");
+        assert_eq!(read_players(&[1]), None);
     }
 
     #[test]
