@@ -874,6 +874,7 @@ fn main() {
                 vars: public.clone(),
                 chat_commands: core.chat_commands(),
                 chat_tp: core.chat_tp(),
+                files: core.file_index(),
             });
         }
         while let Ok(line) = con_rx.try_recv() {

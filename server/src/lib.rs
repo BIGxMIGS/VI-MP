@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use vimp_proto::{blob, latent};
+use vimp_proto::{blob, latent, sha256};
 use vimp_proto::{
     newer16, read_info_request, read_shot, read_vehicle, Item, Moved, Msg, Pose, RelRecv, RelSend, ServerInfo, DEFAULT_RANGE,
     DEFAULT_TICK_HZ, ENTITY_PED, ENTITY_PLAYER, ENTITY_VEHICLE, EVENT_SHOOT, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, NODE_IDENTITY,
@@ -246,6 +246,10 @@ struct Player {
     latent_in: latent::Inbox,
     /// It said it runs scripts (HELLO_SCRIPTS): it may be sent blobs.
     scripts: bool,
+    /// It said it keeps resource files on disk (HELLO_CACHE): it is sent KIND_FILE_REF, and the files it asks for.
+    cache: bool,
+    /// The hashes it was offered (KIND_FILE_REF) and has not asked for yet: it is sent only those, each once.
+    offered: HashSet<[u8; 32]>,
     /// It said it shows chat (HELLO_CHAT): it is sent chat lines.
     chat: bool,
     /// It said it lists every player (HELLO_PLAYERS): it is sent KIND_PLAYERS then and at every join and leave.
@@ -329,8 +333,8 @@ pub enum ScriptIn {
     PlayerScope { for_player: u16, other: u16, entered: bool },
 }
 
-/// One file each client gets: (resource, path, bytes).
-pub type ClientFile = (String, String, Vec<u8>);
+/// One file each client gets: (resource, path, bytes). The bytes are shared with the HTTP file index (`FileIndex`).
+pub type ClientFile = (String, String, Arc<Vec<u8>>);
 
 /// The client side of a started resource: its files, and which of them are scripts, in order.
 #[derive(Debug, Clone, Default)]
@@ -338,12 +342,61 @@ pub struct ClientResource {
     pub name: String,
     pub files: Vec<ClientFile>,
     pub scripts: Vec<String>,
+    /// The SHA-256 of each file, in the order of `files`. Left empty, the Core works them out when it takes the
+    /// resource (`hash`).
+    pub hashes: Vec<[u8; 32]>,
 }
 
-/// A resource's client files, then its START, onto a player's reliable lane.
+impl ClientResource {
+    /// Works out `hashes` if they are not there for every file.
+    fn hash(&mut self) {
+        if self.hashes.len() != self.files.len() {
+            self.hashes = self.files.iter().map(|f| sha256::sha256(&f.2)).collect();
+        }
+    }
+}
+
+/// Every client file of the started resources by its SHA-256, for the launcher to fetch over HTTP before the game
+/// starts (`http`: `/vimp/files.json` and `/vimp/file/<sha256>`). Rebuilt whenever a resource starts or stops.
+#[derive(Debug, Default)]
+pub struct FileIndex {
+    /// `/vimp/files.json`: {"files":[{"resource","path","sha256","size"}]}, in start order.
+    pub list: String,
+    pub by_hash: HashMap<[u8; 32], Arc<Vec<u8>>>,
+}
+
+impl FileIndex {
+    pub(crate) fn of(res: &[ClientResource]) -> FileIndex {
+        let mut by_hash = HashMap::new();
+        let mut items = Vec::new();
+        for cr in res {
+            for ((r, path, bytes), sha) in cr.files.iter().zip(&cr.hashes) {
+                by_hash.entry(*sha).or_insert_with(|| bytes.clone());
+                items.push(format!(
+                    "{{\"resource\":{},\"path\":{},\"sha256\":\"{}\",\"size\":{}}}",
+                    http::esc(r),
+                    http::esc(path),
+                    sha256::hex(sha),
+                    bytes.len()
+                ));
+            }
+        }
+        FileIndex { list: format!("{{\"files\":[{}]}}", items.join(",")), by_hash }
+    }
+}
+
+/// A resource's client files, then its START, onto a player's reliable lane. A player that keeps files on disk
+/// (HELLO_CACHE) gets each file's hash and asks for the ones it does not have (KIND_FILE_WANT).
 fn push_resource(p: &mut Player, cr: &ClientResource) {
-    for (r, path, bytes) in &cr.files {
-        for it in blob::split(blob::KIND_FILE, &blob::file(r, path, bytes)) {
+    for (i, (r, path, bytes)) in cr.files.iter().enumerate() {
+        let body = match cr.hashes.get(i) {
+            Some(sha) if p.cache => {
+                p.offered.insert(*sha);
+                blob::split(blob::KIND_FILE_REF, &blob::file_ref(r, path, sha, bytes.len() as u32))
+            }
+            _ => blob::split(blob::KIND_FILE, &blob::file(r, path, bytes)),
+        };
+        for it in body {
             p.tx.push(it);
         }
     }
@@ -437,6 +490,7 @@ pub struct Core {
     pub log: Vec<String>,
     /// The client side of the started resources, in start order: their files, then they start.
     client_resources: Vec<ClientResource>,
+    files: Arc<FileIndex>,
     script_in: Vec<ScriptIn>,
     /// The time of the datagram or tick being handled.
     now: u64,
@@ -518,6 +572,7 @@ impl Core {
             relay_due: None,
             log: Vec::new(),
             client_resources: Vec::new(),
+            files: Arc::new(FileIndex::default()),
             script_in: Vec::new(),
             now: 0,
             unix_at_zero: 0,
@@ -694,8 +749,10 @@ impl Core {
 
     /// The client side of every started resource: (resource, its files). Players that run scripts
     /// get them when they say so, and those already in get them now.
-    pub fn set_client_resources(&mut self, res: Vec<ClientResource>) {
+    pub fn set_client_resources(&mut self, mut res: Vec<ClientResource>) {
+        res.iter_mut().for_each(ClientResource::hash);
         self.client_resources = res;
+        self.files = Arc::new(FileIndex::of(&self.client_resources));
         let ids: Vec<u16> = self.players.iter().filter(|(_, p)| p.scripts).map(|(&id, _)| id).collect();
         for id in ids {
             self.send_resources(id);
@@ -713,7 +770,8 @@ impl Core {
     /// A resource started (or started again) while the server runs: it takes the place of the
     /// one of the same name, or goes last, and every player that runs scripts gets its files and
     /// START now. Players who join later get this version.
-    pub fn start_client_resource(&mut self, cr: ClientResource) {
+    pub fn start_client_resource(&mut self, mut cr: ClientResource) {
+        cr.hash();
         for p in self.players.values_mut().filter(|p| p.scripts) {
             push_resource(p, &cr);
         }
@@ -721,6 +779,7 @@ impl Core {
             Some(c) => *c = cr,
             None => self.client_resources.push(cr),
         }
+        self.files = Arc::new(FileIndex::of(&self.client_resources));
     }
 
     /// A resource stopped: players that run scripts get its STOP, and players who join later do
@@ -728,8 +787,14 @@ impl Core {
     pub fn stop_client_resource(&mut self, name: &str) -> bool {
         let Some(i) = self.client_resources.iter().position(|c| c.name == name) else { return false };
         self.client_resources.remove(i);
+        self.files = Arc::new(FileIndex::of(&self.client_resources));
         self.send_blob(-1, blob::KIND_STOP, &blob::stop(name));
         true
+    }
+
+    /// The client files by their hash, for HTTP (`http::Info::files`).
+    pub fn file_index(&self) -> Arc<FileIndex> {
+        self.files.clone()
     }
 
     /// The names of the resources clients get, in start order.
@@ -1254,6 +1319,8 @@ impl Core {
                 latent_out: latent::Outbox::default(),
                 latent_in: latent::Inbox::default(),
                 scripts: false,
+                cache: false,
+                offered: HashSet::new(),
                 chat: false,
                 roster: false,
                 said: VecDeque::new(),
@@ -1380,6 +1447,27 @@ impl Core {
                         // The caller sends the replicated convars and state, then the resources
                         // (send_resources): scripts start with them in place.
                         self.script_in.push(ScriptIn::ScriptsReady { id });
+                    }
+                    blob::KIND_HELLO_CACHE if !p.scripts => p.cache = true,
+                    blob::KIND_FILE_WANT => {
+                        // Only a file it was offered, once: a client cannot have the server send it the same
+                        // files over and over.
+                        let Some((r, path, sha)) = blob::read_file_want(&body) else { return };
+                        if !p.offered.remove(&sha) {
+                            return;
+                        }
+                        let found = self.client_resources.iter().filter(|c| c.name == r).find_map(|c| {
+                            c.files
+                                .iter()
+                                .zip(&c.hashes)
+                                .find(|((_, fp, _), h)| *fp == path && **h == sha)
+                                .map(|(f, _)| f.2.clone())
+                        });
+                        if let Some(bytes) = found {
+                            for it in blob::split(blob::KIND_FILE, &blob::file(&r, &path, &bytes)) {
+                                p.tx.push(it);
+                            }
+                        }
                     }
                     blob::KIND_EVENT => {
                         if let Some((name, args)) = blob::read_event(&body) {

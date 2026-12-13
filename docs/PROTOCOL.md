@@ -199,6 +199,9 @@ u16 length and UTF-8. A blob over 4 MB is dropped. Kinds:
 | 29 | NPC_HURT | u16 the person's entity, u16 player who did it, u16 damage, u64 weapon | server, to the person's owner: hurt it |
 | 30 | HELLO_PLAYERS | (none) | client: I list every player in the server, not only the ones in my range. The server answers with PLAYERS at once. An older server ignores it |
 | 31 | PLAYERS | u16 count, count × (u16 player id, string name) | server, to whoever sent HELLO_PLAYERS: every player that joined (the receiver too), lowest id first; the whole list again whenever someone joins or leaves. The in-game player list shows the ones out of range as far |
+| 32 | HELLO_CACHE | empty | client, before HELLO_SCRIPTS: it keeps resource files on disk by their SHA-256. It is then sent FILE_REF in place of FILE. An older server ignores it and sends the files whole. |
+| 33 | FILE_REF | string resource, string path, 32-byte SHA-256, u32 size | server, to a client that sent HELLO_CACHE: a resource file by its hash. The client takes it from its cache (`%LOCALAPPDATA%\\VI-MP\\cache\\files`, filled by the launcher from `/vimp/files.json` and `/vimp/file/<sha256>` over HTTP) or asks with FILE_WANT; it starts the resource once all its files are there. |
+| 34 | FILE_WANT | string resource, string path, 32-byte SHA-256 | client: send me this file whole (a FILE). Only a file it was offered, once each. |
 
 Chat: the server cleans each line (control characters and new lines become spaces, runs of spaces fold, at most
 150 characters), lets a player send at most 5 lines in 5 s (past that it answers that player alone with a server

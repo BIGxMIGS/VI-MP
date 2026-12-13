@@ -874,8 +874,9 @@ fn resources_and_script_events_over_a_lossy_network() {
     let big: Vec<u8> = (0..30_000u32).map(|i| (i % 251) as u8).collect();
     w.core.set_client_resources(vec![vimp_server::ClientResource {
         name: "voz".into(),
-        files: vec![("voz".into(), "shared.lua".into(), b"Cfg = {}".to_vec()), ("voz".into(), "client/main.lua".into(), big.clone())],
+        files: vec![("voz".into(), "shared.lua".into(), b"Cfg = {}".to_vec().into()), ("voz".into(), "client/main.lua".into(), big.clone().into())],
         scripts: vec!["shared.lua".into(), "client/main.lua".into()],
+        ..Default::default()
     }]);
     let a = w.add("Ana");
     let old = w.add("Viejo");
@@ -911,8 +912,9 @@ fn a_restarted_resource_reaches_players_in_and_later_with_20_percent_loss() {
     let mut w = World::new(Conditions::bad(0.20), 5);
     let v = |text: &str| ClientResource {
         name: "hud".into(),
-        files: vec![("hud".into(), "c.lua".into(), text.as_bytes().to_vec())],
+        files: vec![("hud".into(), "c.lua".into(), text.as_bytes().to_vec().into())],
         scripts: vec!["c.lua".into()],
+        ..Default::default()
     };
     w.core.set_client_resources(vec![v("v1")]);
     let a = w.add("Ana");
@@ -2730,4 +2732,34 @@ fn the_chat_commands_the_server_lists() {
     assert_eq!(c.iter().filter(|x| *x == "kick").count(), 1);
     assert_eq!(&c[c.len() - 2..], &["atm", "car"]);
     assert!(w.core.chat_tp());
+}
+
+/// A client that keeps files on disk (HELLO_CACHE) gets each file's hash and START, asks for the one it does not
+/// have and gets only that one, once; a file it was not offered is never sent.
+#[test]
+fn a_caching_client_gets_hashes_and_only_the_files_it_asks_for() {
+    use vimp_proto::{blob, sha256::sha256};
+    let mut w = World::new(Conditions::bad(0.20), 7);
+    w.core.set_client_resources(vec![vimp_server::ClientResource {
+        name: "hud".into(),
+        files: vec![("hud".into(), "a.lua".into(), b"A = 1".to_vec().into()), ("hud".into(), "b.lua".into(), b"B = 2".to_vec().into())],
+        scripts: vec!["a.lua".into(), "b.lua".into()],
+        ..Default::default()
+    }]);
+    let a = w.add("Ana");
+    w.cl[a].send_blob(blob::KIND_HELLO_CACHE, &[]);
+    w.cl[a].send_blob(blob::KIND_HELLO_SCRIPTS, &[]);
+    w.run(3_000, |_| {});
+    let ida = w.id(a);
+    w.core.take_script_in();
+    w.core.send_resources(ida);
+    w.run(5_000, |_| {});
+    let got = std::mem::take(&mut w.cl[a].blobs);
+    assert_eq!(got.iter().map(|b| b.0).collect::<Vec<_>>(), vec![blob::KIND_FILE_REF, blob::KIND_FILE_REF, blob::KIND_START]);
+    assert_eq!(blob::read_file_ref(&got[1].1), Some(("hud".into(), "b.lua".into(), sha256(b"B = 2"), 5)));
+    w.cl[a].send_blob(blob::KIND_FILE_WANT, &blob::file_want("hud", "b.lua", &sha256(b"B = 2")));
+    w.cl[a].send_blob(blob::KIND_FILE_WANT, &blob::file_want("hud", "b.lua", &sha256(b"B = 2")));
+    w.cl[a].send_blob(blob::KIND_FILE_WANT, &blob::file_want("hud", "a.lua", &sha256(b"not offered")));
+    w.run(5_000, |_| {});
+    assert_eq!(w.cl[a].blobs, vec![(blob::KIND_FILE, blob::file("hud", "b.lua", b"B = 2"))]);
 }

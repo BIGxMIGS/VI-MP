@@ -106,6 +106,49 @@ pub const KIND_HELLO_PLAYERS: u8 = 30;
 /// Server to client, after its KIND_HELLO_PLAYERS: everyone in the server now (see `players`).
 pub const KIND_PLAYERS: u8 = 31;
 
+/// Client to server, before KIND_HELLO_SCRIPTS (body: nothing): "I keep resource files on disk by their SHA-256". Such
+/// a client is sent a KIND_FILE_REF in place of each KIND_FILE, and asks with KIND_FILE_WANT for the files it does not
+/// have. An older server ignores it and sends the files whole, as before.
+pub const KIND_HELLO_CACHE: u8 = 32;
+/// Server to client: a file of a resource, by its hash (see `file_ref`). The client takes it from its cache or asks
+/// for it; it starts the resource once every file of it is there.
+pub const KIND_FILE_REF: u8 = 33;
+/// Client to server: send me this file whole, as a KIND_FILE (see `file_want`).
+pub const KIND_FILE_WANT: u8 = 34;
+
+/// KIND_FILE_REF: string resource, string path, the 32 bytes of the file's SHA-256, u32 its size.
+pub fn file_ref(resource: &str, path: &str, sha: &[u8; 32], size: u32) -> Vec<u8> {
+    let mut v = Vec::with_capacity(4 + resource.len() + path.len() + 36);
+    put_str(&mut v, resource);
+    put_str(&mut v, path);
+    v.extend_from_slice(sha);
+    v.extend_from_slice(&size.to_le_bytes());
+    v
+}
+
+pub fn read_file_ref(mut b: &[u8]) -> Option<(String, String, [u8; 32], u32)> {
+    let res = take_str(&mut b)?.to_string();
+    let path = take_str(&mut b)?.to_string();
+    let sha: [u8; 32] = b.get(0..32)?.try_into().ok()?;
+    let size = u32::from_le_bytes(b.get(32..36)?.try_into().ok()?);
+    Some((res, path, sha, size))
+}
+
+/// KIND_FILE_WANT: string resource, string path, the 32 bytes of the SHA-256 its KIND_FILE_REF gave.
+pub fn file_want(resource: &str, path: &str, sha: &[u8; 32]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(4 + resource.len() + path.len() + 32);
+    put_str(&mut v, resource);
+    put_str(&mut v, path);
+    v.extend_from_slice(sha);
+    v
+}
+
+pub fn read_file_want(mut b: &[u8]) -> Option<(String, String, [u8; 32])> {
+    let res = take_str(&mut b)?.to_string();
+    let path = take_str(&mut b)?.to_string();
+    Some((res, path, b.get(0..32)?.try_into().ok()?))
+}
+
 /// KIND_PLAYERS: u16 count, then per player u16 id and its name (`put_str`): every player that joined, the receiver
 /// too, lowest id first.
 pub fn players<'a>(list: impl IntoIterator<Item = (u16, &'a str)>) -> Vec<u8> {
@@ -603,6 +646,17 @@ mod tests {
         assert_eq!(read_pickup(&pickup(9)), Some(9));
         assert_eq!(read_picked(&picked(9, 4)), Some((9, 4)));
         assert_eq!(read_picked(&[1, 0, 0]), None);
+    }
+
+    #[test]
+    fn file_ref_and_want_both_ways() {
+        let sha = crate::sha256::sha256(b"print(1)");
+        let r = file_ref("rp_core", "client/main.lua", &sha, 8);
+        assert_eq!(read_file_ref(&r), Some(("rp_core".into(), "client/main.lua".into(), sha, 8)));
+        assert_eq!(read_file_ref(&r[..r.len() - 1]), None);
+        let w = file_want("rp_core", "client/main.lua", &sha);
+        assert_eq!(read_file_want(&w), Some(("rp_core".into(), "client/main.lua".into(), sha)));
+        assert_eq!(read_file_want(&w[..w.len() - 1]), None);
     }
 
     #[test]
