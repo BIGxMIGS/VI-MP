@@ -25,6 +25,7 @@ to do without one.
 | `admin` | `/players` (ids, names, distance), `/tp <id\|name>`, `/bring <id\|name>`, `/announce <text>`. Each needs ACE `command.<name>`; `players` typed in the server window also shows licenses |
 | `sessionmanager` | `exports.sessionmanager:getSession()`, `GlobalState.sessionPlayers`, `session` in the server window, and an answer to the old `hostingSession` event |
 | `oxmysql` | FiveM's `MySQL.*` (oxmysql's and mysql-async's names) and `exports.oxmysql`, on the server's own database (below). Ensure it before the resources that use it |
+| `vimp-speedometer` | A speedometer for whoever drives, bottom right: the speed, a rev counter with shift lights and the gear (worked out from the speed and the car's top speed, like an automatic: GTA VI has no natives for either), and the engine's and body's health. `config.lua`: units, place, size, colour, passengers. A page (NUI): not in exclusive fullscreen |
 | `mysql-async` | Not ensured: only there so that `@mysql-async/lib/MySQL.lua` is found. The same as `oxmysql` |
 | `spawnmanager` | FiveM's exports (`addSpawnPoint`, `spawnPlayer`, `setAutoSpawn`...) for gamemodes that call them. It does nothing until a script uses it; a spawn point's model is not applied |
 
