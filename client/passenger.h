@@ -233,6 +233,14 @@ void step(Ped me, uint64_t now) {
     g.keyDown = down;
     if (!pressed) return;
     g.pressedAt = now;
+    // Where an entity keeps its position is looked for by NPC sharing and the world sweep; on a server with neither
+    // (Riviera, 12-14: npc sharing off) nobody had, and every car read as far away: "no car" next to one.
+    if (population::g.posAt == -1) population::findPos(me);
+    if (population::g.posAt < 0) {
+        logf("passenger: cannot tell where the cars are (an entity's position was not found)");
+        kit::chatLine("seat", "cannot find the cars near you in this game build", kit::kSun);
+        return;
+    }
     Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
     std::vector<std::pair<float, uintptr_t>> close;
     for (uintptr_t p : poolEntries(2, 4096)) {
