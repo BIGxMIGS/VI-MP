@@ -8,6 +8,8 @@
 // 8 waiting on playerConnecting, 9 refused with a long reason, 10 the menu's debug page (more rows than fit: scrolled),
 // 11 voice as the corner loudspeaker (we talk, two others talk), 12 the loudspeaker quiet, 15 the connection-lost box
 // (counting down), 16 the same once disconnected.
+//
+// VIMP_PREVIEW_THEME=<theme.json> draws it in a player's theme (personal.h), as the game would.
 #include <windows.h>
 
 #include <algorithm>
@@ -23,6 +25,7 @@ int createTexture(const char* utf8Path);
 void drawImage(int texture, float x, float y, float w, float h, float opacity);
 
 #include "ui_kit.h"
+#include "personal.h"
 
 namespace {
 Gdiplus::Graphics* g_out = nullptr;
@@ -64,6 +67,15 @@ int wmain(int argc, wchar_t** argv) {
     if (argc >= 5) { g_w = _wtoi(argv[3]); g_h = _wtoi(argv[4]); }
     int scene = argc >= 6 ? _wtoi(argv[5]) : 0;
     kit::g_log = [](const char* s) { fprintf(stderr, "%s\n", s); };
+    // A theme's colours, set before anything is drawn, as the game sets them.
+    if (const char* theme = std::getenv("VIMP_PREVIEW_THEME"); theme && *theme) {
+        std::ifstream in(theme, std::ios::binary);
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::vector<std::string> problems;
+        for (auto& [name, rgb] : personal::themeColours(text, problems)) kit::setColour(name, rgb);
+        for (auto& p : problems) fprintf(stderr, "theme: %s\n", p.c_str());
+        if (!in) { fprintf(stderr, "theme: cannot read %s\n", theme); return 1; }
+    }
     if (!kit::init()) return 1;
     Gdiplus::Bitmap canvas(g_w, g_h, PixelFormat32bppARGB);
     Gdiplus::Graphics g(&canvas);
