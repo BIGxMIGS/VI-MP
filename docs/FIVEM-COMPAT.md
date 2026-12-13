@@ -153,8 +153,9 @@ pieces at a rate, `docs/PROTOCOL.md`), the limits on events from clients (`netEv
 | `playerEnteredScope`, `playerLeftScope` | The server already filters by distance (300 m): it only has to emit the event |
 | `rconCommand`, `__cfx_internal:commandFallback` | The second is what the `chat` resource uses for unknown commands |
 
-**Depends on sync.** `entityCreating`, `entityCreated`, `entityRemoved`, `onPlayerBucketChange` and
-`onEntityBucketChange` need the server's entity registry (section 9).
+**Depends on sync.** `entityCreating`, `entityRemoved`, `onPlayerBucketChange` and `onEntityBucketChange` need
+the server's entity registry (section 9). `entityCreated` runs when a player claims a vehicle or a shared person,
+with the owner and the kind after the entity ([RESOURCES.md](RESOURCES.md)).
 
 **Needs research.** `gameEventTriggered` and the `CEventNetwork...` events (damage, death, entering a vehicle) come
 from GTA V's network event system. In GTA VI the equivalent has to be found, or emulated by comparing state every
