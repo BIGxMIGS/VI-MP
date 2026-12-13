@@ -6,7 +6,8 @@
 // order. Scenes: 0 everything (every part with sample players), 1 joining, 2 no answer, 4 the settings menu,
 // 5 voice (we talk, two others talk), 6 the menu's voice rows, 7 voice problems (no reply, silent microphone),
 // 8 waiting on playerConnecting, 9 refused with a long reason, 10 the menu's debug page (more rows than fit: scrolled),
-// 11 voice as the corner loudspeaker (we talk, two others talk), 12 the loudspeaker quiet.
+// 11 voice as the corner loudspeaker (we talk, two others talk), 12 the loudspeaker quiet, 15 the connection-lost box
+// (counting down), 16 the same once disconnected.
 #include <windows.h>
 
 #include <algorithm>
@@ -253,6 +254,14 @@ int wmain(int argc, wchar_t** argv) {
             joinScreen({2, "Leonida Roleplay · 190.12.44.7:7788", "Alex", "DOWNLOADING RESOURCES", "sessionmanager/shared.lua", 0.54f, 3,
                         {"Connecting to 190.12.44.7:7788", "Sending handshake...", "Requesting resources...", "Downloading sessionmanager/fxmanifest.lua",
                          "Downloading sessionmanager/shared.lua", "Downloading hardcap/server.lua"}});
+        } else if (scene == 15 || scene == 16) {
+            badge({2, "190.12.44.7:7788", "Alex", "", 0});
+            kit::LostView lv;
+            lv.server = "201.188.198.177:7789";
+            lv.left = 2;
+            lv.frac = 0.12f;
+            lv.dropped = scene == 16;
+            kit::lostBox(lv);
         } else if (scene == 8) {
             badge({0, "Leonida Roleplay", "Alex", "queue: You are number 3 of 12 in the queue.\nallowlist: Checking your account...", 0});
         } else if (scene == 9) {

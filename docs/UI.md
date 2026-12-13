@@ -81,7 +81,8 @@ without a native that is not tested yet.
 ## Trying it without the game
 
 `build\client\Release\ui_preview.exe <background.jpg> <out.png>` draws every part with sample players over an image;
-scene 4 (`ui_preview <in> <out> 1920 1080 4`) draws the settings menu.
+scene 4 (`ui_preview <in> <out> 1920 1080 4`) draws the settings menu, scenes 15 and 16 the connection-lost box (counting
+down, then disconnected).
 `vimp-bot --names Lucia,Mateo,Sofia --showcase` puts three bots on a server to look at in game: one loses health and
 goes down for 4 s out of every 30, one has a pistol and aims half the time, and one is healthy.
 
