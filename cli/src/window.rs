@@ -1654,7 +1654,7 @@ impl Host {
         if target.personal() {
             t.push_str(" Only you see it: it is in your personal folder.");
         } else if cfg.ensure != before {
-            t.push_str(" Added to your server's start list (My server).");
+            t.push_str(" Added to your server's start list (Host server).");
             if self.hosted.lock().unwrap().is_some() {
                 t.push_str(" Restart the server to start it.");
             }

@@ -170,9 +170,9 @@ main.only-settings .list, main.only-settings .detail { display: none; }
 .settings .save .connect { flex: none; width: 260px; height: 48px; font-size: 24px; }
 
 /* ---- host server ---- */
-.host-btn { gap: 8px; }
-.host-btn .live { display: none; width: 7px; height: 7px; background: var(--ok); transform: skewX(-12deg); }
-.host-btn.on .live { display: inline-block; }
+/* Host server, up in the title bar: a green mark while your server runs. */
+.titlebar nav a .live { display: none; width: 7px; height: 7px; margin-right: 8px; background: var(--ok); transform: skewX(-12deg); }
+.titlebar nav a.live-on .live { display: inline-block; }
 main.only-host { grid-template-columns: 1fr; }
 main.only-host .list, main.only-host .detail { display: none; }
 .hostpage { display: grid; grid-template-columns: 1fr 420px; min-height: 0; }
@@ -272,6 +272,9 @@ em.beta { font-style: normal; font-family: var(--display); font-weight: 700; fon
 .sources a:hover { color: var(--sand); }
 .sources a.on { color: var(--sand); }
 .sources a.on em { color: var(--aqua); }
+/* Your own lists (Favorites, Recent) after the sources, set apart by a thin line. */
+.sources a.mine { margin-left: 14px; }
+.sources a.mine::before { content: ""; position: absolute; left: -10px; top: 22%; bottom: 30%; width: 1px; background: var(--night-3); }
 .sources a.on::after { content: ""; position: absolute; left: 0; right: 6px; bottom: -1px; height: 3px; background: var(--flamingo); transform: skewX(-24deg); }
 .sources .src-note { margin-left: auto; padding-bottom: 10px; color: var(--mist-2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 

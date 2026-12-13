@@ -68,7 +68,7 @@ in `server.cfg`); versions without it never contact the masterlist.
   Windows' own `curl.exe`, with `VI-MP-launcher/<version>` as its user agent and nothing else in the request
   (`cli/src/masterlist.rs`). It does so only while the Servers > Public tab is on screen: once when you open the
   tab, then again when the last try is a minute old, and on Refresh (at most every 5 seconds) (`fetch_public` in
-  `cli/src/window.rs`). Opening the window, or any other tab (Added, Local, Favorites, Recent, My server,
+  `cli/src/window.rs`). Opening the window, or any other tab (Added, Local, Favorites, Recent, Host server,
   Settings), sends nothing to the masterlist. Like any web server, the masterlist sees the IP address the request
   comes from.
 - While the Public tab is open, it also asks every listed server (up to 500, IPv4 only) itself for its ping and
