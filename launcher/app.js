@@ -7,6 +7,8 @@
 //                    window.vimp.notice({ kind: 'ok'|'bad'|'info', text })   a short notice, bottom left
 //   window -> host:  { cmd: 'play', id } | { cmd: 'direct', addr } | { cmd: 'fav', id, on, name }
 //                    { cmd: 'copy', text } | { cmd: 'win', what: 'min'|'max'|'close'|'drag' }
+//                    { cmd: 'open', link: 'discord'|'fluxer'|'github' } opens one of the footer's links in the
+//                    browser, by name: the host has the addresses and opens nothing else
 //                    { cmd: 'host_save', name, port, lan, max, password, spawn, resources, ensure, convars, tickHz, range, start }
 //                    (ensure: one resource a line; convars: one key=value a line) | { cmd: 'host_stop' }
 //                    { cmd: 'play', id, password }: password only for a locked server
@@ -50,6 +52,9 @@
   const webview = window.chrome && window.chrome.webview;
   const send = (m) => (window.ipc ? window.ipc.postMessage(JSON.stringify(m)) : webview ? webview.postMessage(m) : sample(m));
 
+  // The community, in the footer: [name sent in 'open', label, address shown on hover]. The host keeps the
+  // same list (LINKS in cli/src/window.rs).
+  const LINKS = [['discord', 'Discord', 'discord.gg/PAAVfqVw6M'], ['fluxer', 'Fluxer', 'fluxer.gg/d1mOVKb1'], ['github', 'GitHub', 'github.com/bcortezf/VI-MP']];
   const MODES = { rp: ['Roleplay', 'rp'], free: ['Freeroam', 'free'], races: ['Racing', 'races'] };
   const FILTERS = [
     ['all', 'All', () => true], ['rp', 'Roleplay', (s) => s.mode === 'rp'], ['free', 'Freeroam', (s) => s.mode === 'free'],
@@ -678,7 +683,8 @@
     $('#footer').innerHTML = `
       <span><i class="p" style="${i.game ? '' : 'background:var(--danger)'}"></i>${i.game ? `Game found · <b>${esc(i.game)}</b>` : 'Game not found: <a class="upd" id="f-setup">run the quick setup</a> or pick the game folder in Settings'}</span>
       ${i.client ? `<span>Client <b>${esc(i.client)}</b></span>` : ''}${i.vicehook ? `<span ${/^missing:/.test(i.vicehook) ? 'style="color:var(--danger)"' : ''}>ViceHook <b>${esc(i.vicehook)}</b></span>` : ''}
-      ${updFooter()}<span class="end">Fan project, not affiliated with Rockstar Games or Take-Two</span>`;
+      ${updFooter()}<span class="links">${LINKS.map(([k, label, addr]) => `<a data-open="${k}" title="${addr}">${label}</a>`).join('')}</span>
+      <span class="end">Fan project, not affiliated with Rockstar Games or Take-Two</span>`;
   }
 
   // ---- updates ----
@@ -951,6 +957,7 @@
     if (tr) { st.sel = tr.dataset.id; drawList(); return; }
     if (t.closest('[data-f]')) { st.filter = t.closest('[data-f]').dataset.f; drawList(); return; }
     if (t.closest('[data-src]')) return setSource(t.closest('[data-src]').dataset.src);
+    if (t.closest('[data-open]')) return send({ cmd: 'open', link: t.closest('[data-open]').dataset.open });
     if (t.closest('#btn-clear')) { st.confirm = st.confirm ? null : st.view === 'recent' ? 'recent' : 'added'; drawConfirm(); return; }
     if (t.closest('#confirm-ok')) return clearAll();
     if (t.closest('#confirm-no')) { st.confirm = null; return drawConfirm(); }
@@ -1284,6 +1291,7 @@
   // What the host would do with a message, on the sample data.
   function sample(m) {
     console.log('to host:', m);
+    if (m.cmd === 'open') { const l = LINKS.find((x) => x[0] === m.link); if (l) window.open(`https://${l[2]}`, '_blank', 'noopener'); return; }
     if (sampleSetup(m)) return;
     const d = st.sample; if (!d) return;
     if (m.cmd === 'versions') { setTimeout(() => window.vimp.versions(sampleVersions()), 500); return; }
