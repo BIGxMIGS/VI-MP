@@ -782,7 +782,9 @@ inline void lostBox(const LostView& v) {
     const float tSize = u(30), lSize = u(21), pad = u(26), edge = u(8);
     const float wide = std::max(measure(title, tSize, XBOLD, 40), measure(line, lSize, SEMI, 15)) + 2 * pad + edge;
     const float h = u(132), x = std::round((W - wide) / 2), y = std::round(H * 0.22f);
-    plate(x, y, wide, h, kNight0, 0.9f);
+    // The plate leans as its red edge does, both ends: at this height a straight left side left a dark corner
+    // above the edge and the edge out of the plate below it.
+    slant(x - lean(h) * 0.5f, y, wide + lean(h), h, kNight0, 0.9f);
     slant(x - lean(h) * 0.5f, y, edge + lean(h), h, kDanger, 1);
     float tx = x + edge + pad;
     text(title, tx, y + u(20), tSize, XBOLD, kSand, 1, 0, false, 40);
