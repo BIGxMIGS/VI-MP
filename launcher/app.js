@@ -201,7 +201,10 @@
     const m = MODES[s.mode] || [s.mode || '', ''];
     const can = alive(s) && s.players < s.slots;
     const res = s.resources || [];
-    const who = s.who || [];
+    const who = alive(s) ? s.who || [] : [];
+    // Up to 10 names (two columns of five); the ping only when the server gives one.
+    const shown = who.slice(0, 10);
+    const more = Math.max(s.players || 0, who.length) - shown.length;
     d.innerHTML = `
       <div class="photo" style="${s.photo ? `background-image:url('${esc(s.photo)}')` : ''}"><div class="over"><div class="mode">${esc([m[0], s.language].filter(Boolean).join(' · '))}</div><h2>${esc(s.name)}</h2></div></div>
       <div class="stripe"><i></i><i></i><i></i></div>
@@ -214,7 +217,7 @@
         </div>
         <p>${esc(s.description || (alive(s) ? 'This server has no description.' : 'No answer. It may be off or behind a firewall.'))}</p>
         ${res.length ? `<div><h3>Resources it downloads</h3><div class="resources">${res.slice(0, 5).map((r) => `<span>${esc(r)}</span>`).join('')}${res.length > 5 ? `<span>+${res.length - 5}</span>` : ''}</div></div>` : ''}
-        ${who.length ? `<div><h3>Playing now</h3><div class="who">${who.slice(0, 5).map((p) => `<div>${esc(p.name)} <span>${p.ping} ms</span></div>`).join('')}${s.players > 5 ? `<div>and ${s.players - 5} more</div>` : ''}</div></div>` : ''}
+        ${shown.length ? `<div><h3>Playing now</h3><div class="who">${shown.map((p) => `<div>${esc(p.name)}${p.ping > 0 ? ` <span>${p.ping} ms</span>` : ''}</div>`).join('')}${more > 0 ? `<div>and ${more} more</div>` : ''}</div></div>` : ''}
       </div>
       <div class="enter">
         ${s.locked && can ? '<label class="field pw"><input id="join-pw" type="password" placeholder="Server password" spellcheck="false"></label>' : ''}

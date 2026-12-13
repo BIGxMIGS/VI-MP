@@ -142,47 +142,117 @@ fn probe(known: &[SocketAddr], wait: Duration) -> BTreeMap<SocketAddr, (ServerIn
     got
 }
 
-/// The VI:MP version a server says in its info.json (`"server":"VI:MP 0.2.7"`, over TCP on the same port),
-/// asked of the servers that answered, in parallel, and remembered (10 minutes; 1 minute when it did not say).
-fn server_versions(addrs: &[SocketAddr]) -> BTreeMap<SocketAddr, String> {
-    use std::collections::HashMap;
+/// `GET path` of a server's HTTP info (over TCP, on the same port as the game), 400 ms per step at most:
+/// the body of a 200 answer, or None.
+fn http_get(a: &SocketAddr, path: &str) -> Option<String> {
     use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect_timeout(a, Duration::from_millis(400)).ok()?;
+    s.set_read_timeout(Some(Duration::from_millis(400))).ok()?;
+    s.set_write_timeout(Some(Duration::from_millis(400))).ok()?;
+    s.write_all(format!("GET {path} HTTP/1.0\r\nHost: vimp\r\nConnection: close\r\n\r\n").as_bytes()).ok()?;
+    let mut buf = Vec::new();
+    let _ = s.take(64 * 1024).read_to_end(&mut buf);
+    let text = String::from_utf8_lossy(&buf);
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    (head.split_whitespace().nth(1) == Some("200")).then(|| body.to_string())
+}
+
+/// A server's text for the page: no control characters, `max` characters at most, trimmed.
+fn clean(s: &str, max: usize) -> String {
+    s.chars().filter(|c| !c.is_control()).take(max).collect::<String>().trim().to_string()
+}
+
+/// What a server says of itself in its info.json, beyond its UDP answer.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct HttpInfo {
+    /// Its VI:MP version (`"server":"VI:MP 0.2.7"`), "" when it did not say.
+    version: String,
+    /// The resources it runs.
+    resources: Vec<String>,
+}
+
+fn parse_info(body: &str) -> HttpInfo {
+    let Some(j) = update::Json::parse(body.trim()) else { return HttpInfo::default() };
+    let version = j.str("server").and_then(|s| s.strip_prefix("VI:MP ")).map(|v| clean(v, 24)).unwrap_or_default();
+    let resources = match j.get("resources") {
+        Some(update::Json::Arr(a)) => a
+            .iter()
+            .filter_map(|r| match r {
+                update::Json::Str(s) => Some(clean(s, 48)),
+                _ => None,
+            })
+            .filter(|r| !r.is_empty())
+            .take(200)
+            .collect(),
+        _ => Vec::new(),
+    };
+    HttpInfo { version, resources }
+}
+
+/// The info.json of the servers that answered, asked in parallel, and remembered (10 minutes; 1 minute when it
+/// did not say its version).
+fn server_infos(addrs: &[SocketAddr]) -> BTreeMap<SocketAddr, HttpInfo> {
+    use std::collections::HashMap;
     use std::sync::OnceLock;
-    static CACHE: OnceLock<Mutex<HashMap<SocketAddr, (Instant, String)>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<SocketAddr, (Instant, HttpInfo)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    let fresh = |at: &Instant, v: &str| at.elapsed() < Duration::from_secs(if v.is_empty() { 60 } else { 600 });
+    let fresh = |at: &Instant, i: &HttpInfo| at.elapsed() < Duration::from_secs(if i.version.is_empty() { 60 } else { 600 });
     let todo: Vec<SocketAddr> = {
         let c = cache.lock().unwrap_or_else(|e| e.into_inner());
-        addrs.iter().filter(|a| !c.get(*a).is_some_and(|(at, v)| fresh(at, v))).copied().collect()
+        addrs.iter().filter(|a| !c.get(*a).is_some_and(|(at, i)| fresh(at, i))).copied().collect()
     };
-    let asked: Vec<(SocketAddr, String)> = std::thread::scope(|sc| {
-        let hs: Vec<_> = todo
-            .iter()
-            .map(|a| {
-                sc.spawn(move || {
-                    let ask = || -> Option<String> {
-                        let mut s = std::net::TcpStream::connect_timeout(a, Duration::from_millis(400)).ok()?;
-                        s.set_read_timeout(Some(Duration::from_millis(400))).ok()?;
-                        s.set_write_timeout(Some(Duration::from_millis(400))).ok()?;
-                        s.write_all(b"GET /info.json HTTP/1.0\r\nHost: vimp\r\nConnection: close\r\n\r\n").ok()?;
-                        let mut buf = Vec::new();
-                        let _ = s.take(32 * 1024).read_to_end(&mut buf);
-                        let text = String::from_utf8_lossy(&buf);
-                        let rest = text.split("\"server\":\"VI:MP ").nth(1)?;
-                        let v: String = rest.chars().take_while(|c| *c != '"').filter(|c| !c.is_control()).take(24).collect();
-                        Some(v.trim().to_string())
-                    };
-                    (*a, ask().unwrap_or_default())
-                })
-            })
-            .collect();
+    let asked: Vec<(SocketAddr, HttpInfo)> = std::thread::scope(|sc| {
+        let hs: Vec<_> =
+            todo.iter().map(|a| sc.spawn(move || (*a, http_get(a, "/info.json").map(|b| parse_info(&b)).unwrap_or_default()))).collect();
         hs.into_iter().filter_map(|h| h.join().ok()).collect()
     });
     let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
-    for (a, v) in asked {
-        c.insert(a, (Instant::now(), v));
+    for (a, i) in asked {
+        c.insert(a, (Instant::now(), i));
     }
-    addrs.iter().filter_map(|a| c.get(a).filter(|(_, v)| !v.is_empty()).map(|(_, v)| (*a, v.clone()))).collect()
+    addrs.iter().filter_map(|a| c.get(a).map(|(_, i)| (*a, i.clone()))).collect()
+}
+
+/// Who is playing, for the page: the name, and the ping when the server gives one (VI:MP's says 0: none).
+type Who = Vec<(String, Option<u32>)>;
+
+/// players.json into who is playing (None: not a list).
+fn parse_players(body: &str) -> Option<Who> {
+    let update::Json::Arr(a) = update::Json::parse(body.trim())? else { return None };
+    Some(
+        a.iter()
+            .filter_map(|p| {
+                let name = clean(p.str("name")?, 32);
+                let ping = p.num("ping").filter(|n| n.is_finite() && *n >= 1.0 && *n < 10_000.0).map(|n| n as u32);
+                (!name.is_empty()).then_some((name, ping))
+            })
+            .take(256)
+            .collect(),
+    )
+}
+
+/// Who is playing on each of these servers (their players.json), asked in parallel. Remembered 3 seconds, so
+/// the list stays live without asking on every redraw; 30 seconds when it did not answer (a closed TCP port
+/// would otherwise hold every list for the timeout).
+fn server_players(addrs: &[SocketAddr]) -> BTreeMap<SocketAddr, Who> {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<Mutex<HashMap<SocketAddr, (Instant, Option<Who>)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let fresh = |at: &Instant, w: &Option<Who>| at.elapsed() < Duration::from_secs(if w.is_some() { 3 } else { 30 });
+    let todo: Vec<SocketAddr> = {
+        let c = cache.lock().unwrap_or_else(|e| e.into_inner());
+        addrs.iter().filter(|a| !c.get(*a).is_some_and(|(at, w)| fresh(at, w))).copied().collect()
+    };
+    let asked: Vec<(SocketAddr, Option<Who>)> = std::thread::scope(|sc| {
+        let hs: Vec<_> = todo.iter().map(|a| sc.spawn(move || (*a, http_get(a, "/players.json").and_then(|b| parse_players(&b))))).collect();
+        hs.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    for (a, w) in asked {
+        c.insert(a, (Instant::now(), w));
+    }
+    addrs.iter().filter_map(|a| c.get(a).and_then(|(_, w)| w.clone()).map(|w| (*a, w))).collect()
 }
 
 fn is_this_pc(a: &SocketAddr) -> bool {
@@ -260,7 +330,13 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
         public.servers.iter().filter(|_| public_open).map(|l| (l, resolve_cached(&l.addr))).collect();
     known.extend(listed.iter().filter_map(|(_, s)| *s));
     let got = probe(&known, Duration::from_millis(700));
-    let versions = server_versions(&got.keys().copied().collect::<Vec<_>>());
+    // Over TCP, both at once: info.json (version, resources) of every one that answered, and who is playing
+    // on the ones that are not empty.
+    let busy: Vec<SocketAddr> = got.iter().filter(|(_, (i, _))| i.players > 0).map(|(a, _)| *a).collect();
+    let (infos, playing) = std::thread::scope(|sc| {
+        let p = sc.spawn(|| server_players(&busy));
+        (server_infos(&got.keys().copied().collect::<Vec<_>>()), p.join().unwrap_or_default())
+    });
 
     struct Row<'a> {
         addr: String,
@@ -377,11 +453,23 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
                     None => (r.label.clone().unwrap_or_else(|| r.addr.clone()), 0, 0, "null".into(), String::new()),
                 },
             };
+            let http = sa.and_then(|s| infos.get(&s));
             // Its own word (info.json) first, else what it told the masterlist.
-            let version = sa
-                .and_then(|s| versions.get(&s).cloned())
+            let version = http
+                .map(|i| i.version.clone())
+                .filter(|v| !v.is_empty())
                 .or_else(|| pl.map(|l| l.version.clone()).filter(|v| !v.is_empty()))
                 .unwrap_or_default();
+            let resources = http.map(|i| i.resources.iter().map(|r| jstr(r)).collect::<Vec<_>>().join(",")).unwrap_or_default();
+            // Who is playing: only of a server that answered now and is not empty.
+            let who = match (&r.found.info, sa.and_then(|s| playing.get(&s))) {
+                (Some((i, _)), Some(w)) if i.players > 0 => w
+                    .iter()
+                    .map(|(n, p)| format!("{{\"name\":{},\"ping\":{}}}", jstr(n), p.map_or("null".to_string(), |p| p.to_string())))
+                    .collect::<Vec<_>>()
+                    .join(","),
+                _ => String::new(),
+            };
             let other_version = !version.is_empty() && version != update::current();
             let name = match &r.label {
                 Some(l) if r.found.info.is_some() && !l.eq_ignore_ascii_case(&name) => format!("{name} ({l})"),
@@ -390,7 +478,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
             format!(
                 "{{\"id\":{a},\"addr\":{a},\"name\":{},\"sub\":{},\"mode\":\"free\",\"players\":{players},\"slots\":{slots},\"ping\":{ping},\
                  \"fav\":{},\"manual\":{},\"recent\":{},\"public\":{},\"from\":\"{}\",\"local\":{here},\"lan\":{lan},\"locked\":{locked},\
-                 \"version\":{},\"otherVersion\":{other_version},\"description\":{}}}",
+                 \"version\":{},\"otherVersion\":{other_version},\"description\":{},\"resources\":[{resources}],\"who\":[{who}]}}",
                 jstr(&name),
                 jstr(&format!("{} · {place}", r.addr)),
                 r.fav,
@@ -1700,6 +1788,41 @@ mod tests {
         assert_eq!(field(m, "on").as_deref(), Some("true"));
         assert_eq!(field(m, "name").as_deref(), Some("Lu\"cia's á"));
         assert_eq!(field(m, "addr"), None);
+    }
+
+    #[test]
+    fn server_http_documents() {
+        let i = parse_info(r#"{"enhancedHostSupport":false,"resources":["vimp-trainer","",7,"he\u0001llo"],"server":"VI:MP 0.2.8-beta.6","vars":{"sv_maxClients":"32"},"version":0}"#);
+        assert_eq!(i, HttpInfo { version: "0.2.8-beta.6".into(), resources: vec!["vimp-trainer".into(), "hello".into()] });
+        // FXServer: its resources, no VI:MP version.
+        assert_eq!(parse_info(r#"{"resources":["chat"],"server":"FXServer-master"}"#).version, "");
+        assert_eq!(parse_info("not json"), HttpInfo::default());
+
+        let w = parse_players(
+            r#"[{"endpoint":"127.0.0.1","id":834,"identifiers":["vimp:ItsLenny"],"name":"ItsLenny","ping":0},
+               {"id":2,"name":"  Eva \"the boss\"  ","ping":48},{"id":3,"name":""},{"id":4}]"#,
+        );
+        assert_eq!(w, Some(vec![("ItsLenny".into(), None), ("Eva \"the boss\"".into(), Some(48))]));
+        assert_eq!(parse_players("[]"), Some(vec![]));
+        assert_eq!(parse_players(r#"{"error":"not found"}"#), None);
+    }
+
+    #[test]
+    fn server_players_over_http() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = [0u8; 512];
+            let n = s.read(&mut buf).unwrap();
+            assert!(String::from_utf8_lossy(&buf[..n]).starts_with("GET /players.json "));
+            let body = r#"[{"id":1,"name":"Ana","ping":0}]"#;
+            let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+        });
+        let got = server_players(&[addr]);
+        t.join().unwrap();
+        assert_eq!(got.get(&addr), Some(&vec![("Ana".to_string(), None)]));
     }
 
     #[test]
