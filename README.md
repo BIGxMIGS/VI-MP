@@ -17,7 +17,8 @@ the mod's own interface.
 
 **Community:** [Discord](https://discord.gg/PAAVfqVw6M) · [Fluxer](https://fluxer.gg/d1mOVKb1) · website [vimp.app](https://vimp.app).
 
-![The in-game interface: name tags, the player list, notices and the connection badge](design/screenshots/overlay.png)
+<img width="1909" height="1077" alt="Captura de pantalla 2026-12-13 005515" src="https://github.com/user-attachments/assets/15e8d19f-82b7-4bf4-97cb-a4964eeacc14" />
+
 
 | Part | What it is |
 |---|---|
