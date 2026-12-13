@@ -2,11 +2,12 @@
 //! `/players.json` and `/dynamic.json`, on the TCP port of the same number as the game's UDP port.
 //! Server lists, launchers and bots written for FiveM read these.
 //!
-//! Std only and polled from the server's one thread: a request is answered and closed at once.
+//! Std only and polled from the server's one thread, never waiting on a connection: a request is answered
+//! and closed as soon as it has all come.
 
-use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::time::Duration;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::time::{Duration, Instant};
 
 /// What the answers are made of, taken from the server when a request comes.
 #[derive(Debug, Default, Clone)]
@@ -95,43 +96,142 @@ impl Info {
     }
 }
 
+/// How long a connection may take to send its request. The request often comes well after the connection:
+/// through a TCP proxy or tunnel, or a filter in front of the server, the bytes follow it by a round trip or more.
+const REQUEST_WAIT: Duration = Duration::from_secs(2);
+/// The most of a request that is read: the request line and the headers.
+const MAX_REQUEST: usize = 1024;
+/// Connections waiting for their request at once; past it the oldest is dropped (a flood of idle
+/// connections can cost answers, never the game's tick or memory).
+const MAX_PENDING: usize = 32;
+/// New connections taken per poll.
+const ACCEPT_PER_POLL: usize = 4;
+
+/// A connection whose request has not all come yet.
+struct Pending {
+    s: TcpStream,
+    buf: Vec<u8>,
+    at: Instant,
+}
+
+/// What a connection has sent so far.
+enum Request {
+    /// Not all of it yet: wait for more.
+    Partial,
+    /// All of it (or as much as is read), with the request line.
+    Done,
+    /// Closed or broken before saying anything useful: drop it.
+    Gone,
+}
+
+impl Pending {
+    /// Reads what has come, without waiting.
+    fn read(&mut self) -> Request {
+        let mut chunk = [0u8; MAX_REQUEST];
+        loop {
+            let room = MAX_REQUEST - self.buf.len();
+            match self.s.read(&mut chunk[..room]) {
+                Ok(0) => return if has_line(&self.buf) { Request::Done } else { Request::Gone },
+                Ok(n) => {
+                    self.buf.extend_from_slice(&chunk[..n]);
+                    if headers_end(&self.buf) || self.buf.len() >= MAX_REQUEST {
+                        return Request::Done;
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return Request::Partial,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => return Request::Gone,
+            }
+        }
+    }
+}
+
+/// The end of the headers (a blank line) has come.
+fn headers_end(b: &[u8]) -> bool {
+    b.windows(4).any(|w| w == b"\r\n\r\n") || b.windows(2).any(|w| w == b"\n\n")
+}
+
+/// The request line has come.
+fn has_line(b: &[u8]) -> bool {
+    b.contains(&b'\n')
+}
+
+/// The method and path of a request's first line.
+fn request_line(b: &[u8]) -> (String, String) {
+    let req = String::from_utf8_lossy(b);
+    let mut first = req.lines().next().unwrap_or("").split_whitespace();
+    (first.next().unwrap_or("").to_string(), first.next().unwrap_or("").to_string())
+}
+
 pub struct Http {
     listener: TcpListener,
+    pending: Vec<Pending>,
 }
 
 impl Http {
     pub fn bind(addr: &str) -> std::io::Result<Http> {
         let listener = TcpListener::bind(addr)?;
         listener.set_nonblocking(true)?;
-        Ok(Http { listener })
+        Ok(Http { listener, pending: Vec::new() })
     }
 
-    /// Answers the requests that are waiting (a few at most, so a flood cannot hold the game's tick).
-    pub fn poll(&self, info: impl Fn() -> Info) {
-        for _ in 0..4 {
-            let Ok((mut s, _)) = self.listener.accept() else { return };
-            let _ = s.set_nonblocking(false);
-            let _ = s.set_read_timeout(Some(Duration::from_millis(30)));
-            let _ = s.set_write_timeout(Some(Duration::from_millis(30)));
-            let mut buf = [0u8; 1024];
-            let n = s.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let mut first = req.lines().next().unwrap_or("").split_whitespace();
-            let (method, path) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
-            let body = if method == "GET" { info().respond(path) } else { None };
-            let (status, body) = match body {
-                Some(b) => ("200 OK", b),
-                None => ("404 Not Found", "{\"error\":\"not found\"}".to_string()),
-            };
-            let _ = s.write_all(
-                format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            );
+    /// Takes the new connections and answers those whose request has all come, without ever waiting on one:
+    /// a request still on its way is read again on the next polls, for REQUEST_WAIT at most. `info` is
+    /// asked once per poll at most, and only when there is something to answer.
+    pub fn poll(&mut self, info: impl Fn() -> Info) {
+        self.poll_at(Instant::now(), info);
+    }
+
+    fn poll_at(&mut self, now: Instant, info: impl Fn() -> Info) {
+        for _ in 0..ACCEPT_PER_POLL {
+            let Ok((s, _)) = self.listener.accept() else { break };
+            // Accepted sockets do not take the listener's non-blocking mode everywhere.
+            if s.set_nonblocking(true).is_err() {
+                continue;
+            }
+            if self.pending.len() >= MAX_PENDING {
+                self.pending.remove(0);
+            }
+            self.pending.push(Pending { s, buf: Vec::new(), at: now });
+        }
+        if self.pending.is_empty() {
+            return;
+        }
+        let mut info_now: Option<Info> = None;
+        let mut i = 0;
+        while i < self.pending.len() {
+            let p = &mut self.pending[i];
+            let late = now.duration_since(p.at) >= REQUEST_WAIT;
+            match p.read() {
+                Request::Partial if !late => i += 1,
+                // Out of time: answer what has come if the request line is there, else give up on it.
+                Request::Partial if has_line(&p.buf) => answer(self.pending.remove(i), &mut info_now, &info),
+                Request::Partial | Request::Gone => drop(self.pending.remove(i)),
+                Request::Done => answer(self.pending.remove(i), &mut info_now, &info),
+            }
         }
     }
+}
+
+/// Answers a request and closes its connection.
+fn answer(p: Pending, info_now: &mut Option<Info>, info: &impl Fn() -> Info) {
+    let Pending { mut s, buf, .. } = p;
+    let (method, path) = request_line(&buf);
+    let body = if method == "GET" { info_now.get_or_insert_with(info).respond(&path) } else { None };
+    let (status, body) = match body {
+        Some(b) => ("200 OK", b),
+        None => ("404 Not Found", "{\"error\":\"not found\"}".to_string()),
+    };
+    // A short wait to write, as before: an answer is small, and a reader that does not read loses it.
+    let _ = s.set_nonblocking(false);
+    let _ = s.set_write_timeout(Some(Duration::from_millis(30)));
+    let _ = s.write_all(
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    );
 }
 
 #[cfg(test)]
@@ -164,28 +264,106 @@ mod tests {
         assert!(i.respond("/server.cfg").is_none());
     }
 
-    #[test]
-    fn over_a_socket() {
-        let h = Http::bind("127.0.0.1:0").unwrap();
+    /// Sends `parts` to a fresh server, `gap` apart, after waiting `first` from the connection, polling it
+    /// meanwhile as the server's loop does: the answer.
+    fn ask(first: Duration, gap: Duration, parts: &'static [&'static [u8]]) -> String {
+        let mut h = Http::bind("127.0.0.1:0").unwrap();
         let addr = h.listener.local_addr().unwrap();
         let t = std::thread::spawn(move || {
-            let mut s = std::net::TcpStream::connect(addr).unwrap();
-            s.write_all(b"GET /dynamic.json HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            let mut s = TcpStream::connect(addr).unwrap();
+            std::thread::sleep(first);
+            for (k, p) in parts.iter().enumerate() {
+                if k > 0 {
+                    std::thread::sleep(gap);
+                }
+                s.write_all(p).unwrap();
+            }
             let mut out = String::new();
             s.read_to_string(&mut out).unwrap();
             out
         });
-        let mut out = None;
-        for _ in 0..200 {
-            h.poll(|| Info { max: 8, ..Default::default() });
+        for _ in 0..400 {
+            h.poll(|| Info { max: 8, players: vec![(1, "Ana".into())], ..Default::default() });
             if t.is_finished() {
-                out = Some(t.join().unwrap());
-                break;
+                return t.join().unwrap();
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        let out = out.expect("no answer");
+        panic!("no answer");
+    }
+
+    #[test]
+    fn over_a_socket() {
+        let out = ask(Duration::ZERO, Duration::ZERO, &[b"GET /dynamic.json HTTP/1.1\r\nHost: x\r\n\r\n"]);
         assert!(out.starts_with("HTTP/1.1 200 OK"), "{out}");
         assert!(out.ends_with(r#""sv_maxclients":"8"}"#), "{out}");
+    }
+
+    /// Through a proxy or a tunnel the request follows the connection by a round trip or more: it used to get
+    /// a 404 (one read, 30 ms), so launchers showed the player count and no names.
+    #[test]
+    fn a_request_that_comes_late() {
+        let out = ask(Duration::from_millis(300), Duration::ZERO, &[b"GET /players.json HTTP/1.1\r\nHost: x\r\n\r\n"]);
+        assert!(out.starts_with("HTTP/1.1 200 OK"), "{out}");
+        assert!(out.ends_with(r#""name":"Ana","ping":0}]"#), "{out}");
+    }
+
+    #[test]
+    fn a_request_in_pieces() {
+        let out = ask(Duration::ZERO, Duration::from_millis(100), &[b"GET /play", b"ers.json HTTP/1.0\r\n", b"Host: x\r\n\r\n"]);
+        assert!(out.starts_with("HTTP/1.1 200 OK"), "{out}");
+        assert!(out.contains(r#""name":"Ana""#), "{out}");
+    }
+
+    #[test]
+    fn unknown_paths_and_methods_still_404() {
+        let out = ask(Duration::ZERO, Duration::ZERO, &[b"GET /server.cfg HTTP/1.1\r\n\r\n"]);
+        assert!(out.starts_with("HTTP/1.1 404 Not Found"), "{out}");
+        let out = ask(Duration::ZERO, Duration::ZERO, &[b"POST /players.json HTTP/1.1\r\n\r\n"]);
+        assert!(out.starts_with("HTTP/1.1 404 Not Found"), "{out}");
+    }
+
+    /// Polls until `n` connections are pending (they reach accept() a moment after connect()).
+    fn wait_pending(h: &mut Http, now: Instant, n: usize) {
+        for _ in 0..200 {
+            h.poll_at(now, || panic!("nothing to answer"));
+            if h.pending.len() >= n {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("{} pending, not {n}", h.pending.len());
+    }
+
+    #[test]
+    fn a_silent_connection_is_dropped_in_time() {
+        let mut h = Http::bind("127.0.0.1:0").unwrap();
+        let addr = h.listener.local_addr().unwrap();
+        let mut c = TcpStream::connect(addr).unwrap();
+        let t0 = Instant::now();
+        wait_pending(&mut h, t0, 1);
+        h.poll_at(t0 + REQUEST_WAIT - Duration::from_millis(1), || panic!("nothing to answer"));
+        assert_eq!(h.pending.len(), 1);
+        h.poll_at(t0 + REQUEST_WAIT, || panic!("nothing to answer"));
+        assert_eq!(h.pending.len(), 0);
+        // Closed without an answer.
+        c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut out = Vec::new();
+        let _ = c.read_to_end(&mut out);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn idle_connections_are_capped() {
+        let mut h = Http::bind("127.0.0.1:0").unwrap();
+        let addr = h.listener.local_addr().unwrap();
+        let t0 = Instant::now();
+        let _idle: Vec<TcpStream> = (0..MAX_PENDING + 5).map(|_| TcpStream::connect(addr).unwrap()).collect();
+        for _ in 0..100 {
+            h.poll_at(t0, || panic!("nothing to answer"));
+            assert!(h.pending.len() <= MAX_PENDING);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(h.pending.len(), MAX_PENDING);
     }
 }

@@ -787,7 +787,7 @@ fn main() {
     let mut public: Vec<(String, String)> = Vec::new();
     let mut rt = load_resources(&opts, &mut core, &mut public);
     // FXServer's info.json, players.json and dynamic.json, on the TCP port of the same number.
-    let http = match vimp_server::http::Http::bind(&bind) {
+    let mut http = match vimp_server::http::Http::bind(&bind) {
         Ok(h) => Some(h),
         Err(e) => {
             log(&format!("http: cannot listen on tcp {bind}: {e} (no info.json)"));
@@ -863,7 +863,7 @@ fn main() {
         }
         let pass_start = Instant::now();
         handle_in(rt.as_mut(), &mut core);
-        if let Some(h) = &http {
+        if let Some(h) = &mut http {
             h.poll(|| vimp_server::http::Info {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 max,
