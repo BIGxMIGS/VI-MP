@@ -130,6 +130,10 @@ target_compile_options(netlost_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(roster_test roster_test.cpp)
 target_compile_options(roster_test PRIVATE /W4 /EHsc /utf-8)
 
+# serverui_test: serverui.h (the parts of the built-in interface a server turns off), no game.
+add_executable(serverui_test serverui_test.cpp)
+target_compile_options(serverui_test PRIVATE /W4 /EHsc /utf-8)
+
 # anim_test: the animation sync's pure decisions (anim.h: motion, jumps, getting in and out, seats, wire data), no game.
 add_executable(anim_test anim_test.cpp)
 target_compile_options(anim_test PRIVATE /W4 /EHsc /utf-8)

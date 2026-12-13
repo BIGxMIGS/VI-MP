@@ -85,6 +85,19 @@
 # How often each player sends its pose, for the players of this server (replicated: setr). 10 to 60; a player never
 # sends more than one a frame. Default: 20. Clients before 0.2.9 take more than 30 as 30.
 #setr vimp_pose_hz 20
+# VI:MP's own interface, for the players of this server (replicated: setr), whatever their vimp.ini says. For a
+# server with an interface of its own (a chat page, its own name tags, a HUD). off: that part is not drawn.
+#   vimp_builtin_ui   all of the parts below
+#   vimp_ui_tags      name tags over the other players
+#   vimp_ui_players   the player list (F3)
+#   vimp_ui_notices   notices, top left
+#   vimp_ui_chat      the text chat: no lines, its key does nothing, no client commands (carry the chat with a
+#                     resource: chatMessage and ExecutePlayerCommand, docs/RESOURCES.md)
+#   vimp_ui_voice     the voice chip ("PUSH N TO TALK", who talks); the voice itself stays
+#   vimp_ui_badge     the connection badge, bottom left
+# A part's own convar wins over vimp_builtin_ui (off with vimp_ui_badge on: only the badge stays). The join screen,
+# the connection-lost box and the settings menu always stay. Default: all on. Clients before this version ignore it.
+#setr vimp_builtin_ui off
 # Datagrams read in one pass of the server's loop (those already waiting). 1 to 1024; 1: one a pass, as before 0.2.9.
 # Default: 64.
 #set vimp_recv_batch 64

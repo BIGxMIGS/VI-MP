@@ -34,6 +34,7 @@
 #include "interp.h"
 #include "netlost.h"
 #include "roster.h"
+#include "serverui.h"
 #include "chatedit.h"
 #include "chatcmd.h"
 #include "anim.h"
@@ -1237,9 +1238,21 @@ int convarInt(const char* name, int lo, int hi) {
     return static_cast<int>(std::max<long>(lo, std::min<long>(hi, n)));
 }
 
+// The parts of our own interface this server turned off (serverui.h: setr vimp_builtin_ui / vimp_ui_*), read with
+// the values above; nothing off once we leave (the convars go with the server).
+serverui::Off g_srvUi;
+void applyServerUi() {
+    serverui::Off o = serverui::read([](const char* name) { return scripts::serverConvar(name); });
+    if (o == g_srvUi) return;
+    if (o.any()) logf("ui: this server turned off: %s (its vimp_builtin_ui / vimp_ui_* convars)", o.list().c_str());
+    else logf("ui: every part of the interface is back (no server turns one off)");
+    g_srvUi = o;
+}
+
 void applyServerSync(uint64_t now) {
     if (now < g_syncReadAt) return;
     g_syncReadAt = now + 1000;
+    applyServerUi();
     int hz = convarInt("vimp_pose_hz", 10, 60);
     int poseMs = hz > 0 ? (1000 + hz / 2) / hz : 50;
     if (poseMs != g_poseMs) {
@@ -6531,7 +6544,7 @@ void tickBody() {
     g_step = "ui";
     ui::draw(me, me.valid(), now);
     // Voice, bottom right: are we talking, does the server pass it on, who else talks (voice_ui.h).
-    voiceui::draw(now);
+    if (!g_srvUi.part[serverui::kVoice]) voiceui::draw(now);
     // The settings menu (menu_key, F2) on top, and vimp.ini changes while playing (settings.h).
     g_step = "settings";
     settings::frame(now);
