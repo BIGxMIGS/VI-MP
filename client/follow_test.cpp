@@ -59,7 +59,75 @@ struct Result {
     int skipped = 0, issued = 0, kills = 0, slowRetasks = 0;
     double legRun = 0, wantRun = 0;  // running: metres its legs ran (frames not placed) and its player's in the same frames
     int jumps = 0;  // placings under teleportM that moved the ped over 0.5 m at once (seen as a jump)
+    int snaps = 0;  // snap: placings because a gap lasted
 };
+
+// snap (catchup_mode=snap): the rules alone, on a pose that stands or moves at 4 m/s along x, the copy held where the
+// test puts it. Placed only when the gap lasts; never slid.
+static bool snapRules() {
+    follow::Params k;
+    k.snap = true;
+    k.catchupRate = 3.0f;  // the server's: must not slide in snap mode
+    k.leadGoalMinM = 5.0f;
+    bool ok = true;
+    auto stepAt = [&](follow::State& s, float behind, float speed, uint64_t t) {
+        follow::Target tg{};
+        tg.pos[0] = 100.0f, tg.vel[0] = speed, tg.gait = speed > 0.5f ? 2 : 0;
+        float cur[3] = {100.0f - behind, 0, 0}, v[3] = {0, 0, 0};
+        return follow::step(follow::LEAD, k, s, tg, cur, v, t);
+    };
+    auto expect = [&](bool c, const char* what) {
+        if (!c) std::printf("  FAILED: snap: %s\n", what);
+        ok = ok && c;
+    };
+    {  // moving, 6 m behind: not before 1.5 s, at the pose once it lasted
+        follow::State s;
+        bool early = false, slid = false;
+        for (uint64_t t = 1000; t < 2400; t += 33) {
+            follow::Step o = stepAt(s, 6.0f, 4.0f, t);
+            early = early || o.place;
+            slid = slid || o.caught;
+        }
+        follow::Step o = stepAt(s, 6.0f, 4.0f, 2520);
+        expect(!early && !slid, "a moving copy 6 m behind was placed or slid before 1.5 s");
+        expect(o.place && !o.caught && std::fabs(o.placePos[0] - 100.0f) < 0.01f && s.snaps == 1, "not placed at its pose after 1.5 s");
+    }
+    {  // a short gap does not count: 6 m for 1 s, back to 2 m, 6 m again for 1 s
+        follow::State s;
+        bool placed = false;
+        for (uint64_t t = 1000; t < 2000; t += 33) placed = stepAt(s, 6.0f, 4.0f, t).place || placed;
+        for (uint64_t t = 2000; t < 2300; t += 33) placed = stepAt(s, 2.0f, 4.0f, t).place || placed;
+        for (uint64_t t = 2300; t < 3300; t += 33) placed = stepAt(s, 6.0f, 4.0f, t).place || placed;
+        expect(!placed, "two short gaps of 1 s added up to a placing");
+    }
+    {  // moving 3 m behind (under 5 m) for 5 s: never placed, never slid
+        follow::State s;
+        bool any = false;
+        for (uint64_t t = 1000; t < 6000; t += 33) {
+            follow::Step o = stepAt(s, 3.0f, 4.0f, t);
+            any = any || o.place;
+        }
+        expect(!any, "a copy 3 m behind its moving player was placed or slid");
+    }
+    {  // standing 1 m off its spot: placed after 3 s; 0.5 m off: never
+        follow::State s, s2;
+        bool early = false, near = false;
+        for (uint64_t t = 1000; t < 3950; t += 33) {
+            early = stepAt(s, 1.0f, 0.0f, t).place || early;
+            near = stepAt(s2, 0.5f, 0.0f, t).place || near;
+        }
+        bool late = stepAt(s, 1.0f, 0.0f, 4050).place;
+        for (uint64_t t = 3950; t < 9000; t += 33) near = stepAt(s2, 0.5f, 0.0f, t).place || near;
+        expect(!early && late, "a standing copy 1 m off was not placed at 3 s (or placed before)");
+        expect(!near, "a standing copy 0.5 m off was placed");
+    }
+    {  // teleport_m still places at once
+        follow::State s;
+        expect(stepAt(s, 9.0f, 4.0f, 1000).place, "9 m off was not placed at once");
+    }
+    std::printf("  snap rules: %s\n", ok ? "ok" : "FAILED");
+    return ok;
+}
 
 // The point ahead the ped is sent to: `aheadMs` later on the path; with `adapt`, nearer where the path turns
 // between now and there (as vimp.cpp's ahead_adapt).
@@ -98,6 +166,7 @@ static bool g_adapt = false;
 static float g_arriveSlowM = 0.0f;  // the ped slows down within this of its goal, as the game's do (0: never)
 static float g_restart = 1.0f;      // a new walk order while walking keeps this share of its speed (the stride restarts)
 static float g_goalMinM = 0.0f;     // follow::Params::leadGoalMinM
+static bool g_snap = false;         // follow::Params::snap
 
 // rateWorks=false: SET_PED_MOVE_RATE_OVERRIDE plays the animation faster but the ped covers no more ground (what the
 // game showed: a copy 1.3 m behind at its sender's 1.9 m/s with the rate at 1.4). The game also takes its time to
@@ -116,6 +185,7 @@ static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWork
     k.leadGoalMinM = g_goalMinM;
     k.retaskTurnDeg = 12.0f;
     k.catchupRate = catchupRate;
+    k.snap = g_snap;
     if (movingFromM >= 0) k.catchupMovingFromM = movingFromM;
     if (movingToM >= 0) k.catchupMovingToM = movingToM;
     double startAt = -1;
@@ -216,6 +286,7 @@ static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWork
     }
     res.skipped = s.skipped;
     res.issued = s.issued;
+    res.snaps = s.snaps;
     res.slowRetasks = s.slowRetasks;
     if (res.n) res.avg /= res.n;
     if (res.nRun) res.avgRun /= res.nRun;
@@ -425,6 +496,37 @@ int main(int argc, char** argv) {
                  fitted.jumps == 0 && fittedN.avgRun <= gaitOnlyN.avgRun + 0.05 && fittedN.jumps == 0;
     if (!fitOk) std::printf("  FAILED: a pace fitted to its player should run more on its own legs and be slid less\n");
     catchupOk = catchupOk && fitOk;
+    // rp-sync-v2: catchup_mode=snap against the slides as Riviera runs them (catchup_rate 3, the server's), both with
+    // 0.2.9's pace and far goal, a ped as the game's (rates over 1.15 dropped, slows near its goal, a new order costs a
+    // fifth of its speed, 300 ms to start), gaits as fast and 25 % slow. Snap slides on no frame (legs on every frame its
+    // player moves), places rarely, and the copy is not much further off running.
+    g_gameRate = true;
+    g_rateCap = 1.15f;
+    g_blendGain = 2.0f;
+    g_goalMinM = 5.0f;
+    g_arriveSlowM = 3.0f;
+    g_restart = 0.8f;
+    Result slides = run(rows, follow::LEAD, true, 300, 3.0f, true, 1.0f, -1, -1, 0.6f, 4),
+           slidesSlow = run(rows, follow::LEAD, true, 300, 3.0f, true, 0.75f, -1, -1, 0.6f, 4);
+    g_snap = true;
+    Result snapR = run(rows, follow::LEAD, true, 300, 3.0f, true, 1.0f, -1, -1, 0.6f, 4),
+           snapSlow = run(rows, follow::LEAD, true, 300, 3.0f, true, 0.75f, -1, -1, 0.6f, 4);
+    g_snap = false;
+    g_gameRate = false;
+    g_rateCap = 0.0f;
+    g_blendGain = 0.0f;
+    g_goalMinM = 0.0f;
+    g_arriveSlowM = 0.0f;
+    g_restart = 1.0f;
+    std::printf("  slides (catchup 3) against snap: slid while moving %.0f %% / %.0f %% (25 %% slow %.0f %% / %.0f %%); legs %.0f %% / %.0f %% "
+                "(%.0f %% / %.0f %%); running off %.2f / %.2f m (%.2f / %.2f m); off %.2f / %.2f m; snaps %d (%d), placed %d / %d\n",
+                share(slides), share(snapR), share(slidesSlow), share(snapSlow), legs(slides), legs(snapR), legs(slidesSlow), legs(snapSlow),
+                slides.avgRun, snapR.avgRun, slidesSlow.avgRun, snapSlow.avgRun, slides.avg, snapR.avg, snapR.snaps, snapSlow.snaps, slides.placed,
+                snapR.placed);
+    bool snapOk = snapRules() && share(snapR) == 0 && share(snapSlow) == 0 && legs(snapR) >= legs(slides) && legs(snapSlow) >= legs(slidesSlow) &&
+                  snapR.avgRun <= slides.avgRun + 0.75 && snapSlow.avgRun <= slidesSlow.avgRun + 0.75 && snapR.placed <= slides.placed + 2;
+    if (!snapOk) std::printf("  FAILED: snap should slide on no frame, run on its own legs, and stay near\n");
+    catchupOk = catchupOk && snapOk;
     bool ok = catchupOk && blend.avg < task.avg && blend.avgRun < task.avgRun && blend.avg < 0.5 && blend.placed <= task.placed &&
               lead.avg < task.avg;
     ok = ok && trimBad == 0;

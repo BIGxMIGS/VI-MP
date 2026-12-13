@@ -170,6 +170,10 @@ struct Settings {
     float rateCap = 1.15f;                   // rate_cap: lead's walk animation rate at most this (the game drops a rate above 1.15; 0: as before)
     float blendGain = 2.0f;                  // blend_gain: lead fits the copy's pace (walk..sprint) to its player's speed (0: the gait, as before)
     float leadGoalMinM = 5.0f;               // lead_goal_min_m: lead's walk order aims at least this far while its player moves (0: 1-2 m, as before)
+    // rp-sync-v2 (each also from the server, for A/B: vimp_catchup_mode, vimp_walk_order, vimp_ahead_cap):
+    bool catchupSnap = true;                 // catchup_mode=snap: never slid, placed only when a gap lasts (follow.h); slide: as 0.2.9
+    bool walkStraight = true;                // walk_order=straight: TASK_GO_STRAIGHT_TO_COORD (rp-beta6 probe 8); anymeans: as 0.2.9
+    bool aheadCap = true;                    // ahead_cap=1: ahead_ms / lead_ms never past the newest pose (no guessed target)
     int catchupMovingEvery = 4;              // catchup_moving_every: a moving copy is slid one frame in this many (1: every frame)
     float trimMaxM = 0.0f;                   // trim_max_m: a moving, animating copy set at most this toward its pose a frame (0: off; follow.h)
     float maxRate = 1.4f;                    // max_rate: lead's fastest walk animation while catching up (1.6 crashed the game while sprinting)
@@ -690,6 +694,9 @@ void loadSettings() {
     g_cfg.rateCap = std::max(0.0f, static_cast<float>(std::atof(iniString("rate_cap", "1.15").c_str())));
     g_cfg.blendGain = std::clamp(static_cast<float>(std::atof(iniString("blend_gain", "2").c_str())), 0.0f, 20.0f);
     g_cfg.leadGoalMinM = std::clamp(static_cast<float>(std::atof(iniString("lead_goal_min_m", "5").c_str())), 0.0f, 30.0f);
+    g_cfg.catchupSnap = iniString("catchup_mode", "snap") != "slide";
+    g_cfg.walkStraight = iniString("walk_order", "straight") != "anymeans";
+    g_cfg.aheadCap = iniString("ahead_cap", "1") != "0";
     // catchup_rate 1.5 by default (12-12 test, 0.2.7): without it a running copy fell 0.9-1.3 m behind and was placed half
     // way past 3 m 1.2-1.3 times a second, seen as running in place and jumping.
     g_cfg.catchupRate = std::max(0.0f, std::min(10.0f, static_cast<float>(std::atof(iniString("catchup_rate", "1.5").c_str()))));
@@ -883,6 +890,9 @@ void loadSettings() {
          "ahead_ms %d, lead_ms %d, voice %d, debug %d, dev %d",
          (int)g_cfg.playersOnly, (int)g_cfg.carCommand, (unsigned long long)g_cfg.carFallback, g_cfg.carClear, g_cfg.carSnap,
          g_cfg.carPull, g_cfg.aheadMs, g_cfg.leadMs, (int)g_cfg.voice, (int)g_cfg.debug, (int)g_cfg.dev);
+    logf("rp-sync-v2: walk_order %s, catchup_mode %s, ahead_cap %d (the server may change each: vimp_walk_order, "
+         "vimp_catchup_mode, vimp_ahead_cap)", g_cfg.walkStraight ? "straight" : "anymeans", g_cfg.catchupSnap ? "snap" : "slide",
+         (int)g_cfg.aheadCap);
     logf("pause: pause_keep_running %d, pause_world_runs %d, pause_block %d; world: world_sweep %d s within %.0f m (players_only %d, "
          "empty_world %d)", (int)g_cfg.pauseKeepRunning, (int)g_cfg.pauseWorldRuns, (int)g_cfg.pauseBlock, g_cfg.worldSweep, g_cfg.worldSweepRadius,
          (int)g_cfg.playersOnly, (int)g_cfg.emptyWorld);
@@ -988,6 +998,9 @@ struct Remote {
     std::string name;
     uint64_t model = 0;
     uint64_t nextTaskCheck = 0;  // task_check
+    float psTarget[2] = {}, psDir[2] = {}, psMbr = -1;  // walk_order=straight: the go-straight order now running (0 at: none)
+    uint64_t psAt = 0;
+    int psGiven = 0, psKept = 0, psDead = 0;
     uint64_t delayedJumpAt = 0;  // jump ways 10-12: when the jump order goes
     int lastTaskStatus = -1, taskStatusLogs = 0, taskRedo = 0;
     bool haveInfo = false;
@@ -1293,6 +1306,53 @@ void applyServerUi() {
     g_srvUi = o;
 }
 
+// A yes/no setting the server may hold (replicated convar `name`: `on` or `off`), else vimp.ini's (kept in `ini`,
+// -1 while the server's is not in force).
+int g_iniSnap = -1, g_iniStraight = -1, g_iniAheadCap = -1;
+void serverSwitch(const char* name, const char* on, const char* off, bool& value, int& ini) {
+    std::string v = scripts::serverConvar(name);
+    if (v == on || v == off) {
+        if (ini < 0) ini = value ? 1 : 0;
+        bool want = v == on;
+        if (value != want) {
+            logf("sync: %s %s (server's; vimp.ini says %s)", name, v.c_str(), ini ? on : off);
+            value = want;
+        }
+    } else if (ini >= 0) {
+        logf("sync: %s back to vimp.ini's %s", name, ini ? on : off);
+        value = ini != 0;
+        ini = -1;
+    }
+}
+
+// TASK_GO_STRAIGHT_TO_COORD as the game reads it (rp-beta6 probe 7, from the exe: handler 0x44C5BE0 copies argument
+// cells 2-11 byte for byte into an 80-byte C struct and calls 0x44E7260). The struct is packed by 4 bytes:
+//   +0x00 target x, y, z, w   +0x10 f32 speed (move blend ratio)   +0x14 i32 timeout ms (-1 none)
+//   +0x18 u8 flag             +0x1C f32 slide distance             +0x20 f32 final heading (40000 = none)
+//   +0x24 16-byte entity to face (zero: none)                     +0x40 x, y, z, w to face (all zero: use +0x20)
+void goStraightCells(Entity ped, float x, float y, float z, float speed, int32_t timeoutMs, float slide, float heading) {
+    uint8_t s[80] = {};
+    std::memcpy(s + 0x00, &x, 4);
+    std::memcpy(s + 0x04, &y, 4);
+    std::memcpy(s + 0x08, &z, 4);
+    std::memcpy(s + 0x10, &speed, 4);
+    std::memcpy(s + 0x14, &timeoutMs, 4);
+    std::memcpy(s + 0x1C, &slide, 4);
+    std::memcpy(s + 0x20, &heading, 4);
+    uint64_t c[10];
+    std::memcpy(c, s, sizeof c);
+    vh::invoke<void>(0xB0E190742894A84Bull, ped, c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9]);
+}
+
+// A move blend ratio for a speed (m/s), piecewise between GTA VI's gait speeds (walk ~1.8, run ~4.2, sprint ~6.5 m/s
+// for a player's ped): 0-1 walking, 1-2 running, 2-3 sprinting (rp-beta6 probe 8, seen better in game on 13-12).
+float mbrForSpeed(float v) {
+    if (v <= 0.05f) return 0.0f;
+    if (v <= 1.8f) return std::fmax(0.3f, v / 1.8f);
+    if (v <= 4.2f) return 1.0f + (v - 1.8f) / 2.4f;
+    return std::fmin(3.0f, 2.0f + (v - 4.2f) / 2.3f);
+}
+
 void applyServerSync(uint64_t now) {
     if (now < g_syncReadAt) return;
     g_syncReadAt = now + 1000;
@@ -1359,6 +1419,10 @@ void applyServerSync(uint64_t now) {
         g_cfg.blendAsSpeed = g_iniBlend != 0;
         g_iniBlend = -1;
     }
+    // rp-sync-v2's switches, for A/B from the server: one of the two words, else vimp.ini's.
+    serverSwitch("vimp_catchup_mode", "snap", "slide", g_cfg.catchupSnap, g_iniSnap);
+    serverSwitch("vimp_walk_order", "straight", "anymeans", g_cfg.walkStraight, g_iniStraight);
+    serverSwitch("vimp_ahead_cap", "1", "0", g_cfg.aheadCap, g_iniAheadCap);
 }
 
 bool logServerTime(uint32_t& ms) {
@@ -2482,6 +2546,41 @@ int senderIntervalMs(const Remote& rm) {
     size_t n = 0;
     for (size_t i = rm.samples.size() - std::min<size_t>(rm.samples.size(), 24); i < rm.samples.size(); ++i) times[n++] = rm.samples[i].first;
     return jitter::senderInterval(times, n);
+}
+
+// walk_order=straight: a new go-straight order only when it changes something (each order restarts the stride): the
+// way turned past 20 deg, the copy is past half way to the last target, it is 1.5 m off the ordered line, the blend
+// ratio moved by 0.4, 3 s passed, or the order no longer moves the copy (a stop, a placing, a jump or a stance cleared
+// it): 0.6 s after it, the copy under 0.3 m/s while it should walk. Not GET_SCRIPT_TASK_STATUS: the probe logs never
+// showed what a running go-straight order answers (only 7, from copies that stood). True: keep the order running.
+bool keepStraight(Remote& rm, const float cur[3], float tx, float ty, float mbr, uint64_t now) {
+    float dx = tx - cur[0], dy = ty - cur[1], dl = std::sqrt(dx * dx + dy * dy);
+    if (dl < 0.1f) return true;
+    float nx = dx / dl, ny = dy / dl;
+    bool renew = !rm.psAt || now - rm.psAt > 3000 || std::fabs(mbr - rm.psMbr) > 0.4f;
+    if (!renew) {
+        float cosA = nx * rm.psDir[0] + ny * rm.psDir[1];
+        float ox = rm.psTarget[0] - cur[0], oy = rm.psTarget[1] - cur[1];
+        float along = ox * rm.psDir[0] + oy * rm.psDir[1];
+        float lateral = std::fabs(ox * rm.psDir[1] - oy * rm.psDir[0]);
+        renew = cosA < 0.9397f || along < 4.0f || lateral > 1.5f;  // 20 deg; past half of the 8 m horizon
+    }
+    if (!renew && mbr > 0.2f && now - rm.psAt > 600 && ENTITY::GET_ENTITY_SPEED(rm.ped) < 0.3f) {
+        renew = true;
+        ++rm.psDead;
+    }
+    if (!renew) { ++rm.psKept; return true; }
+    rm.psTarget[0] = tx; rm.psTarget[1] = ty; rm.psDir[0] = nx; rm.psDir[1] = ny; rm.psMbr = mbr; rm.psAt = now;
+    ++rm.psGiven;
+    return false;
+}
+
+// ahead_cap: how far past the render time a target may look without going past the newest pose (no guess).
+uint32_t aheadRoom(const Remote& rm, uint64_t now, uint32_t wanted) {
+    if (!g_cfg.aheadCap || rm.samples.empty()) return wanted;
+    int32_t room = tdiff(rm.samples.back().first, renderTime(rm, now));
+    if (room <= 0) return 0;
+    return std::min(wanted, static_cast<uint32_t>(room));
 }
 
 // Once a frame, for every remote: its delay toward what its sender's poses need.
@@ -3875,6 +3974,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             if (speed < 2.0f) k = std::min(k, 0.6f);
             ahead = static_cast<uint32_t>(ahead * k);
         }
+        ahead = aheadRoom(rm, now, ahead);  // ahead_cap: no further than the newest pose
         if (poseAt(rm, renderTime(rm, now) + ahead, pf) &&
             std::hypot(pf.pos[0] - p.pos[0], pf.pos[1] - p.pos[1]) < 8.0f) {
             p.pos[0] = pf.pos[0];
@@ -4012,7 +4112,9 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     fk.maxRate = g_cfg.maxRate;
     fk.minRate = g_cfg.minRate;
     if (g_cfg.taskMs > 0) fk.taskEveryMs = static_cast<uint32_t>(g_cfg.taskMs);
-    fk.retaskTurnDeg = g_cfg.retaskDeg;
+    // walk_order=straight holds orders back itself (keepStraight, which also sees an order that died): follow.h's hold
+    // would keep a stopped or placed copy standing up to retask_max (1.2 s).
+    fk.retaskTurnDeg = g_cfg.walkStraight && g_cfg.move == follow::LEAD ? 0.0f : g_cfg.retaskDeg;
     fk.catchupRate = g_cfg.catchupRate;
     fk.catchupFromM = g_cfg.catchupFromM;
     fk.catchupToM = g_cfg.catchupToM;
@@ -4025,6 +4127,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     fk.rateCap = g_cfg.rateCap;
     fk.leadGoalMinM = g_cfg.leadGoalMinM;
     fk.blendGain = g_cfg.blendGain;
+    fk.snap = g_cfg.catchupSnap;
     follow::Target tg{};
     for (int i = 0; i < 3; ++i) {
         tg.pos[i] = p.pos[i];
@@ -4034,7 +4137,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     tg.gait = p.flags & GAIT_MASK;
     {
         Pose pa;  // the path 0.7 s later, from the timeline (the mirror has 1.5 s of it; a player 0.12 s, then a guess)
-        if (g_cfg.leadMs > 0 && poseAt(rm, renderTime(rm, now) + static_cast<uint32_t>(g_cfg.leadMs), pa) &&
+        if (g_cfg.leadMs > 0 && poseAt(rm, renderTime(rm, now) + aheadRoom(rm, now, static_cast<uint32_t>(g_cfg.leadMs)), pa) &&
             std::isfinite(pa.pos[0]) && std::isfinite(pa.pos[1]) && std::hypot(pa.pos[0] - p.pos[0], pa.pos[1] - p.pos[1]) < 15.0f) {
             tg.haveAhead = true;
             for (int i = 0; i < 3; ++i) tg.ahead[i] = pa.pos[i];
@@ -4145,6 +4248,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     }
     // aim_sync: an aiming copy keeps its weapon up; its walk and stand orders become aim orders.
     bool aimHolds = aimsync::frame(id, rm, o, curA, p.pos[2], now);
+    bool straightNow = g_cfg.walkStraight && g_cfg.move == follow::LEAD;
     if (o.task && !aimHolds) {
         // blend_as=speed: give the walk order the speed itself (m/s, a little more while behind), in case
         // this build reads that argument as a speed; gait (default): 1 walk, 2 run, 3 sprint as in GTA V.
@@ -4153,16 +4257,39 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             float sp = std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]);
             b = std::fmax(1.0f, sp * (o.behind > 0.3f ? 1.25f : 1.05f));
         }
-        bb(id, "goto", o.goal, b);
-        TASK::TASK_GO_TO_COORD_ANY_MEANS(rm.ped, vec(o.goal[0], o.goal[1], o.goal[2]), b, Entity{}, FALSE, 0, g_cfg.anyMeansRange);
+        float sp = std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]);
+        if (straightNow && sp > 0.5f) {
+            // walk_order=straight (rp-beta6 probe 8): far along the way, so the copy never sees its end coming (>= 8 m,
+            // 2 s of the speed), at a blend ratio from the speed it must make, a little more while behind (v + 0.6 x the
+            // gap along the way, at most 1.4 v + 1). A new order only when it changes something (keepStraight).
+            float gx = o.goal[0] - curA[0], gy = o.goal[1] - curA[1], gl = std::sqrt(gx * gx + gy * gy);
+            float horizon = std::fmax(8.0f, 2.0f * sp);
+            float tx = o.goal[0], ty = o.goal[1];
+            if (gl > 0.1f) { tx = curA[0] + gx / gl * horizon; ty = curA[1] + gy / gl * horizon; }
+            float want = std::fmin(sp + 0.6f * std::fmax(o.behind, 0.0f), 1.4f * sp + 1.0f);
+            float mbr = mbrForSpeed(want);
+            if (!keepStraight(rm, curA, tx, ty, mbr, now)) {
+                float to[3] = {tx, ty, o.goal[2]};
+                bb(id, "straight", to, mbr);
+                goStraightCells(rm.ped, tx, ty, o.goal[2], mbr, -1, 0.0f, 40000.0f);
+            }
+        } else {
+            // Its player stopped (or walk_order=anymeans): to the very spot, where the go-to arrives and stops.
+            rm.psAt = 0;
+            bb(id, "goto", o.goal, b);
+            TASK::TASK_GO_TO_COORD_ANY_MEANS(rm.ped, vec(o.goal[0], o.goal[1], o.goal[2]), b, Entity{}, FALSE, 0, g_cfg.anyMeansRange);
+        }
     }
+    if (o.place && !o.caught) rm.psAt = 0;  // a placing may end the order: the next one goes at once
     if (o.stand && !aimHolds) {
+        rm.psAt = 0;
         bb(id, "stand");
         TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
         TASK::TASK_STAND_STILL(rm.ped, -1);
     }
-    // blend_gain: the pace fitted to its player's speed, held every frame (no new order, no restarted stride).
-    if (o.moveBlend > 0 && !aimHolds) {
+    // blend_gain: the pace fitted to its player's speed, held every frame (no new order, no restarted stride). Not under
+    // a go-straight order: its blend ratio is on its own scale (0-1 walk, 1-2 run, 2-3 sprint) and set with the order.
+    if (o.moveBlend > 0 && !aimHolds && !(straightNow && rm.psAt)) {
         PED::SET_PED_MAX_MOVE_BLEND_RATIO(rm.ped, 3.0f);
         TASK::SET_PED_DESIRED_MOVE_BLEND_RATIO(rm.ped, o.moveBlend);
         ++rm.diagMove.blendN;
@@ -4868,12 +4995,17 @@ float g_mePrev[3] = {};
 uint32_t g_resentSeen = 0;
 
 // "moving: 1.20 m behind, 0.30 m beside, placed 2, rate 1.35": where a moving copy is against its pose this second.
-std::string moveText(const Remote::MoveStats& m) {
+std::string moveText(const Remote& rm) {
+    const Remote::MoveStats& m = rm.diagMove;
     if (!m.n) return "";
-    char b[340];
-    std::snprintf(b, sizeof b, " | moving: %.2f m behind, %.2f m beside, placed %d, caught up %d frames, trimmed %d, rate %.2f, orders %d (%d held back, %d as it went slow), pace %.2f",
+    char b[460];
+    // rp-sync-v2: straight = go-straight orders given / kept running / given again because the last one stopped moving
+    // the copy (since the start); snaps = placings because a gap lasted (catchup_mode=snap).
+    std::snprintf(b, sizeof b, " | moving: %.2f m behind, %.2f m beside, placed %d, caught up %d frames, trimmed %d, rate %.2f, orders %d (%d held back, %d as it went slow), pace %.2f"
+                  " | %s, %s: straight %d given %d kept %d dead, snaps %d",
                   m.behindSum / m.n, m.besideSum / m.n, m.places, m.caught, m.trimmed, m.rateN ? m.rateSum / m.rateN : 0.0, m.orders, m.held, m.slowOrders,
-                  m.blendN ? m.blendSum / m.blendN : 0.0);
+                  m.blendN ? m.blendSum / m.blendN : 0.0, g_cfg.walkStraight ? "straight" : "anymeans", g_cfg.catchupSnap ? "snap" : "slide",
+                  rm.psGiven, rm.psKept, rm.psDead, rm.follow.snaps);
     return b;
 }
 
@@ -4977,7 +5109,7 @@ void diagFrame(Ped me, uint64_t now) {
                  rm.lastData ? (long long)(now - rm.lastData) : -1LL,
                  rm.localClock ? g_cfg.mirrorDelayMs : static_cast<int>(tdiff(sharedNow(now), renderTime(rm, now))),
                  rm.vehNet ? (", in car #" + std::to_string(rm.vehNet) + " seat " + std::to_string(rm.seat)).c_str() : "",
-                 moveText(rm.diagMove).c_str());
+                 moveText(rm).c_str());
         rm.diagMove = Remote::MoveStats{};
         rm.diagFrames = rm.starved = 0;
         rm.diagErrSum = rm.diagErrMax = 0;
