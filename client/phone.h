@@ -65,6 +65,31 @@ int patch(HMODULE m) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
+// vimp.asi is unloaded while the game goes on (the Insert key): every import pointed at hook goes back to the real
+// one, or the game would call into a module that is gone (or, kept, into the old copy's state).
+void restore() {
+    if (!g_real) return;
+    for (HMODULE m : g_done) {
+        __try {
+            auto base = reinterpret_cast<uint8_t*>(m);
+            auto dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
+            if (dos->e_magic != IMAGE_DOS_SIGNATURE) continue;
+            auto nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+            auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+            if (nt->Signature != IMAGE_NT_SIGNATURE || !dir.VirtualAddress) continue;
+            for (auto d = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); d->Name; ++d) {
+                for (auto t = reinterpret_cast<IMAGE_THUNK_DATA*>(base + d->FirstThunk); t->u1.Function; ++t) {
+                    if (t->u1.Function != reinterpret_cast<ULONG_PTR>(&hook)) continue;
+                    DWORD old = 0;
+                    if (!VirtualProtect(&t->u1.Function, sizeof(ULONG_PTR), PAGE_READWRITE, &old)) continue;
+                    t->u1.Function = reinterpret_cast<ULONG_PTR>(g_real);
+                    VirtualProtect(&t->u1.Function, sizeof(ULONG_PTR), old, &old);
+                }
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+}
+
 // Looks at the process's modules: the layer and the game, not Windows' own, not ViceHook, not us.
 void look() {
     if (!g_real) g_real = reinterpret_cast<KeyFn>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetAsyncKeyState"));

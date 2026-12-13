@@ -231,6 +231,9 @@ car_lift=2
 ; off. car_spin_pull: how hard it is turned toward its pose's angles (1/s, 2 rad/s at most).
 car_spin=world
 car_spin_pull=4
+; car_spin_write=1: also give the copy that spin as its angular velocity (SET_ENTITY_ANGULAR_VELOCITY), as 0.2.9-beta.4
+; did. Off by default: while it was written on a copy nearby, players could not get out of their own cars.
+car_spin_write=0
 ; Text chat (1/0) and the key that opens it: Enter (default), a letter, a digit or F1-F24.
 chat=1
 ; chat_font_warm=1: the font of what players type is loaded as you join a server, not in the frame the first line of
@@ -340,6 +343,9 @@ passenger_key=G
 map_key=DOWN
 map_show_s=8
 map_lift=200
+; In a vehicle the game shows its minimap the whole time: the badge and the chat stay up while you sit in one.
+; map_lift_vehicle=0: only the key lifts them, as before.
+map_lift_vehicle=1
 ; passenger_seats=model: no more people in a car than its model has seats (a two-seater took three in beta.3); max:
 ; as beta.3. passenger_stay=1: the game moving you over to an empty driver's seat after G puts you back in your seat
 ; (passenger_flag: the ped flag set meanwhile to stop that move, 184 as in GTA V; 0: none). 0: as beta.3.

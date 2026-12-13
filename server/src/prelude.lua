@@ -600,6 +600,9 @@ if not IS_SERVER then
 		return host.voice_talking and host.voice_talking(GetPlayerServerId(p)) or false
 	end
 	NetworkIsPlayerTalking = MumbleIsPlayerTalking
+
+	-- GTA VI has no IS_PAUSE_MENU_ACTIVE: the client tells it from the game asking to pause (Escape's menu).
+	function IsPauseMenuActive() return host.pause_menu and host.pause_menu() or false end
 	function MumbleSetVolumeOverrideByServerId(id, v) voice.overrides[id] = v; changed() end
 	MumbleSetVolumeOverride = function(p, v) MumbleSetVolumeOverrideByServerId(GetPlayerServerId(p), v) end
 	-- Any effect a script puts on a speaker plays as a radio (band-limited) voice.

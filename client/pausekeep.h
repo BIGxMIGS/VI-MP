@@ -128,6 +128,10 @@ void setBlock(bool on) {
             : "pause: out of a game: the game pauses as it does on its own again");
 }
 
+// The game asks to pause now (the menu is up, Escape): what IsPauseMenuActive answers scripts. Only while
+// pause_block holds the pause off; otherwise the game pauses, scripts with it, and nobody asks.
+bool menuUp() { return b.state == 1 && b.on && b.asking; }
+
 // How often the game asked for a pause while it was blocked (the menu opening, among others).
 void watchBlock(uint64_t now) {
     if (b.state != 1 || !b.on) return;

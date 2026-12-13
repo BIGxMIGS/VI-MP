@@ -244,4 +244,16 @@ void reset() {
     for (auto& r : pages) drop(r);
 }
 
+void shutdown() {
+    if (g_sock != INVALID_SOCKET) closesocket(g_sock);
+    if (g_listen != INVALID_SOCKET) closesocket(g_listen);
+    g_sock = g_listen = INVALID_SOCKET;
+    if (g_proc) {
+        TerminateProcess(g_proc, 0);
+        CloseHandle(g_proc);
+    }
+    g_proc = nullptr;
+    g_procId = 0;
+}
+
 }  // namespace nui

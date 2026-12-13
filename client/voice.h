@@ -61,6 +61,8 @@ public:
     void place(uint16_t id, const Placement& p);
     bool talking(uint16_t id, uint64_t now);
     bool selfTalking(uint64_t now) const { return now - lastSent_.load() < 250; }
+    // Push to talk held (or the open microphone hearing us) now, whether a frame went out this moment or not.
+    bool transmitting(uint64_t now) const { return now < txUntil_.load() || now < vadUntil_.load(); }
     std::vector<std::pair<uint16_t, float>> speakers();  // ids we have a stream of, with their range
 
     // What the server says became of our frames (VOICE_ACK): how many players they went to.
