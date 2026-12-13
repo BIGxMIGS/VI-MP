@@ -354,6 +354,12 @@ To see a license, type `players` in the server console while that player is in t
 `admin` ([docs/RESOURCES.md](docs/RESOURCES.md)) adds `/players`, `/tp <id|name>`, `/bring <id|name>` and
 `/announce <text>`, each with its own ACE `command.<name>`.
 
+Players' launchers download the resources' client files before the game starts (`/vimp/files.json` and
+`/vimp/file/<sha256>` on the game's TCP port; with `sv_password`, only with the password). The files are sealed with
+the key in `resources.key` beside `server.cfg`, made the first time: only a player who joined gets it, so the
+download and the players' cache cannot be read without joining. Keep the file (a new key makes everyone download
+again) and keep it private. A player who joined can still read the scripts from the game's memory.
+
 Bans are kept in `bans.json` beside `server.cfg` (without `--cfg`, until the server stops). `ban <id>` bans the
 player's install (`license:`) and network address (`ip:`, but never the server's own computer), so others behind
 the same address are kept out too. A player put out sees why on their screen; after a kick, they come back by

@@ -2763,3 +2763,41 @@ fn a_caching_client_gets_hashes_and_only_the_files_it_asks_for() {
     w.run(5_000, |_| {});
     assert_eq!(w.cl[a].blobs, vec![(blob::KIND_FILE, blob::file("hud", "b.lua", b"B = 2"))]);
 }
+
+/// With a key (resources.key), a caching client gets the key first, then the hashes of the sealed files; what the
+/// launcher would download over HTTP is sealed and opens only with that key.
+#[test]
+fn sealed_files_for_the_cache() {
+    use vimp_proto::{blob, seal, sha256::sha256};
+    let mut w = World::new(Conditions::bad(0.10), 3);
+    let key = [9u8; 32];
+    w.core.set_file_key(key);
+    w.core.set_client_resources(vec![vimp_server::ClientResource {
+        name: "hud".into(),
+        files: vec![("hud".into(), "a.lua".into(), b"secret = 1".to_vec().into())],
+        scripts: vec!["a.lua".into()],
+        ..Default::default()
+    }]);
+    let a = w.add("Ana");
+    w.cl[a].send_blob(blob::KIND_HELLO_CACHE, &[]);
+    w.cl[a].send_blob(blob::KIND_HELLO_SCRIPTS, &[]);
+    w.run(3_000, |_| {});
+    let ida = w.id(a);
+    w.core.take_script_in();
+    w.core.send_resources(ida);
+    w.run(5_000, |_| {});
+    let got = std::mem::take(&mut w.cl[a].blobs);
+    assert_eq!(got.iter().map(|b| b.0).collect::<Vec<_>>(), vec![blob::KIND_FILE_KEY, blob::KIND_FILE_REF, blob::KIND_START]);
+    assert_eq!(got[0].1, key.to_vec());
+    let sealed = seal::seal(&key, b"secret = 1");
+    let (_, _, sha, size) = blob::read_file_ref(&got[1].1).unwrap();
+    assert_eq!((sha, size as usize), (sha256(&sealed), sealed.len()));
+    let files = w.core.file_index();
+    let served = files.by_hash.get(&sha).unwrap();
+    assert!(!files.list.contains("secret = 1") && !served.windows(6).any(|x| x == b"secret"));
+    assert_eq!(seal::open(&key, served).as_deref(), Some(&b"secret = 1"[..]));
+    // Asked for, it comes whole (the game seals it to keep it).
+    w.cl[a].send_blob(blob::KIND_FILE_WANT, &blob::file_want("hud", "a.lua", &sha));
+    w.run(5_000, |_| {});
+    assert_eq!(w.cl[a].blobs, vec![(blob::KIND_FILE, blob::file("hud", "a.lua", b"secret = 1"))]);
+}

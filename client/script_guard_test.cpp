@@ -105,7 +105,7 @@ void containment() {
 
 void gate() {
     using script_guard::acceptBlob;
-    for (int i : {2, 3, 4, 5, 6, 7, 33}) {
+    for (int i : {2, 3, 4, 5, 6, 7, 33, 35}) {
         uint8_t k = static_cast<uint8_t>(i);
         check(acceptBlob(k, true), "scripts on: script blob taken");
         check(!acceptBlob(k, false), "scripts off: script blob ignored");

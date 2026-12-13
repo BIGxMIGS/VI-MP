@@ -361,7 +361,7 @@ mod tests {
             name: "hud".into(),
             files: vec![("hud".into(), "c.lua".into(), b"print(1)".to_vec().into())],
             scripts: vec!["c.lua".into()],
-            hashes: vec![sha256::sha256(b"print(1)")],
+            cached: vec![(sha256::sha256(b"print(1)"), Arc::new(b"print(1)".to_vec()))],
         };
         let files = Arc::new(FileIndex::of(&[cr]));
         let hex = sha256::hex(&sha256::sha256(b"print(1)"));

@@ -115,6 +115,9 @@ pub const KIND_HELLO_CACHE: u8 = 32;
 pub const KIND_FILE_REF: u8 = 33;
 /// Client to server: send me this file whole, as a KIND_FILE (see `file_want`).
 pub const KIND_FILE_WANT: u8 = 34;
+/// Server to client, before its first KIND_FILE_REF: the 32-byte key the cached files are sealed with (`seal`). The
+/// hashes of KIND_FILE_REF are then those of the sealed files; a file sent whole is sealed by the client to be kept.
+pub const KIND_FILE_KEY: u8 = 35;
 
 /// KIND_FILE_REF: string resource, string path, the 32 bytes of the file's SHA-256, u32 its size.
 pub fn file_ref(resource: &str, path: &str, sha: &[u8; 32], size: u32) -> Vec<u8> {

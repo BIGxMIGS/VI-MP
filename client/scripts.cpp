@@ -45,7 +45,7 @@ namespace {
 
 // proto/src/blob.rs
 enum : uint8_t { KIND_HELLO_SCRIPTS = 1, KIND_EVENT = 2, KIND_FILE = 3, KIND_START = 4, KIND_STOP = 5, KIND_STATE = 6, KIND_CONVAR = 7,
-                 KIND_HELLO_LATENT = 14, KIND_LATENT = 15, KIND_FILE_REF = 33, KIND_FILE_WANT = 34 };
+                 KIND_HELLO_LATENT = 14, KIND_LATENT = 15, KIND_FILE_REF = 33, KIND_FILE_WANT = 34, KIND_FILE_KEY = 35 };
 constexpr int kFromServer = 65535;
 // The file that holds a resource's ui_page path (server/src/manager.rs, UI_PAGE_FILE).
 const char* const kUiPageFile = "__vimp_ui_page";  // `source` of an event from the server, as in FiveM
@@ -110,6 +110,9 @@ struct Waiting {
     std::vector<std::string> scripts;
 };
 std::map<std::string, Waiting> g_waiting;
+// The key this server seals its cached files with (KIND_FILE_KEY); none: they are plain.
+bool g_hasFileKey = false;
+filecache::Key g_fileKey{};
 
 void joinLog(const std::string& line) {
     if (line.empty()) return;
@@ -1908,13 +1911,19 @@ void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {
         if (!fileAllowed(res, path)) break;
         const bool asked = wanted(res, path);
         if (keepFile(res, path, std::string(reinterpret_cast<const char*>(p), n), "Downloading ") && asked && !g_cacheDir.empty() &&
-            !filecache::write(g_cacheDir, g_files[res][path])) {
+            !filecache::write(g_cacheDir, g_hasFileKey ? filecache::seal(g_fileKey, g_files[res][path]) : g_files[res][path])) {
             static int said = 0;
             if (said++ < 2) logLine("scripts: cannot write the resource cache (" + g_cacheDir.u8string() + ")");
         }
         if (asked) arrived(res, path);
         break;
     }
+    case KIND_FILE_KEY:
+        if (n == 32) {
+            std::memcpy(g_fileKey.data(), p, 32);
+            g_hasFileKey = true;
+        }
+        break;
     case KIND_FILE_REF: {
         // A file by its hash (we said HELLO_CACHE): from the cache when it is there, else we ask for it.
         if (!g_scriptsHelloAt) g_scriptsHelloAt = GetTickCount64();
@@ -1924,9 +1933,10 @@ void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {
         filecache::Hash h;
         std::memcpy(h.data(), p, 32);
         uint32_t size = uint32_t(p[32]) | (uint32_t(p[33]) << 8) | (uint32_t(p[34]) << 16) | (uint32_t(p[35]) << 24);
-        std::string bytes;
-        if (size <= script_guard::kMaxFilesBytes && filecache::read(g_cacheDir, h, size, bytes)) {
-            keepFile(res, path, std::move(bytes), "Cached ");
+        std::string bytes, plain;
+        if (size <= script_guard::kMaxFilesBytes && filecache::read(g_cacheDir, h, size, bytes) &&
+            (!g_hasFileKey || filecache::open(g_fileKey, bytes, plain))) {
+            keepFile(res, path, g_hasFileKey ? std::move(plain) : std::move(bytes), "Cached ");
             break;
         }
         std::vector<uint8_t> want;
@@ -2062,6 +2072,7 @@ void reset() {
     g_latentIn.clear();
     g_joinLog.clear();
     g_waiting.clear();
+    g_hasFileKey = false;
     g_resourcesStarted = 0;
     g_currentFile.clear();
     g_lastFileAt = 0;

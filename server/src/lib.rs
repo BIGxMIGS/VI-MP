@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use vimp_proto::{blob, latent, sha256};
+use vimp_proto::{blob, latent, seal, sha256};
 use vimp_proto::{
     newer16, read_info_request, read_shot, read_vehicle, Item, Moved, Msg, Pose, RelRecv, RelSend, ServerInfo, DEFAULT_RANGE,
     DEFAULT_TICK_HZ, ENTITY_PED, ENTITY_PLAYER, ENTITY_VEHICLE, EVENT_SHOOT, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, NODE_IDENTITY,
@@ -248,6 +248,8 @@ struct Player {
     scripts: bool,
     /// It said it keeps resource files on disk (HELLO_CACHE): it is sent KIND_FILE_REF, and the files it asks for.
     cache: bool,
+    /// It was sent the key the cached files are sealed with (KIND_FILE_KEY).
+    key_sent: bool,
     /// The hashes it was offered (KIND_FILE_REF) and has not asked for yet: it is sent only those, each once.
     offered: HashSet<[u8; 32]>,
     /// It said it shows chat (HELLO_CHAT): it is sent chat lines.
@@ -342,16 +344,27 @@ pub struct ClientResource {
     pub name: String,
     pub files: Vec<ClientFile>,
     pub scripts: Vec<String>,
-    /// The SHA-256 of each file, in the order of `files`. Left empty, the Core works them out when it takes the
-    /// resource (`hash`).
-    pub hashes: Vec<[u8; 32]>,
+    /// What each file is in the cache, in the order of `files`: the SHA-256 the clients get (KIND_FILE_REF) and the
+    /// bytes HTTP gives for it, sealed under the server's key (`seal`) when it has one. Left empty, the Core works
+    /// them out when it takes the resource (`prepare`).
+    pub cached: Vec<([u8; 32], Arc<Vec<u8>>)>,
 }
 
 impl ClientResource {
-    /// Works out `hashes` if they are not there for every file.
-    fn hash(&mut self) {
-        if self.hashes.len() != self.files.len() {
-            self.hashes = self.files.iter().map(|f| sha256::sha256(&f.2)).collect();
+    /// Works out `cached` if it is not there for every file.
+    fn prepare(&mut self, key: Option<&[u8; 32]>) {
+        if self.cached.len() != self.files.len() {
+            self.cached = self
+                .files
+                .iter()
+                .map(|f| {
+                    let b = match key {
+                        Some(k) => Arc::new(seal::seal(k, &f.2)),
+                        None => f.2.clone(),
+                    };
+                    (sha256::sha256(&b), b)
+                })
+                .collect();
         }
     }
 }
@@ -370,7 +383,7 @@ impl FileIndex {
         let mut by_hash = HashMap::new();
         let mut items = Vec::new();
         for cr in res {
-            for ((r, path, bytes), sha) in cr.files.iter().zip(&cr.hashes) {
+            for ((r, path, _), (sha, bytes)) in cr.files.iter().zip(&cr.cached) {
                 by_hash.entry(*sha).or_insert_with(|| bytes.clone());
                 items.push(format!(
                     "{{\"resource\":{},\"path\":{},\"sha256\":\"{}\",\"size\":{}}}",
@@ -386,13 +399,22 @@ impl FileIndex {
 }
 
 /// A resource's client files, then its START, onto a player's reliable lane. A player that keeps files on disk
-/// (HELLO_CACHE) gets each file's hash and asks for the ones it does not have (KIND_FILE_WANT).
-fn push_resource(p: &mut Player, cr: &ClientResource) {
+/// (HELLO_CACHE) gets the key they are sealed with (once), then each file's hash, and asks for the ones it does not
+/// have (KIND_FILE_WANT).
+fn push_resource(p: &mut Player, cr: &ClientResource, key: Option<&[u8; 32]>) {
+    if p.cache && !p.key_sent {
+        if let Some(k) = key {
+            for it in blob::split(blob::KIND_FILE_KEY, k) {
+                p.tx.push(it);
+            }
+        }
+        p.key_sent = true;
+    }
     for (i, (r, path, bytes)) in cr.files.iter().enumerate() {
-        let body = match cr.hashes.get(i) {
-            Some(sha) if p.cache => {
+        let body = match cr.cached.get(i) {
+            Some((sha, sealed)) if p.cache => {
                 p.offered.insert(*sha);
-                blob::split(blob::KIND_FILE_REF, &blob::file_ref(r, path, sha, bytes.len() as u32))
+                blob::split(blob::KIND_FILE_REF, &blob::file_ref(r, path, sha, sealed.len() as u32))
             }
             _ => blob::split(blob::KIND_FILE, &blob::file(r, path, bytes)),
         };
@@ -491,6 +513,8 @@ pub struct Core {
     /// The client side of the started resources, in start order: their files, then they start.
     client_resources: Vec<ClientResource>,
     files: Arc<FileIndex>,
+    /// The key the client files are sealed with for the cache and HTTP (`set_file_key`); None: they go plain.
+    file_key: Option<[u8; 32]>,
     script_in: Vec<ScriptIn>,
     /// The time of the datagram or tick being handled.
     now: u64,
@@ -573,6 +597,7 @@ impl Core {
             log: Vec::new(),
             client_resources: Vec::new(),
             files: Arc::new(FileIndex::default()),
+            file_key: None,
             script_in: Vec::new(),
             now: 0,
             unix_at_zero: 0,
@@ -750,7 +775,7 @@ impl Core {
     /// The client side of every started resource: (resource, its files). Players that run scripts
     /// get them when they say so, and those already in get them now.
     pub fn set_client_resources(&mut self, mut res: Vec<ClientResource>) {
-        res.iter_mut().for_each(ClientResource::hash);
+        res.iter_mut().for_each(|c| c.prepare(self.file_key.as_ref()));
         self.client_resources = res;
         self.files = Arc::new(FileIndex::of(&self.client_resources));
         let ids: Vec<u16> = self.players.iter().filter(|(_, p)| p.scripts).map(|(&id, _)| id).collect();
@@ -763,7 +788,7 @@ impl Core {
     pub fn send_resources(&mut self, id: u16) {
         let Some(p) = self.players.get_mut(&id) else { return };
         for cr in &self.client_resources {
-            push_resource(p, cr);
+            push_resource(p, cr, self.file_key.as_ref());
         }
     }
 
@@ -771,9 +796,9 @@ impl Core {
     /// one of the same name, or goes last, and every player that runs scripts gets its files and
     /// START now. Players who join later get this version.
     pub fn start_client_resource(&mut self, mut cr: ClientResource) {
-        cr.hash();
+        cr.prepare(self.file_key.as_ref());
         for p in self.players.values_mut().filter(|p| p.scripts) {
-            push_resource(p, &cr);
+            push_resource(p, &cr, self.file_key.as_ref());
         }
         match self.client_resources.iter_mut().find(|c| c.name == cr.name) {
             Some(c) => *c = cr,
@@ -790,6 +815,17 @@ impl Core {
         self.files = Arc::new(FileIndex::of(&self.client_resources));
         self.send_blob(-1, blob::KIND_STOP, &blob::stop(name));
         true
+    }
+
+    /// The key the client files are sealed with for the players' cache and HTTP (seal): set before the resources.
+    /// Kept across restarts (main.rs: resources.key), so the players' caches stay good.
+    pub fn set_file_key(&mut self, key: [u8; 32]) {
+        self.file_key = Some(key);
+        for c in &mut self.client_resources {
+            c.cached.clear();
+            c.prepare(Some(&key));
+        }
+        self.files = Arc::new(FileIndex::of(&self.client_resources));
     }
 
     /// sv_password, for HTTP (`http::Info::password`): the client files need it too.
@@ -1325,6 +1361,7 @@ impl Core {
                 latent_in: latent::Inbox::default(),
                 scripts: false,
                 cache: false,
+                key_sent: false,
                 offered: HashSet::new(),
                 chat: false,
                 roster: false,
@@ -1464,8 +1501,8 @@ impl Core {
                         let found = self.client_resources.iter().filter(|c| c.name == r).find_map(|c| {
                             c.files
                                 .iter()
-                                .zip(&c.hashes)
-                                .find(|((_, fp, _), h)| *fp == path && **h == sha)
+                                .zip(&c.cached)
+                                .find(|((_, fp, _), (h, _))| *fp == path && *h == sha)
                                 .map(|(f, _)| f.2.clone())
                         });
                         if let Some(bytes) = found {

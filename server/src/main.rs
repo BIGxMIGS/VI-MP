@@ -711,6 +711,38 @@ fn dir_size(d: &std::path::Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// 32 bytes from the system's random source.
+fn os_random() -> Option<[u8; 32]> {
+    let mut k = [0u8; 32];
+    #[cfg(windows)]
+    {
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn SystemFunction036(buf: *mut u8, len: u32) -> u8; // RtlGenRandom
+        }
+        // SAFETY: the buffer is 32 writable bytes.
+        if unsafe { SystemFunction036(k.as_mut_ptr(), 32) } == 0 {
+            return None;
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::Read;
+        std::fs::File::open("/dev/urandom").ok()?.read_exact(&mut k).ok()?;
+    }
+    Some(k)
+}
+
+/// The key in `path` (64 hex digits), or a new one written there.
+fn resource_key(path: &std::path::Path) -> Result<[u8; 32], String> {
+    if let Ok(t) = std::fs::read_to_string(path) {
+        return vimp_proto::sha256::from_hex(t.trim()).ok_or_else(|| format!("{} is not a key (64 hex digits)", path.display()));
+    }
+    let k = os_random().ok_or("no random source for a key")?;
+    std::fs::write(path, vimp_proto::sha256::hex(&k) + "\n").map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(k)
+}
+
 fn main() {
     let (bind, cfg, opts) = config();
     let sock = UdpSocket::bind(&bind).unwrap_or_else(|e| {
@@ -773,6 +805,15 @@ fn main() {
     });
     let mut core = Core::new(cfg);
     core.set_unix_time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs());
+    // resources.key beside server.cfg: the key the client files are sealed with for the players' cache and the
+    // launcher's download. Made once and kept, so a restart does not make every player download them again.
+    {
+        let dir = opts.cfg_path.as_deref().and_then(|p| std::path::Path::new(p).parent()).unwrap_or(std::path::Path::new("."));
+        match resource_key(&dir.join("resources.key")) {
+            Ok(k) => core.set_file_key(k),
+            Err(e) => log(&format!("resources: {e}: the cache and the launcher get them unsealed")),
+        }
+    }
     // bans.json beside server.cfg. One that cannot be read stops the server: an empty list written
     // over it would lose every ban.
     if let Some(p) = &opts.cfg_path {

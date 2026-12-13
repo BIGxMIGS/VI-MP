@@ -3,6 +3,10 @@
 // after our KIND_HELLO_CACHE) sends each file's hash; a file found here is taken without a download, the rest are
 // asked for (KIND_FILE_WANT). A cached file is taken only when its bytes give its hash back.
 //
+// A server with a key (KIND_FILE_KEY) seals its files for the cache (proto/src/seal.rs): the hashes are those of the
+// sealed files, and a file is opened in memory only. A file the server sends whole is sealed here before it is kept,
+// to the same bytes the server would give (the nonce is the plain file's hash).
+//
 // Layout, the same as the launcher's: <dir>\<first two hex digits>\<64 hex digits>. Std only (no game), so
 // filecache_test.cpp runs anywhere.
 #pragma once
@@ -80,6 +84,64 @@ inline std::string hex(const Hash& h) {
         s += d[b & 15];
     }
     return s;
+}
+
+// ---- sealed files: ChaCha20 (RFC 8439) under the server's key, as proto/src/seal.rs ----
+using Key = std::array<uint8_t, 32>;
+
+namespace detail {
+inline uint32_t rotl(uint32_t x, int n) { return (x << n) | (x >> (32 - n)); }
+inline void quarter(uint32_t s[16], int a, int b, int c, int d) {
+    s[a] += s[b]; s[d] = rotl(s[d] ^ s[a], 16);
+    s[c] += s[d]; s[b] = rotl(s[b] ^ s[c], 12);
+    s[a] += s[b]; s[d] = rotl(s[d] ^ s[a], 8);
+    s[c] += s[d]; s[b] = rotl(s[b] ^ s[c], 7);
+}
+inline uint32_t le(const uint8_t* b) { return uint32_t(b[0]) | (uint32_t(b[1]) << 8) | (uint32_t(b[2]) << 16) | (uint32_t(b[3]) << 24); }
+}  // namespace detail
+
+// XORs `data` with the ChaCha20 stream of (key, nonce), the block counter from `counter`.
+inline void chacha20(const Key& key, const uint8_t nonce[12], uint32_t counter, uint8_t* data, size_t n) {
+    uint32_t init[16] = {0x61707865, 0x3320646e, 0x79622d32, 0x6b206574};
+    for (int i = 0; i < 8; ++i) init[4 + i] = detail::le(key.data() + 4 * i);
+    for (int i = 0; i < 3; ++i) init[13 + i] = detail::le(nonce + 4 * i);
+    for (size_t off = 0; off < n; off += 64, ++counter) {
+        uint32_t s[16];
+        init[12] = counter;
+        for (int i = 0; i < 16; ++i) s[i] = init[i];
+        for (int r = 0; r < 10; ++r) {
+            detail::quarter(s, 0, 4, 8, 12); detail::quarter(s, 1, 5, 9, 13);
+            detail::quarter(s, 2, 6, 10, 14); detail::quarter(s, 3, 7, 11, 15);
+            detail::quarter(s, 0, 5, 10, 15); detail::quarter(s, 1, 6, 11, 12);
+            detail::quarter(s, 2, 7, 8, 13); detail::quarter(s, 3, 4, 9, 14);
+        }
+        for (size_t i = 0; i < 64 && off + i < n; ++i) data[off + i] ^= uint8_t((s[i / 4] + init[i / 4]) >> (8 * (i % 4)));
+    }
+}
+
+constexpr char kSealMagic[4] = {'V', 'M', 'S', '1'};
+
+// A plain file, sealed: the magic, a 12-byte nonce (the first 12 bytes of its SHA-256), the stream-XORed bytes.
+inline std::string seal(const Key& key, const std::string& plain) {
+    Hash h = sha256(plain);
+    std::string out(kSealMagic, 4);
+    out.append(reinterpret_cast<const char*>(h.data()), 12);
+    out += plain;
+    chacha20(key, h.data(), 1, reinterpret_cast<uint8_t*>(&out[16]), plain.size());
+    return out;
+}
+
+// A sealed file, opened into `plain`; false if it is not one or not under this key.
+inline bool open(const Key& key, const std::string& sealed, std::string& plain) {
+    if (sealed.size() < 16 || sealed.compare(0, 4, kSealMagic, 4) != 0) return false;
+    std::string p = sealed.substr(16);
+    const uint8_t* nonce = reinterpret_cast<const uint8_t*>(sealed.data() + 4);
+    chacha20(key, nonce, 1, reinterpret_cast<uint8_t*>(&p[0]), p.size());
+    Hash h = sha256(p);
+    for (int i = 0; i < 12; ++i)
+        if (h[i] != nonce[i]) return false;
+    plain.swap(p);
+    return true;
 }
 
 // Where a file of hash `h` is kept under `dir`.
