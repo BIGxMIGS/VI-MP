@@ -17,6 +17,8 @@
 mod audio;
 mod client_digest;
 mod hostcfg;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod hub;
 mod ini;
 mod masterlist;
 mod modguard;
