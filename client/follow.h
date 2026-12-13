@@ -73,6 +73,15 @@ struct Params {
     // far goal also lets retask_deg hold orders back (it holds none while the last goal is within 2 m), so the stride
     // restarts less. The stand order still comes the frame its player stops. 0: the goal as before.
     float leadGoalMinM = 0.0f;
+    // lead: the copy's pace between walk, run and sprint, fitted to its player's speed (vimp.ini blend_gain). A copy's
+    // walk and run are slower than a player's: in the 12-13 test of 0.2.9-beta.1 its own legs covered 56-73 % of its
+    // player's way and slides the rest, so it never looked like walking or running. The move blend ratio (1 walk,
+    // 2 run, 3 sprint, any value between) rises while the copy's own speed (its velocity, slides left out) is under its
+    // player's, and falls when over; it is held every frame, so no new order and no restarted stride. This much
+    // blend a second per share of speed missing. 0: the sender's gait only, as before.
+    float blendGain = 0.0f;
+    float blendMaxUp = 1.0f;    // at most this much over the sender's gait (walk 1 to 2: a fast walk to a jog)
+    float blendMaxDown = 0.4f;  // and at most this much under
 };
 
 struct Target {
@@ -99,6 +108,7 @@ struct State {
     float ownSpeed = 0;
     int slowRetasks = 0;          // orders given again because the copy went too slow (for the log)
     uint64_t lastSlide = 0;
+    float blendAdj = 0;           // blendGain: over or under the sender's gait now
 };
 
 struct Step {
@@ -114,6 +124,7 @@ struct Step {
     bool stand = false;    // stop and stand, facing heading
     bool heading = false;  // set the heading
     float moveRate = 0;    // lead: SET_PED_MOVE_RATE_OVERRIDE (0: leave it)
+    float moveBlend = 0;   // lead with blendGain: SET_PED_DESIRED_MOVE_BLEND_RATIO every frame (0: leave it)
     float behind = 0;      // how far behind the pose along its motion (+ behind)
     float err = 0;
 };
@@ -245,7 +256,25 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
             o.placePos[2] = cur[2];
         }
     }
+    uint64_t prevStep = s.lastStep;
     s.lastStep = now;
+    if (mode == LEAD && k.blendGain > 0) {
+        if (moving && speed > 0.5f) {
+            float dt = prevStep && now > prevStep ? std::fmin(static_cast<float>(now - prevStep) / 1000.0f, 0.1f) : 0.0f;
+            float own = std::sqrt(curVel[0] * curVel[0] + curVel[1] * curVel[1]);
+            // Its own speed against its player's, and a little more while it is behind.
+            float miss = (speed - own) / speed + 0.25f * o.behind / std::fmax(speed, 1.0f);
+            s.blendAdj += k.blendGain * miss * dt;
+            if (s.blendAdj > k.blendMaxUp) s.blendAdj = k.blendMaxUp;
+            if (s.blendAdj < -k.blendMaxDown) s.blendAdj = -k.blendMaxDown;
+            float g = t.gait ? static_cast<float>(t.gait) : (speed < 2.2f ? 1.0f : (speed < 4.5f ? 2.0f : 3.0f));
+            float b = g + s.blendAdj;
+            o.moveBlend = b < 1.0f ? 1.0f : (b > 3.0f ? 3.0f : b);
+            if (o.task) o.blend = o.moveBlend;  // the order itself at that pace too
+        } else {
+            s.blendAdj *= 0.5f;  // stopping: back toward the gait it will start with
+        }
+    }
     if (mode == LEAD) {
         o.moveRate = moving && speed > 0.5f ? std::fmin(std::fmax(1.0f + 0.3f * o.behind, k.minRate), k.maxRate) : 1.0f;
         if (k.rateCap > 0 && o.moveRate > k.rateCap) o.moveRate = k.rateCap;

@@ -695,8 +695,12 @@ struct BadgeView {
     bool verWarn = false;        // the server runs another version
 };
 
+// How far the badge and the chat above it are lifted (pixels): the game's minimap, shown for a while with the down
+// arrow, sits bottom left under them (ui.h, map_lift).
+inline float g_bottomLift = 0;
+
 inline void badge(const BadgeView& v) {
-    float h = u(40), x = u(24), y = H - u(24) - h, size = u(19);
+    float h = u(40), x = u(24), y = H - u(24) - h - g_bottomLift, size = u(19);
     float lw = logoWidth(u(26));
     float logoBox = u(11) + lw + u(10) + lean(h);
     uint32_t c = v.link == 1 ? kOk : (v.link == 0 ? kWarn : kDanger);
@@ -911,7 +915,7 @@ inline float plain(const std::string& s, float x, float y, float size, uint32_t 
 }
 
 inline void chat(bool typing, const std::string& entry) {
-    float x = u(24), size = u(21), lineH = u(29), bottom = H - u(24) - u(40) - u(20);
+    float x = u(24), size = u(21), lineH = u(29), bottom = H - u(24) - u(40) - u(20) - g_bottomLift;
     float w = u(560);
     if (typing) {
         float h = u(38), y = bottom - h;
@@ -1017,7 +1021,7 @@ inline size_t g_entryFrom = 0;  // the first byte of the entry line shown (a lon
 
 inline void chatBox(const ChatView& v) {
     const float x = u(24), w = u(v.width), size = u(21), body = std::round(size * 0.86f), rowH = u(27);
-    float bottom = H - u(24) - u(40) - u(20);
+    float bottom = H - u(24) - u(40) - u(20) - g_bottomLift;
     const bool cmd = !v.entry.empty() && v.entry[0] == '/';
     if (v.typing) {
         // ---- the entry bar ----

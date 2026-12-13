@@ -824,6 +824,68 @@ function IsDuplicityVersion() return IS_SERVER end
 function GetGameName() return host.get_convar('gamename') or 'fivem' end
 function GetGameTimer() return host.now() end
 function LoadResourceFile(res, path) return host.load_file(res, path) end
+
+-- ---- what a resource keeps on the server (vimp.db beside server.cfg; server/src/db.rs) --------------------------
+if IS_SERVER then
+	-- FiveM's server KVP: this resource's keys, kept in the database (before 0.2.9-beta.2 only the game had KVP).
+	function SetResourceKvp(k, v) host.kvp_set(tostring(k), tostring(v)) end
+	function SetResourceKvpInt(k, v) host.kvp_set(tostring(k), tostring(math.floor(tonumber(v) or 0))) end
+	function SetResourceKvpFloat(k, v) host.kvp_set(tostring(k), tostring((tonumber(v) or 0) + 0.0)) end
+	SetResourceKvpNoSync, SetResourceKvpIntNoSync, SetResourceKvpFloatNoSync = SetResourceKvp, SetResourceKvpInt, SetResourceKvpFloat
+	function GetResourceKvpString(k) return host.kvp_get(tostring(k)) end
+	function GetResourceKvpInt(k) return math.floor(tonumber(host.kvp_get(tostring(k))) or 0) end
+	function GetResourceKvpFloat(k) return (tonumber(host.kvp_get(tostring(k))) or 0) + 0.0 end
+	function DeleteResourceKvp(k) host.kvp_set(tostring(k), nil) end
+	DeleteResourceKvpNoSync = DeleteResourceKvp
+	function FlushResourceKvp() end  -- every write is kept as it is made
+	local finds, nextFind = {}, 0
+	function StartFindKvp(prefix)
+		nextFind = nextFind + 1
+		finds[nextFind] = { keys = host.kvp_keys(tostring(prefix or '')), at = 0 }
+		return nextFind
+	end
+	function FindKvp(handle)
+		local f = finds[handle]
+		if not f then return nil end
+		f.at = f.at + 1
+		return f.keys[f.at]
+	end
+	function EndFindKvp(handle) finds[handle] = nil end
+
+	-- FiveM's SaveResourceFile: a file inside a started resource's folder ("data/x.json"; no "..").
+	function SaveResourceFile(res, path, data, len)
+		data = tostring(data or '')
+		len = tonumber(len)
+		if len and len >= 0 and len < #data then data = data:sub(1, len) end
+		return host.save_file(tostring(res), tostring(path), data)
+	end
+
+	-- VI:MP's own SQL (SQLite; MySQL's common forms are understood). The `oxmysql` resource that comes with the
+	-- server builds FiveM's MySQL.* on these.
+	-- VimpDbQuery(sql, params): rows (a list of tables) for a SELECT, else { affectedRows, insertId }; an error
+	-- raises. A SELECT also gives its column names in order, second. params: a list for `?`, or names for `@name` / `:name` (with the sign or without).
+	function VimpDbQuery(sql, params)
+		local ok, r = host.db_query(tostring(sql), params)
+		if not ok then error(('SQL: %s'):format(r), 2) end
+		local cols = r.__cols
+		r.__rows, r.__cols = nil, nil
+		return r, cols
+	end
+	-- VimpDbTransaction({ { sql, params }, ... }) or ({ sql, ... }, sharedParams): all of them or none.
+	-- true, or false and why.
+	function VimpDbTransaction(queries, shared)
+		local list = {}
+		for i, q in ipairs(queries or {}) do
+			if type(q) == 'string' then
+				list[i] = { q, shared }
+			else
+				list[i] = { q.query or q[1], q.values or q.parameters or q[2] or shared }
+			end
+		end
+		local ok, why = host.db_transaction(list)
+		return ok, why
+	end
+end
 function GetResourceState(res) return host.resource_state(res) end
 function GetResourcePath(res) return host.resource_path(res) end
 function GetNumResources() return #host.resources() end

@@ -325,7 +325,7 @@ impl Client {
         if self.id.is_none() {
             if self.refused.is_none() && self.last_hello.is_none_or(|t| now.saturating_sub(t) >= 1000) {
                 self.out.push(match (&self.key, self.session) {
-                    (k, s) if s != 0 => Msg::hello_with_session(&self.name, k.as_deref().unwrap_or(""), "", s),
+                    (k, s) if s != 0 => Msg::hello_with_version(&self.name, k.as_deref().unwrap_or(""), "", s, env!("CARGO_PKG_VERSION")),
                     (Some(k), _) => Msg::hello_with_key(&self.name, k),
                     (None, _) => Msg::Hello { version: VERSION, name: self.name.clone() }.encode(),
                 });

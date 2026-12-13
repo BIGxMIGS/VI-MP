@@ -13,6 +13,7 @@ use std::time::Instant;
 use mlua::{Function, Lua, MultiValue, Value};
 
 use crate::ace::{self, Acl};
+use crate::db::{self, Db};
 use crate::admin;
 use crate::deferral::{Connect, Deferrals};
 use crate::entities::{self, EntityView};
@@ -181,10 +182,77 @@ pub struct Runtime {
     host: Arc<Mutex<Host>>,
     vms: Arc<Mutex<Vec<Vm>>>,
     start: Instant,
+    /// What the resources keep (server KVP, VimpDbQuery and oxmysql): in memory until `set_db` gives a file.
+    db: Arc<Mutex<Db>>,
 }
 
 fn lerr(e: impl std::fmt::Display) -> mlua::Error {
     mlua::Error::runtime(e.to_string())
+}
+
+/// A query's parameters from Lua: a list (`?`), or names (`@id`, `:id`, `id`), or nothing.
+fn sql_params(v: &Value) -> mlua::Result<db::Params> {
+    let mut p = db::Params::default();
+    let Value::Table(t) = v else { return Ok(p) };
+    let n = t.raw_len();
+    for i in 1..=n {
+        p.list.push(sql_value(&t.raw_get::<Value>(i)?)?);
+    }
+    for pair in t.pairs::<Value, Value>() {
+        let (k, val) = pair?;
+        if let Value::String(k) = k {
+            p.named.insert(k.to_str()?.to_string(), sql_value(&val)?);
+        }
+    }
+    Ok(p)
+}
+
+fn sql_value(v: &Value) -> mlua::Result<rusqlite::types::Value> {
+    use rusqlite::types::Value as S;
+    Ok(match v {
+        Value::Nil => S::Null,
+        Value::Boolean(b) => S::Integer(*b as i64),
+        Value::Integer(i) => S::Integer(*i),
+        Value::Number(f) => S::Real(*f),
+        Value::String(s) => match std::str::from_utf8(&s.as_bytes()) {
+            Ok(t) => S::Text(t.to_string()),
+            Err(_) => S::Blob(s.as_bytes().to_vec()),
+        },
+        other => return Err(lerr(format!("a query parameter may be nil, a boolean, a number or a string, not {}", other.type_name()))),
+    })
+}
+
+fn outcome_to_lua(lua: &Lua, o: db::Outcome) -> mlua::Result<Value> {
+    let t = lua.create_table()?;
+    match o {
+        db::Outcome::Rows(rows) => {
+            // The columns in order (a Lua table has none): MySQL.scalar takes the first.
+            if let Some(first) = rows.first() {
+                t.raw_set("__cols", lua.create_sequence_from(first.iter().map(|c| c.0.clone()))?)?;
+            }
+            for (i, row) in rows.into_iter().enumerate() {
+                let r = lua.create_table()?;
+                for (name, cell) in row {
+                    let v = match cell {
+                        db::Cell::Null => continue,
+                        db::Cell::Bool(b) => Value::Boolean(b),
+                        db::Cell::Int(n) => Value::Integer(n),
+                        db::Cell::Real(f) => Value::Number(f),
+                        db::Cell::Text(b) => Value::String(lua.create_string(&b)?),
+                    };
+                    r.raw_set(name, v)?;
+                }
+                t.raw_set(i + 1, r)?;
+            }
+            t.raw_set("__rows", true)?;
+        }
+        db::Outcome::Done { affected, insert_id } => {
+            t.raw_set("affectedRows", affected as i64)?;
+            t.raw_set("insertId", insert_id)?;
+            t.raw_set("changedRows", affected as i64)?;
+        }
+    }
+    Ok(Value::Table(t))
 }
 
 /// GTA's string hash (joaat), lowercased first as the game does.
@@ -217,7 +285,13 @@ fn strip_colors(s: &str) -> String {
 impl Runtime {
     pub fn new(convars: HashMap<String, (String, bool)>) -> Runtime {
         let host = Host { convars, ..Default::default() };
-        Runtime { host: Arc::new(Mutex::new(host)), vms: Arc::new(Mutex::new(Vec::new())), start: Instant::now() }
+        let db = Db::open(None).expect("an SQLite database in memory");
+        Runtime { host: Arc::new(Mutex::new(host)), vms: Arc::new(Mutex::new(Vec::new())), start: Instant::now(), db: Arc::new(Mutex::new(db)) }
+    }
+
+    /// The resources keep their data in `db` from now on (vimp.db beside server.cfg): before any resource starts.
+    pub fn set_db(&mut self, db: Db) {
+        *self.db.lock().unwrap() = db;
     }
 
     fn lua_of(vms: &Arc<Mutex<Vec<Vm>>>, res: &str) -> Option<Lua> {
@@ -298,6 +372,7 @@ impl Runtime {
         let r = res.clone();
         t.set("resource_name", lua.create_function(move |_, ()| Ok(r.clone()))?)?;
         t.set("is_server", lua.create_function(|_, ()| Ok(true))?)?;
+        self.db_functions(lua, &t, &res)?;
         t.set("now", lua.create_function(move |_, ()| Ok(start.elapsed().as_millis() as i64))?)?;
         let (h, r) = (host.clone(), res.clone());
         t.set(
@@ -647,6 +722,82 @@ impl Runtime {
         Ok(t)
     }
 
+    /// The server's KVP (this resource's keys), SQL and SaveResourceFile.
+    fn db_functions(&self, lua: &Lua, t: &mlua::Table, res: &str) -> mlua::Result<()> {
+        let (d, r, h) = (self.db.clone(), res.to_string(), self.host.clone());
+        t.set(
+            "kvp_set",
+            lua.create_function(move |_, (k, v): (String, Option<mlua::LuaString>)| {
+                let v = v.map(|v| String::from_utf8_lossy(&v.as_bytes()).into_owned());
+                if let Err(e) = d.lock().unwrap().kvp_set(&r, &k, v.as_deref()) {
+                    h.lock().unwrap().out.push(Out::Print(format!("[{r}] error: SetResourceKvp {k}: {e}")));
+                }
+                Ok(())
+            })?,
+        )?;
+        let (d, r) = (self.db.clone(), res.to_string());
+        t.set("kvp_get", lua.create_function(move |_, k: String| Ok(d.lock().unwrap().kvp_get(&r, &k)))?)?;
+        let (d, r) = (self.db.clone(), res.to_string());
+        t.set("kvp_keys", lua.create_function(move |_, prefix: String| Ok(d.lock().unwrap().kvp_keys(&r, &prefix)))?)?;
+        // (rows?, result): the rows of a SELECT as a list of tables, else { affectedRows, insertId }. Err: SQLite's.
+        let d = self.db.clone();
+        t.set(
+            "db_query",
+            lua.create_function(move |lua, (sql, params): (String, Value)| {
+                let p = sql_params(&params)?;
+                let out = d.lock().unwrap().query(&sql, &p);
+                match out {
+                    Ok(o) => Ok((true, outcome_to_lua(lua, o)?)),
+                    Err(e) => Ok((false, Value::String(lua.create_string(&e)?))),
+                }
+            })?,
+        )?;
+        let d = self.db.clone();
+        t.set(
+            "db_transaction",
+            lua.create_function(move |_, list: mlua::Table| {
+                let mut qs = Vec::new();
+                for pair in list.sequence_values::<mlua::Table>() {
+                    let pair = pair?;
+                    let sql: String = pair.get(1)?;
+                    let params: Value = pair.get(2)?;
+                    qs.push((sql, sql_params(&params)?));
+                }
+                let out = d.lock().unwrap().transaction(&qs);
+                Ok(match out {
+                    Ok(()) => (true, None),
+                    Err(e) => (false, Some(e)),
+                })
+            })?,
+        )?;
+        let v = self.vms.clone();
+        t.set(
+            "save_file",
+            lua.create_function(move |_, (r, path, data): (String, String, mlua::LuaString)| {
+                let dir = v.lock().unwrap().iter().find(|x| x.name == r).map(|x| x.dir.clone());
+                let Some(dir) = dir else { return Ok(false) };
+                let clean = path.replace('\\', "/");
+                // Inside the resource's folder only.
+                if clean.is_empty()
+                    || clean.starts_with('/')
+                    || clean.contains(':')
+                    || clean.split('/').any(|p| p == "..")
+                    || data.as_bytes().len() > 64 << 20
+                {
+                    return Ok(false);
+                }
+                let to = dir.join(&clean);
+                if let Some(parent) = to.parent() {
+                    if std::fs::create_dir_all(parent).is_err() {
+                        return Ok(false);
+                    }
+                }
+                Ok(std::fs::write(&to, &*data.as_bytes()).is_ok())
+            })?,
+        )?;
+        Ok(())
+    }
+
     /// Starts a resource: a new Lua state, the prelude, then its server scripts in order.
     /// JS scripts are skipped (no JS runtime), with a line in the console.
     pub fn start(&mut self, r: &Resource) -> Result<(), String> {
@@ -672,7 +823,21 @@ impl Runtime {
                 self.print(format!("[{}] {f}: JS scripts are not supported yet, skipped", r.name));
                 continue;
             }
-            let path = r.dir.join(&f);
+            // `@other/lib/x.lua` (how oxmysql's lib is loaded): that resource's file, wherever its folder is.
+            let path = match f.strip_prefix('@').and_then(|x| x.split_once('/')) {
+                Some((other, file)) if !file.split('/').any(|p| p == "..") => {
+                    let started = self.vms.lock().unwrap().iter().find(|v| v.name == other).map(|v| v.dir.clone());
+                    let dir = started.or_else(|| r.dir.parent().map(|p| p.join(other)).filter(|d| d.is_dir()));
+                    match dir {
+                        Some(d) => d.join(file),
+                        None => {
+                            self.print(format!("[{}] {f}: no resource {other} (start it before this one)", r.name));
+                            continue;
+                        }
+                    }
+                }
+                _ => r.dir.join(&f),
+            };
             let src = match std::fs::read(&path) {
                 Ok(s) => s,
                 Err(e) => {
@@ -1118,6 +1283,83 @@ mod tests {
         let d = std::env::temp_dir().join(format!("vimp-script-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    /// The oxmysql resource that comes with the server, copied into `root`.
+    fn oxmysql(root: &std::path::Path) -> Resource {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources/oxmysql");
+        let m = std::fs::read_to_string(src.join("fxmanifest.lua")).unwrap();
+        let lib = std::fs::read_to_string(src.join("lib/MySQL.lua")).unwrap();
+        let sv = std::fs::read_to_string(src.join("server.lua")).unwrap();
+        res(root, "oxmysql", &[("fxmanifest.lua", &m), ("lib/MySQL.lua", &lib), ("server.lua", &sv)])
+    }
+
+    #[test]
+    fn an_esx_style_resource_keeps_money_in_the_database() {
+        let root = tmp("oxmysql");
+        let ox = oxmysql(&root);
+        let bank = res(
+            &root,
+            "bank",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_scripts { '@oxmysql/lib/MySQL.lua', 's.lua' }\n"),
+                (
+                    "s.lua",
+                    r#"
+                    MySQL.query.await([[CREATE TABLE IF NOT EXISTS `users` (
+                        `id` int(11) NOT NULL AUTO_INCREMENT,
+                        `identifier` varchar(60) NOT NULL,
+                        `money` int(11) DEFAULT 0,
+                        `is_dead` tinyint(1) DEFAULT 0,
+                        PRIMARY KEY (`id`),
+                        KEY `identifier` (`identifier`)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4]])
+                    local id = MySQL.insert.await('INSERT INTO users (identifier, money) VALUES (?, ?)', { 'license:a', 100 })
+                    local n = MySQL.update.await('UPDATE users SET money = money + @add WHERE identifier = @id', { ['@add'] = 50, id = 'license:a' })
+                    local money = MySQL.scalar.await('SELECT money FROM users WHERE id = ?', { id })
+                    local row = MySQL.single.await('SELECT * FROM users WHERE identifier = ?', { 'license:a' })
+                    print(('id %d, changed %d, money %d, dead %s, row %s'):format(id, n, money, tostring(row.is_dead), row.identifier))
+                    MySQL.query('SELECT COUNT(*) AS n FROM users', {}, function(r) print('later', r[1].n) end)
+                    print('now')
+                    exports.oxmysql:insert('INSERT INTO users (identifier) VALUES (?)', { 'license:b' }, function(newId) print('export id', newId) end)
+                    print('tx', MySQL.transaction.await({ { query = 'UPDATE users SET money = 0' }, { query = 'INSERT INTO nope VALUES (1)' } }))
+                    print('after tx', MySQL.scalar.await('SELECT money FROM users WHERE id = 1'))
+                    SetResourceKvpInt('jackpot', 777)
+                    SetResourceKvp('owner:1', 'Ana')
+                    SetResourceKvp('owner:2', 'Beto')
+                    local h, keys = StartFindKvp('owner:'), {}
+                    while true do local k = FindKvp(h) if not k then break end keys[#keys + 1] = k end
+                    EndFindKvp(h)
+                    print('kvp', GetResourceKvpInt('jackpot'), table.concat(keys, ','))
+                    print('save', SaveResourceFile('bank', 'data/last.json', '{"ok":true}xxx', 11), SaveResourceFile('bank', '../escape.txt', 'no'))
+                    "#,
+                ),
+            ],
+        );
+        let mut rt = Runtime::new(HashMap::new());
+        let file = root.join("vimp.db");
+        rt.set_db(Db::open(Some(&file)).unwrap());
+        rt.start(&ox).unwrap();
+        rt.start(&bank).unwrap();
+        for _ in 0..3 {
+            rt.tick();
+        }
+        let p = prints(&mut rt).join("\n");
+        assert!(p.contains("id 1, changed 1, money 150, dead false, row license:a"), "{p}");
+        assert!(p.find("[bank] now").unwrap() < p.find("[bank] later 1").expect(&p), "{p}");
+        assert!(p.contains("export id 2"), "{p}");
+        assert!(p.contains("tx false"), "{p}");
+        assert!(p.contains("after tx 150"), "{p}");
+        assert!(p.contains("kvp 777 owner:1,owner:2"), "{p}");
+        assert!(p.contains("save true false"), "{p}");
+        assert_eq!(std::fs::read_to_string(root.join("bank/data/last.json")).unwrap(), r#"{"ok":true}"#);
+        assert!(!root.join("escape.txt").exists());
+        // Another run of the server finds it all.
+        drop(rt);
+        let db = Db::open(Some(&file)).unwrap();
+        assert_eq!(db.kvp_get("bank", "jackpot").as_deref(), Some("777"));
+        assert!(matches!(db.query("SELECT money FROM users WHERE id = 1", &Default::default()).unwrap(),
+            db::Outcome::Rows(r) if r[0][0].1 == db::Cell::Int(150)));
     }
 
     #[test]

@@ -24,6 +24,8 @@ to do without one.
 | `hardcap` | Refuses a player while the server holds `sv_maxclients` players, also when a script lowers it while the server runs |
 | `admin` | `/players` (ids, names, distance), `/tp <id\|name>`, `/bring <id\|name>`, `/announce <text>`. Each needs ACE `command.<name>`; `players` typed in the server window also shows licenses |
 | `sessionmanager` | `exports.sessionmanager:getSession()`, `GlobalState.sessionPlayers`, `session` in the server window, and an answer to the old `hostingSession` event |
+| `oxmysql` | FiveM's `MySQL.*` (oxmysql's and mysql-async's names) and `exports.oxmysql`, on the server's own database (below). Ensure it before the resources that use it |
+| `mysql-async` | Not ensured: only there so that `@mysql-async/lib/MySQL.lua` is found. The same as `oxmysql` |
 | `spawnmanager` | FiveM's exports (`addSpawnPoint`, `spawnPlayer`, `setAutoSpawn`...) for gamemodes that call them. It does nothing until a script uses it; a spawn point's model is not applied |
 
 `playerblips`, `hardcap`, `sessionmanager` and `spawnmanager` are adapted from vimp (gecko-vimp), GPL-3.0-or-later
@@ -91,6 +93,51 @@ The command runs once the script that asked has returned, so a resource may rest
 | JS scripts | no (skipped with a warning) |
 | Voice (Mumble* functions) | state only, no audio yet |
 | NUI (resource HTML pages) | done: a WebView2 window over the game (`docs/NUI.md`) |
+
+## Saving data
+
+What a resource keeps goes in one SQLite file, `vimp.db` beside `server.cfg`, made on first start
+(`set vimp_db "data/game.db"` for another file; `set vimp_db off` keeps it in memory, gone when the server stops).
+A server that cannot open its file stops, so that nobody plays and loses what they did. Back it up like any file;
+copy it while the server is stopped (or keep `vimp.db-wal` with it).
+
+**Server KVP**, as in FiveM: `SetResourceKvp`, `SetResourceKvpInt`, `SetResourceKvpFloat` (and `NoSync`),
+`GetResourceKvpString/Int/Float`, `DeleteResourceKvp`, `StartFindKvp`/`FindKvp`/`EndFindKvp`. Each resource has its
+own keys. Every write is kept at once (`FlushResourceKvp` does nothing).
+
+**SQL through oxmysql.** FiveM's economy, garage and inventory resources (ESX, QBCore, ox) use MySQL through
+oxmysql. VI:MP has no MySQL: its `oxmysql` resource answers the same calls from SQLite, so they run unchanged:
+
+```lua
+-- fxmanifest.lua: server_scripts { '@oxmysql/lib/MySQL.lua', 'server.lua' }
+local id = MySQL.insert.await('INSERT INTO users (identifier, money) VALUES (?, ?)', { license, 100 })
+local money = MySQL.scalar.await('SELECT money FROM users WHERE identifier = @id', { ['@id'] = license })
+MySQL.update('UPDATE users SET money = ? WHERE id = ?', { money + 50, id }, function(changed) end)
+```
+
+- `query`, `single`, `scalar`, `insert`, `update`, `prepare`, `transaction`, `rawExecute`, each with `.await`;
+  `MySQL.Async.*` and `MySQL.Sync.*` (mysql-async); `exports.oxmysql:query(...)` and the rest, also `*_async` and
+  `*Sync`; `MySQL.ready`.
+- Parameters: a list for `?`, or names for `@name` / `:name`, with the sign or without (`{ id = 1 }`). A missing
+  one is NULL.
+- Answers as oxmysql gives them: rows as tables by column name, `tinyint(1)` and `boolean` columns as true/false,
+  DATE, DATETIME and TIMESTAMP as milliseconds since 1970 (UTC), `{ affectedRows, insertId }` for the rest.
+- MySQL's common forms are turned into SQLite's: `AUTO_INCREMENT`, `ENGINE=`, `CHARSET`, `COLLATE`, `KEY` and
+  `INDEX` lines inside CREATE TABLE (made indexes of their own), `UNIQUE KEY`, `INSERT IGNORE`,
+  `ON DUPLICATE KEY UPDATE ... VALUES(x)`, `enum(...)`, `UNSIGNED`, `COMMENT '...'`, `current_timestamp()`,
+  `ON UPDATE CURRENT_TIMESTAMP` (dropped), and the functions `NOW()`, `CURDATE()`, `UNIX_TIMESTAMP()`, `RAND()`.
+  What SQLite does not understand otherwise fails with SQLite's message: MySQL-only functions, stored procedures,
+  `ALTER TABLE ... MODIFY`, `SHOW TABLES`.
+- A query answers at once (the file is local and SQLite answers in microseconds); a callback still runs after the
+  call returns, as with oxmysql.
+
+VI:MP's own names, without oxmysql: `VimpDbQuery(sql, params)` (rows, then the column names; or
+`{ affectedRows, insertId }`; an error raises) and `VimpDbTransaction({ { sql, params }, ... })` (true, or false and
+why).
+
+**Files.** `SaveResourceFile(resource, 'data/x.json', text, length)` writes inside that resource's folder only (no
+`..`, no full paths), making the folders on the way. With `vimp_autoreload 1` a resource that saves into its own
+folder restarts itself: save into another resource's folder, or use KVP.
 
 ## The chat
 

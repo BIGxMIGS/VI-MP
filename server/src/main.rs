@@ -36,7 +36,7 @@ fn usage() -> ! {
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
-         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_pvp_commands, vimp_chat_tp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_death_messages, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage and vimp_resources); resources come from
+         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_pvp_commands, vimp_chat_tp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_death_messages, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to).
@@ -68,6 +68,7 @@ fn config() -> (String, Config, Opts) {
     let mut o = Opts { cfg_path: None, cfg: None, resources: None, master: None };
     let mut bind: Option<String> = None;
     let mut c = Config::default();
+    c.min_client = Some(env!("CARGO_PKG_VERSION").to_string());  // vimp_min_client_version server (see below)
     let (mut name, mut max, mut spawn, mut password) = (None, None, None, None);
     let (mut range, mut hz): (Option<f32>, Option<u16>) = (None, None);
     let mut a = std::env::args().skip(1);
@@ -212,6 +213,16 @@ fn config() -> (String, Config, Opts) {
                         }
                     }
                 }
+                // vimp_min_client_version: "server" (default, this server's own version), "off", or a version.
+                if let Some(v) = cfg.var("vimp_min_client_version").filter(|s| !s.trim().is_empty()) {
+                    let v = v.trim();
+                    match v.to_ascii_lowercase().as_str() {
+                        "off" | "0" | "no" | "false" | "any" => c.min_client = None,
+                        "server" | "on" => {}
+                        _ if vimp_proto::version_cmp(v, "0.0.0").is_some() => c.min_client = Some(v.trim_start_matches('v').to_string()),
+                        _ => log(&format!("server.cfg: vimp_min_client_version {v} is not server, off or a version like 0.2.9-beta.2: keeping server")),
+                    }
+                }
                 if let Some(v) = cfg.var("vimp_recv_batch").filter(|s| !s.trim().is_empty()) {
                     match v.trim().parse::<usize>() {
                         Ok(n) if (1..=1024).contains(&n) => c.recv_batch = n,
@@ -352,7 +363,27 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>)
     core.ask_before_joining(true);
     core.script_damage = true;
     core.script_chat = true;
-    let rt = Runtime::new(loaded.convars.clone());
+    let mut rt = Runtime::new(loaded.convars.clone());
+    // What the resources keep (server KVP, VimpDbQuery, oxmysql): vimp.db beside server.cfg, or vimp_db's file;
+    // "off": in memory, nothing kept past this run.
+    let want = loaded.convars.get("vimp_db").map(|c| c.0.trim().to_string()).unwrap_or_default();
+    if matches!(want.to_ascii_lowercase().as_str(), "off" | "0" | "memory" | "none") {
+        log("database: in memory (vimp_db off): what resources save is gone when the server stops");
+    } else {
+        let base = cfg_path.parent().unwrap_or(std::path::Path::new("."));
+        let file = if want.is_empty() { base.join("vimp.db") } else { base.join(&want) };
+        match vimp_server::db::Db::open(Some(&file)) {
+            Ok(db) => {
+                log(&format!("database: {} (SQLite; server KVP, VimpDbQuery and the oxmysql resource)", file.display()));
+                rt.set_db(db);
+            }
+            Err(e) => {
+                // Starting with a database in memory would let players play and lose everything they did.
+                log(&format!("database: {e}: stopping. Fix it, or set vimp_db off in server.cfg to keep nothing"));
+                std::process::exit(1);
+            }
+        }
+    }
     let mut started = Vec::new();
     let mut s = Scripts { rt, mgr: Manager::new(root.clone(), Vec::new()) };
     for l in cfg.ignored.iter().filter(|l| is_ace(l)) {
@@ -710,6 +741,10 @@ fn main() {
     let port = bind.parse::<std::net::SocketAddr>().map(|a| a.port()).unwrap_or(DEFAULT_PORT);
     let tick_hz = cfg.tick_hz;
     let recv_batch_cfg = cfg.recv_batch;
+    log(&match &cfg.min_client {
+        Some(v) => format!("clients: VI:MP {v} or newer (vimp_min_client_version; off lets in any)"),
+        None => "clients: any version (vimp_min_client_version off)".to_string(),
+    });
     // vimp_server_log: this console to a file too, beside server.cfg unless the path is absolute.
     {
         let base = opts.cfg_path.as_ref().and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf())).unwrap_or_default();

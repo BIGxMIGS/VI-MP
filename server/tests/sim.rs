@@ -171,6 +171,35 @@ fn a_password_server_lets_in_only_who_knows_it() {
 }
 
 #[test]
+fn a_server_lets_in_only_its_version_or_newer() {
+    let mut core = Core::new(Config { min_client: Some("0.2.9-beta.2".into()), ..Config::default() });
+    let answer = |core: &mut Core, b: &[u8], from: usize| {
+        core.on_datagram(addr(from), b, 0);
+        Msg::decode(&core.take_out()[0].1)
+    };
+    // No version in its HELLO: a client before 0.2.9-beta.2.
+    match answer(&mut core, &Msg::hello_with_session("Old", "", "", 1), 1) {
+        Some(Msg::Refuse { reason }) => assert!(reason.contains("0.2.9-beta.2"), "{reason}"),
+        m => panic!("{m:?}"),
+    }
+    match answer(&mut core, &Msg::hello_with_version("Beta1", "", "", 2, "0.2.9-beta.1"), 2) {
+        Some(Msg::Refuse { reason }) => assert!(reason.contains("0.2.9-beta.2"), "{reason}"),
+        m => panic!("{m:?}"),
+    }
+    match answer(&mut core, &Msg::hello_with_version("Stable", "", "", 3, "0.2.8"), 3) {
+        Some(Msg::Refuse { .. }) => {}
+        m => panic!("{m:?}"),
+    }
+    assert!(core.player_names().is_empty());
+    assert!(matches!(answer(&mut core, &Msg::hello_with_version("Same", "", "", 4, "0.2.9-beta.2"), 4), Some(Msg::Welcome { .. })));
+    assert!(matches!(answer(&mut core, &Msg::hello_with_version("Newer", "", "", 5, "0.3.0"), 5), Some(Msg::Welcome { .. })));
+    assert_eq!(core.player_names().len(), 2);
+    // Off: anyone, as before.
+    let mut open = Core::new(Config::default());
+    assert!(matches!(answer(&mut open, &Msg::hello_with_session("Old", "", "", 1), 1), Some(Msg::Welcome { .. })));
+}
+
+#[test]
 fn tick_rate_and_range_stay_within_limits_and_welcome_says_the_rate() {
     let mut c = Config::default();
     assert_eq!((c.tick_hz, c.range_in, c.range_out), (20, 300.0, 350.0));

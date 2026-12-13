@@ -80,8 +80,20 @@
 # With instant: poses that come within this many ms go on together, one datagram per player (with 32 players, at
 # most 100 a second per player instead of ~620). 0 to 50; 0: each pose at once. Default: 10.
 #set vimp_relay_batch_ms 10
-# Snapshots a second the server sends. 10 to 30. Default: 20. (Clients send 20 a second.)
+# Snapshots a second the server sends. 10 to 60 (30 before 0.2.9). Default: 20. (Clients send 20 a second.)
 #set vimp_tick_hz 20
+# How often each player sends its pose, for the players of this server (replicated: setr). 10 to 60; a player never
+# sends more than one a frame. Default: 20. Clients before 0.2.9 take more than 30 as 30.
+#setr vimp_pose_hz 20
+# Datagrams read in one pass of the server's loop (those already waiting). 1 to 1024; 1: one a pass, as before 0.2.9.
+# Default: 64.
+#set vimp_recv_batch 64
+# Where the resources keep their data (server KVP, VimpDbQuery, the oxmysql resource): an SQLite file, beside this
+# file unless a full path is given; off: in memory, nothing kept past the run. Default: vimp.db.
+#set vimp_db "vimp.db"
+# The least VI:MP version a player's game may have to join: server (this server's own version), off (any), or a
+# version like 0.2.9-beta.2. Games before 0.2.9-beta.2 say no version, and count as older. Default: server.
+#set vimp_min_client_version "server"
 
 # ---------------------------------------------------------------- Resources
 # Folder with the resources. Default: the "resources" folder next to this file.

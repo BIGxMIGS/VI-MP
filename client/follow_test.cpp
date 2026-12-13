@@ -85,7 +85,15 @@ static double g_aheadMs = 700;
 static bool g_placeKills = false;   // a placed frame ends the walk order (the ped stands until the next one)
 static float g_retaskSlow = 0.0f;   // follow::Params::retaskSlowShare
 static float g_rateCap = 0.0f;      // follow::Params::rateCap
-static bool g_gameRate = false;     // a move rate above 1.15 is dropped, as the game does (0x4be35c0)
+static bool g_gameRate = false;
+static float g_blendGain = 0.0f;    // follow::Params::blendGain
+// The ped's speed for a move blend ratio: walk 1.6, run 4.6, sprint 7.2 m/s, in between for a blend in between.
+static float blendSpeed(float b) {
+    if (b <= 1.f) return 1.6f;
+    if (b <= 2.f) return 1.6f + (b - 1.f) * 3.0f;
+    if (b <= 3.f) return 4.6f + (b - 2.f) * 2.6f;
+    return 7.2f;
+}     // a move rate above 1.15 is dropped, as the game does (0x4be35c0)
 static bool g_adapt = false;
 static float g_arriveSlowM = 0.0f;  // the ped slows down within this of its goal, as the game's do (0: never)
 static float g_restart = 1.0f;      // a new walk order while walking keeps this share of its speed (the stride restarts)
@@ -104,6 +112,7 @@ static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWork
     k.catchupMovingEvery = movingEvery;
     k.retaskSlowShare = g_retaskSlow;
     k.rateCap = g_rateCap;
+    k.blendGain = g_blendGain;
     k.leadGoalMinM = g_goalMinM;
     k.retaskTurnDeg = 12.0f;
     k.catchupRate = catchupRate;
@@ -154,7 +163,7 @@ static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWork
             if (walking && g_restart < 1.0f)
                 for (int i = 0; i < 2; ++i) vel[i] *= g_restart;
             for (int i = 0; i < 3; ++i) goal[i] = o.goal[i];
-            gaitSpeed = (o.blend <= 1.f ? 1.6f : (o.blend <= 2.f ? 4.6f : 7.2f)) * gaitFactor;
+            gaitSpeed = (g_blendGain > 0 ? blendSpeed(o.blend) : (o.blend <= 1.f ? 1.6f : (o.blend <= 2.f ? 4.6f : 7.2f))) * gaitFactor;
             baseSpeed = gaitSpeed;
             if (!walking && startAt < 0) startAt = t + reactMs;
             walking = true;
@@ -163,6 +172,7 @@ static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWork
             walking = false;
             startAt = -1;
         }
+        if (o.moveBlend > 0 && walking) baseSpeed = gaitSpeed = blendSpeed(o.moveBlend) * gaitFactor;  // held every frame
         if (o.moveRate > 0 && rateWorks && !(g_gameRate && o.moveRate > 1.15f)) gaitSpeed = baseSpeed * o.moveRate;
         else if (g_gameRate) gaitSpeed = baseSpeed;  // dropped: the ped keeps its own rate
         bool started = walking && (startAt < 0 || t >= startAt);
@@ -346,6 +356,29 @@ int main(int argc, char** argv) {
                   farPlain.avgRun <= cap.avgRun + 0.1;
     if (!goalOk) std::printf("  FAILED: a far goal should keep a slowing ped running on its own legs, closer\n");
     catchupOk = catchupOk && goalOk;
+    // 12-13 test of 0.2.9-beta.1: copies' own legs covered 56-73 % of their player's way. A ped whose gaits are slower
+    // than its player's (25 % here, as in the game), rates over 1.15 dropped: the sender's gait only, against a pace
+    // fitted to its player's speed (blend_gain 2).
+    g_gameRate = true;
+    g_rateCap = 1.15f;
+    Result gaitOnly = run(rows, follow::LEAD, true, 300, 1.5f, true, 0.75f, -1, -1, 0.6f, 4);
+    Result gaitOnlyN = run(rows, follow::LEAD, true, 300, 1.5f, true, 1.0f, -1, -1, 0.6f, 4);
+    g_blendGain = 2.0f;
+    Result fitted = run(rows, follow::LEAD, true, 300, 1.5f, true, 0.75f, -1, -1, 0.6f, 4);
+    Result fittedN = run(rows, follow::LEAD, true, 300, 1.5f, true, 1.0f, -1, -1, 0.6f, 4);
+    g_blendGain = 0.0f;
+    g_rateCap = 0.0f;
+    g_gameRate = false;
+    std::printf("  pace fitted to its player (gaits 25 %% slow): gait only legs %.0f %%, running off %.2f m, slid %.0f %%; fitted %.0f %%, "
+                "%.2f m, slid %.0f %%, jumps %d (gaits as fast: %.0f %% %.2f m slid %.0f %% against fitted %.0f %% %.2f m slid %.0f %%)\n",
+                legs(gaitOnly), gaitOnly.avgRun, share(gaitOnly), legs(fitted), fitted.avgRun, share(fitted), fitted.jumps, legs(gaitOnlyN),
+                gaitOnlyN.avgRun, share(gaitOnlyN), legs(fittedN), fittedN.avgRun, share(fittedN));
+    // (legs here counts the player's recorded speed, which this ped never matches in a 300 ms start: it barely moves;
+    // what shows the pace is that nothing is left to slide.)
+    bool fitOk = legs(fitted) >= legs(gaitOnly) && share(fitted) < share(gaitOnly) && share(fittedN) <= share(gaitOnlyN) && fitted.avgRun <= gaitOnly.avgRun + 0.01 &&
+                 fitted.jumps == 0 && fittedN.avgRun <= gaitOnlyN.avgRun + 0.05 && fittedN.jumps == 0;
+    if (!fitOk) std::printf("  FAILED: a pace fitted to its player should run more on its own legs and be slid less\n");
+    catchupOk = catchupOk && fitOk;
     bool ok = catchupOk && blend.avg < task.avg && blend.avgRun < task.avgRun && blend.avg < 0.5 && blend.placed <= task.placed &&
               lead.avg < task.avg;
     std::printf("follow_test: %s\n", ok ? "all ok (blend and lead follow closer than task)" : "FAILED");
