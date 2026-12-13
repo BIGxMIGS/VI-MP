@@ -297,6 +297,11 @@ struct Player {
 /// What happened, for the script runtime to take (`Core::take_script_in`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScriptIn {
+    /// A weapon lies on the ground (drops.rs), for the scripts' weaponDropped.
+    WeaponDropped { drop: u32, by: u16, weapon: u64, ammo: u16, pos: [f32; 3] },
+    /// A weapon is off the ground, for the scripts' weaponPickedUp (`by`: who got it) and weaponDropGone
+    /// (`by` 0: it lay too long, or made room for a newer one).
+    WeaponDropGone { drop: u32, by: u16 },
     /// A player said HELLO and waits to be let in (FiveM: playerConnecting). `id` is temporary.
     Connecting { id: u16, name: String, endpoint: String, license: Option<String> },
     /// A connecting player will not join: it was refused, left or took too long.
@@ -1549,6 +1554,10 @@ impl Core {
                     }
                     self.blob_to(to, blob::KIND_DROPPED, &blob::dropped(&drop));
                 }
+                for g in &gone {
+                    self.script_in.push(ScriptIn::WeaponDropGone { drop: *g, by: 0 });
+                }
+                self.script_in.push(ScriptIn::WeaponDropped { drop: drop.id, by: id, weapon, ammo, pos });
             }
             drops::Verdict::Refused(why) => self.log.push(format!("drops: a drop by id {id} refused: {why}")),
             drops::Verdict::Picked { .. } => {}
@@ -1565,6 +1574,7 @@ impl Core {
                 for to in self.drop_players() {
                     self.blob_to(to, blob::KIND_PICKED, &blob::picked(drop_id, id));
                 }
+                self.script_in.push(ScriptIn::WeaponDropGone { drop: drop_id, by: id });
             }
             drops::Verdict::Refused(why) => {
                 self.log.push(format!("drops: id {id} may not pick up #{drop_id}: {why}"));
@@ -1580,6 +1590,9 @@ impl Core {
     /// Weapons that lay too long go; a line when drops were counted since the last one, at most once a minute.
     fn drops_step(&mut self, now: u64) {
         let old = self.drops.expire(now);
+        for g in &old {
+            self.script_in.push(ScriptIn::WeaponDropGone { drop: *g, by: 0 });
+        }
         if !old.is_empty() {
             for to in self.drop_players() {
                 for g in &old {

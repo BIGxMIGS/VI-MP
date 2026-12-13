@@ -254,6 +254,7 @@ void step(Ped me, uint64_t now) {
 void draw(Vector3 mePos, const ui::Cam& cam, uint64_t now) {
     (void)now;
     if (!g_srv || !g_cfg.weaponDropSync || g_ground.empty()) return;
+    if (g_srvUi.part[serverui::kDrops]) return;  // the server draws its own (setr vimp_ui_drops off)
     for (auto& [id, g] : g_ground) {
         float dx = g.pos[0] - mePos.x, dy = g.pos[1] - mePos.y, dz = g.pos[2] - mePos.z;
         float dist = std::sqrt(dx * dx + dy * dy + dz * dz);

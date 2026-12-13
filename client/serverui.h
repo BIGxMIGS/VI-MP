@@ -11,6 +11,8 @@
 //   setr vimp_ui_chat off        the text chat: no lines, its key does nothing, no client commands
 //   setr vimp_ui_voice off       the voice chip ("PUSH N TO TALK", who talks); the voice itself stays
 //   setr vimp_ui_badge off       the connection badge, bottom left
+//   setr vimp_ui_drops off       the tag over a weapon on the ground (picking it up stays; a resource can draw
+//                                its own from the server's weaponDropped / weaponPickedUp / weaponDropGone)
 //
 // A part's own convar wins over vimp_builtin_ui: `setr vimp_builtin_ui off` with `setr vimp_ui_badge on`
 // keeps only the badge. The join screen, the connection-lost box and the settings menu are never turned off:
@@ -24,15 +26,17 @@
 
 namespace serverui {
 
-enum Part { kTags, kPlayers, kNotices, kChat, kVoice, kBadge, kParts };
+enum Part { kTags, kPlayers, kNotices, kChat, kVoice, kBadge, kDrops, kParts };
 
 inline const char* convarOf(int part) {
     static const char* const names[kParts] = {"vimp_ui_tags", "vimp_ui_players", "vimp_ui_notices",
-                                              "vimp_ui_chat", "vimp_ui_voice",   "vimp_ui_badge"};
+                                              "vimp_ui_chat", "vimp_ui_voice",   "vimp_ui_badge",
+                                              "vimp_ui_drops"};
     return part >= 0 && part < kParts ? names[part] : "";
 }
 inline const char* labelOf(int part) {
-    static const char* const names[kParts] = {"name tags", "player list", "notices", "chat", "voice chip", "badge"};
+    static const char* const names[kParts] = {"name tags", "player list", "notices", "chat", "voice chip", "badge",
+                                              "weapon tags"};
     return part >= 0 && part < kParts ? names[part] : "";
 }
 constexpr const char* kAllConvar = "vimp_builtin_ui";

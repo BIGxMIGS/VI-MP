@@ -1099,6 +1099,38 @@ impl Runtime {
         Self::dispatch(&self.host, &self.vms, name, &args, None, false, None);
     }
 
+    /// weaponDropped: the drop's id, the player who dropped it, the weapon as "0x" + 16 hex digits (a Lua number
+    /// would lose its upper bits on a client), its rounds, then x, y, z. `source` is the player.
+    pub fn weapon_dropped(&mut self, drop: u32, by: u16, weapon: u64, ammo: u16, pos: [f32; 3]) {
+        let mut args = vec![0x97, 0xce];
+        args.extend_from_slice(&drop.to_be_bytes());
+        args.push(0xcd);
+        args.extend_from_slice(&by.to_be_bytes());
+        args.push(0xa0 | 18);
+        args.extend_from_slice(format!("0x{weapon:016X}").as_bytes());
+        args.push(0xcd);
+        args.extend_from_slice(&ammo.to_be_bytes());
+        for v in pos {
+            args.push(0xca);
+            args.extend_from_slice(&v.to_be_bytes());
+        }
+        Self::dispatch(&self.host, &self.vms, "weaponDropped", &args, Some(by), false, None);
+    }
+
+    /// weaponPickedUp (the drop's id, the player who got it; `source` is that player) or, when nobody did (it lay
+    /// too long, or made room for a newer one), weaponDropGone (the drop's id).
+    pub fn weapon_drop_gone(&mut self, drop: u32, by: u16) {
+        let mut args = vec![if by != 0 { 0x92 } else { 0x91 }, 0xce];
+        args.extend_from_slice(&drop.to_be_bytes());
+        if by != 0 {
+            args.push(0xcd);
+            args.extend_from_slice(&by.to_be_bytes());
+            Self::dispatch(&self.host, &self.vms, "weaponPickedUp", &args, Some(by), false, None);
+        } else {
+            Self::dispatch(&self.host, &self.vms, "weaponDropGone", &args, None, false, None);
+        }
+    }
+
     pub fn sync_entities(&mut self, rows: Vec<EntityView>) {
         self.host.lock().unwrap().entities.replace(rows);
     }
