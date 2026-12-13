@@ -66,6 +66,13 @@ struct Params {
     // behind, asked for up to 1.4, ran at 1.0 and was slid the rest (12-12 test of 0.2.8-beta.5: legs at 52-82 % of
     // its player, "no legs" seen). 0: not capped, as before.
     float rateCap = 0.0f;
+    // lead: the walk order's goal at least this far from the copy while its player moves (vimp.ini lead_goal_min_m),
+    // along the way to the goal it had. The game slows a ped down as it nears its goal, and lead's goal was 1-2 m
+    // ahead: the 12-13 logs of 0.2.8-beta.8 (three players, ~4500 s) had copies at 48-74 % of their player's speed
+    // walking, 60-69 % running, 1.4-1.9 m behind and slid in 60-75 % of the running seconds, the rate at its cap. A
+    // far goal also lets retask_deg hold orders back (it holds none while the last goal is within 2 m), so the stride
+    // restarts less. The stand order still comes the frame its player stops. 0: the goal as before.
+    float leadGoalMinM = 0.0f;
 };
 
 struct Target {
@@ -159,6 +166,15 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
                 // The path ahead, and a little more past it while behind.
                 float extra = std::fmin(std::fmax(o.behind / std::fmax(speed, 0.5f), 0.0f), 1.0f);
                 for (int i = 0; i < 2; ++i) o.goal[i] = t.ahead[i] + t.vel[i] * extra;
+            }
+            if (mode == LEAD && k.leadGoalMinM > 0 && speed > 0.5f) {
+                // Far enough that the copy never starts to slow down for it (see leadGoalMinM).
+                float gx = o.goal[0] - cur[0], gy = o.goal[1] - cur[1], gl = std::sqrt(gx * gx + gy * gy);
+                if (gl < k.leadGoalMinM) {
+                    float ux = gl > 0.05f ? gx / gl : t.vel[0] / speed, uy = gl > 0.05f ? gy / gl : t.vel[1] / speed;
+                    o.goal[0] = cur[0] + ux * k.leadGoalMinM;
+                    o.goal[1] = cur[1] + uy * k.leadGoalMinM;
+                }
             }
             o.goal[2] = t.pos[2];
             o.blend = t.gait ? static_cast<float>(t.gait) : (speed < 2.2f ? 1.0f : (speed < 4.5f ? 2.0f : 3.0f));

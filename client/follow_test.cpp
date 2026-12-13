@@ -87,6 +87,9 @@ static float g_retaskSlow = 0.0f;   // follow::Params::retaskSlowShare
 static float g_rateCap = 0.0f;      // follow::Params::rateCap
 static bool g_gameRate = false;     // a move rate above 1.15 is dropped, as the game does (0x4be35c0)
 static bool g_adapt = false;
+static float g_arriveSlowM = 0.0f;  // the ped slows down within this of its goal, as the game's do (0: never)
+static float g_restart = 1.0f;      // a new walk order while walking keeps this share of its speed (the stride restarts)
+static float g_goalMinM = 0.0f;     // follow::Params::leadGoalMinM
 
 // rateWorks=false: SET_PED_MOVE_RATE_OVERRIDE plays the animation faster but the ped covers no more ground (what the
 // game showed: a copy 1.3 m behind at its sender's 1.9 m/s with the rate at 1.4). The game also takes its time to
@@ -101,6 +104,7 @@ static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWork
     k.catchupMovingEvery = movingEvery;
     k.retaskSlowShare = g_retaskSlow;
     k.rateCap = g_rateCap;
+    k.leadGoalMinM = g_goalMinM;
     k.retaskTurnDeg = 12.0f;
     k.catchupRate = catchupRate;
     if (movingFromM >= 0) k.catchupMovingFromM = movingFromM;
@@ -147,6 +151,8 @@ static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWork
             }
         }
         if (o.task) {
+            if (walking && g_restart < 1.0f)
+                for (int i = 0; i < 2; ++i) vel[i] *= g_restart;
             for (int i = 0; i < 3; ++i) goal[i] = o.goal[i];
             gaitSpeed = (o.blend <= 1.f ? 1.6f : (o.blend <= 2.f ? 4.6f : 7.2f)) * gaitFactor;
             baseSpeed = gaitSpeed;
@@ -165,8 +171,9 @@ static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWork
         if (started) {
             float gx = goal[0] - pos[0], gy = goal[1] - pos[1], g = std::sqrt(gx * gx + gy * gy);
             if (g > 0.3f) {
-                want[0] = gx / g * gaitSpeed;
-                want[1] = gy / g * gaitSpeed;
+                float slow = g_arriveSlowM > 0 && g < g_arriveSlowM ? std::fmax(0.25f, g / g_arriveSlowM) : 1.0f;
+                want[0] = gx / g * gaitSpeed * slow;
+                want[1] = gy / g * gaitSpeed * slow;
             }
         }
         float base[2] = {vel[0], vel[1]};
@@ -312,6 +319,33 @@ int main(int argc, char** argv) {
                  cap.avgRun <= r14.avgRun + 0.01 && capSlow.avgRun <= r14Slow.avgRun + 0.01 && cap.jumps == 0 && capSlow.jumps == 0;
     if (!capOk) std::printf("  FAILED: a rate kept under 1.15 should run more on its own legs and be slid less\n");
     catchupOk = catchupOk && capOk;
+    // 12-13 logs of 0.2.8-beta.8: copies at 50-70 % of their player's speed, walking too, the rate at its cap. A ped as
+    // the game's that also slows down within 3 m of its goal and loses a fifth of its speed on each new order: the goal
+    // as before (1-2 m ahead) against at least 5 m away (lead_goal_min_m). Its legs should cover more of its player's
+    // way, slid less, as close or closer, with fewer orders and no jumps. And with the plain ped, no harm.
+    g_gameRate = true;
+    g_rateCap = 1.15f;
+    g_arriveSlowM = 3.0f;
+    g_restart = 0.8f;
+    Result nearGoal = run(rows, follow::LEAD, true, 300, 1.5f, true, 1.0f, -1, -1, 0.6f, 4);
+    g_goalMinM = 5.0f;
+    Result farGoal = run(rows, follow::LEAD, true, 300, 1.5f, true, 1.0f, -1, -1, 0.6f, 4);
+    g_arriveSlowM = 0.0f;
+    g_restart = 1.0f;
+    Result farPlain = run(rows, follow::LEAD, true, 300, 1.5f, true, 1.0f, -1, -1, 0.6f, 4);
+    g_goalMinM = 0.0f;
+    g_rateCap = 0.0f;
+    g_gameRate = false;
+    std::printf("  a ped that slows near its goal: goal 1-2 m ahead: legs %.0f %%, running off %.2f m, off %.2f m, slid %.0f %%, %d orders; "
+                "goal 5 m+: legs %.0f %%, running off %.2f m, off %.2f m, slid %.0f %%, %d orders, jumps %d; plain ped, goal 5 m+: "
+                "running off %.2f m against %.2f m\n",
+                legs(nearGoal), nearGoal.avgRun, nearGoal.avg, share(nearGoal), nearGoal.issued, legs(farGoal), farGoal.avgRun,
+                farGoal.avg, share(farGoal), farGoal.issued, farGoal.jumps, farPlain.avgRun, cap.avgRun);
+    bool goalOk = legs(farGoal) > legs(nearGoal) && share(farGoal) < share(nearGoal) && farGoal.avgRun < nearGoal.avgRun &&
+                  farGoal.avg <= nearGoal.avg + 0.05 && farGoal.issued < nearGoal.issued && farGoal.jumps == 0 &&
+                  farPlain.avgRun <= cap.avgRun + 0.1;
+    if (!goalOk) std::printf("  FAILED: a far goal should keep a slowing ped running on its own legs, closer\n");
+    catchupOk = catchupOk && goalOk;
     bool ok = catchupOk && blend.avg < task.avg && blend.avgRun < task.avgRun && blend.avg < 0.5 && blend.placed <= task.placed &&
               lead.avg < task.avg;
     std::printf("follow_test: %s\n", ok ? "all ok (blend and lead follow closer than task)" : "FAILED");
