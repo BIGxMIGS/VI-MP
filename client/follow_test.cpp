@@ -222,10 +222,55 @@ static Result run(const std::vector<Row>& rows, follow::Mode mode, bool rateWork
     return res;
 }
 
-int main(int argc, char** argv) {
-    const char* path = argc > 1 ? argv[1] : "testdata/rec-larp1.csv";
+// trim (vimp.ini trim_max_m / the server's vimp_trim_max_m): a moving copy that animates is trimmed toward its pose by
+// at most trimMaxM a frame, every frame, instead of the catch-up's part-of-the-gap slides once it is well behind
+// (GotTwoApples docs/research/loco2: a few cm with SET_ENTITY_COORDS_NO_OFFSET keep the run animation).
+static int trimChecks() {
+    int bad = 0;
+    auto chk = [&](bool c, const char* what) { if (!c) { std::printf("  FAILED trim: %s\n", what); ++bad; } };
+    follow::Params k;
+    k.catchupRate = 3.0f;
+    k.trimMaxM = 0.05f;
+    follow::Target tg{};
+    tg.pos[0] = 10.0f; tg.vel[0] = 5.0f; tg.gait = 2;      // running east at 5 m/s
+    float cur[3] = {9.4f, 0.0f, 0.0f};                      // 0.6 m behind
+    float runVel[3] = {4.6f, 0.0f, 0.0f}, still[3] = {0, 0, 0};
+    // a copy that walks under an order given 33 ms ago (each check starts from this state, one frame later)
+    auto base = [] { follow::State b; b.lastIssued = 1000; b.lastTask = 1000; b.lastStep = 1000; b.lastGoal[0] = 30.0f; b.lastBlend = 2.0f; return b; };
+    follow::State s = base();
+    k.retaskTurnDeg = 20.0f;                                // the last order still holds: no new one this frame
+    follow::Step o = follow::step(follow::LEAD, k, s, tg, cur, runVel, 1033);
+    chk(o.place && o.caught && o.trim, "an animating runner 0.6 m behind is trimmed");
+    float moved = std::sqrt((o.placePos[0] - cur[0]) * (o.placePos[0] - cur[0]) + (o.placePos[1] - cur[1]) * (o.placePos[1] - cur[1]));
+    chk(moved > 0.0f && moved <= 0.05f + 1e-4f, "by at most 5 cm");
+    chk(o.placePos[0] > cur[0], "toward its pose");
+    follow::State s2 = base();
+    o = follow::step(follow::LEAD, k, s2, tg, cur, still, 1033);
+    chk(!o.trim, "a copy that does not move (no animation) is not trimmed");
+    follow::Params off = k;
+    off.trimMaxM = 0.0f;
+    follow::State s3 = base();
+    o = follow::step(follow::LEAD, off, s3, tg, cur, runVel, 1033);
+    chk(!o.trim && !o.place, "trim_max_m 0 (the default): as before, 0.6 m is left alone");
+    follow::State s4;                                       // no order yet: this frame gives one
+    o = follow::step(follow::LEAD, k, s4, tg, cur, runVel, 1033);
+    chk(o.task && !o.trim, "not on the frame a new walk order goes");
+    float far[3] = {6.0f, 0.0f, 0.0f};                      // 4 m behind: past catchup_moving_from_m
+    follow::State s5 = base();
+    o = follow::step(follow::LEAD, k, s5, tg, far, runVel, 1033);
+    chk(o.place && o.caught && !o.trim, "far behind: the catch-up as before");
+    float near[3] = {9.97f, 0.0f, 0.0f};                    // 3 cm: left to the walk
+    follow::State s6 = base();
+    o = follow::step(follow::LEAD, k, s6, tg, near, runVel, 1033);
+    chk(!o.trim, "within 5 cm: nothing");
+    std::printf("  trim checks: %s\n", bad ? "FAILED" : "all ok");
+    return bad;
+}
+
+int main(int argc, char** argv) {    const char* path = argc > 1 ? argv[1] : "testdata/rec-larp1.csv";
     if (argc > 2) g_aheadMs = std::atof(argv[2]);       // follow_test <rec.csv> [ahead ms] [adapt]
     if (argc > 3) g_adapt = std::atoi(argv[3]) != 0;
+    int trimBad = trimChecks();
     auto rows = load(path);
     if (rows.size() < 10) {
         std::printf("follow_test: no recording at %s\n", path);
@@ -381,6 +426,7 @@ int main(int argc, char** argv) {
     catchupOk = catchupOk && fitOk;
     bool ok = catchupOk && blend.avg < task.avg && blend.avgRun < task.avgRun && blend.avg < 0.5 && blend.placed <= task.placed &&
               lead.avg < task.avg;
+    ok = ok && trimBad == 0;
     std::printf("follow_test: %s\n", ok ? "all ok (blend and lead follow closer than task)" : "FAILED");
     return ok ? 0 : 1;
 }

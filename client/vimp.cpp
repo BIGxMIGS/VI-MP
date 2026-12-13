@@ -171,6 +171,7 @@ struct Settings {
     float blendGain = 2.0f;                  // blend_gain: lead fits the copy's pace (walk..sprint) to its player's speed (0: the gait, as before)
     float leadGoalMinM = 5.0f;               // lead_goal_min_m: lead's walk order aims at least this far while its player moves (0: 1-2 m, as before)
     int catchupMovingEvery = 4;              // catchup_moving_every: a moving copy is slid one frame in this many (1: every frame)
+    float trimMaxM = 0.0f;                   // trim_max_m: a moving, animating copy set at most this toward its pose a frame (0: off; follow.h)
     float maxRate = 1.4f;                    // max_rate: lead's fastest walk animation while catching up (1.6 crashed the game while sprinting)
     bool blendAsSpeed = false;               // blend_as=speed (see drive)
     bool forceGait = true;                   // force_gait: lead holds the sender's gait every frame
@@ -695,6 +696,7 @@ void loadSettings() {
     g_cfg.catchupFromM = std::max(0.1f, static_cast<float>(std::atof(iniString("catchup_from_m", "1.0").c_str())));
     g_cfg.catchupToM = std::max(0.0f, std::min(g_cfg.catchupFromM, static_cast<float>(std::atof(iniString("catchup_to_m", "0.4").c_str()))));
     g_cfg.catchupMovingFromM = std::max(0.1f, static_cast<float>(std::atof(iniString("catchup_moving_from_m", "2.5").c_str())));
+    g_cfg.trimMaxM = std::max(0.0f, std::min(0.05f, static_cast<float>(std::atof(iniString("trim_max_m", "0").c_str()))));
     g_cfg.catchupMovingToM = std::max(0.0f, std::min(g_cfg.catchupMovingFromM,
                                                      static_cast<float>(std::atof(iniString("catchup_moving_to_m", "1.5").c_str()))));
     g_cfg.catchupMovingS = std::max(0.0f, std::min(2.0f, static_cast<float>(std::atof(iniString("catchup_moving_s", "0.6").c_str()))));
@@ -1058,7 +1060,7 @@ struct Remote {
     // - ahead) and beside it, how often it was placed part of the way, and the walk animation's rate. Says whether
     // a copy that is "off" lags, runs ahead or cuts corners.
     struct MoveStats {
-        int n = 0, places = 0, rateN = 0, caught = 0;  // caught: frames slid by catchup_rate
+        int n = 0, places = 0, rateN = 0, caught = 0, trimmed = 0;  // caught: frames slid by catchup_rate; trimmed: by trim_max_m
         int orders = 0, held = 0, slowOrders = 0;      // walk orders given, held back (retask_deg), given as it went slow
         int heldBase = -1, slowBase = -1;
         double behindSum = 0, besideSum = 0, rateSum = 0;
@@ -1200,12 +1202,15 @@ uint64_t g_nextPose = 0;  // when our next pose goes: every g_poseMs on average,
 //   vimp_pose_hz  10..60 : how often we send our pose (default 20, 50 ms). 30: 33 ms, the copies 17 ms fresher; 60: one
 //                          a frame at 60 fps (never more than one a frame: a player at 10 fps sends 10). Up to 30 before.
 //   vimp_delay_ms 30..400: the least interpolation delay (delay_ms), in place of vimp.ini's while on that server.
+//   vimp_trim_max_m 0..0.05: trim_max_m (follow.h), in place of vimp.ini's.
 //   vimp_catchup_rate 0.5..5: catchup_rate, in place of vimp.ini's. 12-12 ghost test (a bot repeating a player 2 m aside,
 //                 straight runs): at 1.5 a running copy stayed 2.1-2.5 m behind, at 3 0.3-0.4 m; slid in both.
 // Read once a second (applyServerSync); back to 50 ms and vimp.ini's delay when the server sets none.
 int g_poseMs = 50;
 int g_iniDelayMs = -1;    // vimp.ini's delay_ms, kept while a server's vimp_delay_ms is in force
 float g_iniCatchup = -1;  // vimp.ini's catchup_rate, kept while a server's vimp_catchup_rate is in force
+float g_iniTrim = -1;     // vimp.ini's trim_max_m, kept while a server's vimp_trim_max_m is in force
+int g_iniBlend = -1;      // vimp.ini's blend_as (1 speed, 0 gait), kept while a server's vimp_blend_as is in force
 uint64_t g_syncReadAt = 0;
 // This start's session number, in HELLO and repeated in WELCOME: a new one each time we start over (our reliable
 // lanes begin again), so the server opens a new session, and a WELCOME of an earlier start is not taken.
@@ -1324,6 +1329,35 @@ void applyServerSync(uint64_t now) {
         logf("sync: catchup_rate back to vimp.ini's %.2f", g_iniCatchup);
         g_cfg.catchupRate = g_iniCatchup;
         g_iniCatchup = -1;
+    }
+    std::string tr = scripts::serverConvar("vimp_trim_max_m");
+    float tm = tr.empty() ? -1.0f : static_cast<float>(std::atof(tr.c_str()));
+    if (tm >= 0) {
+        tm = std::min(tm, 0.05f);
+        if (g_iniTrim < 0) g_iniTrim = g_cfg.trimMaxM;
+        if (std::fabs(g_cfg.trimMaxM - tm) > 0.0001f) {
+            logf("sync: trim_max_m %.3f (server's vimp_trim_max_m; vimp.ini says %.3f)", tm, g_iniTrim);
+            g_cfg.trimMaxM = tm;
+        }
+    } else if (g_iniTrim >= 0) {
+        logf("sync: trim_max_m back to vimp.ini's %.3f", g_iniTrim);
+        g_cfg.trimMaxM = g_iniTrim;
+        g_iniTrim = -1;
+    }
+    // vimp_blend_as speed|gait: what the walk order's speed argument carries (blend_as). 13-12 ghost test: a copy sent
+    // gait 3 (sprint) was shown at ~2.6 m/s and gait 2 at ~2.3, as if the game read it as metres a second.
+    std::string ba = scripts::serverConvar("vimp_blend_as");
+    if (ba == "speed" || ba == "gait") {
+        if (g_iniBlend < 0) g_iniBlend = g_cfg.blendAsSpeed ? 1 : 0;
+        bool want = ba == "speed";
+        if (g_cfg.blendAsSpeed != want) {
+            logf("sync: blend_as %s (server's vimp_blend_as; vimp.ini says %s)", ba.c_str(), g_iniBlend ? "speed" : "gait");
+            g_cfg.blendAsSpeed = want;
+        }
+    } else if (g_iniBlend >= 0) {
+        logf("sync: blend_as back to vimp.ini's %s", g_iniBlend ? "speed" : "gait");
+        g_cfg.blendAsSpeed = g_iniBlend != 0;
+        g_iniBlend = -1;
     }
 }
 
@@ -3983,6 +4017,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     fk.catchupFromM = g_cfg.catchupFromM;
     fk.catchupToM = g_cfg.catchupToM;
     fk.catchupMovingFromM = g_cfg.catchupMovingFromM;
+    fk.trimMaxM = g_cfg.trimMaxM;
     fk.catchupMovingToM = g_cfg.catchupMovingToM;
     fk.catchupMovingS = g_cfg.catchupMovingS;
     fk.catchupMovingEvery = g_cfg.catchupMovingEvery;
@@ -4005,7 +4040,11 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             for (int i = 0; i < 3; ++i) tg.ahead[i] = pa.pos[i];
         }
     }
-    float curA[3] = {cur.x, cur.y, cur.z}, curV[3] = {0, 0, zVel};
+    // The copy's own horizontal speed, from the game (not from its moves: a trim would count as walking), along its
+    // heading: trim_max_m trims only a copy that really moves (follow.h). Before, this was 0, so the trim never ran.
+    float ownSpeed = g_cfg.trimMaxM > 0 ? ENTITY::GET_ENTITY_SPEED(rm.ped) : 0.0f;
+    float ownHead = ownSpeed > 0 ? ENTITY::GET_ENTITY_HEADING(rm.ped) * 0.01745329252f : 0.0f;
+    float curA[3] = {cur.x, cur.y, cur.z}, curV[3] = {-std::sin(ownHead) * ownSpeed, std::cos(ownHead) * ownSpeed, zVel};
     follow::Step o = follow::step(g_cfg.move, fk, rm.follow, tg, curA, curV, now);
     {
         Remote::MoveStats& ms = rm.diagMove;
@@ -4014,7 +4053,10 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         ms.slowOrders = rm.follow.slowRetasks - ms.slowBase;
         if (o.task) ++ms.orders;
     }
-    if (o.place && o.caught) {  // catch-up: a few cm, no black-box line (every frame while it lasts)
+    if (o.place && o.trim) {  // trim: at most trim_max_m; the last argument 0, as GotTwoApples found keeps the tasks
+        ++rm.diagMove.trimmed;
+        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(o.placePos[0], o.placePos[1], o.placePos[2]), FALSE, FALSE, FALSE, 0.0f);
+    } else if (o.place && o.caught) {  // catch-up: a few cm, no black-box line (every frame while it lasts)
         ++rm.diagMove.caught;
         ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(o.placePos[0], o.placePos[1], o.placePos[2]), FALSE, FALSE, FALSE, -1.0f);
     } else if (o.place) {
@@ -4664,9 +4706,9 @@ uint32_t g_resentSeen = 0;
 // "moving: 1.20 m behind, 0.30 m beside, placed 2, rate 1.35": where a moving copy is against its pose this second.
 std::string moveText(const Remote::MoveStats& m) {
     if (!m.n) return "";
-    char b[300];
-    std::snprintf(b, sizeof b, " | moving: %.2f m behind, %.2f m beside, placed %d, caught up %d frames, rate %.2f, orders %d (%d held back, %d as it went slow), pace %.2f",
-                  m.behindSum / m.n, m.besideSum / m.n, m.places, m.caught, m.rateN ? m.rateSum / m.rateN : 0.0, m.orders, m.held, m.slowOrders,
+    char b[340];
+    std::snprintf(b, sizeof b, " | moving: %.2f m behind, %.2f m beside, placed %d, caught up %d frames, trimmed %d, rate %.2f, orders %d (%d held back, %d as it went slow), pace %.2f",
+                  m.behindSum / m.n, m.besideSum / m.n, m.places, m.caught, m.trimmed, m.rateN ? m.rateSum / m.rateN : 0.0, m.orders, m.held, m.slowOrders,
                   m.blendN ? m.blendSum / m.blendN : 0.0);
     return b;
 }
