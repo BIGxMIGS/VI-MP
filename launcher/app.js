@@ -32,6 +32,7 @@
 //                    { cmd: 'mic_test', on, input, output, monitor, gain } -> window.vimp.level(0..1) 25 times a second (-1: failed)
 //                    { cmd: 'sound_test', output }   a two-note chime on those speakers
 //   Updates (GitHub releases): { cmd: 'update_check' } | { cmd: 'update_install' } | { cmd: 'update_restart' }
+//                    | { cmd: 'update_resume' }   (a pinned version: the pin goes and updates are back on)
 //                    -> window.vimp.update({ status, current, latest, beta, page, notes, progress, error, mode, channel })
 //                    status: checking|current|available|pinned|downloading|installing|restarting|updated|error|off|dev
 //                    (updated: the new files are in place but it could not restart by itself: Restart now)
@@ -812,7 +813,8 @@
     const u = st.update; if (!u) return '';
     const v = { version: u.latest, progress: pct(u.progress) };
     const link = u.status === 'available' ? `<a class="upd new" id="upd-install">${th('hub.update', v)}</a>`
-      : u.status === 'pinned' ? `<a class="upd" data-veropen title="${esc(t('updf.pinned.title'))}">${th('updf.pinned', v)}</a>`
+      : u.status === 'pinned' ? `<span class="upd-pin">${th('updf.out', v)}</span> · <a class="upd new" id="upd-resume" title="${esc(t('updf.resume.title'))}">${esc(t('updf.resume'))}</a>`
+      : u.pin && u.status === 'current' ? `<a class="upd" id="upd-resume" title="${esc(t('updf.resume.title'))}">${esc(t('updf.resume'))}</a>`
       : u.status === 'downloading' ? `<a class="upd">${th('updf.downloading', v)}</a>`
       : u.status === 'updated' ? `<a class="upd new" id="upd-restart">${th('updf.restart', v)}</a>`
       : u.status === 'installing' || u.status === 'restarting' ? `<a class="upd">${esc(t(u.status === 'installing' ? 'updf.installing' : 'upd.restarting'))}</a>`
@@ -875,8 +877,9 @@
     const what = pick === 'stable' || pick === 'staging'
       ? t(`ver.what.${pick}${back ? '.back' : ''}`)
       : t('ver.what.pin', { version: pick });
+    const resume = v.pin && !c ? ` <a class="upd" id="ver-resume">${esc(t('updf.resume'))}</a>` : '';
     return `<div class="row">${label}<select id="s-version">${main.map(opt).join('')}<optgroup label="${esc(t('ver.other'))}">${others.map(opt).join('')}</optgroup></select>${btn}
-      ${c ? verConfirm(c) : `<div class="hint">${esc(what)} ${esc(t('ver.hint'))}</div>`}</div>`;
+      ${c ? verConfirm(c) : `<div class="hint">${esc(what)}${resume} ${esc(t('ver.hint'))}</div>`}</div>`;
   }
   function drawVersionRow() { const el = $('#ver-row'); if (el) el.innerHTML = versionRow(); }
   // In a server's details: it runs another version than yours, and a button to play that one.
@@ -1141,6 +1144,7 @@
     if (tg.closest('#upd-check') || tg.closest('#upd-check2')) { st.updHidden = false; return send({ cmd: 'update_check' }); }
     if (tg.closest('#upd-restart') || tg.closest('#upd-restart2')) return send({ cmd: 'update_restart' });
     if (tg.closest('#upd-install') || tg.closest('#upd-install2')) { st.updHidden = false; return send({ cmd: 'update_install' }); }
+    if (tg.closest('#upd-resume') || tg.closest('#ver-resume')) { st.updHidden = false; st.verPick = null; return send({ cmd: 'update_resume' }); }
     if (tg.closest('#upd-later')) { st.updHidden = true; return drawUpdate(); }
     if (tg.closest('[data-veropen]')) { if (st.view !== 'settings') showView('settings'); const r = $('#ver-row'); if (r) r.scrollIntoView({ block: 'center' }); return; }
     if (tg.closest('#ver-retry')) { st.versions = null; drawVersionRow(); return askVersions(true); }
@@ -1361,6 +1365,12 @@
     window.vimp.audio({ inputs: [{ id: 'mic-1', name: 'Headset Microphone (Arctis 7 Chat)', default: true }, { id: 'mic-2', name: 'Microphone (Realtek(R) Audio)' }],
       outputs: [{ id: 'spk-1', name: 'Speakers (Realtek(R) Audio)', default: true }, { id: 'spk-2', name: 'Headphones (Arctis 7 Game)' }] });
     sampleState();
+    // ?sample=pinned: a version picked to stay on, with a newer one out.
+    if (new URLSearchParams(location.search).get('sample') === 'pinned') {
+      st.sample.current = '0.2.6';
+      window.vimp.update({ status: 'pinned', current: '0.2.6', latest: '0.2.7', mode: 'notify', channel: 'stable', pin: '0.2.6', beta: false, page: '', notes: '' });
+      sampleState();
+    }
   }
   });
 
@@ -1510,6 +1520,12 @@
     if (m.cmd === 'settings' && m.language != null) { st.sampleLang = m.language; sampleState(); }
     if (m.cmd === 'versions') { setTimeout(() => window.vimp.versions(sampleVersions()), 500); return; }
     if (m.cmd === 'version_use') return sampleSwitch(m.to);
+    // Resume updates: the pin goes, and with auto the newest of the channel installs.
+    if (m.cmd === 'update_resume') {
+      window.vimp.notice({ kind: 'ok', text: `VI:MP ${d.current} is no longer pinned: updates are back on.` });
+      window.vimp.update({ ...st.update, pin: null, mode: 'auto', status: 'available' });
+      return sampleSwitch((st.update || {}).channel === 'beta' ? 'staging' : 'stable');
+    }
     const by = (a) => d.servers.find((x) => x.addr === a || x.manual === a);
     if (m.cmd === 'manual' && m.on === false) { const x = by(m.addr); if (x) x.manual = null; }
     else if (m.cmd === 'manual') {

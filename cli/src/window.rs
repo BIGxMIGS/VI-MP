@@ -1140,6 +1140,10 @@ impl Host {
                 let me = self.clone();
                 std::thread::spawn(move || me.install_update());
             }
+            "update_resume" => {
+                let me = self.clone();
+                std::thread::spawn(move || me.resume_updates());
+            }
             "update_restart" => {
                 let me = self.clone();
                 std::thread::spawn(move || me.restart());
@@ -1702,8 +1706,8 @@ impl Host {
     /// downloading, installing, restarting, error, off (auto_update=off) or dev (a build from the repo, which
     /// does not update itself).
     fn set_update(&self, status: &str, extra: &[(&str, String)]) {
-        let mut ctx = Ctx::load();
-        let pin = crate::pinned(&mut ctx);
+        let ctx = Ctx::load();
+        let pin = crate::pinned(&ctx);
         let mut f = vec![
             format!("\"status\":{}", jstr(status)),
             format!("\"current\":{}", jstr(&update::current())),
@@ -1735,8 +1739,12 @@ impl Host {
             }
             return;
         }
-        // First: a pin left from another version goes, and auto_update gets its mode back.
-        let pin = crate::pinned(&mut Ctx::load());
+        // First: a pin left from another version goes, and auto_update gets its mode back. Only here, where
+        // nothing is being installed (`updating` is clear): once a pick is installed this process is the old
+        // version, and the pin it would see is the new one's.
+        let mut ctx = Ctx::load();
+        crate::drop_stale_pin(&mut ctx);
+        let pin = crate::pinned(&ctx);
         let mode = update::mode(Ctx::load().get("auto_update"));
         if !manual && mode == "off" {
             return self.set_update("off", &[]);
@@ -1809,6 +1817,24 @@ impl Host {
         });
     }
 
+    /// "Resume updates" on a pinned version: the pin goes, auto_update gets back the mode it had, and the
+    /// check runs as on opening, so with auto the newest release of the channel installs at once.
+    fn resume_updates(self: &Arc<Self>) {
+        if self.updating.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut ctx = Ctx::load();
+        if crate::unpin(&mut ctx) {
+            if let Err(e) = ctx.save() {
+                return self.notice("bad", &e);
+            }
+        }
+        self.notice("ok", &format!("VI:MP {} is no longer pinned: updates are back on.", update::current()));
+        self.send_versions(false);
+        let _ = self.refresh.send(());
+        self.check_update(false);
+    }
+
     /// GitHub's releases that can be picked: the ones fetched less than 5 minutes ago (GitHub allows 60
     /// questions an hour), unless `force`.
     fn release_list(&self, force: bool) -> Result<Vec<Release>, String> {
@@ -1825,8 +1851,8 @@ impl Host {
     /// The page's `versions`: { current, channel, pin, dev, stable, staging, list: [{ v, beta, date, page }],
     /// error }. stable / staging: the version each would install (null when there is none).
     fn send_versions(&self, force: bool) {
-        let mut ctx = Ctx::load();
-        let pin = crate::pinned(&mut ctx);
+        let ctx = Ctx::load();
+        let pin = crate::pinned(&ctx);
         let head = format!(
             "\"current\":{},\"channel\":{},\"pin\":{},\"dev\":{}",
             jstr(&update::current()),

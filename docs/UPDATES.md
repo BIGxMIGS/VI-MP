@@ -30,9 +30,13 @@ this one or not, and VI:MP restarts on it.
   or `beta`, so it keeps following that channel.
 - **One version**: `update_pin=X.Y.Z` in config.ini, and nothing updates it away (the window says a newer
   one is out, status `pinned`). Because an older vimp.exe knows no pin, `auto_update=auto` becomes
-  `notify` meanwhile (the old mode waits in `update_pin_mode`). Picking Stable or Staging again takes the
-  pin away and gives the mode back; so does any other way of leaving that version (a pin that is not the
-  running version is dropped when the window or `vimp update` starts).
+  `notify` meanwhile (the old mode waits in `update_pin_mode`). The footer then reads "Pinned ·
+  vX.Y.Z is out · Resume updates": Resume updates (also in Settings > Updates) takes the pin away, gives
+  the mode back and checks again, so with auto the newest of the channel installs. Picking Stable or
+  Staging again does the same; so does any other way of leaving that version (a pin that is not the
+  running version is dropped when the window or `vimp update` starts, and only then: the window that
+  installs the pick still runs as the version it was until it restarts, and must not take the new pin
+  away).
 - Releases older than 0.2.2 (`OLDEST_PICK` in `cli/src/update.rs`) cannot be picked: they have no updater,
   so VI:MP could not come back from them.
 - The game's client (vimp.asi, ViceHook.dll in the layer's mods) follows on the next Connect, as after any

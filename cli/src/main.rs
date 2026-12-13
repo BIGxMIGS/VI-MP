@@ -1430,17 +1430,33 @@ fn unpin(ctx: &mut Ctx) -> bool {
     had
 }
 
-/// The version this vimp.exe is pinned to, if it is this one; a pin to another version (an older vimp.exe
-/// updated meanwhile) is taken away here, and saved.
-fn pinned(ctx: &mut Ctx) -> Option<String> {
+/// The version this vimp.exe is pinned to, if it is this one. It only reads: a pin to another version is
+/// `drop_stale_pin`'s to take away, when VI:MP starts. A window that has just installed the version picked
+/// still runs as the version it was, so a pin it reads then is the new one's, not a stale one.
+fn pinned(ctx: &Ctx) -> Option<String> {
+    pinned_at(ctx, &update::current())
+}
+
+fn pinned_at(ctx: &Ctx, cur: &str) -> Option<String> {
     let pin = ctx.get("update_pin")?;
-    if update::compare(&pin, &update::current()) == std::cmp::Ordering::Equal {
-        return Some(pin);
-    }
-    if unpin(ctx) {
+    (update::compare(&pin, cur) == std::cmp::Ordering::Equal).then_some(pin)
+}
+
+/// When VI:MP starts (the window's first check, `vimp update`): a pin to another version than this one is
+/// left from before (an older vimp.exe updated meanwhile, or the version was installed by hand), so it goes,
+/// and auto_update gets its mode back. Saved. Never call it after installing another version in the same
+/// process: the pin just written is that version's.
+fn drop_stale_pin(ctx: &mut Ctx) {
+    if drop_stale_pin_at(ctx, &update::current()) {
         let _ = ctx.save();
     }
-    None
+}
+
+fn drop_stale_pin_at(ctx: &mut Ctx, cur: &str) -> bool {
+    match ctx.get("update_pin") {
+        Some(pin) if update::compare(&pin, cur) != std::cmp::Ordering::Equal => unpin(ctx),
+        _ => false,
+    }
 }
 
 /// `vimp update --to` and `--list`.
@@ -1454,6 +1470,7 @@ fn cmd_pick(ctx: &mut Ctx, to: Option<String>, check: bool, force: bool) -> Exit
     let Some(to) = to else {
         let stable = list.iter().find(|r| !r.prerelease).map(|r| r.tag.clone());
         let staging = list.first().map(|r| r.tag.clone());
+        drop_stale_pin(ctx);
         let pin = pinned(ctx);
         for r in &list {
             let mut notes = Vec::new();
@@ -1536,6 +1553,7 @@ fn cmd_update(ctx: &mut Ctx, a: &mut Args) -> ExitCode {
         }
         return cmd_pick(ctx, to, check, force);
     }
+    drop_stale_pin(ctx);
     if !force {
         if let Some(pin) = pinned(ctx) {
             println!(
@@ -1790,6 +1808,69 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cfg(text: &str) -> Ctx {
+        Ctx { cfg: Ini::parse(text), cfg_path: PathBuf::new() }
+    }
+
+    // The bug: 0.3.0 installs 0.2.8 (picked, so pinned), then still runs as 0.3.0 until it restarts. Whatever it
+    // shows meanwhile reads the pin; reading must not take it away, or 0.2.8 opens with auto_update=auto and
+    // no pin, and updates itself straight back to 0.3.0.
+    #[test]
+    fn a_pick_stays_pinned_while_the_old_version_restarts() {
+        let mut ctx = cfg("[vimp]\nname=Alex\n");
+        set_pick(&mut ctx, &update::Want::Exact("0.2.8".into()), "v0.2.8");
+        assert_eq!(ctx.get("update_pin").as_deref(), Some("0.2.8"));
+        assert_eq!(ctx.get("auto_update").as_deref(), Some("notify"));
+        assert_eq!(ctx.get("update_pin_mode").as_deref(), Some("auto"));
+        // The old window, after installing: not its pin, so not pinned, and nothing changes.
+        assert_eq!(pinned_at(&ctx, "0.3.0"), None);
+        assert_eq!(ctx.get("update_pin").as_deref(), Some("0.2.8"));
+        assert_eq!(ctx.get("auto_update").as_deref(), Some("notify"));
+        // 0.2.8, once it starts: pinned, and the stale-pin cleanup leaves it.
+        assert!(!drop_stale_pin_at(&mut ctx, "0.2.8"));
+        assert_eq!(pinned_at(&ctx, "0.2.8").as_deref(), Some("0.2.8"));
+        assert_eq!(ctx.get("auto_update").as_deref(), Some("notify"));
+    }
+
+    #[test]
+    fn a_pin_from_another_version_goes_when_vimp_starts() {
+        // Pinned on 0.2.8, then updated by hand (or by an older vimp.exe that knows no pin) to 0.3.0.
+        let mut ctx = cfg("[vimp]\nupdate_pin=0.2.8\nupdate_pin_mode=auto\nauto_update=notify\n");
+        assert!(drop_stale_pin_at(&mut ctx, "0.3.0"));
+        assert_eq!(ctx.get("update_pin"), None);
+        assert_eq!(ctx.get("update_pin_mode"), None);
+        assert_eq!(update::mode(ctx.get("auto_update")), "auto");
+        // Nothing to drop a second time, and no pin is nothing to drop.
+        assert!(!drop_stale_pin_at(&mut ctx, "0.3.0"));
+    }
+
+    #[test]
+    fn resuming_updates_gives_the_mode_back() {
+        let mut ctx = cfg("[vimp]\nupdate_pin=0.2.8\nupdate_pin_mode=auto\nauto_update=notify\n");
+        assert!(unpin(&mut ctx));
+        assert_eq!(ctx.get("update_pin"), None);
+        assert_eq!(update::mode(ctx.get("auto_update")), "auto");
+        // A player who had "Tell me first" before the pick keeps it.
+        let mut ctx = cfg("[vimp]\nauto_update=notify\n");
+        set_pick(&mut ctx, &update::Want::Exact("0.2.8".into()), "0.2.8");
+        assert_eq!(ctx.get("update_pin_mode"), None);
+        assert!(unpin(&mut ctx));
+        assert_eq!(ctx.get("auto_update").as_deref(), Some("notify"));
+        // "Off" set while pinned stays off.
+        let mut ctx = cfg("[vimp]\nupdate_pin=0.2.8\nupdate_pin_mode=auto\nauto_update=off\n");
+        assert!(unpin(&mut ctx));
+        assert_eq!(ctx.get("auto_update").as_deref(), Some("off"));
+    }
+
+    #[test]
+    fn picking_a_channel_takes_the_pin_away() {
+        let mut ctx = cfg("[vimp]\nupdate_pin=0.2.8\nupdate_pin_mode=auto\nauto_update=notify\n");
+        set_pick(&mut ctx, &update::Want::Latest("stable"), "v0.3.0");
+        assert_eq!(ctx.get("update_pin"), None);
+        assert_eq!(update::mode(ctx.get("auto_update")), "auto");
+        assert_eq!(update::channel(ctx.get("update_channel")), "stable");
+    }
 
     #[test]
     fn tells_our_loader_by_its_wide_strings() {
