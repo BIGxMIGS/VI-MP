@@ -134,6 +134,23 @@ static bool snapRules() {
         for (uint64_t t = 1000; t < 6000; t += 33) any = stepAt(s, 4.5f, 2.0f, t).place || any;
         expect(!any, "a copy 4.5 m behind a walker was placed");
     }
+    {  // 13-12, a player jumped out of a car at 13 m/s: his copy, placed at its pose by his car, was thrown 10 m away
+       // again each frame and placed 349 times in 20 s. Far off for 1 s: placed at once, then at most every 250 ms.
+        follow::Params k2 = k;
+        k2.snap = false;
+        follow::State s;
+        int placed = 0;
+        bool first = false;
+        for (uint64_t t = 1000; t < 2000; t += 33) {
+            follow::Target tg{};
+            tg.pos[0] = 100.0f;
+            float cur[3] = {90.0f, 0, 0}, v[3] = {0, 0, 0};
+            follow::Step o = follow::step(follow::LEAD, k2, s, tg, cur, v, t);
+            if (o.place) ++placed;
+            if (t == 1000) first = o.place;
+        }
+        expect(first && placed >= 3 && placed <= 5, "a copy 10 m off for 1 s was not placed at once and then every 250 ms");
+    }
     {  // teleport_m still places at once
         follow::State s;
         expect(stepAt(s, 9.0f, 4.0f, 1000).place, "9 m off was not placed at once");

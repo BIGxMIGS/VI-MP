@@ -21,6 +21,7 @@ enum Mode { TASK = 0, BLEND = 1, SET = 2, LEAD = 3 };
 
 struct Params {
     float teleportM = 8.0f;   // further than this: placed
+    uint32_t farPlaceEveryMs = 250;  // ...at most this often while it stays that far
     float slideFromM = 1.5f;  // blend: further than this, slid part of the way each frame
     float slidePart = 0.15f;  // blend: the part
     float gain = 2.5f;        // blend: correction m/s per m off
@@ -136,6 +137,7 @@ struct State {
     uint64_t farSince = 0;        // snap: since when the moving copy is more than snapBehindM off (0: it is not)
     uint64_t offSince = 0;        // snap: since when the standing copy is more than snapStandM off
     int snaps = 0;                // snap: placings because a gap lasted (for the log)
+    uint64_t lastFarPlace = 0;    // when it was last placed from further than teleportM
 };
 
 struct Step {
@@ -183,8 +185,17 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
         s.lastTask = 0;
         s.standing = false;
     };
-    if (mode == SET || o.err > k.teleportM) {
+    if (mode == SET) {
         place(t.pos);
+        return o;
+    }
+    if (o.err > k.teleportM) {
+        // Placed at once, then at most every farPlaceEveryMs while it stays far (13-12: a copy placed by its player's
+        // car, still going 13 m/s, was thrown 10 m off again each frame and placed 349 times in 20 s).
+        if (!s.lastFarPlace || now - s.lastFarPlace >= k.farPlaceEveryMs) {
+            s.lastFarPlace = now;
+            place(t.pos);
+        }
         return o;
     }
     if (speed > 0.5f) o.behind = (dx * t.vel[0] + dy * t.vel[1]) / speed;

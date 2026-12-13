@@ -1001,6 +1001,8 @@ struct Remote {
     float psTarget[2] = {}, psDir[2] = {}, psMbr = -1;  // walk_order=straight: the go-straight order now running (0 at: none)
     uint64_t psAt = 0;
     int psGiven = 0, psKept = 0, psDead = 0;
+    uint64_t farLogAt = 0;  // placings from far: when the last log line went, and how many since
+    int farPlaced = 0;
     uint64_t delayedJumpAt = 0;  // jump ways 10-12: when the jump order goes
     int lastTaskStatus = -1, taskStatusLogs = 0, taskRedo = 0;
     bool haveInfo = false;
@@ -4182,8 +4184,20 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         else
             ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(o.placePos[0], o.placePos[1], o.placePos[2]), FALSE, FALSE, FALSE, -1.0f);
         if (o.err > fk.teleportM) {
+            // Placed from far: no speed kept from before (13-12: a copy placed by its player's car, which was still
+            // going 13 m/s, flew 10 m off again each frame).
+            ENTITY::SET_ENTITY_VELOCITY(rm.ped, vec(0.0f, 0.0f, 0.0f));
             if (id == kMirrorId || g_cfg.observe) { ++g_mstats.placed; ++g_mtotal.placed; }
-            logf("player %u (%s): %.1f m off, placed", id, rm.name.c_str(), o.err);
+            // One line per run of placings (349 lines in 20 s on 13-12): the first, then how many every 2 s.
+            ++rm.farPlaced;
+            if (!rm.farLogAt || now - rm.farLogAt >= 2000) {
+                if (rm.farPlaced > 1)
+                    logf("player %u (%s): %.1f m off, placed (%d times since the last line)", id, rm.name.c_str(), o.err, rm.farPlaced);
+                else
+                    logf("player %u (%s): %.1f m off, placed", id, rm.name.c_str(), o.err);
+                rm.farLogAt = now;
+                rm.farPlaced = 0;
+            }
         }
     }
     if (o.heading) ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
