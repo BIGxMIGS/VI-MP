@@ -23,6 +23,12 @@ A v1 client (HELLO with version 1) is answered REFUSE "protocol 1, server speaks
 - **Pose**: 37 bytes. Position x, y, z (f32, game metres); heading (f32, degrees); velocity x, y, z
   (f32, m/s); flags (u8); pitch and roll (f32, degrees: a vehicle on a slope, 0 for a ped). Flags bits 0-1 are the gait: 0 still, 1 walk, 2 run, 3 sprint. The other
   bits: 2 jumping, 3 falling or ragdoll, 4 ducking, 5 in a vehicle, 6 swimming, 7 climbing.
+- **Spin**: 6 bytes, a vehicle's only and not part of the pose's 37: how fast its pitch, roll and heading turn, as
+  three i16 in thousandths of a radian a second (at most ±32.767 rad/s). Its owner measures it from its last two
+  poses, as it does its velocity. It rides after the epoch of the vehicle's MOVE, and in a SNAPSHOT's tail (below).
+  A receiver draws the angles between two poses on a curve with the spins as tangents, turns a car on at its spin past
+  its newest pose, and gives the copy the spin as its angular velocity (`car_spin`). A pose without one (a ped, an
+  older client, an older server) is drawn as before.
 - **Reliable lane**: REL carries one *item* with a sequence number (from 1, one counter per direction
   and per client). The receiver hands items over once each and in order, and answers ACK. The sender
   sends again until an ACK covers the item: after twice the round trip the ACKs measure plus 30 ms, 60 to 200 ms (200
@@ -40,7 +46,7 @@ A v1 client (HELLO with version 1) is answered REFUSE "protocol 1, server speaks
 | 5 | PONG | u64 the PING's time, u64 server ms | server, answer to PING |
 | 10 | WELCOME | u16 player id, u16 tick rate, u64 server ms; u64 session number, when the HELLO had one | server, answer to HELLO (again if HELLO repeats) |
 | 11 | REFUSE | string reason; then, optionally, u16 + the whole reason (UTF-8, at most 512 bytes) | server: wrong version, server full, banned, kicked |
-| 12 | SNAPSHOT | u32 tick, u8 count, count × (u16 net, u32 t, pose) | server: 20 Hz, the entities in your range, at most 27 per datagram. An entity may come more than once: the poses that arrived since the last tick (at most 3), oldest first, then its newest. With `vimp_relay instant` (default) each MOVE also goes on at once to the players who see it, and the tick leaves out a pose that already went: a player is sent such a SNAPSHOT at most once in `vimp_relay_batch_ms` (10), the poses that came meanwhile together; reliable items go as soon as they are queued |
+| 12 | SNAPSHOT | u32 tick, u8 count, count × (u16 net, u32 t, pose); then, when any entry has a spin, a tail: u8 1 (SNAP_SPIN), u8 n, n × (u8 entry index, spin) | server: 20 Hz, the entities in your range, at most 27 per datagram and at most 1,200 bytes (fewer entries when spins ride along). An older client reads the entries and stops before the tail. An entity may come more than once: the poses that arrived since the last tick (at most 3), oldest first, then its newest. With `vimp_relay instant` (default) each MOVE also goes on at once to the players who see it, and the tick leaves out a pose that already went: a player is sent such a SNAPSHOT at most once in `vimp_relay_batch_ms` (10), the poses that came meanwhile together; reliable items go as soon as they are queued |
 | 6 | INFO | u64 asker's time | anyone, no HELLO needed: the server list (`vimp servers`) and freeroam |
 | 13 | INFO_REPLY | u64 the INFO's time, u16 version, string server name, u8 players, u8 max, u8 has spawn, then if 1: f32 x, y, z, heading | server, answer to INFO |
 | 7 | VOICE | u16 seq, u8 flags (1: proximity), f32 range m, u8 n + n i32 channels, u8 m + m u16 players, data (one 20 ms Opus frame) | client, unreliable: see [VOICE.md](VOICE.md) |
@@ -140,6 +146,7 @@ blob, takes part; an older client or server ignores the blob and everything stay
   the server), u16 epoch, u8 reason (1 new driver, 2 nearest after the driver got out, 3 owner left,
   4 the last owner sent no pose; 0 the state as it is, when the vehicle comes into range). A client that
   takes part puts the epoch after the pose of its vehicle MOVEs (u16; an older server does not read it),
+  then the vehicle's spin (6 bytes, above; a server that does not know it does not read past the epoch),
   and the server drops a MOVE with another epoch. A new owner that sends no pose of it within 2 s loses
   it to the next nearest, or to the server.
 - Seats: SEAT_REQUEST (12, client): u16 vehicle, i8 seat, u8 1 take / 0 leave / 2 jack (take it from the

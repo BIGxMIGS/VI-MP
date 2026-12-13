@@ -225,6 +225,12 @@ npc_density=0.5
 car_rot=rad
 ; car_lift: how hard a copy on its wheels is pulled to its driver's height (1/s, 1 m/s at most; 0: off).
 car_lift=2
+; car_spin: a remote car turns with its driver's spin (how fast its pitch, roll and heading turn): between poses, past
+; the newest, and by itself between rotation writes (its angular velocity). world (default), local (if the log's
+; "car N: spin: its copy turned ... its pose's spin ..." disagree with world, the game may want the car's own axes) or
+; off. car_spin_pull: how hard it is turned toward its pose's angles (1/s, 2 rad/s at most).
+car_spin=world
+car_spin_pull=4
 ; Text chat (1/0) and the key that opens it: Enter (default), a letter, a digit or F1-F24.
 chat=1
 ; chat_font_warm=1: the font of what players type is loaded as you join a server, not in the frame the first line of
