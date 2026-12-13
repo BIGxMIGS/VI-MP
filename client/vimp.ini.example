@@ -75,7 +75,12 @@ catchup_moving_every=4
 retask_deg=12
 ; retask_slow: ...but an order is given again at once while the copy goes slower than this share of its player's
 ; speed (beta.4: a sprinting copy stood still between orders, 1.4 m/s one second and placed the next). 0: as beta.4.
-retask_slow=0.6
+; It was 0.6 in 0.2.8-beta.5/6, where walking and running looked worse (up to 5 orders a second): 0 since.
+retask_slow=0
+; rate_cap (move=lead): a copy behind plays its walk or run up to max_rate faster, but the game ignores any rate above
+; 1.15 (it does nothing at all then), so a copy behind ran at its normal pace and was slid the rest, seen gliding
+; without legs. Rates are kept at or under this. 0: not capped, as before.
+rate_cap=1.15
 ; place_offset=0: a remote ped placed (far off, or part of the way when it lags 3 m) is put at its pose's height
 ; (SET_ENTITY_COORDS_NO_OFFSET); 1: SET_ENTITY_COORDS, which lifts it ~1 m (it flew, then fell), as before.
 place_offset=0
