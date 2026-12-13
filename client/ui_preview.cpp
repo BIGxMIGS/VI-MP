@@ -91,13 +91,14 @@ int wmain(int argc, wchar_t** argv) {
             std::vector<RowView> rows = {
                 {"Alex", "you", kSun, false, true, 1.0f, -1}, {"Lucia", "", kOk, false, false, 0.82f, 4},
                 {"Mateo", "armed", kSunset, false, false, 0.46f, 5}, {"Tomas R.", "driving", kOk, false, false, 1.0f, 38},
-                {"Sofia", "down", kDanger, true, false, 0, 62}, {"TheLongestPlayerNameInLeonida", "passenger", kOk, false, false, 0.64f, 1200}};
-            playerList(rows, 42, "PLAYERS", "5 near", "F3");
+                {"Sofia", "down", kDanger, true, false, 0, 62}, {"TheLongestPlayerNameInLeonida", "passenger", kOk, false, false, 0.64f, 1200},
+                // In the server, out of range (roster.h): no distance, health or state.
+                {"Nico", "far", kMist2, false, false, -1, -1, false, true}, {"Vale", "far", kMist2, false, false, -1, -1, false, true}};
+            playerList(rows, 42, "PLAYERS", "50 online · 5 near", "F3");
             if (pass == 0) {
                 g_notices.clear(); g_chat.clear();
-                notify("Vale", "left", kMist);
                 notify("", "Unstable connection · 212 ms", kWarn);
-                notify("Tomas R.", "is near", kAqua);
+                notify("Picked up", "Pistol", kSun);
                 for (auto& n : g_notices) n.born = g_now - 1000;
                 chatLine("", "Tomas R. joined the server", kMist);
                 chatLine("Lucia", "heading to the port, race at 10", kAqua);

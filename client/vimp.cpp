@@ -33,6 +33,7 @@
 #include "follow.h"
 #include "interp.h"
 #include "netlost.h"
+#include "roster.h"
 #include "anim.h"
 #include "jitter.h"
 #include "ui_kit.h"
@@ -1354,7 +1355,11 @@ void sendBlob(uint8_t kind, const std::vector<uint8_t>& body) {
         off += n;
     } while (off < body.size());
 }
-namespace ui { void onChat(const std::vector<uint8_t>& body); }
+namespace ui {
+void onChat(const std::vector<uint8_t>& body);
+void onRoster(const std::vector<uint8_t>& body);  // KIND_PLAYERS (roster.h)
+void rosterReset();
+}
 
 
 // ---- vehicles the server hands over, and seats it checks (proto/src/blob.rs KIND_OWNER, KIND_SEAT) ------------
@@ -1954,6 +1959,7 @@ void onItem(const Item& it, uint64_t now) {
             body.swap(g_blob);
             g_blobKind = 0;
             if (it.blobKind == 8) ui::onChat(body);  // KIND_CHAT
+            else if (it.blobKind == roster::KIND_PLAYERS) ui::onRoster(body);
             else if (vehicleBlob(it.blobKind, body, now)) {
             }
             else if (csync::onBlob(it.blobKind, body, now)) {
@@ -2159,6 +2165,8 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
                 sendBlob(1, {});                  // KIND_HELLO_SCRIPTS
             }
             sendBlob(9, {});                     // KIND_HELLO_CHAT: send us chat lines
+            ui::rosterReset();                   // until this server sends its list:
+            sendBlob(roster::KIND_HELLO_PLAYERS, {});  // every player, for the player list
             g_srvVehicles = false;               // until this server answers:
             g_vehInfo.clear();
             sendBlob(10, {});                    // KIND_HELLO_VEHICLES: we take vehicles handed over
@@ -5939,6 +5947,7 @@ void netDisconnect(uint64_t now) {
     scripts::reset();
     drops::reset();
     logsend::reset();
+    ui::rosterReset();
     g_lostAt = now;
     if (g_cfg.connLostQuit) {
         logf("net: closing the game");

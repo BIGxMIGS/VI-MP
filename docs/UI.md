@@ -12,10 +12,16 @@ UI, and images, so `ui_kit.h` draws each string in Barlow Condensed into a textu
   are not drawn beyond it.
 - **Connection badge**, bottom left: the VI:MP logo, a dot that is green (connected), pulsing amber (connecting) or
   red (no answer or refused), the server, your name, and the ping in colour.
-- **Player list**, top right: yourself first and up to 12 rows sorted by distance, each with a state dot, the name
-  (clipped when long), the state, a health bar and the distance. F3 shows and hides it.
-- **Notices**, top left: "X is near", "X left", "Connected to", "Lost the connection to the server", "The server
-  refused the connection". They also go to `vimp.log` as `ui: ...`.
+- **Player list**, top right: yourself first, then every player in the server, up to 12 rows. The players in your
+  range come first, nearest first, each with a state dot, the name (clipped when long), the state, a health bar and
+  the distance; the rest of the server follows by name as `far`, fainter and with no health or distance (their game
+  is out of range, so yours knows only their name). The header counts them: `8 online · 3 near`. F3 shows and hides
+  it. The server sends the whole list (`KIND_PLAYERS`, [PROTOCOL.md](PROTOCOL.md)); with an older server the list has
+  the players in range only, as before.
+- **Notices**, top left: "Connected to", "Lost the connection to the server", "The server refused the connection",
+  and the ones of `/car` and weapon drops. They also go to `vimp.log` as `ui: ...`. Players coming into range or
+  going out of it get none (until 2026-12-12 they did, "X is near" and "X left", and a player 300 m away seemed to
+  have left the server); the chat's server lines say who joins and who leaves.
 - **Chat**, bottom left above the badge: the last 7 lines for 14 s each, the server's own lines (joins, leaves) in
   italics. T opens the entry line, Enter sends, Esc closes; while it is open the game gets no keyboard. Lines are
   typed with the game window's keyboard layout, accents with dead keys included (´ then a gives á). What players type
