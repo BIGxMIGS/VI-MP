@@ -451,18 +451,22 @@ void liftOverMap(uint64_t now) {
     }
     // map_lift_vehicle: in a vehicle the game shows its minimap the whole time (12-13 screenshot), so they stay up
     // while we sit in one, and come down when we get out (the minimap goes with us).
-    if (g_cfg.mapLiftVehicle && g_cfg.mapLift > 0) {
+    // Higher than the key's lift (map_lift_vehicle, 250): the car's minimap has the status icons over its top edge
+    // (12-13 screenshot of beta.5: the badge covered them at 200).
+    bool inCar = false;
+    if (g_cfg.mapLiftVehicle && g_cfg.mapLiftCar > 0) {
         static bool was = false;
         Ped me = PLAYER::PLAYER_PED_ID();
         bool in = me.valid() && PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
-        if (in) g_mapUntil = std::max(g_mapUntil, now + 100);
+        inCar = in;
         if (in != was) logf("hud: %s a vehicle: the badge and the chat %s", in ? "in" : "out of", in ? "go up over its minimap" : "come back down");
         was = in;
     }
     static uint64_t last = 0;
     float dt = last && now > last ? std::fmin((now - last) / 1000.0f, 0.1f) : 0.0f;
     last = now;
-    float goal = now < g_mapUntil ? kit::u(static_cast<float>(g_cfg.mapLift)) : 0.0f;
+    float goal = inCar ? kit::u(static_cast<float>(std::max(g_cfg.mapLiftCar, now < g_mapUntil ? g_cfg.mapLift : 0)))
+                 : now < g_mapUntil ? kit::u(static_cast<float>(g_cfg.mapLift)) : 0.0f;
     float step = kit::u(1400.0f) * dt;  // ~0.15 s for the whole way
     float& y = kit::g_bottomLift;
     y = std::fabs(goal - y) <= step ? goal : y + (goal > y ? step : -step);
@@ -950,6 +954,11 @@ void onChat(const std::vector<uint8_t>& b) {
 
 // ---- every frame ---------------------------------------------------------------------------------------
 // Draws the tags, the list and the badge; returns how many players are near (shown as peds).
+// pause_hide_hud: the game's pause menu (Escape) is up (pausekeep.h): our interface goes with the game's, as in GTA
+// Online, but for the connection-lost box and the join screen (12-13: the chat, the list and the badge stayed over
+// the menu). Set by tick before draw.
+bool g_pauseHud = false;
+
 int draw(Ped me, bool meValid, uint64_t now) {
     static bool loaded = false;
     if (!loaded) { load(); chatLoad(); loaded = true; }
@@ -999,16 +1008,18 @@ int draw(Ped me, bool meValid, uint64_t now) {
         for (auto& o : order) still = still || o.second == it->first;
         it = still ? std::next(it) : g_heads.erase(it);
     }
-    const bool tagsOn = g_cfg.tags && !g_srvUi.part[serverui::kTags];  // ours, and the server's (serverui.h)
-    if ((tagsOn || g_extraTags) && meValid) {
+    const bool tagsOn = g_cfg.tags && !g_srvUi.part[serverui::kTags] && !g_pauseHud;  // ours, and the server's (serverui.h)
+    if ((tagsOn || (g_extraTags && !g_pauseHud)) && meValid) {
         Cam cam = frameCamera();
-        if (g_extraTags) g_extraTags(mePos, cam, now);  // under the player tags
+        if (g_extraTags && !g_pauseHud) g_extraTags(mePos, cam, now);  // under the player tags
         if (tagsOn)
             for (auto& [d2, id] : order) tag(id, g_remotes[id], mePos, cam, now);
     }
 
-    playerList(rows, meValid);
-    kit::notices();
+    if (!g_pauseHud) {
+        playerList(rows, meValid);
+        kit::notices();
+    }
     if (g_typing) {
         if (!chatOn()) g_typing = false;
         // Closed when we leave the server or the world; the game gets no keys while it is open.
@@ -1029,7 +1040,7 @@ int draw(Ped me, bool meValid, uint64_t now) {
         fontWarm = true;
         logf("ui: chat font loaded ahead in %llu ms (chat_font_warm=0: at the first line)", (unsigned long long)kit::plainWarm());
     }
-    drawChat(now);
+    if (!g_pauseHud) drawChat(now);
     countFrame(now);
     if (g_fpsShown) kit::fpsBadge(g_fps);
     // The server went quiet (netlost.h): the countdown, then "disconnected" for 10 s.
@@ -1044,7 +1055,8 @@ int draw(Ped me, bool meValid, uint64_t now) {
         kit::lostBox(lv);
     }
     if (joinScreenOpen(me, meValid, now)) drawJoinScreen(me, meValid, now);
-    else badge(now);
+    else if (!g_pauseHud || g_link != 1) badge(now);  // a link that is not well shows under the menu too
+    else liftOverMap(now);  // keeps its glide where it was
     return shown;
 }
 

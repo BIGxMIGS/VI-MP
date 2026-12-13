@@ -25,6 +25,9 @@ pub const REPO: &str = "bcortezf/VI-MP";
 /// has moved (GitHub then sends REPO's API to it, and its releases' files are under the new name) the versions
 /// out there go on updating. REPO stays the address asked until a later release, made after the move, asks here.
 pub const REPO_MOVED: &str = "VI-MP/VI-MP";
+/// The name the repo keeps in the organization: VI-MP/VI-MP is renamed VI-MP/vimp right after the transfer (GitHub
+/// sends both old names here). Trusted as REPO and REPO_MOVED are, so no version that has it stops updating.
+pub const REPO_FINAL: &str = "VI-MP/vimp";
 
 /// The version of this vimp.exe. VIMP_FAKE_VERSION pretends another one (to test updates).
 pub fn current() -> String {
@@ -395,7 +398,7 @@ pub fn trusted_url(url: &str, test: bool) -> bool {
     if url.contains("..") || url.contains('@') {
         return false;
     }
-    [REPO, REPO_MOVED].iter().any(|repo| {
+    [REPO, REPO_MOVED, REPO_FINAL].iter().any(|repo| {
         let prefix = format!("https://github.com/{repo}/releases/download/");
         url.len() > prefix.len() && url[..prefix.len()].eq_ignore_ascii_case(&prefix)
     })
@@ -1274,9 +1277,14 @@ mod tests {
         // Once the repo has moved to the organization, its releases' files are under the new name.
         assert!(trusted_url(&ok.replace("bcortezf/VI-MP", "VI-MP/VI-MP"), false), "the moved repo");
         assert!(trusted_url(&ok.replace("bcortezf/VI-MP", "vi-mp/vi-mp"), false), "the moved repo, any case");
+        assert!(trusted_url(&ok.replace("bcortezf/VI-MP", "VI-MP/vimp"), false), "its name in the organization");
+        assert!(trusted_url(&ok.replace("bcortezf/VI-MP", "vi-mp/VIMP"), false), "that name, any case");
         for bad in [
             "https://github.com/VI-MP/resources/releases/download/v0.2.5/x.zip",
             "https://github.com/VI-MP/VI-MP-fork/releases/download/v0.2.5/x.zip",
+            "https://github.com/VI-MP/vimp-fork/releases/download/v0.2.5/x.zip",
+            "https://github.com/VI-MP/hook/releases/download/v0.2.5/x.zip",
+            "https://github.com/someone/vimp/releases/download/v0.2.5/x.zip",
             "https://github.com/VI-MP/VI-MP/releases/download/../../../other/x.zip",
             "http://github.com/bcortezf/VI-MP/releases/download/v0.2.5/x.zip",
             "https://github.com/someone/VI-MP/releases/download/v0.2.5/x.zip",

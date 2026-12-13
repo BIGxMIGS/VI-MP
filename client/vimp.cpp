@@ -264,6 +264,8 @@ struct Settings {
     bool pauseKeepRunning = true;
     bool pauseWorldRuns = true;              // pause_world_runs=0: the world stays paused under the menu, as before
     bool pauseBlock = true;                  // pause_block=0: the game's own pause is let in, as before
+    bool pauseHideHud = true;                // pause_hide_hud=0: our interface stays over the pause menu, as before
+    int mapLiftCar = 250;                    // map_lift_vehicle: how far up in a vehicle (1080p px; 0 off)
     // world_sweep (seconds, 0: off), with players_only=1 and empty_world=1: the game's own people and cars still there
     // are deleted around us (clearworld.h), quietly, so every player sees the same world: players and their cars.
     int worldSweep = 2;
@@ -756,6 +758,7 @@ void loadSettings() {
     g_cfg.npcDensity = std::max(0.0f, std::min(1.0f, static_cast<float>(std::atof(iniString("npc_density", "0.5").c_str()))));
     g_cfg.pauseWorldRuns = iniString("pause_world_runs", "1") != "0";
     g_cfg.pauseBlock = iniString("pause_block", "1") != "0";
+    g_cfg.pauseHideHud = iniString("pause_hide_hud", "1") != "0";
     g_cfg.worldSweep = std::max(0, std::atoi(iniString("world_sweep", "2").c_str()));
     g_cfg.worldSweepRadius = std::max(50.0f, std::min(1000.0f, static_cast<float>(std::atof(iniString("world_sweep_radius", "300").c_str()))));
     g_cfg.weaponDropOnDeath = iniString("weapon_drop_on_death", "1") != "0";
@@ -765,7 +768,13 @@ void loadSettings() {
     g_cfg.mapKey = keyByName(iniString("map_key", "DOWN"));
     g_cfg.mapShowMs = static_cast<int>(std::clamp(std::atof(iniString("map_show_s", "8").c_str()), 0.0, 60.0) * 1000);
     g_cfg.mapLift = std::clamp(std::atoi(iniString("map_lift", "200").c_str()), 0, 600);
-    g_cfg.mapLiftVehicle = iniString("map_lift_vehicle", "1") != "0";
+    {
+        // map_lift_vehicle: 1 (the default, 250 px), 0 off, or how far in 1080p px (0.2.9-beta.5 had 1: map_lift's 200).
+        std::string v = iniString("map_lift_vehicle", "1");
+        int px = std::atoi(v.c_str());
+        g_cfg.mapLiftVehicle = v != "0";
+        g_cfg.mapLiftCar = px > 1 ? std::clamp(px, 0, 700) : 250;
+    }
     g_cfg.passengerSeats = iniString("passenger_seats", "model") == "max" ? 0 : 1;
     g_cfg.passengerStay = iniString("passenger_stay", "1") != "0";
     g_cfg.passengerFlag = std::max(0, std::min(1000, std::atoi(iniString("passenger_flag", "184").c_str())));
@@ -6666,9 +6675,10 @@ void tickBody() {
 
     // Name tags, the player list and the connection badge (ui.h).
     g_step = "ui";
+    ui::g_pauseHud = g_cfg.pauseHideHud && pausekeep::menuUp();
     ui::draw(me, me.valid(), now);
     // Voice, bottom right: are we talking, does the server pass it on, who else talks (voice_ui.h).
-    if (!g_srvUi.part[serverui::kVoice]) voiceui::draw(now);
+    if (!g_srvUi.part[serverui::kVoice] && !ui::g_pauseHud) voiceui::draw(now);
     // The settings menu (menu_key, F2) on top, and vimp.ini changes while playing (settings.h).
     g_step = "settings";
     settings::frame(now);
