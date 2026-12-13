@@ -362,12 +362,15 @@ impl Acts {
             pos[2] += 4.0 * JUMP_HEIGHT * x * (1.0 - x);
             flags |= F_JUMP;
         }
-        cl.send_move(id, Pose { pos, heading: self.sent(self.heading), vel, flags, rot: [0.0; 2] }, now);
+        cl.send_move(id, Pose { pos, heading: self.sent(self.heading), vel, flags, rot: [0.0; 2], spin: None }, now);
         if let Some(net) = self.car.net {
             let f = forward(self.car.heading);
             let v = [f[0] * self.car.speed, f[1] * self.car.speed, 0.0];
             let heading = self.sent(self.car.heading);
-            cl.send_move(net, Pose { pos: self.car.pos, heading, vel: v, flags: 0, rot: [0.0; 2] }, now);
+            // Round the ring counter-clockwise: its heading turns at speed / radius (rad/s), pitch and roll stay.
+            let spin = Some([0.0, 0.0, self.car.speed / self.ring]);
+            let pose = Pose { pos: self.car.pos, heading, vel: v, flags: 0, rot: [0.0; 2], spin };
+            cl.send_vehicle_move(net, pose, now);
         }
     }
 }

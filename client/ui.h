@@ -103,7 +103,7 @@ uint64_t g_linkSince = 0;
 
 // A notice: `strong` (a name) then the rest, with the colour of its slanted edge. Also in vimp.log.
 void notice(const std::string& strong, const std::string& rest, uint32_t colour) {
-    if (s.notices) kit::notify(strong, rest, colour);
+    if (s.notices && !g_srvUi.part[serverui::kNotices]) kit::notify(strong, rest, colour);
     logf("ui: %s%s%s", strong.c_str(), strong.empty() ? "" : " ", rest.c_str());
 }
 
@@ -480,7 +480,7 @@ void badge(uint64_t now) {
     v.name = g_cfg.name;
     v.reason = link == 3 ? g_refused : (link == 0 ? g_connecting : std::string());
     v.ping = g_clock.rttMs;
-    kit::badge(v);
+    if (!g_srvUi.part[serverui::kBadge]) kit::badge(v);  // the notices above and the version question stay
 }
 
 // ---- player list (top right) ----------------------------------------------------------------------------
@@ -488,7 +488,7 @@ void badge(uint64_t now) {
 struct Row { uint16_t id; std::string name; float dist; const Remote* rm; };
 
 void playerList(const std::vector<Row>& rows, bool meValid) {
-    if (!s.list || !g_listShown) return;
+    if (!s.list || !g_listShown || g_srvUi.part[serverui::kPlayers]) return;
     std::vector<kit::RowView> out;
     if (meValid && g_myId >= 0) {
         kit::RowView me;
@@ -563,6 +563,8 @@ DWORD g_chatClosingKey = 0;            // the key that sent or closed it, still 
 int g_chatHoldFrames = 0;              // and a few frames after it is let go
 bool g_chatOn = true;                  // chat=0: no chat at all (the settings menu turns it on and off)
 bool g_menuOpen = false;               // the settings menu (settings.h) has the keyboard
+// The chat as it is now: the player's own switch, and the server's (serverui.h, vimp_ui_chat).
+bool chatOn() { return g_chatOn && !g_srvUi.part[serverui::kChat]; }
 
 size_t utf8Count(const std::string& s) {
     size_t n = 0;
@@ -704,7 +706,7 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
         if (g_chatClosingKey && key == g_chatClosingKey) { g_chatClosingKey = 0; g_chatHoldFrames = 6; }
         return;
     }
-    if (!g_chatOn || g_menuOpen) return;
+    if (!chatOn() || g_menuOpen) return;
     if (!g_typing) {
         // Only once in the world and joined, and only on a fresh press (not the key repeating), and not the
         // Enter that just sent a line (still held).
@@ -873,6 +875,7 @@ void drawChat(uint64_t now) {
         g_srvChatAt = now;
         askServerVersion(false);
     }
+    if (g_srvUi.part[serverui::kChat]) return;  // the server has a chat of its own: the lines we had are not drawn either
     std::lock_guard<std::mutex> lk(g_editMu);
     g_entry = g_line.text;
     // Keep the scroll and the picked line among the lines there are.
@@ -931,7 +934,7 @@ void onChat(const std::vector<uint8_t>& b) {
     std::string name, line;
     if (!str(at, name) || !str(at, line)) return;
     logf("chat: %s%s%s", name.empty() ? "(server)" : name.c_str(), ": ", line.c_str());
-    if (!g_chatOn) return;
+    if (!chatOn()) return;
     kit::chatLine(from ? name : "", line, from == static_cast<uint16_t>(g_myId) ? kit::kSun : kit::nameColour(from));
 }
 
@@ -986,17 +989,18 @@ int draw(Ped me, bool meValid, uint64_t now) {
         for (auto& o : order) still = still || o.second == it->first;
         it = still ? std::next(it) : g_heads.erase(it);
     }
-    if ((g_cfg.tags || g_extraTags) && meValid) {
+    const bool tagsOn = g_cfg.tags && !g_srvUi.part[serverui::kTags];  // ours, and the server's (serverui.h)
+    if ((tagsOn || g_extraTags) && meValid) {
         Cam cam = frameCamera();
         if (g_extraTags) g_extraTags(mePos, cam, now);  // under the player tags
-        if (g_cfg.tags)
+        if (tagsOn)
             for (auto& [d2, id] : order) tag(id, g_remotes[id], mePos, cam, now);
     }
 
     playerList(rows, meValid);
     kit::notices();
     if (g_typing) {
-        if (!g_chatOn) g_typing = false;
+        if (!chatOn()) g_typing = false;
         // Closed when we leave the server or the world; the game gets no keys while it is open.
         if (g_myId < 0 || !meValid) g_typing = false;
         else blockGameInput(VH_BLOCK_KEYBOARD);
@@ -1011,7 +1015,7 @@ int draw(Ped me, bool meValid, uint64_t now) {
         if (!g_chatClosingKey && g_chatHoldFrames > 0) --g_chatHoldFrames;
     }
     static bool fontWarm = false;  // chat_font_warm: the chat's face loaded as we join (kit::plainWarm)
-    if (!fontWarm && g_cfg.chatFontWarm && g_chatOn && g_myId >= 0) {
+    if (!fontWarm && g_cfg.chatFontWarm && chatOn() && g_myId >= 0) {
         fontWarm = true;
         logf("ui: chat font loaded ahead in %llu ms (chat_font_warm=0: at the first line)", (unsigned long long)kit::plainWarm());
     }

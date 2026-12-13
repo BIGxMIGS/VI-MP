@@ -25,7 +25,7 @@ pub fn parse(text: &str) -> (Vec<(u64, Pose)>, Option<u64>) {
         if t < t0 {
             continue;
         }
-        rows.push((t - t0, Pose { pos: [n[0], n[1], n[2]], heading: n[3], vel: [n[4], n[5], n[6]], flags, rot: [0.0; 2] }));
+        rows.push((t - t0, Pose { pos: [n[0], n[1], n[2]], heading: n[3], vel: [n[4], n[5], n[6]], flags, rot: [0.0; 2], spin: None }));
     }
     (rows, model)
 }

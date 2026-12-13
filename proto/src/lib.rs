@@ -189,6 +189,63 @@ pub struct Pose {
     pub flags: u8,
     /// Pitch and roll, degrees (a vehicle on a slope; 0 for a ped).
     pub rot: [f32; 2],
+    /// How fast pitch, roll and heading turn, radians a second, as its owner measured them (a vehicle; `None` for a
+    /// ped and from an older client). Not in the `SIZE` bytes: it rides after a vehicle's MOVE epoch
+    /// (`move_with_epoch`) and in a snapshot's tail (`SNAP_SPIN`), `SPIN_SIZE` bytes. A copy turns with it between
+    /// two poses and past the newest instead of holding its heading while it slides on.
+    pub spin: Option<[f32; 3]>,
+}
+
+/// A snapshot's tail, after its entries: `SNAP_SPIN`, u8 n, then n times (u8 entry index, spin). An older receiver
+/// reads its entries and stops there.
+pub const SNAP_SPIN: u8 = 1;
+/// A spin on the wire: pitch, roll and heading rates as i16 thousandths of a radian a second.
+pub const SPIN_SIZE: usize = 6;
+/// The fastest spin the wire carries (rad/s, about 5 turns a second); faster is sent as this.
+pub const SPIN_MAX: f32 = 32.767;
+/// The largest snapshot datagram the server sends (under a common path MTU with room to spare).
+pub const SNAPSHOT_MAX_BYTES: usize = 1200;
+
+fn spin_q(v: f32) -> i16 {
+    if v.is_finite() {
+        (v.clamp(-SPIN_MAX, SPIN_MAX) * 1000.0).round() as i16
+    } else {
+        0
+    }
+}
+
+/// A spin as the wire gives it back (to the thousandth of a rad/s, within `SPIN_MAX`).
+pub fn spin_wire(s: [f32; 3]) -> [f32; 3] {
+    s.map(|v| f32::from(spin_q(v)) / 1000.0)
+}
+
+/// The bytes one entry takes in a snapshot: 43, and 7 more in the tail when it carries a spin.
+pub fn snapshot_entry_size(m: &Moved) -> usize {
+    2 + 4 + Pose::SIZE + if m.pose.spin.is_some() { 1 + SPIN_SIZE } else { 0 }
+}
+
+/// `moved` cut into snapshots of at most `max_entries` entries that each encode to at most `max_bytes`.
+pub fn snapshot_chunks(moved: &[Moved], max_entries: usize, max_bytes: usize) -> Vec<&[Moved]> {
+    let max_entries = max_entries.clamp(1, 255);
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < moved.len() {
+        // magic 2 + type 1 + tick 4 + count 1, and the tail's tag and count once a spin is in.
+        let (mut size, mut tail, mut end) = (8, false, start);
+        while end < moved.len() && end - start < max_entries {
+            let m = &moved[end];
+            let more = snapshot_entry_size(m) + if m.pose.spin.is_some() && !tail { 2 } else { 0 };
+            if end > start && size + more > max_bytes {
+                break;
+            }
+            size += more;
+            tail |= m.pose.spin.is_some();
+            end += 1;
+        }
+        out.push(&moved[start..end]);
+        start = end;
+    }
+    out
 }
 
 impl Pose {
@@ -303,6 +360,11 @@ impl W {
         self.f32(p.rot[0]);
         self.f32(p.rot[1]);
     }
+    fn spin(&mut self, s: &[f32; 3]) {
+        for &v in s {
+            self.0.extend_from_slice(&spin_q(v).to_le_bytes());
+        }
+    }
     fn item(&mut self, it: &Item) {
         match it {
             Item::Entity { net, owner, kind, local } => {
@@ -411,7 +473,15 @@ impl<'a> R<'a> {
             vel: [self.f32()?, self.f32()?, self.f32()?],
             flags: self.u8()?,
             rot: [self.f32()?, self.f32()?],
+            spin: None,
         })
+    }
+    fn spin(&mut self) -> Option<[f32; 3]> {
+        let mut s = [0.0; 3];
+        for v in &mut s {
+            *v = f32::from(self.u16()? as i16) / 1000.0;
+        }
+        Some(s)
     }
     fn item(&mut self) -> Option<Item> {
         Some(match self.u8()? {
@@ -475,6 +545,16 @@ impl Msg {
                     w.u16(m.net);
                     w.u32(m.t);
                     w.pose(&m.pose);
+                }
+                let spins: Vec<(u8, [f32; 3])> =
+                    moved.iter().take(255).enumerate().filter_map(|(i, m)| m.pose.spin.map(|s| (i as u8, s))).collect();
+                if !spins.is_empty() {
+                    w.u8(SNAP_SPIN);
+                    w.u8(spins.len() as u8);
+                    for (i, s) in &spins {
+                        w.u8(*i);
+                        w.spin(s);
+                    }
                 }
                 w.0
             }
@@ -543,7 +623,15 @@ impl Msg {
         let mut r = R(&b[3..]);
         let m = match b[2] {
             HELLO => Msg::Hello { version: r.u16()?, name: r.str()? },
-            MOVE => Msg::Move { net: r.u16()?, seq: r.u32()?, t: r.u32()?, pose: r.pose()? },
+            MOVE => {
+                let (net, seq, t, mut pose) = (r.u16()?, r.u32()?, r.u32()?, r.pose()?);
+                // A vehicle's: its epoch, then its spin (move_with_epoch).
+                if r.0.len() >= 2 + SPIN_SIZE {
+                    r.u16()?;
+                    pose.spin = Some(r.spin()?);
+                }
+                Msg::Move { net, seq, t, pose }
+            }
             BYE => Msg::Bye,
             PING => Msg::Ping { t: r.u64()? },
             PONG => Msg::Pong { t: r.u64()?, server_ms: r.u64()? },
@@ -555,6 +643,14 @@ impl Msg {
                 let mut moved = Vec::with_capacity(n);
                 for _ in 0..n {
                     moved.push(Moved { net: r.u16()?, t: r.u32()?, pose: r.pose()? });
+                }
+                if r.0.first() == Some(&SNAP_SPIN) {
+                    r.u8()?;
+                    for _ in 0..r.u8()? {
+                        let i = r.u8()? as usize;
+                        let s = r.spin()?;
+                        moved.get_mut(i)?.pose.spin = Some(s);
+                    }
                 }
                 Msg::Snapshot { tick, moved }
             }
@@ -574,12 +670,16 @@ impl Msg {
         Some(m)
     }
 
-    /// A MOVE of a vehicle with its owner's epoch after the pose (KIND_OWNER): an older server does not read
-    /// past the pose, a newer one drops a MOVE whose epoch is not the vehicle's.
+    /// A MOVE of a vehicle with its owner's epoch after the pose (KIND_OWNER), then its spin when the pose has one:
+    /// an older server does not read past the pose, a newer one drops a MOVE whose epoch is not the vehicle's.
+    /// (`Msg::Move` alone leaves the spin out: it has nowhere to go without the epoch before it.)
     pub fn move_with_epoch(net: u16, seq: u32, t: u32, pose: &Pose, epoch: u16) -> Vec<u8> {
-        let mut b = Msg::Move { net, seq, t, pose: *pose }.encode();
-        b.extend_from_slice(&epoch.to_le_bytes());
-        b
+        let mut w = W(Msg::Move { net, seq, t, pose: *pose }.encode());
+        w.u16(epoch);
+        if let Some(s) = &pose.spin {
+            w.spin(s);
+        }
+        w.0
     }
 
     /// The epoch a MOVE carries after its pose, if any (older clients send none).
@@ -1159,7 +1259,7 @@ mod tests {
     use super::*;
 
     fn pose(x: f32) -> Pose {
-        Pose { pos: [x, -5531.26, 7.01], heading: 90.0, vel: [1.0, 0.0, 0.0], flags: 1, rot: [2.0, -1.5] }
+        Pose { pos: [x, -5531.26, 7.01], heading: 90.0, vel: [1.0, 0.0, 0.0], flags: 1, rot: [2.0, -1.5], spin: None }
     }
 
     #[test]
@@ -1195,6 +1295,65 @@ mod tests {
         // magic 2 + type 1 + net 2 + seq 4 + t 4 + pose 37
         assert_eq!(Msg::Move { net: 0, seq: 0, t: 0, pose: Pose::default() }.encode().len(), 50);
         assert_eq!(Pose::SIZE, 37);
+    }
+
+    #[test]
+    fn a_vehicles_spin_rides_after_its_epoch_and_in_the_snapshot_tail() {
+        let spun = Pose { spin: Some([0.25, -1.5, 2.125]), ..pose(1.0) };
+        // MOVE: epoch, then spin; the epoch is where it was, and a MOVE without the epoch has no spin.
+        let b = Msg::move_with_epoch(4, 9, 77, &spun, 513);
+        assert_eq!(b.len(), 50 + 2 + SPIN_SIZE);
+        // The same bytes client/wire_test.cpp checks the C++ writer against.
+        assert_eq!(&b[50..], &[0x01, 0x02, 0xFA, 0x00, 0x24, 0xFA, 0x4D, 0x08]);
+        assert_eq!(Msg::move_epoch(&b), Some(513));
+        assert_eq!(Msg::decode(&b), Some(Msg::Move { net: 4, seq: 9, t: 77, pose: spun }));
+        let plain = Msg::Move { net: 4, seq: 9, t: 77, pose: spun }.encode();
+        assert_eq!(plain.len(), 50);
+        assert_eq!(Msg::decode(&plain), Some(Msg::Move { net: 4, seq: 9, t: 77, pose: pose(1.0) }));
+        let epoch_only = Msg::move_with_epoch(4, 9, 77, &pose(1.0), 3);
+        assert_eq!(Msg::decode(&epoch_only), Some(Msg::Move { net: 4, seq: 9, t: 77, pose: pose(1.0) }));
+        // SNAPSHOT: the spins of the entries that have one, after all the entries.
+        let moved = vec![
+            Moved { net: 1, t: 5, pose: pose(1.0) },
+            Moved { net: 2, t: 6, pose: spun },
+            Moved { net: 3, t: 7, pose: Pose { spin: Some([0.0, 0.0, -0.5]), ..pose(3.0) } },
+        ];
+        let snap = Msg::Snapshot { tick: 9, moved: moved.clone() };
+        let b = snap.encode();
+        assert_eq!(b.len(), 8 + 3 * 43 + 2 + 2 * (1 + SPIN_SIZE));
+        assert_eq!(Msg::decode(&b), Some(snap));
+        // An older receiver reads the same entries and stops at the tail: the bytes before it are the old snapshot.
+        let old = Msg::Snapshot { tick: 9, moved: moved.iter().map(|m| Moved { pose: Pose { spin: None, ..m.pose }, ..*m }).collect() };
+        assert_eq!(&b[..8 + 3 * 43], &old.encode()[..]);
+        // A tail naming an entry that is not there, or cut short, is a bad snapshot.
+        let mut bad = b.clone();
+        let at = 8 + 3 * 43 + 2;
+        bad[at] = 3;
+        assert_eq!(Msg::decode(&bad), None);
+        assert_eq!(Msg::decode(&b[..b.len() - 1]), None);
+        // Rounded to the thousandth, and held within what an i16 carries.
+        assert_eq!(spin_wire([0.00049, -100.0, f32::NAN]), [0.0, -SPIN_MAX, 0.0]);
+        let fast = Msg::move_with_epoch(4, 9, 77, &Pose { spin: Some([40.0, 0.0, 0.0]), ..pose(1.0) }, 0);
+        let Some(Msg::Move { pose: p, .. }) = Msg::decode(&fast) else { panic!() };
+        assert_eq!(p.spin, Some([SPIN_MAX, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn snapshots_with_spins_still_fit_a_datagram() {
+        let car = Moved { net: 1, t: 5, pose: Pose { spin: Some([1.0, 2.0, 3.0]), ..pose(1.0) } };
+        let ped = Moved { net: 2, t: 5, pose: pose(2.0) };
+        for mix in [vec![ped; 60], vec![car; 60], (0..60).map(|i| if i % 3 == 0 { car } else { ped }).collect()] {
+            let chunks = snapshot_chunks(&mix, 27, SNAPSHOT_MAX_BYTES);
+            assert_eq!(chunks.iter().map(|c| c.len()).sum::<usize>(), mix.len());
+            for c in &chunks {
+                assert!(!c.is_empty() && c.len() <= 27);
+                let n = Msg::Snapshot { tick: 1, moved: c.to_vec() }.encode().len();
+                assert!(n <= SNAPSHOT_MAX_BYTES, "{n} bytes");
+            }
+        }
+        // Without spins it is the 27 a datagram it always was.
+        assert_eq!(snapshot_chunks(&[ped; 54], 27, SNAPSHOT_MAX_BYTES).len(), 2);
+        assert!(snapshot_chunks(&[], 27, SNAPSHOT_MAX_BYTES).is_empty());
     }
 
     #[test]

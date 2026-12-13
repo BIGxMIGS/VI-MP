@@ -61,6 +61,7 @@ struct Client {
     // Vehicles the server hands over (blob kinds 10 HELLO_VEHICLES, 11 OWNER, 13 SEAT): only with a server that
     // answers; an older one ignores our HELLO_VEHICLES and the rest of the test runs as before.
     bool vehicles = false;
+    int badTails = 0;  // snapshots whose spin tail did not read
     std::map<uint16_t, std::pair<uint16_t, uint16_t>> owners;  // net -> (owner, epoch)
     std::map<std::pair<uint16_t, int>, uint16_t> seats;         // (net, seat) -> player
     std::vector<std::pair<int, int>> refused;                    // (seat, result)
@@ -223,13 +224,32 @@ struct Client {
             case SNAPSHOT: {
                 r.get<uint32_t>();
                 uint8_t count = r.get<uint8_t>();
+                // Entries, then the spin tail (as vimp.cpp reads it).
+                std::vector<std::pair<uint16_t, std::pair<uint32_t, Pose>>> got;
                 for (int i = 0; i < count && r.ok; ++i) {
                     uint16_t net = r.get<uint16_t>();
                     uint32_t t = r.get<uint32_t>();
                     Pose p = r.pose();
+                    if (r.ok) got.push_back({net, {t, p}});
+                }
+                if (r.ok && r.n >= 2 && r.p[0] == SNAP_SPIN) {
+                    r.get<uint8_t>();
+                    uint8_t spins = r.get<uint8_t>();
+                    for (int i = 0; i < spins && r.ok; ++i) {
+                        uint8_t at = r.get<uint8_t>();
+                        float sp[3];
+                        r.spin(sp);
+                        if (r.ok && at < got.size()) {
+                            got[at].second.second.hasSpin = true;
+                            memcpy(got[at].second.second.spin, sp, sizeof sp);
+                        }
+                    }
+                    if (!r.ok) ++badTails;
+                }
+                for (auto& [net, tp] : got) {
                     auto f = remotes.find(net);
-                    if (r.ok && f != remotes.end()) {
-                        f->second.samples.push_back({t, p});
+                    if (f != remotes.end()) {
+                        f->second.samples.push_back(tp);
                         if (f->second.samples.size() > 64) f->second.samples.pop_front();
                     }
                 }
@@ -281,7 +301,10 @@ struct Client {
         w.put<uint32_t>(++seq);
         w.put<uint32_t>(clock.serverNow(now));
         w.pose(p);
-        if (net >= 0 && vehicles) w.put<uint16_t>(epochOf(static_cast<uint16_t>(net)));
+        if (net >= 0 && vehicles) {
+            w.put<uint16_t>(epochOf(static_cast<uint16_t>(net)));
+            if (p.hasSpin) w.spin(p.spin);
+        }
         send(w);
     }
 };
@@ -302,6 +325,34 @@ int fails = 0;
 void check(bool ok, const char* what) {
     printf("%s %s\n", ok ? "  ok  " : "  FAIL", what);
     if (!ok) ++fails;
+}
+
+// A vehicle's spin on the wire, byte for byte as proto/src/lib.rs writes it (its test checks the same bytes).
+void spinChecks() {
+    Pose p;
+    p.hasSpin = true;
+    p.spin[0] = 0.25f;
+    p.spin[1] = -1.5f;
+    p.spin[2] = 2.125f;
+    Writer w(MOVE);
+    w.put<uint16_t>(4);
+    w.put<uint32_t>(9);
+    w.put<uint32_t>(77);
+    w.pose(p);
+    w.put<uint16_t>(513);
+    w.spin(p.spin);
+    const uint8_t tail[] = {0x01, 0x02, 0xFA, 0x00, 0x24, 0xFA, 0x4D, 0x08};
+    check(w.b.size() == 50 + 8 && memcmp(w.b.data() + 50, tail, sizeof tail) == 0, "spin: after the epoch, i16 thousandths of a rad/s");
+    Reader r{w.b.data() + 52, 6};
+    float back[3];
+    r.spin(back);
+    check(r.ok && back[0] == 0.25f && back[1] == -1.5f && back[2] == 2.125f, "spin: read back");
+    float wild[3] = {40.0f, -40.0f, NAN};
+    Writer x(MOVE);
+    x.spin(wild);
+    Reader rx{x.b.data() + 3, 6};
+    rx.spin(back);
+    check(back[0] == kSpinMax && back[1] == -kSpinMax && back[2] == 0.0f, "spin: held within an i16, not a number sent as 0");
 }
 
 // vehstate.h alone: the node's bytes, what is worth sending and when only a repair will do.
@@ -367,6 +418,7 @@ int main(int argc, char** argv) {
     printf("wire_test against %s, %.0f %% loss each way\n", addr.c_str(), g_loss * 100);
     latentChecks();
     vehStateChecks();
+    spinChecks();
 
     const uint64_t model = 0xFBF1DAE41545B75Dull;
     uint64_t start = nowMs(), lastMove = 0;
@@ -463,11 +515,16 @@ int main(int argc, char** argv) {
                 Pose c = p;
                 c.rot[0] = 2.5f;
                 c.rot[1] = -1.25f;
+                c.hasSpin = true;
+                c.spin[2] = 0.75f;
                 a.move(c, now, a.car);
             }
             if (bDrives) {  // B's game simulates it now: it reports it, with the epoch the server gave
                 Pose c = p;
                 c.pos[0] += 100.0f;
+                c.hasSpin = true;
+                c.spin[0] = 0.125f;
+                c.spin[2] = -0.5f;
                 b.move(c, now, a.car);
             }
             Pose q = p;
@@ -568,6 +625,10 @@ int main(int argc, char** argv) {
         auto c = a.remotes.find(car);
         check(c != a.remotes.end() && !c->second.samples.empty() && c->second.samples.back().second.pos[0] > -2023.0f + 50.0f,
               "A sees the poses B sends of it");
+        const Pose* last = c != a.remotes.end() && !c->second.samples.empty() ? &c->second.samples.back().second : nullptr;
+        check(last && last->hasSpin && last->spin[0] == 0.125f && last->spin[1] == 0.0f && last->spin[2] == -0.5f,
+              "A sees the spin B sends of it (the snapshot's tail)");
+        check(a.badTails == 0 && b.badTails == 0, "every spin tail read");
     } else {
         printf("  (the server does not hand vehicles over: those checks skipped)\n");
     }

@@ -559,7 +559,7 @@ fn main() {
                     } else {
                         0.0
                     };
-                    b.cl.send_move(id, Pose { pos: p, heading, vel, flags: gait(vel), rot: [0.0; 2] }, now);
+                    b.cl.send_move(id, Pose { pos: p, heading, vel, flags: gait(vel), rot: [0.0; 2], spin: None }, now);
                 }
             }
             for d in b.cl.tick(now) {

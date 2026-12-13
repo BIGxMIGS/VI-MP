@@ -67,4 +67,67 @@ inline bool hermite(const float p0[3], const float v0[3], const float p1[3], con
     return true;
 }
 
+// ---- angles (a vehicle's pitch, roll and heading, radians) with its spin (their rates, rad/s, Pose::spin) ----
+// Between two poses an angle was drawn on a straight line: a car through a bend turned at a steady rate from one pose
+// to the next and changed rate with a jerk at each, and past its newest pose (car_lead_ms) it held its heading while
+// its velocity carried it on: it slid out of the bend, then snapped round when the next pose came. With the sender's
+// spin the angle follows the same Hermite curve as the position, and runs on at its rate past the newest pose.
+
+constexpr float kTwoPi = 6.2831853f;
+// A sent rate farther off the straight way's than this (rad/s) plus the straight way's own is not trusted.
+constexpr float kSpinSlackRs = 1.5f;
+// An angle that moved more than this (rad) between two poses was put there (a reset, a car flipped back): straight.
+constexpr float kMaxAngleStep = 1.5f;
+
+// The angle and its rate at fraction f (0..1) of a span of `spanS` seconds from (a0, r0) to (a1, r1), the short way
+// round. A span hermiteOk would not draw as a curve, or a step over kMaxAngleStep: the straight way (as angleLerp).
+inline float hermiteAngle(float a0, float r0, float a1, float r1, float spanS, float f, float* rate) {
+    if (f < 0) f = 0;
+    if (f > 1) f = 1;
+    float d = std::remainder(a1 - a0, kTwoPi);
+    bool curve = spanS > 0.0f && spanS <= kMaxSpanS && std::fabs(d) <= kMaxAngleStep;
+    float sec = spanS > 0.0f ? d / spanS : 0.0f;
+    if (!curve) {
+        if (rate) *rate = sec;
+        return a0 + d * f;
+    }
+    auto fit = [&](float r) { return std::isfinite(r) && std::fabs(r - sec) <= kSpinSlackRs + std::fabs(sec) ? r : sec; };
+    float m0 = fit(r0), m1 = fit(r1);
+    float f2 = f * f, f3 = f2 * f;
+    float h10 = f3 - 2 * f2 + f, h01 = -2 * f3 + 3 * f2, h11 = f3 - f2;
+    float d10 = 3 * f2 - 4 * f + 1, d01 = -6 * f2 + 6 * f, d11 = 3 * f2 - 2 * f;
+    // From a0 (h00 + h01 = 1, so a0 drops out of the rest): a0 + h01 * d + the tangents' parts.
+    if (rate) *rate = (d01 * d + d10 * spanS * m0 + d11 * spanS * m1) / spanS;
+    return a0 + h01 * d + h10 * spanS * m0 + h11 * spanS * m1;
+}
+
+// The heading `dtS` seconds past a pose that turns at `rate` (rad/s), within the short way round.
+inline float runOn(float heading, float rate, float dtS) {
+    if (!std::isfinite(rate) || !(dtS > 0.0f)) return heading;
+    return heading + std::remainder(rate * dtS, kTwoPi);
+}
+
+// The angular velocity (rad/s) to give a copy so it turns at pitch, roll and heading rates `rates`, plus `pull` times
+// how far its own angles are off its pose's (`off`, radians: pose minus copy), each pull term within ±maxPull.
+// world: pitch turns about the car's right, roll about its forward, heading about up, for a car of heading `heading`
+// (radians, 0 north, counter-clockwise: right = (cos, sin, 0), forward = (-sin, cos, 0)); near enough for a car that is
+// not far off level. local: the rates as they are (the car's own x, y, z), for a game that takes it in its own axes.
+inline void angularVelocity(float heading, const float rates[3], const float off[3], float pull, float maxPull, bool world,
+                            float out[3]) {
+    float w[3];
+    for (int k = 0; k < 3; ++k) {
+        float o = std::isfinite(off[k]) ? off[k] * pull : 0.0f;
+        o = o < -maxPull ? -maxPull : o > maxPull ? maxPull : o;
+        w[k] = (std::isfinite(rates[k]) ? rates[k] : 0.0f) + o;
+    }
+    if (!world) {
+        for (int k = 0; k < 3; ++k) out[k] = w[k];
+        return;
+    }
+    float c = std::cos(heading), s = std::sin(heading);
+    out[0] = w[0] * c - w[1] * s;
+    out[1] = w[0] * s + w[1] * c;
+    out[2] = w[2];
+}
+
 }  // namespace interp

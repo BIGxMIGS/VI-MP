@@ -34,6 +34,7 @@
 #include "interp.h"
 #include "netlost.h"
 #include "roster.h"
+#include "serverui.h"
 #include "chatedit.h"
 #include "chatcmd.h"
 #include "anim.h"
@@ -138,6 +139,8 @@ struct Settings {
     float mirrorVehOffset[2] = {5.0f, 0.0f};  // the mirror's copy of our car: further aside
     bool record = false;                     // record=1: our state at 20 Hz into vimp-rec-<name>.csv
     int carRot = 0;                          // car_rot: 0 rad, 1 deg, 2 flat (heading only)
+    int carSpin = 1;                         // car_spin: 0 off, 1 world, 2 local (the axes of the angular velocity)
+    float carSpinPull = 4.0f;                // car_spin_pull: how hard a copy is turned toward its pose's angles (1/s)
     int jumpMode = 5;                        // jump_mode=5 (follow the sender's height: 3 of 3 in game), test, or 0..5
     bool placeClear = false;                 // place_clear=1: clear the walk order before placing from far
     bool aimFace = true;                     // aim_face=0: the copy does not turn to the aim point
@@ -564,6 +567,13 @@ void loadSettings() {
         // wants degrees; flat: heading only (SET_ENTITY_HEADING), pitch and roll left to its wheels on our ground.
         std::string cr = iniString("car_rot", "rad");
         g_cfg.carRot = cr == "deg" ? 1 : cr == "flat" ? 2 : 0;
+        // car_spin: a remote car is turned by its owner's spin (how fast its pitch, roll and heading turn): between
+        // poses and past the newest its angles follow it, and its copy is given it as its angular velocity
+        // (SET_ENTITY_ANGULAR_VELOCITY), so it turns by itself between rotation writes. world (default): about the
+        // world's axes; local: about the car's own, in case this build takes it so; off: as before 0.2.9.
+        std::string cs = iniString("car_spin", "world");
+        g_cfg.carSpin = cs == "off" || cs == "0" ? 0 : cs == "local" ? 2 : 1;
+        g_cfg.carSpinPull = std::clamp(static_cast<float>(std::atof(iniString("car_spin_pull", "4").c_str())), 0.0f, 10.0f);
     }
     {
         std::string dp = iniString("disable_phone", "1");
@@ -1014,6 +1024,8 @@ struct Remote {
     struct CarStats {
         int n = 0, snaps = 0, wheels = 0, still = 0, rotSet = 0;  // frames on all wheels, left alone, rotation written
         double errSum = 0, errMax = 0, aglSum = 0, aglMax = 0, poseAglSum = 0, speedSum = 0;
+        int spinN = 0, spun = 0;              // frames its pose had a spin, and its angular velocity was written
+        double yawSent = 0, yawShown = 0;     // how far its pose's spin turned it, and how far its copy turned (rad)
     } car;
     // What the debug tools say about it (ents, the F11 panel, the marks over remote cars), logged when it changes.
     std::string state = "announced";
@@ -1037,6 +1049,8 @@ struct Remote {
     uint64_t diagLast = 0;
     uint64_t carSince = 0, carPrevT = 0;
     float carPrevZ = 0;
+    float carPrevYaw = 0;                 // its copy's heading last frame (car_spin's measure)
+    bool carHaveYaw = false;
     uint64_t carAirSince = 0;             // car_air: off its wheels since (0: on them)
     int carBoat = -1;                     // car_air: its model is a boat (-1 not asked)
     int carAirN = 0;                      // frames its height followed its pose (for the log)
@@ -1099,6 +1113,8 @@ struct MyVehicle {
     uint64_t prevT = 0, rotSaid = 0;
     uint16_t epoch = 0;   // the server's count of hand-overs (KIND_OWNER): our MOVEs of it carry it
     bool handed = false;  // the server handed it to us (it was someone else's copy)
+    float prevAng[3] = {0, 0, 0};  // pitch, roll, heading at prevT: its spin is measured from them
+    bool haveAng = false;
 };
 std::map<uint16_t, MyVehicle> g_myVehicles;  // by our own number for it (the CLAIM's local)
 // The mirror's copy of our vehicle `local`.
@@ -1239,9 +1255,21 @@ int convarInt(const char* name, int lo, int hi) {
     return static_cast<int>(std::max<long>(lo, std::min<long>(hi, n)));
 }
 
+// The parts of our own interface this server turned off (serverui.h: setr vimp_builtin_ui / vimp_ui_*), read with
+// the values above; nothing off once we leave (the convars go with the server).
+serverui::Off g_srvUi;
+void applyServerUi() {
+    serverui::Off o = serverui::read([](const char* name) { return scripts::serverConvar(name); });
+    if (o == g_srvUi) return;
+    if (o.any()) logf("ui: this server turned off: %s (its vimp_builtin_ui / vimp_ui_* convars)", o.list().c_str());
+    else logf("ui: every part of the interface is back (no server turns one off)");
+    g_srvUi = o;
+}
+
 void applyServerSync(uint64_t now) {
     if (now < g_syncReadAt) return;
     g_syncReadAt = now + 1000;
+    applyServerUi();
     int hz = convarInt("vimp_pose_hz", 10, 60);
     int poseMs = hz > 0 ? (1000 + hz / 2) / hz : 50;
     if (poseMs != g_poseMs) {
@@ -2268,14 +2296,42 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
         g_lastFromServer = now;
         r.get<uint32_t>();  // server tick
         uint8_t count = r.get<uint8_t>();
+        // Its entries, then the spins of the vehicles among them (SNAP_SPIN, in the tail after every entry; a server
+        // before car_spin sends none), then each entry as before.
+        struct SnapEntry {
+            uint16_t net = 0;
+            uint32_t t = 0;
+            Pose p;
+        };
+        static std::vector<SnapEntry> entries;
+        entries.clear();
+        for (int i = 0; i < count && r.ok; ++i) {
+            SnapEntry e;
+            e.net = r.get<uint16_t>();
+            e.t = r.get<uint32_t>();
+            e.p = r.pose();
+            if (r.ok) entries.push_back(e);
+        }
+        if (r.ok && r.n >= 2 && r.p[0] == SNAP_SPIN) {
+            r.get<uint8_t>();
+            uint8_t spins = r.get<uint8_t>();
+            for (int i = 0; i < spins && r.ok; ++i) {
+                uint8_t at = r.get<uint8_t>();
+                float sp[3];
+                r.spin(sp);
+                if (!r.ok || at >= entries.size()) continue;
+                entries[at].p.hasSpin = true;
+                std::memcpy(entries[at].p.spin, sp, sizeof sp);
+            }
+        }
         // The remotes whose newest pose this snapshot brought (a server may send several poses of one, oldest first).
         uint16_t newer[32];
         int newerN = 0;
-        for (int i = 0; i < count && r.ok; ++i) {
-            uint16_t net = r.get<uint16_t>();
-            uint32_t t = r.get<uint32_t>();
-            Pose p = r.pose();
-            if (!r.ok || net == g_myId) continue;
+        for (const SnapEntry& e : entries) {
+            uint16_t net = e.net;
+            uint32_t t = e.t;
+            Pose p = e.p;
+            if (net == g_myId) continue;
             auto f = g_remotes.find(net);
             if (f == g_remotes.end() || f->second.left) continue;  // not told about it yet
             Remote& rm = f->second;
@@ -2401,6 +2457,10 @@ bool poseAt(const Remote& rm, uint32_t t, Pose& out) {
         float dt = static_cast<float>(ms > 250 ? 250 : ms) / 1000.0f;
         out = last.second;
         for (int k = 0; k < 3; ++k) out.pos[k] += last.second.vel[k] * dt;
+        // car_spin: a car past its newest pose (car_lead_ms) turns on at its spin, as its velocity carries it on. Its
+        // pitch and roll, which rock on its springs, are held. interp_test, the recorded drive: a heading guessed one
+        // pose ahead was 0.054 rad off held, 0.011 run on.
+        if (g_cfg.carSpin && last.second.hasSpin) out.heading = interp::runOn(out.heading, last.second.spin[2], dt);
         return true;
     }
     if (tdiff(t, rm.samples.front().first) <= 0) {
@@ -2422,9 +2482,21 @@ bool poseAt(const Remote& rm, uint32_t t, Pose& out) {
                     out.pos[k] = a.second.pos[k] + (b.second.pos[k] - a.second.pos[k]) * f;
                     out.vel[k] = a.second.vel[k] + (b.second.vel[k] - a.second.vel[k]) * f;
                 }
-            out.heading = angleLerp(a.second.heading, b.second.heading, f);
-            out.rot[0] = angleLerp(a.second.rot[0], b.second.rot[0], f);
-            out.rot[1] = angleLerp(a.second.rot[1], b.second.rot[1], f);
+            // car_spin, both poses with their spin: the angles on the same kind of curve, the spins as tangents.
+            bool spun = a.second.hasSpin && b.second.hasSpin;
+            if (spun && g_cfg.carSpin && g_cfg.interpHermite) {
+                const Pose &pa = a.second, &pb = b.second;
+                float spanS = static_cast<float>(span) / 1000.0f;
+                out.rot[0] = interp::hermiteAngle(pa.rot[0], pa.spin[0], pb.rot[0], pb.spin[0], spanS, f, &out.spin[0]);
+                out.rot[1] = interp::hermiteAngle(pa.rot[1], pa.spin[1], pb.rot[1], pb.spin[1], spanS, f, &out.spin[1]);
+                out.heading = interp::hermiteAngle(pa.heading, pa.spin[2], pb.heading, pb.spin[2], spanS, f, &out.spin[2]);
+            } else {
+                out.heading = angleLerp(a.second.heading, b.second.heading, f);
+                out.rot[0] = angleLerp(a.second.rot[0], b.second.rot[0], f);
+                out.rot[1] = angleLerp(a.second.rot[1], b.second.rot[1], f);
+                for (int k = 0; k < 3 && spun; ++k) out.spin[k] = a.second.spin[k] + (b.second.spin[k] - a.second.spin[k]) * f;
+            }
+            out.hasSpin = spun;
             out.flags = f < 0.5f ? a.second.flags : b.second.flags;
             return true;
         }
@@ -3105,6 +3177,32 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
         if (std::fabs(dz) <= 1.0f && wheels && std::fabs(dz) > 0.05f) vz += std::clamp(dz * g_cfg.carLift, -1.0f, 1.0f);
     }
     if (!still) vh::invoke<void>(0x91692E90E3664484ull, rm.ped, vec(vx, vy, vz));  // SET_ENTITY_VELOCITY
+    // car_spin: turned at its owner's spin by itself (SET_ENTITY_ANGULAR_VELOCITY), with a pull toward its pose's
+    // angles (car_spin_pull, 2 rad/s at most), as it is moved by its velocity and a pull toward its position. Without
+    // it the copy's angles were written only when 2 degrees off: through a bend it turned in 2-degree steps, left to
+    // its own physics between them. Not when put back at once, at rest, or with car_rot=flat (pitch and roll are its
+    // wheels' there). Rad/s whatever car_rot says. The 2-degree writes above stay, for when it is off all the same.
+    {
+        float k = g_cfg.carRot == 1 ? 57.29578f : 1.0f;
+        Vector3 rn = vh::invoke<Vector3>(0x3CD34B701F635079ull, rm.ped, 2);  // GET_ENTITY_ROTATION
+        float yawNow = rn.z / k;
+        if (g_cfg.carSpin && p.hasSpin && !snap && !still && g_cfg.carRot != 2) {
+            float off[3] = {std::remainder(p.rot[0] - rn.x / k, 6.2831853f), std::remainder(p.rot[1] - rn.y / k, 6.2831853f),
+                            std::remainder(p.heading - yawNow, 6.2831853f)};
+            float w[3];
+            interp::angularVelocity(yawNow, p.spin, off, g_cfg.carSpinPull, 2.0f, g_cfg.carSpin == 1, w);
+            vh::invoke<void>(0x6C024422F1CAC1EAull, rm.ped, vec(w[0], w[1], w[2]));  // SET_ENTITY_ANGULAR_VELOCITY
+            ++rm.car.spun;
+        }
+        // The measure: how far its pose's spin turned it this second, and how far its copy turned.
+        if (p.hasSpin) {
+            ++rm.car.spinN;
+            if (rm.carPrevT && now > rm.carPrevT) rm.car.yawSent += p.spin[2] * static_cast<float>(now - rm.carPrevT) / 1000.0f;
+        }
+        if (rm.carHaveYaw && p.hasSpin) rm.car.yawShown += std::remainder(yawNow - rm.carPrevYaw, 6.2831853f);
+        rm.carPrevYaw = yawNow;
+        rm.carHaveYaw = true;
+    }
     rm.carPrevZ = cur.z;
     rm.carPrevT = now;
     rm.lastErr = err;
@@ -3136,6 +3234,11 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
              cs.wheels * 100 / cs.n, cs.still * 100 / cs.n, cs.rotSet * 100 / cs.n);
         if (rm.carAirN)
             logf("car %u: height as its pose's %d frames (car_air=pose: %s)", id, rm.carAirN, rm.carBoat == 1 ? "a boat" : "off its wheels");
+        // Turning with its spin (car_spin): the copy should turn as far as its pose's spin did, with the rotation
+        // written above (2 degrees off) less often than before. An older driver's client sends no spin: no line.
+        if (cs.spinN)
+            logf("car %u: spin: its copy turned %.3f rad, its pose's spin %.3f rad; angular velocity written %d%% (car_spin=%s)",
+                 id, cs.yawShown, cs.yawSent, cs.spun * 100 / cs.n, g_cfg.carSpin == 0 ? "off" : g_cfg.carSpin == 2 ? "local" : "world");
         rm.carAirN = 0;
         cs = {};
         rm.carSince = now;
@@ -5145,12 +5248,26 @@ void sendStage2(Ped me, uint64_t now) {
                  mv.net, r.x, r.y, vp.heading, r.z, ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(mv.veh, FALSE),
                  vh::invoke<BOOL>(0xD69AB11FF2A2EE6Aull, mv.veh) != 0);
         }
+        float ang[3] = {vp.rot[0], vp.rot[1], vp.heading};
         if (mv.prevT && now > mv.prevT) {
             float dt = static_cast<float>(now - mv.prevT) / 1000.0f;
             for (int k = 0; k < 3; ++k) vp.vel[k] = (vp.pos[k] - mv.prev[k]) / dt;
             if (vp.vel[0] * vp.vel[0] + vp.vel[1] * vp.vel[1] > 200.f * 200.f) vp.vel[0] = vp.vel[1] = vp.vel[2] = 0;
+            // Its spin: how fast pitch, roll and heading turned since the last pass (rad/s), the short way round, as
+            // its velocity is measured. A turn of over 15 rad/s (2.4 a second) is the car being put somewhere, not a
+            // spin: none is sent then.
+            if (mv.haveAng) {
+                vp.hasSpin = true;
+                for (int k = 0; k < 3; ++k) {
+                    vp.spin[k] = std::remainder(ang[k] - mv.prevAng[k], 6.2831853f) / dt;
+                    if (!(std::fabs(vp.spin[k]) <= 15.0f)) vp.hasSpin = false;
+                }
+                if (!vp.hasSpin) vp.spin[0] = vp.spin[1] = vp.spin[2] = 0;
+            }
         }
         std::memcpy(mv.prev, vp.pos, sizeof mv.prev);
+        std::memcpy(mv.prevAng, ang, sizeof mv.prevAng);
+        mv.haveAng = true;
         mv.prevT = now;
         if (inVeh && mv.veh == vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE)) vp.flags = F_VEHICLE;
         if (connected && mv.net) {
@@ -5165,7 +5282,10 @@ void sendStage2(Ped me, uint64_t now) {
             w.put<uint32_t>(++g_seq);
             w.put<uint32_t>(sharedNow(now));
             w.pose(vp);
-            if (g_srvVehicles) w.put<uint16_t>(mv.epoch);  // an older server does not read past the pose
+            if (g_srvVehicles) {
+                w.put<uint16_t>(mv.epoch);  // an older server does not read past the pose
+                if (vp.hasSpin) w.spin(vp.spin);  // nor past the epoch: its spin goes after it
+            }
             sendMsg(w);
         }
         if (g_cfg.mirror) feedMirrorVehicle(local, mv.model, vp, now);
@@ -6533,7 +6653,7 @@ void tickBody() {
     g_step = "ui";
     ui::draw(me, me.valid(), now);
     // Voice, bottom right: are we talking, does the server pass it on, who else talks (voice_ui.h).
-    voiceui::draw(now);
+    if (!g_srvUi.part[serverui::kVoice]) voiceui::draw(now);
     // The settings menu (menu_key, F2) on top, and vimp.ini changes while playing (settings.h).
     g_step = "settings";
     settings::frame(now);
