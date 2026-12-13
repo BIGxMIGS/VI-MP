@@ -454,6 +454,7 @@ VI-MP/
 | [docs/MASTERLIST.md](docs/MASTERLIST.md) | The public server list |
 | [docs/UPDATES.md](docs/UPDATES.md) | Updates, channels, how a release is made |
 | [docs/SECURITY.md](docs/SECURITY.md) | Security and trust |
+| [docs/TRANSLATING.md](docs/TRANSLATING.md) | The launcher in your language: add or fix a translation |
 | [docs/releases/](docs/releases/) | The notes of every release |
 
 ## Community
@@ -468,6 +469,9 @@ VI-MP/
 The same links are in the launcher's footer. Bugs and ideas go to
 [GitHub issues](https://github.com/bcortezf/VI-MP/issues); security problems as
 [docs/SECURITY.md](docs/SECURITY.md) says, not in a public issue.
+
+The launcher speaks English, Español, Português (Brasil), Français and Deutsch. Another language is one JSON file:
+[docs/TRANSLATING.md](docs/TRANSLATING.md) shows how.
 
 ## License
 

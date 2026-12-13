@@ -24,7 +24,7 @@
 //                    its servers; meanwhile state.servers has none of them and publicList.count is the last count
 //   vimp:// links:   window.vimp.link({ addr }) a link named that server (cli/src/link.rs): the page shows it with its
 //                    Connect button (never joins by itself) and answers { cmd: 'link_seen' }; the host repeats it until then
-//                    { cmd: 'refresh' } | { cmd: 'ready' } | { cmd: 'settings', name, larp, game, resolution, ... }
+//                    { cmd: 'refresh' } | { cmd: 'ready' } | { cmd: 'settings', language, name, larp, game, resolution, ... }
 //                    { cmd: 'profile', name, remove } | { cmd: 'browse', what: 'larp'|'game'|'resources' }
 //   state.host: the Host server screen's server.cfg; state.hosting: the server this window runs (or null)
 //   host -> window:  window.vimp.picked({ what, path })   the file picked after 'browse'
@@ -61,39 +61,81 @@
   const webview = window.chrome && window.chrome.webview;
   const send = (m) => (window.ipc ? window.ipc.postMessage(JSON.stringify(m)) : webview ? webview.postMessage(m) : sample(m));
 
+  // ---- languages ----
+  // Every text the page shows is a key in launcher/locales/en.json; t(<key>) gives it in the language picked in
+  // Settings (config.ini language=, empty: Windows' own), and in English when that language does not have it yet.
+  // {name} in a text is filled from t's second argument. Plurals: key.one, key.other (and key.few, key.many...
+  // where a language has them, Intl.PluralRules' names), through tn(<key>, n). How to add a language:
+  // docs/TRANSLATING.md.
+  const I18N = { en: {}, cur: {}, code: 'en', pref: null, list: [], plural: null };
+  const fill = (s, v) => (v ? s.replace(/\{(\w+)\}/g, (m, k) => (v[k] != null ? v[k] : m)) : s);
+  const t = (k, v) => fill(I18N.cur[k] ?? I18N.en[k] ?? k, v);
+  // The same, with every {value} made safe for innerHTML (names, addresses and errors come from servers).
+  const th = (k, v) => t(k, v && Object.fromEntries(Object.entries(v).map(([a, b]) => [a, esc(b)])));
+  const tn = (k, n, v) => {
+    const f = `${k}.${(I18N.plural || (I18N.plural = new Intl.PluralRules(I18N.code))).select(n)}`;
+    return t(f in I18N.cur || f in I18N.en ? f : `${k}.other`, { n, ...v });
+  };
+  // Which file: the one picked, else the first of Windows' languages (navigator.languages) that has one; pt-PT
+  // takes pt-BR when there is no pt-PT, and the other way round.
+  const pickLang = (pref) => {
+    const codes = I18N.list.map((x) => x.code), low = codes.map((c) => c.toLowerCase());
+    for (const w of (pref ? [pref] : [...(navigator.languages || []), navigator.language]).filter(Boolean)) {
+      const i = low.indexOf(w.toLowerCase());
+      if (i >= 0) return codes[i];
+      const base = w.toLowerCase().split('-')[0], j = low.findIndex((c) => c.split('-')[0] === base);
+      if (j >= 0) return codes[j];
+    }
+    return 'en';
+  };
+  const getJson = (f) => fetch(`locales/${f}.json`).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+  async function loadLang(pref) {
+    I18N.pref = pref || '';
+    if (!I18N.list.length) { const l = await getJson('languages'); I18N.list = Array.isArray(l) && l.length ? l : [{ code: 'en', name: 'English' }]; }
+    if (!Object.keys(I18N.en).length) I18N.en = await getJson('en');
+    const code = pickLang(I18N.pref);
+    I18N.cur = code === 'en' ? I18N.en : await getJson(code);
+    I18N.code = code; I18N.plural = null;
+    document.documentElement.lang = code;
+    // index.html's own texts: data-i18n (the text), data-i18n-title, data-i18n-placeholder.
+    document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset.i18n); });
+    document.querySelectorAll('[data-i18n-title]').forEach((el) => { el.title = t(el.dataset.i18nTitle); });
+    document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder); });
+  }
+
   // The community, in the footer: [name sent in 'open', label, address shown on hover]. The host keeps the
   // same list (LINKS in cli/src/window.rs).
   const LINKS = [['discord', 'Discord', 'discord.gg/PAAVfqVw6M'], ['fluxer', 'Fluxer', 'fluxer.gg/d1mOVKb1'], ['github', 'GitHub', 'github.com/bcortezf/VI-MP']];
-  const MODES = { rp: ['Roleplay', 'rp'], free: ['Freeroam', 'free'], races: ['Racing', 'races'] };
+  // A server's mode: [its name, its css class]. The three known ones are translated; any other is shown as it comes.
+  const modeOf = (k) => (['rp', 'free', 'races'].includes(k) ? [t(`mode.${k}`), k] : [k || '', '']);
+  // [id, filter]: the label is t('filter.<id>').
   const FILTERS = [
-    ['all', 'All', () => true], ['rp', 'Roleplay', (s) => s.mode === 'rp'], ['free', 'Freeroam', (s) => s.mode === 'free'],
-    ['races', 'Racing', (s) => s.mode === 'races'], ['room', 'Has room', (s) => s.players < s.slots],
-    ['open', 'No password', (s) => !s.locked],
+    ['all', () => true], ['rp', (s) => s.mode === 'rp'], ['free', (s) => s.mode === 'free'],
+    ['races', (s) => s.mode === 'races'], ['room', (s) => s.players < s.slots],
+    ['open', (s) => !s.locked],
   ];
   // Servers' tabs: by where a server comes from (Public, Added, Local), then your own lists (Favorites,
   // Recent). A server can be in more than one (a public server you also added and starred).
+  // [id, filter]: the label is t('source.<id>').
   const SOURCES = [
-    ['public', 'Public', (s) => !!s.public],
-    ['added', 'Added', (s) => !!s.manual],
-    ['local', 'Local', (s) => (s.local || s.lan) && s.from !== 'recent'],
-    ['favorites', 'Favorites', (s) => !!s.fav],
-    ['recent', 'Recent', (s) => !!s.recent],
+    ['public', (s) => !!s.public],
+    ['added', (s) => !!s.manual],
+    ['local', (s) => (s.local || s.lan) && s.from !== 'recent'],
+    ['favorites', (s) => !!s.fav],
+    ['recent', (s) => !!s.recent],
   ];
   // Your own lists: never picked by themselves as the first tab.
   const MINE = ['favorites', 'recent'];
   let savedSrc = null;
   try { savedSrc = localStorage.getItem('vimp.source'); } catch (_) { /* no storage */ }
   const st = { servers: [], sel: null, view: 'all', src: SOURCES.some((x) => x[0] === savedSrc) ? savedSrc : null, filter: 'all', q: '', info: {}, update: null, updHidden: false, confirm: null, versions: null, verAsked: false, verPick: null, verConfirm: null, gone: { manual: new Set(), recent: new Set() }, join: null, joinTick: null };
-  const JOIN_STEPS = [
-    ['Preparing client', 'Verifying vimp.asi and ViceHook…'],
-    ['Installing mods', 'Copying the client into the game layer…'],
-    ['Starting game', 'Launching the layer with VI:MP…'],
-    ['Connecting', 'Opening the multiplayer session…'],
-  ];
+  // The made-up steps of the join screen until the host says how far it is: join.step<n> and join.step<n>.sub.
+  const JOIN_STEPS = [1, 2, 3, 4];
+  const JOIN_PHASE = ['client', 'client', 'launch', 'network'];
 
   const pingClass = (p) => (p == null ? '' : p < 80 ? 'p-ok' : p < 160 ? 'p-warn' : 'p-bad');
   const alive = (s) => s.ping != null;
-  const inSource = (k) => SOURCES.find((x) => x[0] === k)[2];
+  const inSource = (k) => SOURCES.find((x) => x[0] === k)[1];
   // The list the current view or tab shows, before the mode filter and the search.
   const inView = (s) => inSource(st.src || 'public')(s);
   const onTab = (k) => st.view === 'all' && (st.src || 'public') === k;
@@ -103,7 +145,7 @@
   // Until a tab is picked: the first one with something in it.
   const pickSource = () => {
     if (st.src) return;
-    const s = SOURCES.find((x) => !MINE.includes(x[0]) && st.servers.some(x[2]));
+    const s = SOURCES.find((x) => !MINE.includes(x[0]) && st.servers.some(x[1]));
     if (s) st.src = s[0];
   };
   const setSource = (k) => {
@@ -113,7 +155,7 @@
   };
 
   function visible() {
-    const f = FILTERS.find((x) => x[0] === st.filter)[2];
+    const f = FILTERS.find((x) => x[0] === st.filter)[1];
     const q = st.q.trim().toLowerCase();
     return st.servers
       .filter(inView)
@@ -127,35 +169,35 @@
     if (!rows.some((s) => s.id === st.sel)) st.sel = rows.length ? rows[0].id : null;
     const inAdded = st.view === 'all' && st.src === 'added';
     $('#rows').innerHTML = rows.map((s) => {
-      const m = MODES[s.mode] || [s.mode || '', ''];
+      const m = modeOf(s.mode);
       const full = s.players >= s.slots;
-      const rm = removable(s) ? `<span class="rm" data-rm title="${inRecent() ? 'Take it out of Recent' : 'Remove it from Added'}">✕</span>` : '';
+      const rm = removable(s) ? `<span class="rm" data-rm title="${esc(t(inRecent() ? 'list.rm.recent' : 'list.rm.added'))}">✕</span>` : '';
       return `<tr data-id="${esc(s.id)}" class="${s.id === st.sel ? 'sel' : ''} ${alive(s) ? '' : 'offline'}">
-        <td><span class="fav ${s.fav ? 'on' : ''}" data-fav title="${s.fav ? 'Take it out of Favorites' : 'Add to Favorites'}">${s.fav ? '★' : '☆'}</span></td>
-        <td class="name"><b>${esc(s.name)}</b>${s.official ? '<span class="tag official" title="Run by the VI:MP team">OFFICIAL</span>' : ''}${s.locked ? '<span class="lock">LOCKED</span>' : ''}${s.otherVersion ? `<span class="tag warn" title="This server runs ${esc(s.version)}; you have ${esc(st.info.clientVersion || 'another version')}.">v${esc(s.version)}</span>` : ''}${s.manual && !inAdded ? '<span class="tag" title="You added it by hand">ADDED</span>' : ''}<small>${esc(s.sub || s.addr)}${s.version && !s.otherVersion ? ` · v${esc(s.version)}` : ''}</small></td>
+        <td><span class="fav ${s.fav ? 'on' : ''}" data-fav title="${esc(t(s.fav ? 'list.fav.off' : 'list.fav.on'))}">${s.fav ? '★' : '☆'}</span></td>
+        <td class="name"><b>${esc(s.name)}</b>${s.official ? `<span class="tag official" title="${esc(t('tag.official.title'))}">${esc(t('tag.official'))}</span>` : ''}${s.locked ? `<span class="lock">${esc(t('tag.locked'))}</span>` : ''}${s.otherVersion ? `<span class="tag warn" title="${th('list.otherversion', { version: s.version, mine: st.info.clientVersion || t('list.otherversion.unknown') })}">v${esc(s.version)}</span>` : ''}${s.manual && !inAdded ? `<span class="tag" title="${esc(t('tag.added.title'))}">${esc(t('tag.added'))}</span>` : ''}<small>${esc(s.sub || s.addr)}${s.version && !s.otherVersion ? ` · v${esc(s.version)}` : ''}</small></td>
         <td class="mode ${m[1]}">${esc(m[0])}</td>
         <td><div class="players"><span class="num">${alive(s) ? `${s.players}<em>/${s.slots}</em>` : '–'}</span>
           <div class="slots ${full ? 'full' : ''}"><i style="width:${alive(s) ? Math.round((100 * s.players) / Math.max(1, s.slots)) : 0}%"></i></div></div></td>
-        <td class="r"><span class="ping ${pingClass(s.ping)}">${alive(s) ? `${s.ping}<small>ms</small>` : '–'}</span></td>
+        <td class="r"><span class="ping ${pingClass(s.ping)}">${alive(s) ? `${s.ping}<small>${esc(t('unit.ms'))}</small>` : '–'}</span></td>
         <td class="x">${rm}</td></tr>`;
     }).join('');
     const empty = $('#empty');
     empty.hidden = rows.length > 0;
     if (!rows.length) empty.innerHTML = emptyText();
     const shown = st.servers.filter(inView), on = shown.filter(alive);
-    $('#count').textContent = `${on.length} online · ${on.reduce((n, s) => n + s.players, 0)} playing`;
-    $('#filters').innerHTML = FILTERS.map((f) => `<span data-f="${f[0]}" class="${f[0] === st.filter ? 'on' : ''}">${f[1]}</span>`).join('');
+    $('#count').textContent = t('list.count', { online: on.length, playing: on.reduce((n, s) => n + s.players, 0) });
+    $('#filters').innerHTML = FILTERS.map((f) => `<span data-f="${f[0]}" class="${f[0] === st.filter ? 'on' : ''}">${esc(t(`filter.${f[0]}`))}</span>`).join('');
     $('#sources').hidden = st.view !== 'all';
     // (After the first state: until then the tab is not picked yet.)
     const pubOn = !!st.got && st.view === 'all' && (st.src || 'public') === 'public';
     if (pubOn !== st.pubOn) { st.pubOn = pubOn; send({ cmd: 'public', on: pubOn }); }
-    $('#sources').innerHTML = SOURCES.map(([k, label, f]) => `<a data-src="${k}" class="${k === (st.src || 'public') ? 'on' : ''}${k === MINE[0] ? ' mine' : ''}">${label}<em>${k === 'public' ? publicCount() : st.servers.filter(f).length}</em></a>`).join('')
+    $('#sources').innerHTML = SOURCES.map(([k, f]) => `<a data-src="${k}" class="${k === (st.src || 'public') ? 'on' : ''}${k === MINE[0] ? ' mine' : ''}">${esc(t(`source.${k}`))}<em>${k === 'public' ? publicCount() : st.servers.filter(f).length}</em></a>`).join('')
       + `<span class="src-note">${esc(sourceNote())}</span>`;
     // Remove all (Added) or Clear (Recent), when there is something to take out.
     const clr = $('#btn-clear');
     const n = shown.filter(removable).length;
     clr.hidden = !n;
-    clr.textContent = inRecent() ? 'Clear recent' : 'Remove all';
+    clr.textContent = t(inRecent() ? 'list.clear.recent' : 'list.clear.added');
     if (!n && st.confirm) st.confirm = null;
     drawConfirm();
     drawDetail();
@@ -169,24 +211,20 @@
   function sourceNote() {
     if ((st.src || 'public') === 'public') {
       const p = st.info.publicList || {};
-      return p.error ? `The public list did not answer: ${p.error}` : 'Servers that announce themselves on the VI:MP masterlist.';
+      return p.error ? t('note.public.error', { error: p.error }) : t('note.public');
     }
-    if (st.src === 'added') return 'Servers you added by IP or host name. They stay until you remove them.';
-    if (st.src === 'favorites') return 'The servers you starred (☆), from any list.';
-    if (st.src === 'recent') return 'The servers you played on. Forget one with ✕, or clear them all.';
-    return 'Servers on this PC and on your local network, found by themselves.';
+    return t(`note.${['added', 'favorites', 'recent'].includes(st.src) ? st.src : 'local'}`);
   }
   function emptyText() {
     const searching = st.q.trim() || st.filter !== 'all';
-    if (searching && st.servers.some(inView)) return '<b>Nothing matches</b>Change the filter or the search.';
-    if (st.src === 'favorites') return '<b>No favorites</b>Star a server in any list (☆) to keep it here.';
-    if (st.src === 'recent') return '<b>Nothing played yet</b>The servers you join show here.';
-    if (st.src === 'added') return '<b>Nothing added</b>Add a server by its IP or host name with + Add server. It stays here until you remove it.';
-    if (st.src === 'local') return '<b>Nothing on this PC</b>Run a server with Host server, or start vimp-server. Servers on your local network show up here by themselves.';
+    // empty.<case> is the title, empty.<case>.sub the line under it.
+    const say = (k, v) => `<b>${esc(t(`empty.${k}`))}</b>${th(`empty.${k}.sub`, v)}`;
+    if (searching && st.servers.some(inView)) return say('nomatch');
+    if (['favorites', 'recent', 'added', 'local'].includes(st.src)) return say(st.src);
     const p = st.info.publicList || {};
-    if (!p.tried) return '<b>Loading</b>Asking the masterlist for the public servers.';
-    if (p.error && !p.count) return `<b>No public list</b>The masterlist did not answer (${esc(p.error)}). Refresh to try again; Added and Local still work.`;
-    return '<b>No public servers yet</b>Servers show here when they announce themselves on the masterlist. Know one? Add it by IP under Added.';
+    if (!p.tried) return say('loading');
+    if (p.error && !p.count) return say('nopublic', { error: p.error });
+    return say('public');
   }
   // Remove all / Clear recent, asked first.
   function drawConfirm() {
@@ -196,10 +234,10 @@
     const n = st.servers.filter(inView).filter(removable).length;
     const favs = st.servers.filter(inView).filter((s) => removable(s) && s.fav).length;
     el.innerHTML = c === 'recent'
-      ? `<div><b>Clear Recent?</b><span>Forgets the ${n} server${n === 1 ? '' : 's'} you played on. Favorites and Added stay.</span></div>
-         <div class="btn2 danger" id="confirm-ok">Clear recent</div><div class="btn2 ghost" id="confirm-no">Cancel</div>`
-      : `<div><b>Remove all ${n} added server${n === 1 ? '' : 's'}?</b><span>They leave the list for good, also after a restart.${favs ? ` ${favs} ${favs === 1 ? 'is a favorite and keeps' : 'are favorites and keep'} its star.` : ''}</span></div>
-         <div class="btn2 danger" id="confirm-ok">Remove all</div><div class="btn2 ghost" id="confirm-no">Cancel</div>`;
+      ? `<div><b>${esc(t('confirm.recent'))}</b><span>${esc(tn('confirm.recent.sub', n))}</span></div>
+         <div class="btn2 danger" id="confirm-ok">${esc(t('list.clear.recent'))}</div><div class="btn2 ghost" id="confirm-no">${esc(t('common.cancel'))}</div>`
+      : `<div><b>${esc(tn('confirm.added', n))}</b><span>${esc(t('confirm.added.sub'))}${favs ? ` ${esc(tn('confirm.added.favs', favs))}` : ''}</span></div>
+         <div class="btn2 danger" id="confirm-ok">${esc(t('list.clear.added'))}</div><div class="btn2 ghost" id="confirm-no">${esc(t('common.cancel'))}</div>`;
   }
   // What was just removed: a state the host was already making may still have it. Kept out until a state
   // comes without it.
@@ -233,7 +271,7 @@
     const s = st.servers.find((x) => x.id === st.sel);
     const d = $('#detail');
     if (!s) { d.innerHTML = ''; return; }
-    const m = MODES[s.mode] || [s.mode || '', ''];
+    const m = modeOf(s.mode);
     const can = alive(s) && s.players < s.slots;
     const res = s.resources || [];
     const who = alive(s) ? s.who || [] : [];
@@ -241,59 +279,63 @@
     const shown = who.slice(0, 10);
     const more = Math.max(s.players || 0, who.length) - shown.length;
     d.innerHTML = `
-      <div class="photo" style="${s.photo ? `background-image:url('${esc(s.photo)}')` : ''}"><div class="over"><div class="mode">${esc([m[0], s.language].filter(Boolean).join(' · '))}${s.official ? '<span class="tag official">OFFICIAL</span>' : ''}</div><h2>${esc(s.name)}</h2></div></div>
+      <div class="photo" style="${s.photo ? `background-image:url('${esc(s.photo)}')` : ''}"><div class="over"><div class="mode">${esc([m[0], s.language].filter(Boolean).join(' · '))}${s.official ? `<span class="tag official">${esc(t('tag.official'))}</span>` : ''}</div><h2>${esc(s.name)}</h2></div></div>
       <div class="stripe"><i></i><i></i><i></i></div>
       <div class="body-pane">
         <div class="stats">
-          <div><small>Players</small><b>${alive(s) ? `${s.players}<em>/${s.slots}</em>` : '–'}</b></div>
-          <div><small>Ping</small><b class="${pingClass(s.ping)}">${alive(s) ? `${s.ping}<em> ms</em>` : '–'}</b></div>
-          <div><small>Resources</small><b>${res.length}</b></div>
-          <div><small>Version</small><b class="${s.otherVersion ? 'warn' : ''}" style="font-size:20px">${s.version ? esc(s.version) : '–'}</b></div>
+          <div><small>${esc(t('stat.players'))}</small><b>${alive(s) ? `${s.players}<em>/${s.slots}</em>` : '–'}</b></div>
+          <div><small>${esc(t('stat.ping'))}</small><b class="${pingClass(s.ping)}">${alive(s) ? `${s.ping}<em> ${esc(t('unit.ms'))}</em>` : '–'}</b></div>
+          <div><small>${esc(t('stat.resources'))}</small><b>${res.length}</b></div>
+          <div><small>${esc(t('stat.version'))}</small><b class="${s.otherVersion ? 'warn' : ''}" style="font-size:20px">${s.version ? esc(s.version) : '–'}</b></div>
         </div>
-        <p>${esc(s.description || (alive(s) ? 'This server has no description.' : 'No answer. It may be off or behind a firewall.'))}</p>
+        <p>${esc(s.description || t(alive(s) ? 'detail.nodesc' : 'detail.noanswer'))}</p>
         ${s.otherVersion && s.version ? serverVersion(s) : ''}
-        ${res.length ? `<div><h3>Resources it downloads</h3><div class="resources">${res.slice(0, 5).map((r) => `<span>${esc(r)}</span>`).join('')}${res.length > 5 ? `<span>+${res.length - 5}</span>` : ''}</div></div>` : ''}
-        ${shown.length ? `<div><h3>Playing now</h3><div class="who">${shown.map((p) => `<div>${esc(p.name)}${p.ping > 0 ? ` <span>${p.ping} ms</span>` : ''}</div>`).join('')}${more > 0 ? `<div>and ${more} more</div>` : ''}</div></div>` : ''}
+        ${res.length ? `<div><h3>${esc(t('detail.resources'))}</h3><div class="resources">${res.slice(0, 5).map((r) => `<span>${esc(r)}</span>`).join('')}${res.length > 5 ? `<span>+${res.length - 5}</span>` : ''}</div></div>` : ''}
+        ${shown.length ? `<div><h3>${esc(t('detail.playing'))}</h3><div class="who">${shown.map((p) => `<div>${esc(p.name)}${p.ping > 0 ? ` <span>${p.ping} ${esc(t('unit.ms'))}</span>` : ''}</div>`).join('')}${more > 0 ? `<div>${esc(tn('detail.more', more))}</div>` : ''}</div></div>` : ''}
       </div>
       <div class="enter">
-        ${s.locked && can ? '<label class="field pw"><input id="join-pw" type="password" placeholder="Server password" spellcheck="false"></label>' : ''}
-        <div class="connect ${can ? '' : 'no'}" id="connect"><span>${!alive(s) ? 'No answer' : can ? 'Connect' : 'Full'}</span><small>${can ? 'ENTER' : ''}</small></div>
-        <div class="btn2" id="copy">Copy IP</div>
-        ${inRecent() && s.recent ? '<div class="btn2 rm" id="rm-one" title="Take it out of Recent">Forget</div>'
-          : s.manual ? '<div class="btn2 rm" id="rm-one" title="Remove it from Added, for good">Remove</div>' : ''}
+        ${s.locked && can ? `<label class="field pw"><input id="join-pw" type="password" placeholder="${esc(t('detail.password'))}" spellcheck="false"></label>` : ''}
+        <div class="connect ${can ? '' : 'no'}" id="connect"><span>${esc(t(!alive(s) ? 'detail.connect.noanswer' : can ? 'detail.connect' : 'detail.connect.full'))}</span><small>${can ? esc(t('key.enter')) : ''}</small></div>
+        <div class="btn2" id="copy">${esc(t('detail.copy'))}</div>
+        ${inRecent() && s.recent ? `<div class="btn2 rm" id="rm-one" title="${esc(t('list.rm.recent'))}">${esc(t('detail.forget'))}</div>`
+          : s.manual ? `<div class="btn2 rm" id="rm-one" title="${esc(t('detail.remove.title'))}">${esc(t('common.remove'))}</div>` : ''}
       </div>`;
   }
 
   // ---- settings ----
-  const OPTS = {
-    resolution: [['', "The game's default"], ['1920x1080', '1920 × 1080'], ['2560x1440', '2560 × 1440'], ['3440x1440', '3440 × 1440'], ['3840x2160', '3840 × 2160']],
-    upscaler: [['', "The game's default"], ['off', 'Off'], ['dlss', 'DLSS'], ['fsr', 'FSR'], ['dittosr', 'DittoSR']],
-    quality: [['', "The game's default"], ['native', 'Native'], ['quality', 'Quality'], ['balanced', 'Balanced'], ['performance', 'Performance'], ['ultra-performance', 'Ultra performance']],
-    fg: [['', "The game's default"], ['off', 'Off'], ['2x', '2×'], ['3x', '3×'], ['4x', '4×']],
-    controls: [['', "The game's default"], ['mnk', 'Mouse and keyboard'], ['pad', 'Controller']],
-    runtime: [['', 'Find it in the folder'], ['larp', 'larp or a larp fork (larp-amd, GIMZZY, VODKA, minixs...)'], ['victory', 'VIctory or a fork (Raptor...)'], ['darner', 'Darner'], ['custom', 'Custom command (config.ini)']],
-    skip_intro: [['on', 'Skip'], ['off', 'Play them']],
-    auto_update: [['auto', 'Install automatically'], ['notify', 'Tell me first'], ['off', 'Never check']],
-    update_channel: [['stable', 'Stable'], ['beta', 'Beta (test versions)']],
-  };
+  // Functions, not lists: their labels follow the language.
+  const GAME_DEFAULT = () => ['', t('opt.default')];
+  const OPTS = () => ({
+    resolution: [GAME_DEFAULT(), ['1920x1080', '1920 × 1080'], ['2560x1440', '2560 × 1440'], ['3440x1440', '3440 × 1440'], ['3840x2160', '3840 × 2160']],
+    upscaler: [GAME_DEFAULT(), ['off', t('opt.off')], ['dlss', 'DLSS'], ['fsr', 'FSR'], ['dittosr', 'DittoSR']],
+    quality: [GAME_DEFAULT(), ...['native', 'quality', 'balanced', 'performance', 'ultra-performance'].map((k) => [k, t(`opt.quality.${k}`)])],
+    fg: [GAME_DEFAULT(), ['off', t('opt.off')], ['2x', '2×'], ['3x', '3×'], ['4x', '4×']],
+    controls: [GAME_DEFAULT(), ['mnk', t('opt.controls.mnk')], ['pad', t('opt.controls.pad')]],
+    runtime: [['', t('opt.runtime.auto')], ['larp', t('opt.runtime.larp')], ['victory', t('opt.runtime.victory')], ['darner', 'Darner'], ['custom', t('opt.runtime.custom')]],
+    skip_intro: [['on', t('opt.intro.on')], ['off', t('opt.intro.off')]],
+    auto_update: [['auto', t('opt.update.auto')], ['notify', t('opt.update.notify')], ['off', t('opt.update.off')]],
+    update_channel: [['stable', t('opt.channel.stable')], ['beta', t('opt.channel.beta')]],
+    language: [['', t('opt.language.auto')], ...I18N.list.map((x) => [x.code, x.name])],
+  });
   // In game (the client's vimp.ini; the game's F2 menu has the same rows and picks a change up while playing).
-  const ONOFF = [['1', 'On'], ['0', 'Off']];
+  // [key, its options]: the label is t('game.<key>'), the hint t('game.<key>.hint') where there is one.
+  const ONOFF = () => [['1', t('opt.on')], ['0', t('opt.off')]];
   const PCT = (vs) => vs.map((v) => [String(v), Math.round(v * 100) + '%']);
-  const GAME = [
-    ['debug', 'Debug panel', ONOFF, 'The network and sync panel, top left.'],
-    ['tags', 'Name tags', ONOFF],
-    ['tag_range', 'Name tag distance', [50, 100, 150, 250, 500].map((v) => [String(v), v + ' m'])],
-    ['players_list', 'Player list', ONOFF],
-    ['notices', 'Notices', ONOFF],
-    ['chat', 'Text chat', ONOFF],
-    ['ui_scale', 'Interface size', PCT([0.75, 0.9, 1, 1.1, 1.25, 1.5])],
-    ['voice', 'Voice chat', ONOFF],
-    ['voice_mode', 'Talk', [['ptt', 'Push to talk'], ['open', 'Open microphone']]],
-    ['voice_volume', 'Voice volume', PCT([0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2])],
-    ['mic_gain', 'Microphone gain', PCT([0.5, 0.75, 1, 1.5, 2, 3])],
+  const GAME = () => [
+    ['debug', ONOFF()],
+    ['tags', ONOFF()],
+    ['tag_range', [50, 100, 150, 250, 500].map((v) => [String(v), t('unit.m', { n: v })])],
+    ['players_list', ONOFF()],
+    ['notices', ONOFF()],
+    ['chat', ONOFF()],
+    ['ui_scale', PCT([0.75, 0.9, 1, 1.1, 1.25, 1.5])],
+    ['voice', ONOFF()],
+    ['voice_mode', [['ptt', t('opt.voice.ptt')], ['open', t('opt.voice.open')]]],
+    ['voice_volume', PCT([0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2])],
+    ['mic_gain', PCT([0.5, 0.75, 1, 1.5, 2, 3])],
   ];
-  const gamePick = (g, [k, label, opts, hint]) => {
-    const cur = g[k] ?? '';
+  const gamePick = (g, [k, opts]) => {
+    const cur = g[k] ?? '', label = esc(t(`game.${k}`)), hint = `game.${k}.hint` in I18N.en ? esc(t(`game.${k}.hint`)) : '';
     const list = opts.some(([val]) => val === cur) || cur === '' ? opts : [[cur, cur], ...opts];
     return `<div class="row"><label for="g-${k}">${label}</label>
       <select id="g-${k}" data-game>${list.map(([val, l]) => `<option value="${esc(val)}" ${cur === val ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><span></span>
@@ -302,54 +344,57 @@
   function drawSettings() {
     const v = st.info.settings || {};
     const text = (k, label, hint, browse) => `<div class="row"><label for="s-${k}">${label}</label>
-      <label class="field"><input id="s-${k}" value="${esc(v[k])}" spellcheck="false"></label>${browse ? `<div class="btn2" data-browse="${k}">Browse</div>` : '<span></span>'}
+      <label class="field"><input id="s-${k}" value="${esc(v[k])}" spellcheck="false"></label>${browse ? `<div class="btn2" data-browse="${k}">${esc(t('common.browse'))}</div>` : '<span></span>'}
       ${hint ? `<div class="hint">${hint}</div>` : ''}</div>`;
     const pick = (k, label, hint) => `<div class="row"><label for="s-${k}">${label}</label>
-      <select id="s-${k}">${OPTS[k].map(([val, l]) => `<option value="${val}" ${(v[k] || ({ skip_intro: 'on', auto_update: 'auto', update_channel: 'stable' }[k] || '')) === val ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><span></span>
+      <select id="s-${k}">${OPTS()[k].map(([val, l]) => `<option value="${val}" ${(v[k] || ({ skip_intro: 'on', auto_update: 'auto', update_channel: 'stable' }[k] || '')) === val ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><span></span>
       ${hint ? `<div class="hint">${hint}</div>` : ''}</div>`;
-    $('#settings').innerHTML = `<h1>Settings</h1>
-      <div class="row"><label>Quick setup</label><span class="note">Build, game folder, game and name, one step at a time, with a check on each.</span><div class="btn2" id="s-setup">Run quick setup</div></div>
-      <h2>Profile</h2>${text('name', 'Name', 'Shown over your head and in the player list.')}
-      <h2>Game</h2>${text('larp', 'Game folder', 'The folder of larp (or a fork of it, such as VODKA or minixs), VIctory or Darner: the one with its program (bin\\larp.exe, vodka.exe, minixs.exe, victory.exe...). A fork with another name is found too. Browse: pick the program.', true)}
-      ${pick('runtime', 'Build', 'Which one that folder is. Found by itself; pick one when a folder has more than one. Custom: runtime_command and runtime_mods in config.ini.')}
-      ${text('game', 'Game', 'game_scarlett_master.exe (1.0.2.1). Empty: the one the build knows (game-dir.txt or game-path.txt).', true)}
-      <h2>Graphics and controls</h2><div class="hint">larp and Darner. VIctory forks such as Raptor keep their own graphics switches.</div>${pick('resolution', 'Resolution')}${pick('upscaler', 'Upscaler')}${pick('quality', 'Upscaler quality')}
-      ${pick('fg', 'Frame generation', 'Needs DLSS or FSR.')}${pick('controls', 'Controls')}
-      ${pick('skip_intro', 'Intro movies', 'The logos and movies when the game starts. Skip goes straight to the game (larp and its forks).')}
-      <h2>Updates</h2>${pick('auto_update', 'New versions', 'VI:MP looks for a new release on GitHub when it opens. Your config.ini, vimp.ini and server.cfg are never touched.')}
-      ${pick('update_channel', 'Channel', 'Stable: the releases everyone plays. Beta: test versions from the develop branch before they reach Stable; they can break. The channel alone never goes back to an older version: Version to play does.')}
-      <div class="row"><label>Version</label><span class="note" id="upd-note">${esc(updNote())}</span><div class="btn2" id="upd-check2">Check now</div></div>
+    // set.<key> is a row's label, set.<key>.hint the line under it.
+    const lh = (k) => [esc(t(`set.${k}`)), `set.${k}.hint` in I18N.en ? esc(t(`set.${k}.hint`)) : ''];
+    $('#settings').innerHTML = `<h1>${esc(t('nav.settings'))}</h1>
+      <div class="row"><label>${esc(t('set.setup'))}</label><span class="note">${esc(t('set.setup.hint'))}</span><div class="btn2" id="s-setup">${esc(t('set.setup.run'))}</div></div>
+      <h2>${esc(t('set.h.language'))}</h2>${pick('language', ...lh('language'))}
+      <h2>${esc(t('set.h.profile'))}</h2>${text('name', ...lh('name'))}
+      <h2>${esc(t('set.h.game'))}</h2>${text('larp', ...lh('larp'), true)}
+      ${pick('runtime', ...lh('runtime'))}
+      ${text('game', ...lh('game'), true)}
+      <h2>${esc(t('set.h.graphics'))}</h2><div class="hint">${esc(t('set.h.graphics.hint'))}</div>${pick('resolution', ...lh('resolution'))}${pick('upscaler', ...lh('upscaler'))}${pick('quality', ...lh('quality'))}
+      ${pick('fg', ...lh('fg'))}${pick('controls', ...lh('controls'))}
+      ${pick('skip_intro', ...lh('skip_intro'))}
+      <h2>${esc(t('set.h.updates'))}</h2>${pick('auto_update', ...lh('auto_update'))}
+      ${pick('update_channel', ...lh('update_channel'))}
+      <div class="row"><label>${esc(t('set.version'))}</label><span class="note" id="upd-note">${esc(updNote())}</span><div class="btn2" id="upd-check2">${esc(t('set.version.check'))}</div></div>
       <div id="ver-row">${versionRow()}</div>
-      <h2>In game</h2>${v.ingame ? '<div class="hint">Also in the game: F2. Saving here changes a running game within a second.</div>' + GAME.map((r) => gamePick(v.ingame, r)).join('') + audioRows(v.ingame) : '<div class="hint">Pick the game folder first: these live in vimp.ini, in its mods folder.</div>'}
-      <div class="save"><div class="connect" id="s-save"><span>Save</span></div></div>`;
+      <h2>${esc(t('set.h.ingame'))}</h2>${v.ingame ? `<div class="hint">${esc(t('set.h.ingame.hint'))}</div>` + GAME().map((r) => gamePick(v.ingame, r)).join('') + audioRows(v.ingame) : `<div class="hint">${esc(t('set.h.ingame.none'))}</div>`}
+      <div class="save"><div class="connect" id="s-save"><span>${esc(t('common.save'))}</span></div></div>`;
   }
   // ---- microphone and speakers ----
   // Device ids are Windows' (the game's vimp.ini keeps the same ones); '' follows Windows' default.
   const devPick = (g, k, label, list, hint) => {
     const cur = g[k] ?? '';
     const def = (list || []).find((d) => d.default);
-    const opts = [['', def ? `Windows default: ${def.name}` : 'Windows default'], ...(list || []).map((d) => [d.id, d.name])];
-    if (cur && !opts.some(([id]) => id === cur)) opts.push([cur, list ? 'Not connected' : 'Saved device']);
+    const opts = [['', def ? t('audio.default.named', { name: def.name }) : t('audio.default')], ...(list || []).map((d) => [d.id, d.name])];
+    if (cur && !opts.some(([id]) => id === cur)) opts.push([cur, t(list ? 'audio.gone' : 'audio.saved')]);
     return `<div class="row"><label for="g-${k}">${label}</label>
       <select id="g-${k}" data-game data-dev>${opts.map(([id, l]) => `<option value="${esc(id)}" ${cur === id ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><span></span>
       ${hint ? `<div class="hint">${hint}</div>` : ''}</div>`;
   };
   const audioRows = (g) => {
     const a = st.audio || {};
-    return `<h2>Microphone and speakers</h2>
-      ${devPick(g, 'voice_input_device', 'Microphone', a.inputs, 'Where your voice comes from.')}
-      ${devPick(g, 'voice_output_device', 'Speakers or headphones', a.outputs, 'Where the others\' voices play.')}
-      <div class="row"><label>Microphone test</label>
+    return `<h2>${esc(t('audio.h'))}</h2>
+      ${devPick(g, 'voice_input_device', esc(t('audio.mic')), a.inputs, esc(t('audio.mic.hint')))}
+      ${devPick(g, 'voice_output_device', esc(t('audio.out')), a.outputs, esc(t('audio.out.hint')))}
+      <div class="row"><label>${esc(t('audio.mictest'))}</label>
         <div class="meter" id="a-meter">${'<i></i>'.repeat(30)}</div>
-        <div class="btn2 ${st.micOn ? 'on' : ''}" id="a-mic">${st.micOn ? 'Stop' : 'Test'}</div>
-        <div class="hint"><label class="check"><input type="checkbox" id="a-monitor" ${st.monitor ? 'checked' : ''}> Hear yourself (use headphones)</label> · Speak: the bar should move. Saved or not, this tests the device picked above.</div></div>
-      <div class="row"><label>Speakers test</label><span class="note">Two short notes on the speakers picked above.</span><div class="btn2" id="a-play">Play</div></div>`;
+        <div class="btn2 ${st.micOn ? 'on' : ''}" id="a-mic">${esc(t(st.micOn ? 'audio.stop' : 'audio.test'))}</div>
+        <div class="hint"><label class="check"><input type="checkbox" id="a-monitor" ${st.monitor ? 'checked' : ''}> ${esc(t('audio.monitor'))}</label> · ${esc(t('audio.mictest.hint'))}</div></div>
+      <div class="row"><label>${esc(t('audio.outtest'))}</label><span class="note">${esc(t('audio.outtest.hint'))}</span><div class="btn2" id="a-play">${esc(t('audio.play'))}</div></div>`;
   };
   const micTest = (on) => {
     st.micOn = on;
     const v = (id) => ($(id) || {}).value || '';
     send(on ? { cmd: 'mic_test', on: true, input: v('#g-voice_input_device'), output: v('#g-voice_output_device'), monitor: !!st.monitor, gain: v('#g-mic_gain') || '1' } : { cmd: 'mic_test', on: false });
-    const b = $('#a-mic'); if (b) { b.textContent = on ? 'Stop' : 'Test'; b.classList.toggle('on', on); }
+    const b = $('#a-mic'); if (b) { b.textContent = t(on ? 'audio.stop' : 'audio.test'); b.classList.toggle('on', on); }
     if (!on) drawLevel(0);
   };
   const drawLevel = (x) => {
@@ -360,7 +405,7 @@
 
   const saveSettings = () => {
     const m = { cmd: 'settings' };
-    ['name', 'larp', 'runtime', 'game', 'resolution', 'upscaler', 'quality', 'fg', 'controls', 'skip_intro', 'auto_update', 'update_channel'].forEach((k) => { m[k] = $(`#s-${k}`).value; });
+    ['language', 'name', 'larp', 'runtime', 'game', 'resolution', 'upscaler', 'quality', 'fg', 'controls', 'skip_intro', 'auto_update', 'update_channel'].forEach((k) => { m[k] = $(`#s-${k}`).value; });
     document.querySelectorAll('[data-game]').forEach((el) => { m[el.id.slice(2)] = el.value; });
     send(m);
   };
@@ -381,38 +426,39 @@
     const err = (k) => (f.errors[k] ? `<div class="hint err">${esc(f.errors[k])}</div>` : '');
     const bad = (k) => (f.errors[k] ? 'bad' : '');
     const running = st.info.hosting && st.info.hosting.running;
-    $('#host-form').innerHTML = `<h1>Host server</h1>
-      <p class="lead">Runs <b>vimp-server</b> on this PC with these settings. They are saved as a FiveM-style <b>server.cfg</b>, so the same file works from the command line.</p>
-      <h2>Server</h2>
-      <div class="row"><label for="h-name">Name</label><label class="field ${bad('name')}"><input id="h-name" value="${esc(f.name)}" maxlength="64" spellcheck="false"></label><span></span>
-        ${err('name') || '<div class="hint">sv_hostname. What the server list shows.</div>'}</div>
-      <div class="row"><label for="h-password">Password</label><label class="field ${bad('password')}"><input id="h-password" type="password" value="${esc(f.password)}" maxlength="64" placeholder="None: anyone can join" spellcheck="false"></label><div class="btn2" id="h-showpw">Show</div>
-        ${err('password') || '<div class="hint">sv_password. Players type it when they connect; the list shows the server as locked.</div>'}</div>
-      <h2>Network</h2>
-      <div class="row"><label for="h-port">Port</label><label class="field ${bad('port')}" style="width:140px"><input id="h-port" type="number" min="1" max="65535" value="${esc(f.port)}"></label><span></span>
-        ${err('port') || '<div class="hint">UDP for players and the same TCP port for info.json. Default 7788.</div>'}</div>
-      <div class="row"><label>Who can join</label><div class="seg" id="h-lan"><span data-lan="0" class="${f.lan ? '' : 'on'}">This PC</span><span data-lan="1" class="${f.lan ? 'on' : ''}">Network and internet</span></div><span></span>
-        <div class="hint">${f.lan ? 'Listens on 0.0.0.0. Windows asks once to let it through the firewall; for the internet, forward the UDP and TCP port on your router.' : 'Listens on 127.0.0.1: only this PC sees it, and no firewall prompt.'}</div></div>
-      <h2>Players</h2>
-      <div class="row"><label for="h-max">Max players</label><label class="field ${bad('max')}" style="width:140px"><input id="h-max" type="number" min="1" max="255" value="${esc(f.max)}"></label><span></span>
-        ${err('max') || '<div class="hint">sv_maxclients, 1 to 255.</div>'}</div>
-      <div class="row"><label>Spawn</label><div class="xyz">${['X', 'Y', 'Z', 'Heading'].map((l, i) => `<label class="field ${bad('spawn')}"><em>${l}</em><input id="h-sp${i}" value="${esc(f.spawnParts[i])}" spellcheck="false"></label>`).join('')}</div><div class="btn2" id="h-spreset">Default</div>
-        ${err('spawn') || '<div class="hint">Where freeroam players start (vimp_spawn). Default: the beach in Vice City.</div>'}</div>
-      <h2>Resources</h2>
-      <div class="row"><label for="h-res">Folder</label><label class="field ${bad('resources')}"><input id="h-res" value="${esc(f.resources)}" placeholder="${esc(f.resdir ? `Default: ${f.resdir}` : '')}" spellcheck="false"></label><div class="btn2" data-browse="res">Browse</div>
-        ${err('resources') || `<div class="hint">A folder per resource, with its fxmanifest.lua; [category] folders work. Empty: the resources folder beside server.cfg.</div>`}</div>
-      <div class="row" style="margin-bottom:0"><label>Start, in order</label><span></span><span></span></div>
+    const hint = (k) => `<div class="hint">${esc(t(k))}</div>`;
+    $('#host-form').innerHTML = `<h1>${esc(t('nav.host'))}</h1>
+      <p class="lead">${t('host.lead')}</p>
+      <h2>${esc(t('host.h.server'))}</h2>
+      <div class="row"><label for="h-name">${esc(t('host.name'))}</label><label class="field ${bad('name')}"><input id="h-name" value="${esc(f.name)}" maxlength="64" spellcheck="false"></label><span></span>
+        ${err('name') || hint('host.name.hint')}</div>
+      <div class="row"><label for="h-password">${esc(t('host.password'))}</label><label class="field ${bad('password')}"><input id="h-password" type="password" value="${esc(f.password)}" maxlength="64" placeholder="${esc(t('host.password.none'))}" spellcheck="false"></label><div class="btn2" id="h-showpw">${esc(t('host.password.show'))}</div>
+        ${err('password') || hint('host.password.hint')}</div>
+      <h2>${esc(t('host.h.network'))}</h2>
+      <div class="row"><label for="h-port">${esc(t('host.port'))}</label><label class="field ${bad('port')}" style="width:140px"><input id="h-port" type="number" min="1" max="65535" value="${esc(f.port)}"></label><span></span>
+        ${err('port') || hint('host.port.hint')}</div>
+      <div class="row"><label>${esc(t('host.who'))}</label><div class="seg" id="h-lan"><span data-lan="0" class="${f.lan ? '' : 'on'}">${esc(t('host.who.pc'))}</span><span data-lan="1" class="${f.lan ? 'on' : ''}">${esc(t('host.who.net'))}</span></div><span></span>
+        ${hint(f.lan ? 'host.who.net.hint' : 'host.who.pc.hint')}</div>
+      <h2>${esc(t('host.h.players'))}</h2>
+      <div class="row"><label for="h-max">${esc(t('host.max'))}</label><label class="field ${bad('max')}" style="width:140px"><input id="h-max" type="number" min="1" max="255" value="${esc(f.max)}"></label><span></span>
+        ${err('max') || hint('host.max.hint')}</div>
+      <div class="row"><label>${esc(t('host.spawn'))}</label><div class="xyz">${['X', 'Y', 'Z', t('host.spawn.heading')].map((l, i) => `<label class="field ${bad('spawn')}"><em>${esc(l)}</em><input id="h-sp${i}" value="${esc(f.spawnParts[i])}" spellcheck="false"></label>`).join('')}</div><div class="btn2" id="h-spreset">${esc(t('host.spawn.default'))}</div>
+        ${err('spawn') || hint('host.spawn.hint')}</div>
+      <h2>${esc(t('host.h.resources'))}</h2>
+      <div class="row"><label for="h-res">${esc(t('host.folder'))}</label><label class="field ${bad('resources')}"><input id="h-res" value="${esc(f.resources)}" placeholder="${f.resdir ? th('host.folder.default', { path: f.resdir }) : ''}" spellcheck="false"></label><div class="btn2" data-browse="res">${esc(t('common.browse'))}</div>
+        ${err('resources') || hint('host.folder.hint')}</div>
+      <div class="row" style="margin-bottom:0"><label>${esc(t('host.start.order'))}</label><span></span><span></span></div>
       <div class="ensure" id="h-ensure"></div>
       <div class="avail" id="h-avail"></div>
       ${err('ensure')}
-      <h2>Convars</h2>
+      <h2>${esc(t('host.h.convars'))}</h2>
       <div class="convars" id="h-convars"></div>
       ${err('convars')}
       ${drawAdvanced(f, err, bad)}
       <div class="host-actions">
-        <div class="btn2" id="h-back">Back</div><div class="btn2" id="h-save">Save</div>
+        <div class="btn2" id="h-back">${esc(t('common.back'))}</div><div class="btn2" id="h-save">${esc(t('common.save'))}</div>
         <span class="path" title="${esc(f.path || '')}">${esc(f.path || '')}</span>
-        <div class="connect" id="h-start"><span>${running ? 'Save & restart' : 'Save & start'}</span></div>
+        <div class="connect" id="h-start"><span>${esc(t(running ? 'host.restart' : 'host.start'))}</span></div>
       </div>`;
     drawEnsure(); drawConvars(); drawHostStatus();
   }
@@ -421,50 +467,50 @@
     const a = f.advanced || { tickHz: [10, 20, 30], range: [50, 300, 1000] };
     const changed = Number(f.tickHz) !== a.tickHz[1] || Number(f.range) !== a.range[1];
     const open = f.advOpen || !!(f.errors.tickHz || f.errors.range);
-    return `<h2 class="adv-head ${open ? 'open' : ''}" id="h-adv"><i class="chev">▸</i>Advanced<small>${open ? '' : changed ? `${esc(f.tickHz)} Hz · ${esc(f.range)} m` : 'Defaults'}</small></h2>
+    return `<h2 class="adv-head ${open ? 'open' : ''}" id="h-adv"><i class="chev">▸</i>${esc(t('host.adv'))}<small>${open ? '' : changed ? `${esc(f.tickHz)} Hz · ${esc(t('unit.m', { n: f.range }))}` : esc(t('host.adv.defaults'))}</small></h2>
       <div class="adv-body" ${open ? '' : 'hidden'}>
-      <div class="row"><label for="h-hz">Tick rate</label><label class="field ${bad('tickHz')}" style="width:140px"><input id="h-hz" type="number" min="${a.tickHz[0]}" max="${a.tickHz[2]}" value="${esc(f.tickHz)}"><span class="unit">HZ</span></label><span></span>
-        ${err('tickHz') || `<div class="hint">vimp_tick_hz, ${a.tickHz[0]} to ${a.tickHz[2]}; default ${a.tickHz[1]}. How many times a second the server sends everyone where the others are. Players send their own position 20 times a second, so above 20 there is little to gain and more upload; below 20 the others move less smoothly.</div>`}</div>
-      <div class="row"><label for="h-range">Range</label><label class="field ${bad('range')}" style="width:140px"><input id="h-range" type="number" min="${a.range[0]}" max="${a.range[2]}" step="10" value="${esc(f.range)}"><span class="unit">M</span></label><div class="btn2" id="h-advreset">Defaults</div>
-        ${err('range') || `<div class="hint">vimp_range, ${a.range[0]} to ${a.range[2]} metres; default ${a.range[1]}. Players see each other (and their cars) within this distance, and stop past it plus 50 m. Larger: seen from farther, more upload for the server.</div>`}</div>
+      <div class="row"><label for="h-hz">${esc(t('host.tick'))}</label><label class="field ${bad('tickHz')}" style="width:140px"><input id="h-hz" type="number" min="${a.tickHz[0]}" max="${a.tickHz[2]}" value="${esc(f.tickHz)}"><span class="unit">HZ</span></label><span></span>
+        ${err('tickHz') || `<div class="hint">${esc(t('host.tick.hint', { min: a.tickHz[0], max: a.tickHz[2], def: a.tickHz[1] }))}</div>`}</div>
+      <div class="row"><label for="h-range">${esc(t('host.range'))}</label><label class="field ${bad('range')}" style="width:140px"><input id="h-range" type="number" min="${a.range[0]}" max="${a.range[2]}" step="10" value="${esc(f.range)}"><span class="unit">M</span></label><div class="btn2" id="h-advreset">${esc(t('host.adv.defaults'))}</div>
+        ${err('range') || `<div class="hint">${esc(t('host.range.hint', { min: a.range[0], max: a.range[2], def: a.range[1] }))}</div>`}</div>
       </div>`;
   }
   function drawEnsure() {
     const f = st.hf;
     const avail = f.available || [];
     $('#h-ensure').innerHTML = f.ensure.length
-      ? f.ensure.map((r, i) => `<div class="res" data-i="${i}"><span><b>${esc(r)}</b>${avail.includes(r) ? '' : '<span class="missing">not in the folder</span>'}</span>
-          <i data-mv="-1" title="Earlier">▲</i><i data-mv="1" title="Later">▼</i><i class="x" data-rm title="Do not start">✕</i></div>`).join('')
-      : '<div class="none">None: players get plain freeroam. Add resources from the folder below.</div>';
+      ? f.ensure.map((r, i) => `<div class="res" data-i="${i}"><span><b>${esc(r)}</b>${avail.includes(r) ? '' : `<span class="missing">${esc(t('host.res.missing'))}</span>`}</span>
+          <i data-mv="-1" title="${esc(t('host.res.up'))}">▲</i><i data-mv="1" title="${esc(t('host.res.down'))}">▼</i><i class="x" data-rm title="${esc(t('host.res.rm'))}">✕</i></div>`).join('')
+      : `<div class="none">${esc(t('host.res.none'))}</div>`;
     const rest = avail.filter((r) => !f.ensure.includes(r));
-    $('#h-avail').innerHTML = `<small>${avail.length ? 'In the folder:' : 'Nothing in the folder yet.'}</small>${rest.map((r) => `<span data-add="${esc(r)}">${esc(r)}</span>`).join('')}
-      <label class="field"><input id="h-addres" placeholder="Add by name, then Enter" spellcheck="false"></label>`;
+    $('#h-avail').innerHTML = `<small>${esc(t(avail.length ? 'host.res.avail' : 'host.res.empty'))}</small>${rest.map((r) => `<span data-add="${esc(r)}">${esc(r)}</span>`).join('')}
+      <label class="field"><input id="h-addres" placeholder="${esc(t('host.res.add'))}" spellcheck="false"></label>`;
   }
   function syncConvars() {
     document.querySelectorAll('#h-convars .cv').forEach((row, i) => { st.hf.convars[i] = [row.querySelector('.k').value, row.querySelector('.v').value]; });
   }
   function drawConvars() {
-    $('#h-convars').innerHTML = st.hf.convars.map(([k, v]) => `<div class="cv"><label class="field"><input class="k" value="${esc(k)}" placeholder="key" spellcheck="false"></label>
-      <label class="field"><input class="v" value="${esc(v)}" placeholder="value" spellcheck="false"></label><i data-cvrm title="Remove">✕</i></div>`).join('')
-      + '<div class="btn2" id="h-addcv">+ Add convar</div><div class="hint" style="margin-top:8px;color:var(--mist-2);font-size:12px">set key "value". Scripts read them with GetConvar.</div>';
+    $('#h-convars').innerHTML = st.hf.convars.map(([k, v]) => `<div class="cv"><label class="field"><input class="k" value="${esc(k)}" placeholder="${esc(t('host.cv.key'))}" spellcheck="false"></label>
+      <label class="field"><input class="v" value="${esc(v)}" placeholder="${esc(t('host.cv.value'))}" spellcheck="false"></label><i data-cvrm title="${esc(t('common.remove'))}">✕</i></div>`).join('')
+      + `<div class="btn2" id="h-addcv">${esc(t('host.cv.add'))}</div><div class="hint" style="margin-top:8px;color:var(--mist-2);font-size:12px">${esc(t('host.cv.hint'))}</div>`;
   }
   function drawHostStatus() {
     if (st.view !== 'host') return;
     const h = st.info.hosting;
     const run = h && h.running;
     const srv = run && st.servers.find((s) => s.local && String(s.addr).endsWith(`:${h.port}`));
-    const state = run ? ['on', 'Running'] : h && h.exit ? ['bad', 'Stopped'] : ['', 'Stopped'];
+    const state = run ? ['on', t('host.st.running')] : h && h.exit ? ['bad', t('host.st.stopped')] : ['', t('host.st.stopped')];
     $('#host-status').innerHTML = `
-      <div class="head"><small>Your server</small><div class="state ${state[0]}"><i></i>${state[1]}</div>
-        <span class="who">${run ? `<b>${esc(h.name)}</b> · ${esc(h.addr)}` : h && h.exit ? `${esc(h.name)} ${esc(h.exit)}.` : 'Not running.'}</span></div>
+      <div class="head"><small>${esc(t('host.st.yours'))}</small><div class="state ${state[0]}"><i></i>${esc(state[1])}</div>
+        <span class="who">${run ? `<b>${esc(h.name)}</b> · ${esc(h.addr)}` : h && h.exit ? `${esc(h.name)} ${esc(h.exit)}.` : esc(t('host.st.off'))}</span></div>
       <div class="stripe"><i></i><i></i><i></i></div>
-      ${run ? `<div class="stats" style="margin-top:18px"><div><small>Players</small><b>${srv && srv.ping != null ? `${srv.players}<em>/${srv.slots}</em>` : '–'}</b></div>
-        <div><small>Port</small><b>${esc(h.port)}</b></div><div><small>Uptime</small><b>${fmtUp(h.uptime || 0)}</b></div></div>` : ''}
+      ${run ? `<div class="stats" style="margin-top:18px"><div><small>${esc(t('stat.players'))}</small><b>${srv && srv.ping != null ? `${srv.players}<em>/${srv.slots}</em>` : '–'}</b></div>
+        <div><small>${esc(t('host.port'))}</small><b>${esc(h.port)}</b></div><div><small>${esc(t('host.st.uptime'))}</small><b>${fmtUp(h.uptime || 0)}</b></div></div>` : ''}
       <div class="body">
-        ${run ? '' : '<p>Save &amp; start runs it with the settings on the left. It shows in the server list under Local, and stops when you close VI:MP.</p>'}
-        ${h && h.log && h.log.length ? `<h3>Server log</h3><div class="log">${h.log.map((l) => `<span>${esc(l)}</span>`).join('')}</div>` : ''}
+        ${run ? '' : `<p>${esc(t('host.st.how'))}</p>`}
+        ${h && h.log && h.log.length ? `<h3>${esc(t('host.st.log'))}</h3><div class="log">${h.log.map((l) => `<span>${esc(l)}</span>`).join('')}</div>` : ''}
       </div>
-      <div class="enter">${run ? `<div class="btn2" id="h-play">Play on it</div><div class="btn2 stop" id="h-stop">Stop</div>` : ''}</div>`;
+      <div class="enter">${run ? `<div class="btn2" id="h-play">${esc(t('host.st.play'))}</div><div class="btn2 stop" id="h-stop">${esc(t('host.st.stop'))}</div>` : ''}</div>`;
     const lg = document.querySelector('#host-status .log'); if (lg) lg.scrollTop = lg.scrollHeight;
   }
   // Reads the form into st.hf, checks it here (the host checks again), and marks what is wrong.
@@ -475,20 +521,20 @@
     if ($('#h-hz')) { f.tickHz = $('#h-hz').value; f.range = $('#h-range').value; }
     f.resources = $('#h-res').value; f.spawnParts = [0, 1, 2, 3].map((i) => $(`#h-sp${i}`).value.trim());
     const e = {};
-    if (!f.name.trim()) e.name = 'It needs a name.';
+    if (!f.name.trim()) e.name = t('host.err.name');
     const port = Number(f.port);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) e.port = 'A port is a whole number from 1 to 65535.';
+    if (!Number.isInteger(port) || port < 1 || port > 65535) e.port = t('host.err.port');
     const max = Number(f.max);
-    if (!Number.isInteger(max) || max < 1 || max > 255) e.max = 'From 1 to 255 players.';
-    if (f.spawnParts.slice(0, 3).some((v) => v === '' || !Number.isFinite(Number(v))) || (f.spawnParts[3] !== '' && !Number.isFinite(Number(f.spawnParts[3])))) e.spawn = 'X, Y and Z must be numbers (heading too, or empty).';
+    if (!Number.isInteger(max) || max < 1 || max > 255) e.max = t('host.err.max');
+    if (f.spawnParts.slice(0, 3).some((v) => v === '' || !Number.isFinite(Number(v))) || (f.spawnParts[3] !== '' && !Number.isFinite(Number(f.spawnParts[3])))) e.spawn = t('host.err.spawn');
     const a = f.advanced || { tickHz: [10, 20, 30], range: [50, 300, 1000] };
     const hz = Number(f.tickHz), range = Number(f.range);
-    if (!Number.isInteger(hz) || hz < a.tickHz[0] || hz > a.tickHz[2]) e.tickHz = `A whole number from ${a.tickHz[0]} to ${a.tickHz[2]}.`;
-    if (!Number.isInteger(range) || range < a.range[0] || range > a.range[2]) e.range = `Whole metres from ${a.range[0]} to ${a.range[2]}.`;
+    if (!Number.isInteger(hz) || hz < a.tickHz[0] || hz > a.tickHz[2]) e.tickHz = t('host.err.tick', { min: a.tickHz[0], max: a.tickHz[2] });
+    if (!Number.isInteger(range) || range < a.range[0] || range > a.range[2]) e.range = t('host.err.range', { min: a.range[0], max: a.range[2] });
     const word = /^[A-Za-z0-9_.:-]+$/;
     const cv = f.convars.filter(([k, v]) => k.trim() || v.trim());
     const badk = cv.find(([k]) => !word.test(k.trim()));
-    if (badk) e.convars = `"${badk[0]}" is not a convar name: letters, digits and - _ . : only.`;
+    if (badk) e.convars = t('host.err.convar', { name: badk[0] });
     f.errors = e;
     return Object.keys(e).length === 0;
   }
@@ -514,21 +560,22 @@
     if (res) { drawResources(); send({ cmd: 'hub', force: false }); return; }
     if (set) { send({ cmd: 'audio_devices' }); askVersions(); st.verPick = null; if (st.verConfirm && st.verConfirm.from === 'settings') st.verConfirm = null; }
     if (set) drawSettings(); else if (host) openHost();
-    else { $('#title').textContent = 'Servers'; drawList(); }
+    else { $('#title').textContent = t('nav.servers'); drawList(); }
   }
 
   // ---- resources (resources.vimp.app) ----
-  const HUB_KINDS = [['all', 'All'], ['official', 'Official'], ['server', 'Server'], ['personal', 'Personal'], ['installed', 'Installed']];
+  // The label is t('hub.kind.<id>').
+  const HUB_KINDS = ['all', 'official', 'server', 'personal', 'installed'];
   const kb = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
   function drawResources() {
     const k = st.hubKind || 'all';
-    $('#resources').innerHTML = `<h1>Resources</h1>
-      <p class="lead">From <b>resources.vimp.app</b>. <b>Server</b> resources go into your server's resources folder and start with it (Host server): everyone on it sees them. <b>Personal</b> ones are only for you: a HUD, a map, a theme. Each download is checked (SHA-256) before it is installed.</p>
+    $('#resources').innerHTML = `<h1>${esc(t('nav.resources'))}</h1>
+      <p class="lead">${t('hub.lead')}</p>
       <div class="hub-bar">
-        <label class="field"><input id="hub-q" placeholder="Search resources" spellcheck="false" value="${esc(st.hubQ || '')}"></label>
-        <div class="filters">${HUB_KINDS.map(([id, l]) => `<span data-hubkind="${id}" class="${k === id ? 'on' : ''}">${l}</span>`).join('')}</div>
-        <div class="btn2 sm" id="hub-refresh"><i class="spin">↻</i><span>Refresh</span></div>
-        <div class="btn2 sm" id="hub-site" title="Publish your own resource on resources.vimp.app">Publish yours</div>
+        <label class="field"><input id="hub-q" placeholder="${esc(t('hub.search'))}" spellcheck="false" value="${esc(st.hubQ || '')}"></label>
+        <div class="filters">${HUB_KINDS.map((id) => `<span data-hubkind="${id}" class="${k === id ? 'on' : ''}">${esc(t(`hub.kind.${id}`))}</span>`).join('')}</div>
+        <div class="btn2 sm" id="hub-refresh"><i class="spin">↻</i><span>${esc(t('common.refresh'))}</span></div>
+        <div class="btn2 sm" id="hub-site" title="${esc(t('hub.publish.title'))}">${esc(t('hub.publish'))}</div>
       </div>
       <div class="hub-grid" id="hub-grid"></div>
       <div class="hub-where" id="hub-where"></div>`;
@@ -537,31 +584,31 @@
   }
   function hubButton(r) {
     const job = st.hubJob && st.hubJob.name === r.name;
-    if (job) return `<div class="btn2 busy"><i class="spin">↻</i>&nbsp;${esc(st.hubJob.text || 'Working…')}</div>`;
+    if (job) return `<div class="btn2 busy"><i class="spin">↻</i>&nbsp;${esc(st.hubJob.text || t('hub.working'))}</div>`;
     const busy = st.hub && st.hub.busy ? ' busy' : '';
-    if (r.own) return `<div class="btn2 busy" title="A folder named ${esc(r.name)} is already there and the hub did not put it there: it is never replaced">Your own copy</div>`;
-    if (r.minVimp && cmpVer(r.minVimp, (st.hub || {}).current) > 0) return `<div class="btn2 busy">Needs VI:MP ${esc(r.minVimp)}</div>`;
-    if (r.installed && cmpVer(r.installed, r.version) === 0) return `<div class="btn2 ok-btn busy">✓ Installed</div><div class="btn2 sm ghost${busy}" data-hubrm="${esc(r.name)}" title="Take it away (kept in hub-backups)">Remove</div>`;
-    if (r.installed) return `<div class="btn2 install${busy}" data-hubin="${esc(r.name)}">Update to v${esc(r.version)}</div><div class="btn2 sm ghost${busy}" data-hubrm="${esc(r.name)}">Remove</div>`;
-    return `<div class="btn2 install${busy}" data-hubin="${esc(r.name)}">Install</div>`;
+    if (r.own) return `<div class="btn2 busy" title="${th('hub.own.title', { name: r.name })}">${esc(t('hub.own'))}</div>`;
+    if (r.minVimp && cmpVer(r.minVimp, (st.hub || {}).current) > 0) return `<div class="btn2 busy">${th('hub.needs', { version: r.minVimp })}</div>`;
+    if (r.installed && cmpVer(r.installed, r.version) === 0) return `<div class="btn2 ok-btn busy">✓ ${esc(t('hub.installed'))}</div><div class="btn2 sm ghost${busy}" data-hubrm="${esc(r.name)}" title="${esc(t('hub.remove.title'))}">${esc(t('common.remove'))}</div>`;
+    if (r.installed) return `<div class="btn2 install${busy}" data-hubin="${esc(r.name)}">${th('hub.update', { version: r.version })}</div><div class="btn2 sm ghost${busy}" data-hubrm="${esc(r.name)}">${esc(t('common.remove'))}</div>`;
+    return `<div class="btn2 install${busy}" data-hubin="${esc(r.name)}">${esc(t('hub.install'))}</div>`;
   }
   function drawHubGrid() {
     const grid = $('#hub-grid'); if (!grid) return;
     const d = st.hub;
     const where = $('#hub-where');
-    if (!d || !d.tried) { grid.innerHTML = '<div class="empty"><b>Loading the resources…</b></div>'; where.textContent = ''; return; }
+    if (!d || !d.tried) { grid.innerHTML = `<div class="empty"><b>${esc(t('hub.loading'))}</b></div>`; where.textContent = ''; return; }
     const k = st.hubKind || 'all', q = (st.hubQ || '').trim().toLowerCase();
     const keep = { all: () => true, official: (r) => r.official, server: (r) => !r.personal, personal: (r) => r.personal, installed: (r) => !!r.installed }[k];
     const rows = d.resources.filter(keep).filter((r) => !q || [r.name, r.title, r.summary, ...r.tags].join(' ').toLowerCase().includes(q));
-    const err = d.error ? `<div class="hub-err">Could not reach the hub: ${esc(d.error)}${d.resources.length ? ' (showing the last list)' : ''}</div>` : '';
+    const err = d.error ? `<div class="hub-err">${th('hub.err', { error: d.error })}${d.resources.length ? ` ${esc(t('hub.err.last'))}` : ''}</div>` : '';
     grid.innerHTML = err + (rows.length ? rows.map((r) => `<div class="hub-card">
-        <div class="hub-tags"><span class="tag ${r.personal ? 'personal' : 'server'}">${r.personal ? 'PERSONAL' : 'SERVER'}</span>${r.official ? '<span class="tag official">OFFICIAL</span>' : ''}${r.ensured ? '<span class="tag" title="In server.cfg\'s start list">STARTS WITH YOUR SERVER</span>' : ''}</div>
+        <div class="hub-tags"><span class="tag ${r.personal ? 'personal' : 'server'}">${esc(t(r.personal ? 'tag.personal' : 'tag.server'))}</span>${r.official ? `<span class="tag official">${esc(t('tag.official'))}</span>` : ''}${r.ensured ? `<span class="tag" title="${esc(t('tag.ensured.title'))}">${esc(t('tag.ensured'))}</span>` : ''}</div>
         <h3>${esc(r.title)}</h3>
         <p>${esc(r.summary)}</p>
-        <div class="hub-meta"><span>v${esc(r.version)}</span><span>${kb(r.size)}</span><span>${r.downloads} downloads</span>${r.dependencies.length ? `<span title="Installed with it">needs ${esc(r.dependencies.join(', '))}</span>` : ''}</div>
-        <div class="hub-act">${hubButton(r)}<a class="hub-page" data-hubpage="${esc(r.name)}" title="Its page on resources.vimp.app">Page ↗</a></div>
-      </div>`).join('') : `<div class="empty"><b>${d.resources.length ? 'Nothing matches' : 'No resources yet'}</b>${d.resources.length ? 'Try another search or filter.' : ''}</div>`);
-    where.innerHTML = `Server resources: <b>${esc(d.resdir)}</b> · Personal: <b>${esc(d.personal)}</b> · Personal pages show in game from an upcoming VI:MP version.`;
+        <div class="hub-meta"><span>v${esc(r.version)}</span><span>${kb(r.size)}</span><span>${esc(tn('hub.downloads', r.downloads))}</span>${r.dependencies.length ? `<span title="${esc(t('hub.deps.title'))}">${th('hub.deps', { list: r.dependencies.join(', ') })}</span>` : ''}</div>
+        <div class="hub-act">${hubButton(r)}<a class="hub-page" data-hubpage="${esc(r.name)}" title="${esc(t('hub.page.title'))}">${esc(t('hub.page'))} ↗</a></div>
+      </div>`).join('') : `<div class="empty"><b>${esc(t(d.resources.length ? 'empty.nomatch' : 'hub.none'))}</b>${d.resources.length ? esc(t('hub.nomatch.sub')) : ''}</div>`);
+    where.innerHTML = th('hub.where', { server: d.resdir, personal: d.personal });
   }
 
   // ---- profiles ----
@@ -569,26 +616,23 @@
     const cur = st.info.profile;
     $('#profiles').innerHTML = (st.info.profiles || [cur]).map((p) => `<div class="who-row ${p === cur ? 'on' : ''}" data-profile="${esc(p)}">
       <div class="av">${esc(p.charAt(0).toUpperCase())}</div><b>${esc(p)}</b>${p === cur ? '' : '<span class="x" data-remove>✕</span>'}</div>`).join('')
-      + '<label class="field"><input id="new-profile" placeholder="New profile, then Enter" spellcheck="false" maxlength="24"></label>';
+      + `<label class="field"><input id="new-profile" placeholder="${esc(t('profile.new'))}" spellcheck="false" maxlength="24"></label>`;
   }
 
   // ---- quick setup (first run) ----
   // What Connect needs, one step at a time, each ticked off when the host finds it: the build ("port") that starts
   // the game, its folder, the game and a name. It opens by itself on the first run and from Settings.
-  const SETUP_STEPS = ['Build', 'Game folder', 'Game', 'Name', 'Ready'];
-  const BUILDS = [
-    ['larp', 'larp', 'larp and its forks: larp-amd, GIMZZY, VODKA, minixs...', 'bin\\larp.exe · vodka.exe · minixs.exe · any fork'],
-    ['victory', 'VIctory', 'VIctory and its forks, such as Raptor.', 'victory.exe'],
-    ['darner', 'Darner', 'The Darner build.', 'bin\\darner.exe'],
-    ['', 'Not sure', 'Pick the folder and VI:MP finds out which one it is.', 'any of them'],
+  // The labels are t('su.step<n>').
+  const SETUP_STEPS = [1, 2, 3, 4, 5];
+  // [id, name, description, program]: the description is t('su.build.<id or unsure>'), and so is the name of "Not sure".
+  const BUILDS = () => [
+    ['larp', 'larp', t('su.build.larp'), 'bin\\larp.exe · vodka.exe · minixs.exe · ' + t('su.build.anyfork')],
+    ['victory', 'VIctory', t('su.build.victory'), 'victory.exe'],
+    ['darner', 'Darner', t('su.build.darner'), 'bin\\darner.exe'],
+    ['', t('su.build.unsure.name'), t('su.build.unsure'), t('su.build.any')],
   ];
-  const buildName = (k) => (BUILDS.find((b) => b[0] === k) || [])[1] || k;
-  const FOLDER_HINT = {
-    larp: 'The folder with <b>bin\\larp.exe</b> (larp, larp-amd, GIMZZY), <b>vodka.exe</b> (VODKA), <b>minixs.exe</b> or another fork\'s program: VI:MP tells a larp fork by what is inside it, whatever its name. Browse and pick the program: VI:MP takes its folder.',
-    victory: 'The folder with <b>victory.exe</b> (in it, in bin\\ or in target\\release\\). Forks such as Raptor too.',
-    darner: 'The folder with <b>bin\\darner.exe</b>.',
-    '': 'The folder of your build: the one with bin\\larp.exe, vodka.exe, minixs.exe (or another larp fork), victory.exe or bin\\darner.exe. VI:MP finds out which one it is.',
-  };
+  const buildName = (k) => (BUILDS().find((b) => b[0] === k) || [])[1] || k;
+  // Where the folder is, for each build: t('su.folder.<id or unsure>') (with <b>).
   // Whether step i is done: a build picked, then what the host's last check says.
   const suOk = (i) => {
     const s = st.setup, c = s.check || {};
@@ -625,10 +669,11 @@
     const s = st.setup, c = s.check || {};
     const L = c.layer || {}, G = c.game || {}, N = c.name || {};
     const sub = [
-      s.runtime == null ? '' : s.runtime === '' && L.ok ? `${buildName(L.family)} · found` : buildName(s.runtime),
-      L.ok ? L.root : '', G.ok ? (G.auto ? 'Found by itself' : String(G.path).split('\\').pop()) : '', N.ok ? N.value : '', '',
+      s.runtime == null ? '' : s.runtime === '' && L.ok ? t('su.found.build', { build: buildName(L.family) }) : buildName(s.runtime),
+      L.ok ? L.root : '', G.ok ? (G.auto ? t('su.found.auto') : String(G.path).split('\\').pop()) : '', N.ok ? N.value : '', '',
     ];
-    return SETUP_STEPS.map((label, i) => {
+    return SETUP_STEPS.map((n, i) => {
+      const label = esc(t(`su.step${n}`));
       const ok = suOk(i), cur = i === s.step;
       return `<div class="su-step ${ok ? 'ok' : ''} ${cur ? 'cur' : ''} ${!cur && suReach(i) ? 'go' : ''}" data-su-step="${i}">
         <span class="n">${ok ? '✓' : i + 1}</span><div><b>${label}</b>${sub[i] ? `<em title="${esc(sub[i])}">${esc(sub[i])}</em>` : ''}</div></div>`;
@@ -638,52 +683,52 @@
   function suStatus(key, empty) {
     const s = st.setup, c = (s.check || {})[key];
     if (empty) return `<div class="su-status"><i class="ic">·</i><div>${empty}</div></div>`;
-    if (s.pending || !c) return '<div class="su-status wait"><i class="ic">…</i><div>Checking…</div></div>';
-    const more = key === 'layer' && c.ok ? `<small>VI:MP's client goes to ${esc(c.mods)}</small>` : '';
-    const sw = key === 'layer' && !c.ok && c.other ? `<div class="btn2" data-su-switch="${esc(c.other)}">Use ${esc(buildName(c.other))}</div>` : '';
+    if (s.pending || !c) return `<div class="su-status wait"><i class="ic">…</i><div>${esc(t('su.checking'))}</div></div>`;
+    const more = key === 'layer' && c.ok ? `<small>${th('su.mods', { path: c.mods })}</small>` : '';
+    const sw = key === 'layer' && !c.ok && c.other ? `<div class="btn2" data-su-switch="${esc(c.other)}">${th('su.use', { build: buildName(c.other) })}</div>` : '';
     const kind = c.ok ? (c.warn ? 'warn' : 'ok') : 'bad';
     return `<div class="su-status ${kind}"><i class="ic">${{ ok: '✓', warn: '!', bad: '✕' }[kind]}</i><div>${esc(c.text)}${more}</div>${sw}</div>`;
   }
   const suLive = () => {
     const s = st.setup;
-    if (s.step === 1) return suStatus('layer', s.larp.trim() ? '' : 'Type the folder, or press Browse and pick the program.');
+    if (s.step === 1) return suStatus('layer', s.larp.trim() ? '' : esc(t('su.folder.empty')));
     return s.step === 2 ? suStatus('game') : s.step === 3 ? suStatus('name') : '';
   };
-  const suField = (k, ph, browse, more = '') => `<div class="su-field"><label class="field"><input id="su-${k}" value="${esc(st.setup[k])}" placeholder="${esc(ph)}" spellcheck="false" ${more}></label>${browse ? `<div class="btn2" data-su-browse="${k}">Browse</div>` : ''}</div>`;
+  const suField = (k, ph, browse, more = '') => `<div class="su-field"><label class="field"><input id="su-${k}" value="${esc(st.setup[k])}" placeholder="${esc(ph)}" spellcheck="false" ${more}></label>${browse ? `<div class="btn2" data-su-browse="${k}">${esc(t('common.browse'))}</div>` : ''}</div>`;
   function suBody() {
     const s = st.setup, c = s.check || {};
-    const head = (q, lead) => `<div class="su-kicker">Step ${s.step + 1} of ${SETUP_STEPS.length}</div><h2 class="su-q">${q}</h2><p class="su-lead">${lead}</p>`;
+    const head = (q, lead) => `<div class="su-kicker">${esc(t('su.kicker', { n: s.step + 1, of: SETUP_STEPS.length }))}</div><h2 class="su-q">${q}</h2><p class="su-lead">${lead}</p>`;
     if (s.step === 0) {
       const f = s.found;
-      return `${head('Which build do you play with?', 'VI:MP rides on the program that starts GTA VI for you. Pick yours: the next steps look for its files and tick each one off.')}
-        <div class="su-builds">${BUILDS.map(([k, n, d, exe]) => `<div class="su-build ${s.runtime === k ? 'on' : ''} ${k ? '' : 'unsure'}" data-build="${k}">
+      return `${head(esc(t('su.q1')), esc(t('su.q1.lead')))}
+        <div class="su-builds">${BUILDS().map(([k, n, d, exe]) => `<div class="su-build ${s.runtime === k ? 'on' : ''} ${k ? '' : 'unsure'}" data-build="${k}">
           <b>${esc(n)}</b><span>${esc(d)}</span><small>${esc(exe)}</small><i class="tick">✓</i></div>`).join('')}</div>
-        <div class="su-found">${f == null ? '<h3>Looking for builds on this PC…</h3>'
-          : f.length ? `<h3>Found on this PC</h3>${f.map((x, i) => `<div class="su-hit"><div><b>${esc(x.label)}</b><small>${esc(x.root)}</small></div><div class="btn2" data-su-use="${i}">Use this</div></div>`).join('')}` : ''}</div>`;
+        <div class="su-found">${f == null ? `<h3>${esc(t('su.scan'))}</h3>`
+          : f.length ? `<h3>${esc(t('su.scan.found'))}</h3>${f.map((x, i) => `<div class="su-hit"><div><b>${esc(x.label)}</b><small>${esc(x.root)}</small></div><div class="btn2" data-su-use="${i}">${esc(t('su.scan.use'))}</div></div>`).join('')}` : ''}</div>`;
     }
-    if (s.step === 1) return `${head(`Where is ${esc(s.runtime ? buildName(s.runtime) : 'your build')}?`, FOLDER_HINT[s.runtime || ''])}
+    if (s.step === 1) return `${head(s.runtime ? th('su.q2', { build: buildName(s.runtime) }) : esc(t('su.q2.any')), t(`su.folder.${['larp', 'victory', 'darner'].includes(s.runtime) ? s.runtime : 'unsure'}`))}
       ${suField('larp', 'C:\\Games\\larp', true)}<div id="su-live">${suLive()}</div>`;
-    if (s.step === 2) return `${head('Where is the game?', '<b>game_scarlett_master.exe</b>, GTA VI 1.0.2.1. Most builds already know where it is; if yours does not, pick it.')}
-      ${suField('game', (c.game || {}).auto ? 'Empty: the one found by itself' : 'D:\\GTA VI\\game_scarlett_master.exe', true)}<div id="su-live">${suLive()}</div>`;
-    if (s.step === 3) return `${head('What do they call you?', 'Your name over your head and in the player list. Change it any time from the profile menu, top right.')}
-      ${suField('name', 'Your name', false, 'maxlength="24"')}<div id="su-live">${suLive()}</div>`;
+    if (s.step === 2) return `${head(esc(t('su.q3')), t('su.q3.lead'))}
+      ${suField('game', (c.game || {}).auto ? t('su.game.auto') : 'D:\\GTA VI\\game_scarlett_master.exe', true)}<div id="su-live">${suLive()}</div>`;
+    if (s.step === 3) return `${head(esc(t('su.q4')), esc(t('su.q4.lead')))}
+      ${suField('name', t('su.name'), false, 'maxlength="24"')}<div id="su-live">${suLive()}</div>`;
     const L = c.layer || {}, G = c.game || {}, C = c.client || {}, N = c.name || {};
-    const line = (ok, label, val, small, go) => `<div class="line"><i class="ic ${ok ? 'ok' : 'bad'}">${ok ? '✓' : '✕'}</i><b>${label}</b>
-      <span>${esc(val)}${small ? `<small>${esc(small)}</small>` : ''}</span>${go == null ? '<i></i>' : `<a data-su-step="${go}">Change</a>`}</div>`;
+    const line = (ok, label, val, small, go) => `<div class="line"><i class="ic ${ok ? 'ok' : 'bad'}">${ok ? '✓' : '✕'}</i><b>${esc(label)}</b>
+      <span>${esc(val)}${small ? `<small>${esc(small)}</small>` : ''}</span>${go == null ? '<i></i>' : `<a data-su-step="${go}">${esc(t('su.change'))}</a>`}</div>`;
     const all = suOk(4) && C.ok;
-    return `${head(all ? 'All set' : 'Almost there', all ? 'Save, pick a server and press Connect. VI:MP puts its client into the game the first time you connect.' : 'Something still needs a look: change the line with the ✕.')}
+    return `${head(esc(t(all ? 'su.q5' : 'su.q5.not')), esc(t(all ? 'su.q5.lead' : 'su.q5.not.lead')))}
       <div class="su-summary">
-        ${line(L.ok, 'Build', L.ok ? L.label : buildName(s.runtime), L.ok && s.runtime === '' ? 'Found in the folder' : '', 0)}
-        ${line(L.ok, 'Game folder', L.ok ? L.root : L.text || 'Not picked', '', 1)}
-        ${line(G.ok, 'Game', G.ok ? G.path : G.text || 'Not found', G.ok && G.auto ? 'Found by itself' : '', 2)}
-        ${line(C.ok, 'VI:MP client', C.text || 'Pick the game folder first.', '', null)}
-        ${line(N.ok, 'Name', N.ok ? N.value : N.text || 'Not set', '', 3)}
+        ${line(L.ok, t('su.step1'), L.ok ? L.label : buildName(s.runtime), L.ok && s.runtime === '' ? t('su.sum.infolder') : '', 0)}
+        ${line(L.ok, t('su.step2'), L.ok ? L.root : L.text || t('su.sum.notpicked'), '', 1)}
+        ${line(G.ok, t('su.step3'), G.ok ? G.path : G.text || t('su.sum.notfound'), G.ok && G.auto ? t('su.found.auto') : '', 2)}
+        ${line(C.ok, t('su.sum.client'), C.text || t('su.sum.client.first'), '', null)}
+        ${line(N.ok, t('su.step4'), N.ok ? N.value : N.text || t('su.sum.notset'), '', 3)}
       </div>
-      <p class="su-note">All of this is in Settings too, to change later.</p>`;
+      <p class="su-note">${esc(t('su.sum.later'))}</p>`;
   }
-  const suActions = () => `<a class="skip" id="su-skip" title="${st.setup.manual ? 'Nothing changes' : 'Set it up later in Settings'}">${st.setup.manual ? 'Close' : 'Skip for now'}</a>
-    ${st.setup.step ? '<div class="btn2" id="su-back">Back</div>' : ''}
-    <div class="connect ${suCanNext() ? '' : 'no'}" id="su-next"><span>${st.setup.step === SETUP_STEPS.length - 1 ? 'Save' : 'Next'}</span><small>ENTER</small></div>`;
+  const suActions = () => `<a class="skip" id="su-skip" title="${esc(t(st.setup.manual ? 'su.close.title' : 'su.skip.title'))}">${esc(t(st.setup.manual ? 'su.close' : 'su.skip'))}</a>
+    ${st.setup.step ? `<div class="btn2" id="su-back">${esc(t('common.back'))}</div>` : ''}
+    <div class="connect ${suCanNext() ? '' : 'no'}" id="su-next"><span>${esc(t(st.setup.step === SETUP_STEPS.length - 1 ? 'common.save' : 'su.next'))}</span><small>${esc(t('key.enter'))}</small></div>`;
   function drawSetup() {
     const el = $('#setup'), s = st.setup;
     document.body.classList.toggle('in-setup', !!s);
@@ -691,9 +736,9 @@
     el.hidden = false;
     el.innerHTML = `<div class="su-card">
       <aside class="su-rail"><div class="stripe"><i></i><i></i><i></i></div>
-        <div class="su-brand"><small>Quick setup</small><b>Get in game</b></div>
+        <div class="su-brand"><small>${esc(t('set.setup'))}</small><b>${esc(t('su.brand'))}</b></div>
         <div class="su-steps" id="su-steps">${suRail()}</div>
-        <div class="su-foot">Each step gets a ✓ once VI:MP finds what it needs.</div></aside>
+        <div class="su-foot">${esc(t('su.foot'))}</div></aside>
       <section class="su-body" id="su-body">${suBody()}</section>
       <div class="su-actions" id="su-actions">${suActions()}</div></div>`;
     const inp = el.querySelector('.su-field input');
@@ -706,7 +751,7 @@
     $('#su-actions').innerHTML = suActions();
     if (s.step === 0 || s.step === 4) { $('#su-body').innerHTML = suBody(); return; }
     $('#su-live').innerHTML = suLive();
-    const g = $('#su-game'); if (g) g.placeholder = ((s.check || {}).game || {}).auto ? 'Empty: the one found by itself' : 'D:\\GTA VI\\game_scarlett_master.exe';
+    const g = $('#su-game'); if (g) g.placeholder = ((s.check || {}).game || {}).auto ? t('su.game.auto') : 'D:\\GTA VI\\game_scarlett_master.exe';
   }
   const suGo = (i) => { const s = st.setup; if (i !== s.step && suReach(i)) { s.step = i; drawSetup(); } };
   function suNext() {
@@ -727,55 +772,54 @@
     closeSetup();
     showView('all');
   }
-  function setupClick(t) {
+  function setupClick(tg) {
     const s = st.setup;
-    const step = t.closest('[data-su-step]'); if (step) return suGo(Number(step.dataset.suStep));
-    const b = t.closest('[data-build]');
+    const step = tg.closest('[data-su-step]'); if (step) return suGo(Number(step.dataset.suStep));
+    const b = tg.closest('[data-build]');
     if (b) { if (s.runtime !== b.dataset.build) { s.runtime = b.dataset.build; setupCheck(); } return drawSetup(); }
-    const use = t.closest('[data-su-use]');
+    const use = tg.closest('[data-su-use]');
     if (use) { const x = s.found[Number(use.dataset.suUse)]; Object.assign(s, { runtime: x.family, larp: x.root, step: 1 }); setupCheck(); return drawSetup(); }
-    const sw = t.closest('[data-su-switch]'); if (sw) { s.runtime = sw.dataset.suSwitch; setupCheck(); return drawSetup(); }
-    const br = t.closest('[data-su-browse]'); if (br) return send({ cmd: 'browse', what: br.dataset.suBrowse, runtime: s.runtime || '' });
-    if (t.closest('#su-back')) { s.step = Math.max(0, s.step - 1); return drawSetup(); }
-    if (t.closest('#su-next')) return suNext();
-    if (t.closest('#su-skip')) { if (!s.manual) send({ cmd: 'setup_done' }); return closeSetup(); }
+    const sw = tg.closest('[data-su-switch]'); if (sw) { s.runtime = sw.dataset.suSwitch; setupCheck(); return drawSetup(); }
+    const br = tg.closest('[data-su-browse]'); if (br) return send({ cmd: 'browse', what: br.dataset.suBrowse, runtime: s.runtime || '' });
+    if (tg.closest('#su-back')) { s.step = Math.max(0, s.step - 1); return drawSetup(); }
+    if (tg.closest('#su-next')) return suNext();
+    if (tg.closest('#su-skip')) { if (!s.manual) send({ cmd: 'setup_done' }); return closeSetup(); }
   }
 
   function drawFooter() {
     const i = st.info;
-    $('#profile').textContent = i.profile || 'Player';
+    $('#profile').textContent = i.profile || t('profile.player');
     $('#av').textContent = (i.profile || '?').trim().charAt(0).toUpperCase();
     $('#footer').innerHTML = `
-      <span><i class="p" style="${i.game ? '' : 'background:var(--danger)'}"></i>${i.game ? `Game found · <b>${esc(i.game)}</b>` : 'Game not found: <a class="upd" id="f-setup">run the quick setup</a> or pick the game folder in Settings'}</span>
-      ${i.client ? `<span>Client <b>${esc(i.client)}</b></span>` : ''}${i.vicehook ? `<span ${/^missing:/.test(i.vicehook) ? 'style="color:var(--danger)"' : ''}>ViceHook <b>${esc(i.vicehook)}</b></span>` : ''}
+      <span><i class="p" style="${i.game ? '' : 'background:var(--danger)'}"></i>${i.game ? th('foot.game', { game: i.game }) : t('foot.nogame', { setup: `<a class="upd" id="f-setup">${esc(t('foot.nogame.link'))}</a>` })}</span>
+      ${i.client ? `<span>${th('foot.client', { client: i.client })}</span>` : ''}${i.vicehook ? `<span ${/^missing:/.test(i.vicehook) ? 'style="color:var(--danger)"' : ''}>ViceHook <b>${esc(i.vicehook)}</b></span>` : ''}
       ${updFooter()}<span class="links">${LINKS.map(([k, label, addr]) => `<a data-open="${k}" title="${addr}">${label}</a>`).join('')}</span>
-      <span class="end">Fan project, not affiliated with Rockstar Games or Take-Two</span>`;
+      <span class="end">${esc(t('foot.fan'))}</span>`;
   }
 
   // ---- updates ----
   const pct = (p) => `${Math.round((p || 0) * 100)}%`;
   function updNote() {
     const u = st.update; if (!u) return '';
-    const cur = `You have v${u.current}.`;
-    return {
-      checking: `${cur} Checking GitHub...`, current: u.pin ? `${cur} You picked it, so it stays.` : `${cur} It is the latest.`, available: `${cur} v${u.latest} is out.`,
-      pinned: `${cur} You picked it, so it stays (v${u.latest} is out).`,
-      downloading: `Downloading v${u.latest}: ${pct(u.progress)}`, installing: `Installing v${u.latest}...`, restarting: 'Restarting...',
-      updated: `v${u.latest} is installed. Restart VI:MP to use it.`,
-      error: `${cur} Could not check: ${u.error || 'no answer'}`, off: `${cur} Checking is off.`, dev: `${cur} A build from the repo: it does not update itself.`,
-    }[u.status] || cur;
+    // upd.<status>: {cur} is upd.you, {latest} the new version.
+    const v = { current: u.current, latest: u.latest, progress: pct(u.progress), error: u.error || t('upd.noanswer') };
+    const cur = t('upd.you', v);
+    const k = u.status === 'current' && u.pin ? 'current.pin' : u.status;
+    return ['checking', 'current', 'current.pin', 'available', 'pinned', 'downloading', 'installing', 'restarting', 'updated', 'error', 'off', 'dev'].includes(k)
+      ? t(`upd.${k}`, { ...v, cur }) : cur;
   }
   function updFooter() {
     const u = st.update; if (!u) return '';
-    const link = u.status === 'available' ? `<a class="upd new" id="upd-install">Update to v${esc(u.latest)}</a>`
-      : u.status === 'pinned' ? `<a class="upd" data-veropen title="Settings > Updates > Version to play">v${esc(u.latest)} is out · Change version</a>`
-      : u.status === 'downloading' ? `<a class="upd">Downloading ${pct(u.progress)}</a>`
-      : u.status === 'updated' ? `<a class="upd new" id="upd-restart">Restart now for v${esc(u.latest)}</a>`
-      : u.status === 'installing' || u.status === 'restarting' ? `<a class="upd">${u.status === 'installing' ? 'Installing...' : 'Restarting...'}</a>`
-      : u.status === 'checking' ? '<a class="upd">Checking...</a>' : u.status === 'dev' ? '<a class="upd">Dev build</a>' : '<a class="upd" id="upd-check">Check for updates</a>';
-    const chip = u.pin ? ' <em class="beta pin" title="The version you picked: it stays until you pick Stable or Staging">Pinned</em>'
-      : u.channel === 'beta' ? ' <em class="beta">Beta</em>' : '';
-    return `<span>VI:MP <a class="ver" data-veropen title="Version to play"><b>v${esc(u.current)}</b></a>${chip} · ${link}</span>`;
+    const v = { version: u.latest, progress: pct(u.progress) };
+    const link = u.status === 'available' ? `<a class="upd new" id="upd-install">${th('hub.update', v)}</a>`
+      : u.status === 'pinned' ? `<a class="upd" data-veropen title="${esc(t('updf.pinned.title'))}">${th('updf.pinned', v)}</a>`
+      : u.status === 'downloading' ? `<a class="upd">${th('updf.downloading', v)}</a>`
+      : u.status === 'updated' ? `<a class="upd new" id="upd-restart">${th('updf.restart', v)}</a>`
+      : u.status === 'installing' || u.status === 'restarting' ? `<a class="upd">${esc(t(u.status === 'installing' ? 'updf.installing' : 'upd.restarting'))}</a>`
+      : u.status === 'checking' ? `<a class="upd">${esc(t('updf.checking'))}</a>` : u.status === 'dev' ? `<a class="upd">${esc(t('updf.dev'))}</a>` : `<a class="upd" id="upd-check">${esc(t('updf.check'))}</a>`;
+    const chip = u.pin ? ` <em class="beta pin" title="${esc(t('updf.pin.title'))}">${esc(t('updf.pin'))}</em>`
+      : u.channel === 'beta' ? ` <em class="beta">${esc(t('updf.beta'))}</em>` : '';
+    return `<span>VI:MP <a class="ver" data-veropen title="${esc(t('ver.label'))}"><b>v${esc(u.current)}</b></a>${chip} · ${link}</span>`;
   }
 
   // ---- version to play (Settings > Updates, and a server that runs another version) ----
@@ -801,35 +845,38 @@
   // A server's version as a pick: its channel when it is the newest of it, so VI:MP keeps following.
   const pickFor = (ver) => { const v = st.versions || {}; return sameVer(ver, v.stable) ? 'stable' : sameVer(ver, v.staging) ? 'staging' : bare(ver); };
   const askVersions = (force) => { st.verAsked = true; send({ cmd: 'versions', force: !!force }); };
-  const hostingNote = () => (st.info.hosting && st.info.hosting.running ? '; the server you host stops' : '');
+  const hosting = () => !!(st.info.hosting && st.info.hosting.running);
   function verConfirm(c) {
     const cur = (st.versions || {}).current || st.info.clientVersion;
     const back = cur && cmpVer(c.v, cur) < 0;
-    return `<div class="ver-confirm"><span>VI:MP restarts as <b>v${esc(bare(c.v))}</b>${back ? ', older than yours' : ''}${c.from === 'server' ? ', then press Connect again' : ''}. Your settings stay${hostingNote()}.</span>
-      <div class="btn2 sm" id="ver-yes">Switch</div><div class="btn2 sm ghost" id="ver-no">Cancel</div></div>`;
+    // ver.restart: {older} is ver.restart.older or nothing, {again} ver.restart.again or nothing.
+    return `<div class="ver-confirm"><span>${th('ver.restart', { version: bare(c.v), older: back ? t('ver.restart.older') : '', again: c.from === 'server' ? t('ver.restart.again') : '' }).replace('{b}', '<b>').replace('{/b}', '</b>')} ${esc(t(hosting() ? 'ver.stay.hosting' : 'ver.stay'))}</span>
+      <div class="btn2 sm" id="ver-yes">${esc(t('ver.switch'))}</div><div class="btn2 sm ghost" id="ver-no">${esc(t('common.cancel'))}</div></div>`;
   }
   function versionRow() {
-    const v = st.versions, label = '<label for="s-version">Version to play</label>';
-    if (!v) return `<div class="row">${label}<select id="s-version" disabled><option>Asking GitHub for its versions...</option></select><span></span></div>`;
-    if (!(v.list || []).length) return `<div class="row">${label}<span class="note err">Could not get the versions: ${esc(v.error || 'GitHub listed none')}</span><div class="btn2" id="ver-retry">Retry</div></div>`;
+    const v = st.versions, label = `<label for="s-version">${esc(t('ver.label'))}</label>`;
+    if (!v) return `<div class="row">${label}<select id="s-version" disabled><option>${esc(t('ver.asking'))}</option></select><span></span></div>`;
+    if (!(v.list || []).length) return `<div class="row">${label}<span class="note err">${th('ver.err', { error: v.error || t('ver.err.none') })}</span><div class="btn2" id="ver-retry">${esc(t('ver.retry'))}</div></div>`;
     const pick = st.verPick || verNow(), target = verOf(pick);
-    const yours = (x) => (sameVer(x, v.current) ? ' · yours' : '');
+    const yours = (x) => (sameVer(x, v.current) ? ` · ${t('ver.yours')}` : '');
     const opt = ([val, l]) => `<option value="${esc(val)}" ${val === pick ? 'selected' : ''}>${esc(l)}</option>`;
-    const main = [v.stable && ['stable', `Stable · v${v.stable}${yours(v.stable)}`], v.staging && ['staging', `Staging (beta) · v${v.staging}${yours(v.staging)}`]].filter(Boolean);
-    const others = v.list.map((r) => [r.v, `v${r.v} · ${r.beta ? 'beta' : 'stable'}${r.date ? ` · ${r.date}` : ''}${yours(r.v)}`]);
+    const main = [v.stable && ['stable', `${t('ver.stable')} · v${v.stable}${yours(v.stable)}`], v.staging && ['staging', `${t('ver.staging')} · v${v.staging}${yours(v.staging)}`]].filter(Boolean);
+    const others = v.list.map((r) => [r.v, `v${r.v} · ${t(r.beta ? 'ver.kind.beta' : 'ver.kind.stable')}${r.date ? ` · ${r.date}` : ''}${yours(r.v)}`]);
     // In use: this version, picked the way the settings already say. The same version picked another way (a
     // pin, or following a channel) only changes the settings.
     const inUse = sameVer(target, v.current) && pick === verNow();
     const c = st.verConfirm && st.verConfirm.from === 'settings' ? st.verConfirm : null;
-    const btn = v.dev ? '<div class="btn2 off" title="A build from the repo does not switch versions">Switch</div>'
-      : inUse ? '<div class="btn2 off">In use</div>'
-      : c ? '<div class="btn2 off">Switch</div>'
-      : `<div class="btn2" id="ver-use">${sameVer(target, v.current) ? 'Use' : 'Switch'}</div>`;
+    const sw = esc(t('ver.switch'));
+    const btn = v.dev ? `<div class="btn2 off" title="${esc(t('ver.dev'))}">${sw}</div>`
+      : inUse ? `<div class="btn2 off">${esc(t('ver.inuse'))}</div>`
+      : c ? `<div class="btn2 off">${sw}</div>`
+      : `<div class="btn2" id="ver-use">${sameVer(target, v.current) ? esc(t('ver.use')) : sw}</div>`;
+    const back = target && cmpVer(target, v.current) < 0;
     const what = pick === 'stable' || pick === 'staging'
-      ? `Installs the newest ${pick === 'stable' ? 'stable release' : 'beta'}${target && cmpVer(target, v.current) < 0 ? ', going back from yours,' : ''} and follows that channel from then on.`
-      : `Stays on v${esc(pick)}: no updates until you pick Stable or Staging again.`;
-    return `<div class="row">${label}<select id="s-version">${main.map(opt).join('')}<optgroup label="Another version">${others.map(opt).join('')}</optgroup></select>${btn}
-      ${c ? verConfirm(c) : `<div class="hint">${what} To join a server, play the version it runs. Older than 0.2.2 cannot be picked.</div>`}</div>`;
+      ? t(`ver.what.${pick}${back ? '.back' : ''}`)
+      : t('ver.what.pin', { version: pick });
+    return `<div class="row">${label}<select id="s-version">${main.map(opt).join('')}<optgroup label="${esc(t('ver.other'))}">${others.map(opt).join('')}</optgroup></select>${btn}
+      ${c ? verConfirm(c) : `<div class="hint">${esc(what)} ${esc(t('ver.hint'))}</div>`}</div>`;
   }
   function drawVersionRow() { const el = $('#ver-row'); if (el) el.innerHTML = versionRow(); }
   // In a server's details: it runs another version than yours, and a button to play that one.
@@ -839,42 +886,47 @@
     const mine = (v && v.current) || st.info.clientVersion || '';
     const known = !!v && (v.list || []).some((r) => sameVer(r.v, s.version));
     const c = st.verConfirm && st.verConfirm.from === 'server' && sameVer(st.verConfirm.v, s.version) ? st.verConfirm : null;
-    const act = c ? '' : !v ? '<span class="note">Looking for it on GitHub...</span>'
-      : !(v.list || []).length ? `<span class="note">Could not ask GitHub: ${esc(v.error || 'no answer')}</span>`
-      : v.dev ? '<span class="note">A build from the repo does not switch versions.</span>'
-      : known ? `<div class="btn2 sm" id="srv-ver" data-v="${esc(s.version)}">Play v${esc(s.version)}</div>`
-      : '<span class="note">Not among the releases on GitHub.</span>';
-    return `<div class="vermatch"><div class="vm-row"><div><b>Runs VI:MP v${esc(s.version)}</b><span>You have v${esc(mine)}</span></div>${act}</div>${c ? verConfirm(c) : ''}</div>`;
+    const note = (k, x) => `<span class="note">${th(k, x)}</span>`;
+    const act = c ? '' : !v ? note('vm.looking')
+      : !(v.list || []).length ? note('vm.err', { error: v.error || t('upd.noanswer') })
+      : v.dev ? note('vm.dev')
+      : known ? `<div class="btn2 sm" id="srv-ver" data-v="${esc(s.version)}">${th('vm.play', { version: s.version })}</div>`
+      : note('vm.unknown');
+    return `<div class="vermatch"><div class="vm-row"><div><b>${th('vm.runs', { version: s.version })}</b><span>${th('upd.you', { current: mine }).replace(/\.$/, '')}</span></div>${act}</div>${c ? verConfirm(c) : ''}</div>`;
   }
   function drawUpdate() {
     const u = st.update || {}, bar = $('#updbar');
     const busy = ['downloading', 'installing', 'restarting'].includes(u.status);
     if (u.status === 'updated') {
       bar.hidden = false;
-      bar.innerHTML = `<div class="upd-head"><b>VI:MP v${esc(u.latest)}</b>${u.beta ? '<em class="beta">Beta</em>' : ''}<span>is installed</span></div>
-        <div class="upd-btns"><div class="connect" id="upd-restart2"><span>Restart now</span></div></div>`;
+      bar.innerHTML = `<div class="upd-head"><b>VI:MP v${esc(u.latest)}</b>${u.beta ? `<em class="beta">${esc(t('updf.beta'))}</em>` : ''}<span>${esc(t('updb.installed'))}</span></div>
+        <div class="upd-btns"><div class="connect" id="upd-restart2"><span>${esc(t('updb.restart'))}</span></div></div>`;
       return;
     }
     if (!(busy || (u.status === 'available' && !st.updHidden))) { bar.hidden = true; return; }
     // The release notes: their first lines, as text.
     const notes = String(u.notes || '').split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).map((l) => l.replace(/^[#>*\-\s]+/, '').trim()).filter(Boolean).slice(0, 4);
     bar.hidden = false;
-    bar.innerHTML = `<div class="upd-head"><b>VI:MP v${esc(u.latest)}</b>${u.beta ? '<em class="beta">Beta</em>' : ''}<span>${busy ? esc(updNote()) : `is out · you have v${esc(u.current)}`}</span></div>
+    bar.innerHTML = `<div class="upd-head"><b>VI:MP v${esc(u.latest)}</b>${u.beta ? `<em class="beta">${esc(t('updf.beta'))}</em>` : ''}<span>${esc(busy ? updNote() : t('updb.out', { current: u.current }))}</span></div>
       ${busy ? `<div class="upd-bar"><i style="width:${u.status === 'downloading' ? pct(u.progress) : '100%'}"></i></div>`
         : `${notes.length ? `<ul>${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
         ${u.error ? `<div class="upd-err">${esc(u.error)}</div>` : ''}
-        <div class="upd-btns"><div class="connect" id="upd-install2"><span>Update now</span></div><div class="btn2 ghost" id="upd-later">Later</div></div>
-        <div class="upd-foot">VI:MP restarts to finish${st.info.hosting && st.info.hosting.running ? ', and the server you host stops' : ''}. Your settings stay.</div>`}`;
+        <div class="upd-btns"><div class="connect" id="upd-install2"><span>${esc(t('updb.now'))}</span></div><div class="btn2 ghost" id="upd-later">${esc(t('updb.later'))}</div></div>
+        <div class="upd-foot">${esc(t(hosting() ? 'updb.foot.hosting' : 'updb.foot'))}</div>`}`;
   }
 
+  // The phase: join.phase.<id>. The page's own steps say theirs; the host's (in English) are read.
   const joinMode = () => {
-    if (st.join.error) return 'Refused';
-    const s = String(st.join.step || '').toLowerCase();
-    if (s.includes('download') || s.includes('resource') || s.includes('loading')) return 'Resources';
-    if (s.includes('install') || s.includes('prepar')) return 'Client';
-    if (s.includes('game') || s.includes('start') || s.includes('finish')) return 'Launch';
-    if (s.includes('connect')) return 'Network';
-    return 'Network';
+    const k = (() => {
+      if (st.join.error) return 'refused';
+      if (st.join.phase) return st.join.phase;
+      const s = String(st.join.step || '').toLowerCase();
+      if (s.includes('download') || s.includes('resource') || s.includes('loading')) return 'resources';
+      if (s.includes('install') || s.includes('prepar')) return 'client';
+      if (s.includes('game') || s.includes('start') || s.includes('finish')) return 'launch';
+      return 'network';
+    })();
+    return t(`join.phase.${k}`);
   };
   const drawJoin = () => {
     const el = $('#joinflow');
@@ -883,9 +935,9 @@
     el.classList.toggle('err', !!st.join.error);
     const pct = Math.round(Math.min(100, Math.max(0, (st.join.progress || 0) * 100)));
     const log = st.join.log || [];
-    const step = st.join.step || 'Connecting';
-    const name = st.join.server || st.join.addr || 'Server';
-    const m = MODES[st.join.mode] || [st.join.mode || joinMode(), ''];
+    const step = st.join.step || t('join.step4');
+    const name = st.join.server || st.join.addr || t('join.server');
+    const m = st.join.mode ? modeOf(st.join.mode) : [joinMode(), ''];
     const modeLine = [m[0], st.join.language].filter(Boolean).join(' · ') || joinMode();
     const res = st.join.resources || [];
     const photo = st.join.photo ? `background-image:url('${esc(st.join.photo)}')` : '';
@@ -895,13 +947,13 @@
       <div class="stripe"><i></i><i></i><i></i></div>
       <div class="body-pane">
         <div class="stats">
-          <div><small>Progress</small><b class="num">${pct}<em>%</em></b></div>
-          <div><small>Resources</small><b>${res.length || st.join.resourceCount || 0}</b></div>
-          <div><small>Phase</small><b style="font-size:22px">${esc(joinMode())}</b></div>
+          <div><small>${esc(t('join.progress'))}</small><b class="num">${pct}<em>%</em></b></div>
+          <div><small>${esc(t('stat.resources'))}</small><b>${res.length || st.join.resourceCount || 0}</b></div>
+          <div><small>${esc(t('join.phase'))}</small><b style="font-size:22px">${esc(joinMode())}</b></div>
         </div>
         <p>${esc(st.join.sub || step)}</p>
-        ${res.length ? `<div><h3>Resources it downloads</h3><div class="resources">${res.slice(0, 5).map((r) => `<span>${esc(r)}</span>`).join('')}${res.length > 5 ? `<span>+${res.length - 5}</span>` : ''}</div></div>` : ''}
-        <div><h3>Session log</h3><div class="join-log">${log.length ? log.map((l, i) => `<div class="${i === log.length - 1 ? 'cur' : ''}">${esc(l)}</div>`).join('') : '<div class="cur">Waiting for the server…</div>'}</div></div>
+        ${res.length ? `<div><h3>${esc(t('detail.resources'))}</h3><div class="resources">${res.slice(0, 5).map((r) => `<span>${esc(r)}</span>`).join('')}${res.length > 5 ? `<span>+${res.length - 5}</span>` : ''}</div></div>` : ''}
+        <div><h3>${esc(t('join.log'))}</h3><div class="join-log">${log.length ? log.map((l, i) => `<div class="${i === log.length - 1 ? 'cur' : ''}">${esc(l)}</div>`).join('') : `<div class="cur">${esc(t('join.waiting'))}</div>`}</div></div>
         <div class="join-bar"><div class="slots"><i style="width:${pct}%"></i></div></div>
       </div>
       <div class="enter"><div class="connect no"><span>${esc(step)}</span><small class="num">${pct}%</small></div></div>
@@ -911,16 +963,16 @@
     clearInterval(st.joinTick);
     st.joinTick = null;
     if (err) {
-      st.join = { ...(st.join || {}), active: true, error: true, sub: err, step: 'Could not connect', progress: 1 };
+      st.join = { ...(st.join || {}), active: true, error: true, sub: err, step: t('join.failed'), progress: 1 };
       drawJoin();
       setTimeout(() => { st.join = null; drawJoin(); }, 9000);
       return;
     }
     if (st.join) {
       st.join.progress = 1;
-      st.join.step = 'In game';
-      st.join.sub = 'The game is loading — follow the in-game progress overlay.';
-      st.join.log = [...(st.join.log || []), 'Client handed off to the game'];
+      st.join.step = t('join.ingame'); st.join.phase = 'launch';
+      st.join.sub = t('join.ingame.sub');
+      st.join.log = [...(st.join.log || []), t('join.handoff')];
       drawJoin();
     }
     setTimeout(() => { st.join = null; drawJoin(); }, 5000);
@@ -930,29 +982,29 @@
     st.join = {
       active: true, server: s.name, addr: s.addr, resources: res, resourceCount: res.length,
       photo: s.photo, mode: s.mode, language: s.language,
-      progress: 0.06, step: JOIN_STEPS[0][0], sub: JOIN_STEPS[0][1],
-      log: [`Connecting to ${s.addr}`, `Server: ${s.name}`], resIdx: 0, tick: 0,
+      progress: 0.06, step: t('join.step1'), sub: t('join.step1.sub'), phase: JOIN_PHASE[0],
+      log: [t('join.log.to', { addr: s.addr }), t('join.log.server', { name: s.name })], resIdx: 0, tick: 0,
     };
     drawJoin();
     clearInterval(st.joinTick);
     st.joinTick = setInterval(() => {
       if (!st.join || !st.join.active || st.join.error) return;
       st.join.tick += 1;
-      const t = st.join.tick;
-      const base = Math.min(0.75, 0.08 + t * 0.016);
-      if (t <= JOIN_STEPS.length) {
-        const stp = JOIN_STEPS[t - 1];
-        st.join.step = stp[0];
-        st.join.sub = stp[1];
-        st.join.log.push(stp[0] + '…');
+      const n = st.join.tick;
+      const base = Math.min(0.75, 0.08 + n * 0.016);
+      if (n <= JOIN_STEPS.length) {
+        st.join.step = t(`join.step${n}`);
+        st.join.sub = t(`join.step${n}.sub`);
+        st.join.phase = JOIN_PHASE[n - 1];
+        st.join.log.push(st.join.step + '…');
       } else if (res.length && st.join.resIdx < res.length) {
         const r = res[st.join.resIdx++];
-        st.join.step = 'Downloading resources';
-        st.join.sub = `Fetching resource ${r}`;
-        st.join.log.push(`Downloading ${r}/…`);
+        st.join.step = t('join.downloading'); st.join.phase = 'resources';
+        st.join.sub = t('join.fetching', { name: r });
+        st.join.log.push(t('join.log.downloading', { name: r }));
       } else {
-        st.join.step = 'Loading resources';
-        st.join.sub = 'Starting scripts and syncing with the server…';
+        st.join.step = t('join.loading'); st.join.phase = 'resources';
+        st.join.sub = t('join.loading.sub');
         st.join.progress = Math.min(0.9, (st.join.progress || 0) + 0.015);
       }
       st.join.progress = Math.max(st.join.progress || 0, base);
@@ -964,7 +1016,7 @@
     const s = st.servers.find((x) => x.id === st.sel);
     if (!s || !alive(s) || s.players >= s.slots) return;
     const pw = s.locked ? ($('#join-pw') || {}).value || '' : '';
-    if (s.locked && !pw) { $('#join-pw').focus(); return window.vimp.notice({ kind: 'info', text: `${s.name} needs a password.` }); }
+    if (s.locked && !pw) { $('#join-pw').focus(); return window.vimp.notice({ kind: 'info', text: t('toast.password', { name: s.name }) }); }
     startJoin(s);
     const payload = { cmd: 'play', id: s.id, serverName: s.name, resources: (s.resources || []).join('\n') };
     if (s.locked) payload.password = pw;
@@ -975,12 +1027,12 @@
   const refresh = () => {
     if (st.refreshing) return;
     st.refreshing = setTimeout(doneRefresh, 5000);
-    $('#btn-refresh').classList.add('busy'); $('#btn-refresh span').textContent = 'Refreshing';
+    $('#btn-refresh').classList.add('busy'); $('#btn-refresh span').textContent = t('list.refreshing');
     send({ cmd: 'refresh' });
   };
   const doneRefresh = () => {
     clearTimeout(st.refreshing); st.refreshing = null;
-    $('#btn-refresh').classList.remove('busy'); $('#btn-refresh span').textContent = 'Refresh';
+    $('#btn-refresh').classList.remove('busy'); $('#btn-refresh span').textContent = t('common.refresh');
   };
   const toggleAdd = (on) => {
     const el = $('#addsrv'); el.hidden = on === undefined ? !el.hidden : !on;
@@ -1012,7 +1064,7 @@
       if (st.view !== 'all') showView('all');
       st.sel = s.id;
       setSource(s.public ? 'public' : s.manual ? 'added' : (s.local || s.lan) && s.from !== 'recent' ? 'local' : s.fav ? 'favorites' : 'recent');
-      window.vimp.notice({ kind: 'info', text: `Press Connect to join ${s.name}.` });
+      window.vimp.notice({ kind: 'info', text: t('toast.link', { name: s.name }) });
       return;
     }
     if (st.view !== 'all') showView('all');
@@ -1020,7 +1072,7 @@
     if (Date.now() - l.at < 10000) return;
     st.link = null;
     $('#direct').value = l.addr; $('#direct').focus();
-    window.vimp.notice({ kind: 'info', text: `${l.addr} is not in the list: press Direct connect to join it.` });
+    window.vimp.notice({ kind: 'info', text: t('toast.link.direct', { addr: l.addr }) });
   };
   const direct = () => {
     const a = $('#direct').value.trim();
@@ -1030,96 +1082,96 @@
   };
 
   document.addEventListener('click', (e) => {
-    const t = e.target;
+    const tg = e.target;
     // The quick setup covers the window: only it and the window buttons answer.
     if (st.setup) {
-      const w = t.closest('[data-win]'); if (w) return send({ cmd: 'win', what: w.dataset.win });
-      if (t.closest('#setup')) setupClick(t);
+      const w = tg.closest('[data-win]'); if (w) return send({ cmd: 'win', what: w.dataset.win });
+      if (tg.closest('#setup')) setupClick(tg);
       return;
     }
-    if (t.closest('#s-setup') || t.closest('#f-setup')) return openSetup(true);
-    const tr = t.closest('tr[data-id]');
-    if (t.closest('[data-fav]') && tr) {
+    if (tg.closest('#s-setup') || tg.closest('#f-setup')) return openSetup(true);
+    const tr = tg.closest('tr[data-id]');
+    if (tg.closest('[data-fav]') && tr) {
       const s = st.servers.find((x) => x.id === tr.dataset.id); s.fav = !s.fav; send({ cmd: 'fav', id: s.id, on: s.fav, name: s.name }); drawList(); return;
     }
-    if (t.closest('[data-rm]') && tr) return removeOne(st.servers.find((x) => x.id === tr.dataset.id));
+    if (tg.closest('[data-rm]') && tr) return removeOne(st.servers.find((x) => x.id === tr.dataset.id));
     if (tr) { st.sel = tr.dataset.id; drawList(); return; }
-    if (t.closest('[data-f]')) { st.filter = t.closest('[data-f]').dataset.f; drawList(); return; }
-    if (t.closest('[data-src]')) return setSource(t.closest('[data-src]').dataset.src);
-    if (t.closest('[data-open]')) return send({ cmd: 'open', link: t.closest('[data-open]').dataset.open });
-    if (t.closest('#btn-clear')) { st.confirm = st.confirm ? null : inRecent() ? 'recent' : 'added'; drawConfirm(); return; }
-    if (t.closest('#confirm-ok')) return clearAll();
-    if (t.closest('#confirm-no')) { st.confirm = null; return drawConfirm(); }
-    const nav = t.closest('#nav a');
+    if (tg.closest('[data-f]')) { st.filter = tg.closest('[data-f]').dataset.f; drawList(); return; }
+    if (tg.closest('[data-src]')) return setSource(tg.closest('[data-src]').dataset.src);
+    if (tg.closest('[data-open]')) return send({ cmd: 'open', link: tg.closest('[data-open]').dataset.open });
+    if (tg.closest('#btn-clear')) { st.confirm = st.confirm ? null : inRecent() ? 'recent' : 'added'; drawConfirm(); return; }
+    if (tg.closest('#confirm-ok')) return clearAll();
+    if (tg.closest('#confirm-no')) { st.confirm = null; return drawConfirm(); }
+    const nav = tg.closest('#nav a');
     if (nav) return showView(nav.dataset.view);
     if (st.view === 'resources') {
-      const hk = t.closest('[data-hubkind]'); if (hk) { st.hubKind = hk.dataset.hubkind; return drawResources(); }
-      if (t.closest('#hub-refresh')) { t.closest('#hub-refresh').classList.add('busy'); return send({ cmd: 'hub', force: true }); }
-      if (t.closest('#hub-site')) return send({ cmd: 'hub_open' });
-      const pg = t.closest('[data-hubpage]'); if (pg) return send({ cmd: 'hub_open', name: pg.dataset.hubpage });
-      const inst = t.closest('[data-hubin]:not(.busy)');
-      if (inst) { st.hubJob = { name: inst.dataset.hubin, text: 'Downloading…' }; drawHubGrid(); return send({ cmd: 'hub_install', name: inst.dataset.hubin }); }
-      const rm = t.closest('[data-hubrm]:not(.busy)'); if (rm) return send({ cmd: 'hub_remove', name: rm.dataset.hubrm });
+      const hk = tg.closest('[data-hubkind]'); if (hk) { st.hubKind = hk.dataset.hubkind; return drawResources(); }
+      if (tg.closest('#hub-refresh')) { tg.closest('#hub-refresh').classList.add('busy'); return send({ cmd: 'hub', force: true }); }
+      if (tg.closest('#hub-site')) return send({ cmd: 'hub_open' });
+      const pg = tg.closest('[data-hubpage]'); if (pg) return send({ cmd: 'hub_open', name: pg.dataset.hubpage });
+      const inst = tg.closest('[data-hubin]:not(.busy)');
+      if (inst) { st.hubJob = { name: inst.dataset.hubin, text: t('hub.downloading') }; drawHubGrid(); return send({ cmd: 'hub_install', name: inst.dataset.hubin }); }
+      const rm = tg.closest('[data-hubrm]:not(.busy)'); if (rm) return send({ cmd: 'hub_remove', name: rm.dataset.hubrm });
     }
     if (st.view === 'host') {
       const f = st.hf;
-      if (t.closest('#h-back')) return showView('all');
-      if (t.closest('#h-save')) return saveHost(false);
-      if (t.closest('#h-start')) return saveHost(true);
-      if (t.closest('#h-stop')) return send({ cmd: 'host_stop' });
-      if (t.closest('#h-play')) { const h = st.info.hosting; return send({ cmd: 'play', id: `127.0.0.1:${h.port}`, password: f.password || '' }); }
-      if (t.closest('#h-showpw')) { const i = $('#h-password'); i.type = i.type === 'password' ? 'text' : 'password'; t.closest('#h-showpw').textContent = i.type === 'password' ? 'Show' : 'Hide'; return; }
-      if (t.closest('#h-adv')) { readHost(); f.errors = {}; f.advOpen = st.advOpen = !f.advOpen; return drawHost(); }
-      if (t.closest('#h-advreset')) { const a = f.advanced || { tickHz: [10, 20, 30], range: [50, 300, 1000] }; $('#h-hz').value = a.tickHz[1]; $('#h-range').value = a.range[1]; return; }
-      if (t.closest('#h-spreset')) { (f.defaultSpawn || '').split(',').forEach((v, i) => { $(`#h-sp${i}`).value = v.trim(); }); return; }
-      const lan = t.closest('[data-lan]'); if (lan) { readHost(); f.errors = {}; f.lan = lan.dataset.lan === '1'; return drawHost(); }
-      const add = t.closest('[data-add]'); if (add) { f.ensure.push(add.dataset.add); return drawEnsure(); }
-      const res = t.closest('#h-ensure .res');
+      if (tg.closest('#h-back')) return showView('all');
+      if (tg.closest('#h-save')) return saveHost(false);
+      if (tg.closest('#h-start')) return saveHost(true);
+      if (tg.closest('#h-stop')) return send({ cmd: 'host_stop' });
+      if (tg.closest('#h-play')) { const h = st.info.hosting; return send({ cmd: 'play', id: `127.0.0.1:${h.port}`, password: f.password || '' }); }
+      if (tg.closest('#h-showpw')) { const i = $('#h-password'); i.type = i.type === 'password' ? 'text' : 'password'; tg.closest('#h-showpw').textContent = t(i.type === 'password' ? 'host.password.show' : 'host.password.hide'); return; }
+      if (tg.closest('#h-adv')) { readHost(); f.errors = {}; f.advOpen = st.advOpen = !f.advOpen; return drawHost(); }
+      if (tg.closest('#h-advreset')) { const a = f.advanced || { tickHz: [10, 20, 30], range: [50, 300, 1000] }; $('#h-hz').value = a.tickHz[1]; $('#h-range').value = a.range[1]; return; }
+      if (tg.closest('#h-spreset')) { (f.defaultSpawn || '').split(',').forEach((v, i) => { $(`#h-sp${i}`).value = v.trim(); }); return; }
+      const lan = tg.closest('[data-lan]'); if (lan) { readHost(); f.errors = {}; f.lan = lan.dataset.lan === '1'; return drawHost(); }
+      const add = tg.closest('[data-add]'); if (add) { f.ensure.push(add.dataset.add); return drawEnsure(); }
+      const res = tg.closest('#h-ensure .res');
       if (res) {
         const i = Number(res.dataset.i);
-        if (t.closest('[data-rm]')) { f.ensure.splice(i, 1); return drawEnsure(); }
-        const mv = t.closest('[data-mv]');
+        if (tg.closest('[data-rm]')) { f.ensure.splice(i, 1); return drawEnsure(); }
+        const mv = tg.closest('[data-mv]');
         if (mv) { const j = i + Number(mv.dataset.mv); if (j >= 0 && j < f.ensure.length) [f.ensure[i], f.ensure[j]] = [f.ensure[j], f.ensure[i]]; return drawEnsure(); }
         return;
       }
-      if (t.closest('#h-addcv')) { syncConvars(); f.convars.push(['', '']); drawConvars(); const k = document.querySelectorAll('#h-convars .k'); k[k.length - 1].focus(); return; }
-      if (t.closest('[data-cvrm]')) { syncConvars(); f.convars.splice([...document.querySelectorAll('#h-convars .cv')].indexOf(t.closest('.cv')), 1); return drawConvars(); }
-      if (t.closest('[data-browse="res"]')) return send({ cmd: 'browse', what: 'resources' });
+      if (tg.closest('#h-addcv')) { syncConvars(); f.convars.push(['', '']); drawConvars(); const k = document.querySelectorAll('#h-convars .k'); k[k.length - 1].focus(); return; }
+      if (tg.closest('[data-cvrm]')) { syncConvars(); f.convars.splice([...document.querySelectorAll('#h-convars .cv')].indexOf(tg.closest('.cv')), 1); return drawConvars(); }
+      if (tg.closest('[data-browse="res"]')) return send({ cmd: 'browse', what: 'resources' });
     }
-    if (t.closest('#upd-check') || t.closest('#upd-check2')) { st.updHidden = false; return send({ cmd: 'update_check' }); }
-    if (t.closest('#upd-restart') || t.closest('#upd-restart2')) return send({ cmd: 'update_restart' });
-    if (t.closest('#upd-install') || t.closest('#upd-install2')) { st.updHidden = false; return send({ cmd: 'update_install' }); }
-    if (t.closest('#upd-later')) { st.updHidden = true; return drawUpdate(); }
-    if (t.closest('[data-veropen]')) { if (st.view !== 'settings') showView('settings'); const r = $('#ver-row'); if (r) r.scrollIntoView({ block: 'center' }); return; }
-    if (t.closest('#ver-retry')) { st.versions = null; drawVersionRow(); return askVersions(true); }
-    if (t.closest('#ver-use')) {
+    if (tg.closest('#upd-check') || tg.closest('#upd-check2')) { st.updHidden = false; return send({ cmd: 'update_check' }); }
+    if (tg.closest('#upd-restart') || tg.closest('#upd-restart2')) return send({ cmd: 'update_restart' });
+    if (tg.closest('#upd-install') || tg.closest('#upd-install2')) { st.updHidden = false; return send({ cmd: 'update_install' }); }
+    if (tg.closest('#upd-later')) { st.updHidden = true; return drawUpdate(); }
+    if (tg.closest('[data-veropen]')) { if (st.view !== 'settings') showView('settings'); const r = $('#ver-row'); if (r) r.scrollIntoView({ block: 'center' }); return; }
+    if (tg.closest('#ver-retry')) { st.versions = null; drawVersionRow(); return askVersions(true); }
+    if (tg.closest('#ver-use')) {
       const p = ($('#s-version') || {}).value; if (!p) return;
       st.verPick = p;
       // Only the settings change (same version): no restart, nothing to confirm.
       if (sameVer(verOf(p), (st.versions || {}).current)) { st.verPick = null; return send({ cmd: 'version_use', to: p }); }
       st.verConfirm = { to: p, v: verOf(p), from: 'settings' }; return drawVersionRow();
     }
-    if (t.closest('#srv-ver')) { const v = t.closest('#srv-ver').dataset.v; st.verConfirm = { to: pickFor(v), v, from: 'server' }; return drawDetail(); }
-    if (t.closest('#ver-yes')) { const c = st.verConfirm; st.verConfirm = null; st.verPick = null; drawVersionRow(); drawDetail(); if (c) send({ cmd: 'version_use', to: c.to }); return; }
-    if (t.closest('#ver-no')) { st.verConfirm = null; drawVersionRow(); return drawDetail(); }
-    if (t.closest('#s-save')) return saveSettings();
-    if (t.closest('#a-mic')) return micTest(!st.micOn);
-    if (t.closest('#a-play')) return send({ cmd: 'sound_test', output: ($('#g-voice_output_device') || {}).value || '' });
-    const br = t.closest('[data-browse]'); if (br) return send({ cmd: 'browse', what: br.dataset.browse });
-    const pr = t.closest('[data-profile]');
-    if (pr) { send({ cmd: 'profile', name: pr.dataset.profile, remove: !!t.closest('[data-remove]') }); $('#profiles').hidden = true; return; }
-    if (t.closest('#profiles')) return;
-    if (t.closest('#profile-btn')) { drawProfiles(); $('#profiles').hidden = !$('#profiles').hidden; if (!$('#profiles').hidden) $('#new-profile').focus(); return; }
+    if (tg.closest('#srv-ver')) { const v = tg.closest('#srv-ver').dataset.v; st.verConfirm = { to: pickFor(v), v, from: 'server' }; return drawDetail(); }
+    if (tg.closest('#ver-yes')) { const c = st.verConfirm; st.verConfirm = null; st.verPick = null; drawVersionRow(); drawDetail(); if (c) send({ cmd: 'version_use', to: c.to }); return; }
+    if (tg.closest('#ver-no')) { st.verConfirm = null; drawVersionRow(); return drawDetail(); }
+    if (tg.closest('#s-save')) return saveSettings();
+    if (tg.closest('#a-mic')) return micTest(!st.micOn);
+    if (tg.closest('#a-play')) return send({ cmd: 'sound_test', output: ($('#g-voice_output_device') || {}).value || '' });
+    const br = tg.closest('[data-browse]'); if (br) return send({ cmd: 'browse', what: br.dataset.browse });
+    const pr = tg.closest('[data-profile]');
+    if (pr) { send({ cmd: 'profile', name: pr.dataset.profile, remove: !!tg.closest('[data-remove]') }); $('#profiles').hidden = true; return; }
+    if (tg.closest('#profiles')) return;
+    if (tg.closest('#profile-btn')) { drawProfiles(); $('#profiles').hidden = !$('#profiles').hidden; if (!$('#profiles').hidden) $('#new-profile').focus(); return; }
     $('#profiles').hidden = true;
-    if (t.closest('#connect')) return connect();
-    if (t.closest('#copy')) { const s = st.servers.find((x) => x.id === st.sel); if (s) send({ cmd: 'copy', text: s.addr }); return; }
-    if (t.closest('#btn-direct')) return direct();
-    if (t.closest('#btn-refresh')) return refresh();
-    if (t.closest('#btn-add')) return toggleAdd();
-    if (t.closest('#add-ok')) return addServer();
-    if (t.closest('#add-cancel')) return toggleAdd(false);
-    if (t.closest('#rm-one')) return removeOne(st.servers.find((x) => x.id === st.sel));
-    const w = t.closest('[data-win]'); if (w) send({ cmd: 'win', what: w.dataset.win });
+    if (tg.closest('#connect')) return connect();
+    if (tg.closest('#copy')) { const s = st.servers.find((x) => x.id === st.sel); if (s) send({ cmd: 'copy', text: s.addr }); return; }
+    if (tg.closest('#btn-direct')) return direct();
+    if (tg.closest('#btn-refresh')) return refresh();
+    if (tg.closest('#btn-add')) return toggleAdd();
+    if (tg.closest('#add-ok')) return addServer();
+    if (tg.closest('#add-cancel')) return toggleAdd(false);
+    if (tg.closest('#rm-one')) return removeOne(st.servers.find((x) => x.id === st.sel));
+    const w = tg.closest('[data-win]'); if (w) send({ cmd: 'win', what: w.dataset.win });
   });
   document.addEventListener('dblclick', (e) => {
     if (st.setup && e.target.closest('#setup')) { if (e.target.closest('[data-build]')) suNext(); return; }
@@ -1173,6 +1225,12 @@
   window.vimp = {
     state(e) {
       st.info = e; st.servers = hide(e.servers || []);
+      // Another language picked (Settings, or config.ini by hand): everything is drawn again in it.
+      const lang = (e.settings || {}).language || '';
+      if (lang !== I18N.pref) {
+        try { localStorage.setItem('vimp.lang', lang); } catch (_) { /* no storage */ }
+        loadLang(lang).then(() => { drawFooter(); drawUpdate(); if (st.setup) drawSetup(); showView(st.view); });
+      }
       if (st.refreshing) doneRefresh();
       pickSource(); st.got = true;
       // A server just added: select it, so its details (and Remove) show.
@@ -1186,7 +1244,7 @@
         const h = e.host || {};
         if (($('#h-res') || {}).value === (h.resources || '')) { st.hf.available = h.available || []; st.hf.resdir = h.resdir; drawEnsure(); }
         st.hf.path = h.path;
-        const btn = document.querySelector('#h-start span'); if (btn) btn.textContent = e.hosting && e.hosting.running ? 'Save & restart' : 'Save & start';
+        const btn = document.querySelector('#h-start span'); if (btn) btn.textContent = t(e.hosting && e.hosting.running ? 'host.restart' : 'host.start');
         drawHostStatus();
       } else if (st.view !== 'settings') drawList();
       findLink();
@@ -1209,7 +1267,7 @@
       ['voice_input_device', 'voice_output_device'].forEach((k) => { const el = $(`#g-${k}`), nu = tmp.querySelector(`#g-${k}`); if (el && nu) el.replaceWith(nu); });
     },
     level(x) {
-      if (x < 0) { st.micOn = false; const b = $('#a-mic'); if (b) { b.textContent = 'Test'; b.classList.remove('on'); } return drawLevel(0); }
+      if (x < 0) { st.micOn = false; const b = $('#a-mic'); if (b) { b.textContent = t('audio.test'); b.classList.remove('on'); } return drawLevel(0); }
       drawLevel(x);
     },
     setupCheck(c) {
@@ -1238,7 +1296,7 @@
       // The host says how far it really is (the resources it downloads first): the made-up steps stop.
       clearInterval(st.joinTick);
       st.joinTick = null;
-      if (j.step) st.join.step = j.step;
+      if (j.step) { st.join.step = j.step; st.join.phase = null; }
       if (j.sub) st.join.sub = j.sub;
       if (j.progress != null) st.join.progress = j.progress;
       if (j.log && j.log.length) st.join.log = j.log.slice(-14);
@@ -1288,6 +1346,12 @@
     server(s) { const i = st.servers.findIndex((x) => x.id === s.id); if (i < 0) st.servers.push(s); else Object.assign(st.servers[i], s); drawList(); },
   };
 
+  // The texts first (the language last used: config.ini's arrives with the first state), then the host.
+  let lastLang = null;
+  try { lastLang = localStorage.getItem('vimp.lang'); } catch (_) { /* no storage */ }
+  // Opened in a browser: ?lang=es shows the page in that language.
+  if (!webview && !window.ipc) lastLang = new URLSearchParams(location.search).get('lang') || '';
+  loadLang(lastLang).then(() => {
   if (webview) { webview.addEventListener('message', (e) => { const m = e.data; if (m && window.vimp[m.fn]) window.vimp[m.fn](m.arg); }); send({ cmd: 'ready' }); }
   else {
     // Sample data, and a pretend host that keeps it (opened in a browser, for design work).
@@ -1298,6 +1362,7 @@
       outputs: [{ id: 'spk-1', name: 'Speakers (Realtek(R) Audio)', default: true }, { id: 'spk-2', name: 'Headphones (Arctis 7 Game)' }] });
     sampleState();
   }
+  });
 
   // ---- sample data (no host) ----
   // ?sample=empty: nothing at all; ?sample=offline: the masterlist does not answer.
@@ -1331,7 +1396,7 @@
     const d = st.sample;
     // ?setup: a first run, with the quick setup.
     if (st.sampleSetup == null) st.sampleSetup = new URLSearchParams(location.search).has('setup');
-    window.vimp.state({ profile: 'Alex', setup: st.sampleSetup, settings: { name: 'Alex', update_channel: (st.update || {}).channel || 'stable', ingame: { debug: '0', tags: '1', tag_range: '150', players_list: '1', notices: '1', chat: '1', ui_scale: '1', voice: '1', voice_mode: 'ptt', voice_volume: '1', mic_gain: '1', voice_input_device: 'mic-2', voice_output_device: '' } },
+    window.vimp.state({ profile: 'Alex', setup: st.sampleSetup, settings: { language: st.sampleLang ?? I18N.pref, name: 'Alex', update_channel: (st.update || {}).channel || 'stable', ingame: { debug: '0', tags: '1', tag_range: '150', players_list: '1', notices: '1', chat: '1', ui_scale: '1', voice: '1', voice_mode: 'ptt', voice_volume: '1', mic_gain: '1', voice_input_device: 'mic-2', voice_output_device: '' } },
       game: 'larp 1.3.0 · GTA VI 1.0.2.1', client: 'vimp.asi 0.1 installed', vicehook: '0.3.2',
       host: { name: "Alex's server", port: 7788, lan: false, max: 32, password: '', spawn: '-2283.9,-5936.5,2.9,0', defaultSpawn: '-2283.9,-5936.5,2.9,0', resources: '',
         ensure: ['chat', 'hello'], convars: [['game_mode', 'freeroam']], path: 'C:\\Users\\alex\\AppData\\Roaming\\ViMP\\server\\server.cfg', saved: true,
@@ -1442,6 +1507,7 @@
     if (sampleSetup(m)) return;
     if (sampleHub(m)) return;
     const d = st.sample; if (!d) return;
+    if (m.cmd === 'settings' && m.language != null) { st.sampleLang = m.language; sampleState(); }
     if (m.cmd === 'versions') { setTimeout(() => window.vimp.versions(sampleVersions()), 500); return; }
     if (m.cmd === 'version_use') return sampleSwitch(m.to);
     const by = (a) => d.servers.find((x) => x.addr === a || x.manual === a);

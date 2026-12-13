@@ -80,6 +80,7 @@ fn mime(path: &str) -> &'static str {
         "html" => "text/html; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "js" => "text/javascript; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
         "ttf" => "font/ttf",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -97,7 +98,7 @@ fn page_file(path: &str) -> Option<Cow<'static, [u8]>> {
     if let Some(dir) = std::env::var_os("VIMP_UI_DIR") {
         return std::fs::read(PathBuf::from(dir).join(path)).ok().map(Cow::Owned);
     }
-    FILES.iter().find(|(p, _)| *p == path).map(|(_, b)| Cow::Borrowed(*b))
+    FILES.iter().chain(crate::locales::FILES).find(|(p, _)| *p == path).map(|(_, b)| Cow::Borrowed(*b))
 }
 
 fn serve(req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
@@ -675,8 +676,8 @@ fn host_cfg_from(msg: &str, base: HostCfg) -> (HostCfg, Vec<String>) {
 // ---- settings and profiles ------------------------------------------------------------------------
 
 /// The keys of config.ini the Settings screen edits. The graphics ones are passed to `vimp play`.
-const SETTINGS: [&str; 12] =
-    ["name", "larp", "runtime", "game", "resolution", "upscaler", "quality", "fg", "controls", "skip_intro", "auto_update", "update_channel"];
+const SETTINGS: [&str; 13] =
+    ["language", "name", "larp", "runtime", "game", "resolution", "upscaler", "quality", "fg", "controls", "skip_intro", "auto_update", "update_channel"];
 const PLAY_OPTIONS: [(&str, &str); 5] =
     [("resolution", "--resolution"), ("upscaler", "--upscaler"), ("quality", "--quality"), ("fg", "--fg"), ("controls", "--controls")];
 
@@ -762,6 +763,8 @@ fn check_setting(key: &str, value: &str) -> Result<Option<String>, String> {
     }
     let one_of = |opts: &[&str]| if opts.contains(&v) { Ok(Some(v.to_string())) } else { Err(format!("{key}: {v} is not one of {}", opts.join(", "))) };
     match key {
+        // The launcher's language (launcher/locales): empty follows Windows.
+        "language" => crate::locales::check(v).map(Some),
         "name" => Ok(Some(clean_name(v)).filter(|n| !n.is_empty())),
         "larp" if crate::is_layer(std::path::Path::new(v)) => Ok(Some(v.to_string())),
         "larp" => Err(format!("{v} is not a game folder VI:MP knows: no larp (or a fork of it), VIctory or Darner in it")),
@@ -2653,6 +2656,8 @@ mod tests {
     fn the_page_is_inside() {
         assert!(page_file("/launcher/index.html").is_some());
         assert!(page_file("/assets/fonts/Barlow-Regular.ttf").is_some());
+        assert!(page_file("/launcher/locales/en.json").is_some());
+        assert!(page_file("/launcher/locales/languages.json").is_some());
         assert!(page_file("/../Cargo.toml").is_none());
     }
 }

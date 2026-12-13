@@ -21,6 +21,7 @@ mod hostcfg;
 mod hub;
 mod ini;
 mod link;
+mod locales;
 mod masterlist;
 mod modguard;
 mod rescache;
