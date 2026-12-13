@@ -14,25 +14,41 @@ local function setup()
 	})
 end
 
+-- The vehicle the player drives (or rides, with Config.Passengers), and why not when it is 0.
+-- GTA VI's GET_PED_IN_VEHICLE_SEAT does not always find the player in its seat (VI:MP's own sync takes a player
+-- it finds in no seat as the driver): only a player found in a passenger seat counts as a passenger.
 local function vehicleOf(ped)
-	if ped == 0 or IsEntityDead(ped) then return 0 end
-	local veh = GetVehiclePedIsIn(ped, false)
-	if not veh or veh == 0 then return 0 end
-	if not Config.Passengers and GetPedInVehicleSeat(veh, -1) ~= ped then return 0 end
+	if ped == 0 then return 0, 'no ped' end
+	if IsEntityDead(ped) then return 0, 'dead' end
+	if not IsPedInAnyVehicle(ped, false, false, false) then return 0, 'on foot' end
+	local veh = GetVehiclePedIsUsing(ped, false)
+	if not veh or veh == 0 then return 0, 'no vehicle' end
+	if not Config.Passengers then
+		for seat = 0, 14 do
+			if GetPedInVehicleSeat(veh, seat) == ped then return 0, 'passenger (seat ' .. seat .. ')' end
+		end
+	end
 	return veh
 end
+
+-- Shown at once; hidden only once the player has not been driving for HIDE_MS, so one frame in which the game
+-- does not answer does not blink it away (12-13: it came and went while driving).
+local HIDE_MS = 800
 
 CreateThread(function()
 	setup()
 	local shown, every = false, math.max(30, tonumber(Config.UpdateMs) or 60)
-	local lastVeh = 0
+	local lastVeh, lostAt = 0, 0
 	while true do
-		local veh = vehicleOf(PlayerPedId())
-		if veh ~= 0 and not IsScreenFadedOut() then
+		local veh, why = vehicleOf(PlayerPedId())
+		if veh ~= 0 and IsScreenFadedOut() then veh, why = 0, 'screen faded out' end
+		local now = GetGameTimer()
+		if veh ~= 0 then
+			lostAt = 0
 			if veh ~= lastVeh then
 				lastVeh = veh
-				-- What the game says of this car's health, once, for whoever tunes the bars (F8 / the log).
-				print(('speedometer: vehicle %s, engine %s, body %s, top speed %s m/s'):format(tostring(veh),
+				-- What the game says of this car, once, for whoever tunes the bars (the log).
+				print(('speedometer: shown, vehicle %s, engine %s, body %s, top speed %s m/s'):format(tostring(veh),
 					tostring(GetVehicleEngineHealth(veh)), tostring(GetVehicleBodyHealth(veh)), tostring(GetVehicleEstimatedMaxSpeed(veh))))
 			end
 			local along = GetEntitySpeedVector(veh, true)  -- the vehicle's own axes: y is forwards
@@ -43,16 +59,21 @@ CreateThread(function()
 				top = GetVehicleEstimatedMaxSpeed(veh),
 				engine = GetVehicleEngineHealth(veh),
 				body = GetVehicleBodyHealth(veh),
-				model = GetEntityModel(veh),
 			})
 			shown = true
 			Wait(every)
 		else
 			if shown then
-				shown = false
-				SendNUIMessage({ type = 'hide' })
+				if lostAt == 0 then lostAt = now end
+				if now - lostAt >= HIDE_MS then
+					shown, lastVeh, lostAt = false, 0, 0
+					print(('speedometer: hidden (%s)'):format(why or '?'))
+					SendNUIMessage({ type = 'hide' })
+				end
+				Wait(every)
+			else
+				Wait(250)
 			end
-			Wait(250)
 		end
 	end
 end)
