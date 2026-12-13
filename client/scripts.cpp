@@ -716,6 +716,29 @@ uint32_t argInt(lua_State* L, int i) {
     }
 }
 
+// A hash argument. GTA VI's model keys are 64 bits wide, more than a Lua number of a script written for FiveM
+// usually carries, so a string "0x" + 9 to 16 hex digits is the whole 64-bit key ("0xAB8A9425D879B1C4"), and a
+// Lua integer over 32 bits goes whole too. Anything else as before: a name as its hash, a number as 32 bits.
+uint64_t argHash(lua_State* L, int i) {
+    if (lua_type(L, i) == LUA_TSTRING) {
+        const char* s = lua_tostring(L, i);
+        if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+            size_t n = 0;
+            uint64_t v = 0;
+            for (const char* c = s + 2; *c; ++c, ++n) {
+                int d = *c >= '0' && *c <= '9' ? *c - '0' : *c >= 'a' && *c <= 'f' ? *c - 'a' + 10 : *c >= 'A' && *c <= 'F' ? *c - 'A' + 10 : -1;
+                if (d < 0 || n >= 16) { n = 0; break; }
+                v = v << 4 | static_cast<uint64_t>(d);
+            }
+            if (n >= 9) return v;
+        }
+    } else if (lua_type(L, i) == LUA_TNUMBER && lua_isinteger(L, i)) {
+        uint64_t v = static_cast<uint64_t>(lua_tointeger(L, i));
+        if (v >> 32 != 0 && v >> 32 != 0xFFFFFFFFull) return v;  // not a 32-bit value, nor a negative one
+    }
+    return argInt(L, i);
+}
+
 // A string a native returned at `p`, read only from committed readable memory, at most 4 KB; nil
 // when `p` is not such memory.
 void pushSafeString(lua_State* L, uint64_t p) {
@@ -855,8 +878,8 @@ int callTyped(lua_State* L, const NativeDef* d, int first) {
     int i = first;
     for (const char* a = d->args; *a; ++a) {
         switch (*a) {
-        case 'i':
-        case 'h': push32(argInt(L, i++)); break;
+        case 'i': push32(argInt(L, i++)); break;
+        case 'h': nativePush64(argHash(L, i++)); break;
         case 'f': pushF(static_cast<float>(lua_tonumber(L, i++))); break;
         case 'b': nativePush64(lua_toboolean(L, i++) ? 1 : 0); break;
         case 'e': {
