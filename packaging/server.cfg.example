@@ -85,6 +85,12 @@
 # How often each player sends its pose, for the players of this server (replicated: setr). 10 to 60; a player never
 # sends more than one a frame. Default: 20. Clients before 0.2.9 take more than 30 as 30.
 #setr vimp_pose_hz 20
+# How the players' copies follow them, for the players of this server (replicated: setr), in place of their vimp.ini
+# (walk_order, catchup_mode, ahead_cap; see client/vimp.ini.example). Default: straight, snap, 1. Unset: each
+# player's vimp.ini. Clients before this version ignore them.
+#setr vimp_walk_order "straight"
+#setr vimp_catchup_mode "snap"
+#setr vimp_ahead_cap 1
 # VI:MP's own interface, for the players of this server (replicated: setr), whatever their vimp.ini says. For a
 # server with an interface of its own (a chat page, its own name tags, a HUD). off: that part is not drawn.
 #   vimp_builtin_ui   all of the parts below

@@ -21,6 +21,7 @@ enum Mode { TASK = 0, BLEND = 1, SET = 2, LEAD = 3 };
 
 struct Params {
     float teleportM = 8.0f;   // further than this: placed
+    uint32_t farPlaceEveryMs = 250;  // ...at most this often while it stays that far
     float slideFromM = 1.5f;  // blend: further than this, slid part of the way each frame
     float slidePart = 0.15f;  // blend: the part
     float gain = 2.5f;        // blend: correction m/s per m off
@@ -90,6 +91,22 @@ struct Params {
     float blendGain = 0.0f;
     float blendMaxUp = 1.0f;    // at most this much over the sender's gait (walk 1 to 2: a fast walk to a jog)
     float blendMaxDown = 0.4f;  // and at most this much under
+    // lead: no catch-up slides at all (vimp.ini catchup_mode=snap, server vimp_catchup_mode). A slid frame plays no
+    // walk or run (issue #25, "gliding without legs"); the pace (blendGain) and the far goal keep the copy up instead,
+    // and it is placed at its pose only when the gap lasts: more than snapBehindM off for snapBehindMs while its player
+    // moves, or more than snapStandM off for snapStandMs once it stands (a copy stuck on something). teleportM still
+    // places at once. As VI-MP (elaaabozak) does: 5 m for 1.5 s, 0.6 m for 3 s.
+    bool snap = false;
+    float snapBehindM = 5.0f;
+    uint32_t snapBehindMs = 1500;
+    float snapStandM = 0.6f;
+    uint32_t snapStandMs = 3000;
+    // ...and sooner behind a fast runner (13-12 Riviera logs of rp-sync-v2: a copy's sprint is slower than its
+    // player's, 42-81 %, so it fell from 5 to 8 m in under 1.5 s and was placed 8 m at once). Its player faster than
+    // snapFastSpeed: placed past snapFastM for snapFastMs, a 4 m jump instead of an 8 m one.
+    float snapFastSpeed = 3.5f;
+    float snapFastM = 4.0f;
+    uint32_t snapFastMs = 750;
 };
 
 struct Target {
@@ -117,6 +134,10 @@ struct State {
     int slowRetasks = 0;          // orders given again because the copy went too slow (for the log)
     uint64_t lastSlide = 0;
     float blendAdj = 0;           // blendGain: over or under the sender's gait now
+    uint64_t farSince = 0;        // snap: since when the moving copy is more than snapBehindM off (0: it is not)
+    uint64_t offSince = 0;        // snap: since when the standing copy is more than snapStandM off
+    int snaps = 0;                // snap: placings because a gap lasted (for the log)
+    uint64_t lastFarPlace = 0;    // when it was last placed from further than teleportM
 };
 
 struct Step {
@@ -164,12 +185,36 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
         s.lastTask = 0;
         s.standing = false;
     };
-    if (mode == SET || o.err > k.teleportM) {
+    if (mode == SET) {
         place(t.pos);
         return o;
     }
+    if (o.err > k.teleportM) {
+        // Placed at once, then at most every farPlaceEveryMs while it stays far (13-12: a copy placed by its player's
+        // car, still going 13 m/s, was thrown 10 m off again each frame and placed 349 times in 20 s).
+        if (!s.lastFarPlace || now - s.lastFarPlace >= k.farPlaceEveryMs) {
+            s.lastFarPlace = now;
+            place(t.pos);
+        }
+        return o;
+    }
     if (speed > 0.5f) o.behind = (dx * t.vel[0] + dy * t.vel[1]) / speed;
-    if (mode == LEAD && k.catchupRate <= 0 && herr > 3.0f) {  // far: part of the way, once in a while
+    if (mode == LEAD && k.snap) {
+        // snap: placed only when the gap lasts (see Params::snap); never slid.
+        bool goes = speed > 0.5f;
+        // (not `far`: a macro of windef.h)
+        bool fast = speed > k.snapFastSpeed;
+        float gapM = fast ? k.snapFastM : k.snapBehindM;
+        uint32_t gapMs = fast ? k.snapFastMs : k.snapBehindMs;
+        bool gapMoving = goes && herr > gapM, gapStanding = !goes && herr > k.snapStandM;
+        s.farSince = gapMoving ? (s.farSince ? s.farSince : now) : 0;
+        s.offSince = gapStanding ? (s.offSince ? s.offSince : now) : 0;
+        if ((gapMoving && now - s.farSince >= gapMs) || (gapStanding && now - s.offSince >= k.snapStandMs)) {
+            place(t.pos);
+            s.farSince = s.offSince = 0;
+            ++s.snaps;
+        }
+    } else if (mode == LEAD && k.catchupRate <= 0 && herr > 3.0f) {  // far: part of the way, once in a while
         if (now - s.lastTask >= k.taskEveryMs) {
             float at[3] = {cur[0] + dx * 0.5f, cur[1] + dy * 0.5f, t.pos[2]};
             place(at);
@@ -253,7 +298,7 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
             trimmed = true;
         }
     }
-    if (mode == LEAD && k.catchupRate > 0 && !trimmed) {
+    if (mode == LEAD && k.catchupRate > 0 && !trimmed && !k.snap) {
         bool goes = speed > 0.5f;
         float from = goes ? k.catchupMovingFromM : k.catchupFromM, to = goes ? k.catchupMovingToM : k.catchupToM;
         if (goes && k.catchupMovingS > 0) {

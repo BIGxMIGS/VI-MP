@@ -1619,6 +1619,18 @@ int h_key_mapping(lua_State* L) {
         logLine("[" + vmOf(L)->name + "] RegisterKeyMapping: unknown key " + key + " for " + cmd);
         return 0;
     }
+    // Keys the game layer or ViceHook take for themselves, whatever a resource binds: the key does both. 13-12: the
+    // staff panel on F6 also toggled VODKA's cursor lock, so every other panel left the cursor on screen once closed.
+    struct Taken { int vk; const char* what; };
+    static const Taken kTaken[] = {
+        {VK_F4, "ViceHook's key"}, {VK_F5, "VODKA's on-foot mode"}, {VK_F6, "VODKA's cursor lock"},
+        {VK_F7, "VODKA's first person"}, {VK_F8, "VODKA's vehicle camera"}, {VK_F9, "the layer's performance panel"},
+        {VK_F10, "the layer's settings menu"}, {VK_INSERT, "ViceHook's plugin reload"}, {VK_OEM_3, "ViceHook's console"},
+    };
+    for (const Taken& t : kTaken)
+        if (t.vk == vk)
+            logLine("[" + vmOf(L)->name + "] RegisterKeyMapping: " + key + " for " + cmd + " is also " + t.what +
+                    " (the game layer gets it too): better another key");
     g_keys.push_back(KeyMap{cmd, vmOf(L)->name, vk, false, false});
     return 0;
 }
