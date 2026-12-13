@@ -76,7 +76,9 @@ The same zip can be built by hand: `tools\build.cmd <ViceHook folder>`, then
   against GitHub's digest of the asset and the zip's line in `SHA256SUMS.txt`. Both must agree when both are
   there; a release with neither is refused, and so is a file that does not match (it is deleted).
 - Only HTTPS addresses under `https://github.com/bcortezf/VI-MP/releases/download/` are downloaded (GitHub's
-  redirect to its download host must be HTTPS too), except in a test with `VIMP_UPDATE_URL` (below).
+  redirect to its download host must be HTTPS too), except in a test with `VIMP_UPDATE_URL` (below). Since
+  0.2.9-beta.5 the repo's homes in the VI-MP organization are trusted too: `github.com/VI-MP/VI-MP/...` and, since
+  the release after it, `github.com/VI-MP/vimp/...` (the name it keeps there).
 - Updates replace the files beside `vimp.exe`. Never replaced: `config.ini`, `vimp.ini`, and any file
   already in the `server` folder (`server.cfg`, resources).
 - A `vimp.exe` built in the repo (`target\release`) does not update itself.
