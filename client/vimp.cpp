@@ -119,6 +119,7 @@ struct Settings {
     float voiceVolume = 1.f, micGain = 1.f;  // voice_volume, mic_gain
     float vadLevel = 0.02f;                  // voice_vad: the loudness that opens the microphone (RMS 0..1)
     std::string voiceIn, voiceOut;           // voice_input_device, voice_output_device: Windows endpoint ids ("": default)
+    bool voiceHudChip = false;               // voice_hud_style=chip: the old chip ("PUSH N TO TALK") above the prompts
     bool voiceHud = true;                    // voice_hud=0: no voice chip and talkers, bottom right
     bool voiceTestTone = false;              // voice_test_tone=1 (dev): a tone instead of the microphone, talking 3 s of 5
     bool scripts = true;                     // scripts=0: do not run the server's resources (no HELLO_SCRIPTS)
@@ -603,6 +604,7 @@ void loadSettings() {
     g_cfg.voiceIn = iniString("voice_input_device", "");
     g_cfg.voiceOut = iniString("voice_output_device", "");
     g_cfg.voiceHud = iniString("voice_hud", "1") != "0";
+    g_cfg.voiceHudChip = iniString("voice_hud_style", "icon") == "chip";
     g_cfg.voiceTestTone = iniString("voice_test_tone", "0") == "1";
     g_cfg.autotest = iniString("autotest", "0") == "1";
     g_cfg.observe = iniString("observe",

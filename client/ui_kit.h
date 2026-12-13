@@ -1291,6 +1291,62 @@ inline void voiceHud(const VoiceView& v) {
     }
 }
 
+// A loudspeaker `s` tall centred on (cx, cy): its box, the cone in steps, and with `waves` > 0 three bars beside it
+// that rise with the voice (0..1).
+inline void speakerIcon(float cx, float cy, float s, uint32_t rgb, float a, float waves) {
+    float boxW = std::round(s * 0.2f), boxH = std::round(s * 0.34f), left = std::round(cx - s * 0.42f);
+    rect(left, std::round(cy - boxH / 2), boxW, boxH, rgb, a);
+    const int steps = 5;
+    float stepW = std::max(1.0f, std::round(s * 0.07f));
+    for (int i = 0; i < steps; ++i) {
+        float h = std::round(boxH + (s * 0.86f - boxH) * (i + 1) / steps);
+        rect(left + boxW + i * stepW, std::round(cy - h / 2), stepW, h, rgb, a);
+    }
+    float wx = left + boxW + steps * stepW + std::round(s * 0.1f);
+    float bw = std::max(2.0f, std::round(s * 0.08f)), gap = std::max(2.0f, std::round(s * 0.07f));
+    for (int i = 0; i < 3; ++i) {
+        // Each bar a little taller than the one before, and taller with the voice.
+        float base = s * (0.22f + 0.16f * i);
+        float h = std::round(waves > 0 ? base * (0.45f + 0.75f * std::min(1.0f, waves)) : base);
+        rect(wx + i * (bw + gap), std::round(cy - h / 2), bw, h, rgb, waves > 0 ? a : a * 0.35f);
+    }
+}
+
+// voice_hud_style=icon (the default since 0.2.9-beta.4): voice chat as one loudspeaker in the bottom right corner,
+// dim while we are quiet and lit while we talk (its edge says what the server did with our voice: green heard,
+// amber nobody in range, red muted); the others talking as small chips to its left on the same line, and a problem
+// in amber before them. Low enough to pass under a speedometer or the game's prompts above it.
+inline void voiceCorner(const VoiceView& v) {
+    const float s = u(44), x = W - u(16) - s, y = H - u(16) - s;
+    bool problem = v.mic < 0;
+    uint32_t edgeC = problem ? kDanger : (v.talking ? (v.status.empty() ? kAqua : v.statusColour) : kMist);
+    rect(x, y, s, s, kNight0, v.talking || problem ? 0.86f : 0.55f);
+    rect(x, y, u(4), s, edgeC, v.talking || problem ? 1.0f : 0.6f);
+    float level = v.talking ? std::max(0.15f, micMeter(v.level)) : 0.0f;
+    speakerIcon(x + s / 2 + u(2), y + s / 2, u(26), problem ? kDanger : (v.talking ? kSand : kMist), v.talking || problem ? 1.0f : 0.75f, level);
+    // To the left, on the bottom line: the others talking, then a problem.
+    float right = x - u(8);
+    const float rh = u(26), ry = H - u(16) - rh, size = u(16);
+    size_t n = std::min<size_t>(v.talkers.size(), 4);
+    for (size_t i = 0; i < n + (v.talkers.size() > n ? 1 : 0); ++i) {
+        std::string name = i < n ? v.talkers[i] : "+" + std::to_string(v.talkers.size() - n);
+        float wn = measure(name, size, BOLD, 15);
+        float rw = u(5) + u(8) + u(14) + u(6) + wn + u(10);
+        float rx = right - rw;
+        rect(rx, ry, rw, rh, kNight0, 0.78f);
+        rect(rx, ry, u(4), rh, kAqua, 1);
+        voiceBars(rx + u(13), ry + rh / 2, u(13), kAqua, 1, static_cast<uint32_t>(i * 7 + name.size()));
+        text(name, rx + u(33), ry + (rh - size * 1.2f) / 2, size, BOLD, kSand, 1, 0, false, 15);
+        right = rx - u(6);
+    }
+    std::string warn = problem ? "NO MICROPHONE" : v.warn;
+    if (!warn.empty()) {
+        float ww = measure(warn, u(14), BOLD, 100) + u(16);
+        rect(right - ww, ry, ww, rh, kNight0, 0.78f);
+        text(warn, right - ww + u(8), ry + (rh - u(14) * 1.2f) / 2, u(14), BOLD, problem ? kDanger : kWarn, 1, 0, false, 100);
+    }
+}
+
 // The settings menu, in the middle of the screen: groups of rows, each a label and its value; the chosen
 // row has a flamingo edge and arrows around its value. Every string here is one of a few, so `text` is fine.
 struct MenuRow {
