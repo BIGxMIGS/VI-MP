@@ -91,6 +91,21 @@ blend_gain=2
 ; 50-70 % of their player's speed (walking too), 1.4-1.9 m behind when running, and were slid in 60-75 % of the
 ; running seconds. The copy still stops the moment its player does. 0: the goal as before. [catch-up: ... lead_goal_min_m]
 lead_goal_min_m=5
+; walk_order (move=lead): straight (default) walks a copy with TASK_GO_STRAIGHT_TO_COORD toward a point at least 8 m
+; (2 s of its player's speed) along the way, renewed only when the way turns past 20 degrees, the copy is half way
+; there, 1.5 m off the line, 3 s passed or the order stopped moving it; its pace (walk 0-1, run 1-2, sprint 2-3, more
+; while behind) is held every frame. anymeans: TASK_GO_TO_COORD_ANY_MEANS, as in 0.2.9. The log's "moving:" part counts
+; the go-straight orders given, kept and given again. The server may set it: setr vimp_walk_order straight|anymeans.
+walk_order=straight
+; catchup_mode: snap (default) never slides a copy (a slid frame shows no legs); it is placed at its pose only when a
+; gap lasts: more than 5 m behind for 1.5 s while its player moves (4 m for 0.75 s behind one faster than 3.5 m/s), or
+; 0.6 m off for 3 s once it stands. slide: catchup_rate and the catchup_* above, as in 0.2.9. A copy further than
+; teleport_m is placed at once, then at most every 250 ms while it stays that far. Server: setr vimp_catchup_mode.
+catchup_mode=snap
+; ahead_cap=1 (default): ahead_ms and lead_ms never aim past the newest pose a player sent (past it the timeline only
+; guesses along the last velocity, and a copy aiming there overshot each stop and turn). 0: as in 0.2.9.
+; Server: setr vimp_ahead_cap 1|0.
+ahead_cap=1
 ; place_offset=0: a remote ped placed (far off, or part of the way when it lags 3 m) is put at its pose's height
 ; (SET_ENTITY_COORDS_NO_OFFSET); 1: SET_ENTITY_COORDS, which lifts it ~1 m (it flew, then fell), as before.
 place_offset=0
