@@ -1542,6 +1542,18 @@ int h_give_weapon(lua_State* L) {
     lua_pushstring(L, r == 0 ? "refused" : r == -1 ? "unknown weapon" : "not allowed");
     return 2;
 }
+// SetPlayerModel(player, model): true once asked. The game's own SET_PLAYER_MODEL does nothing in free roam (it
+// queues a request nothing applies), so vimp.cpp does what works: a new ped of the model, and control moved to it.
+int h_set_player_model(lua_State* L) {
+    uint64_t model = argHash(L, 1);
+    lua_pushboolean(L, g_env.askPlayerModel && model && g_env.askPlayerModel(model) == 1);
+    return 1;
+}
+// 0 none asked yet, 1 being made, 2 done, -1 the last one failed.
+int h_player_model_state(lua_State* L) {
+    lua_pushinteger(L, g_env.playerModelState ? g_env.playerModelState() : 0);
+    return 1;
+}
 // DELETE_ENTITY takes the reference by pointer (FiveM's Lua hides that).
 int h_delete_entity(lua_State* L) {
     Entity e = entityOf(luaL_checkinteger(L, 1));
@@ -1668,6 +1680,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"nui_message", h_nui_message}, {"nui_focus", h_nui_focus}, {"nui_reply", h_nui_reply},
         {"nui_has_page", h_nui_has_page}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"spawn_result", h_spawn_result},
         {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model},
+        {"set_player_model", h_set_player_model}, {"player_model_state", h_player_model_state},
     };
     lua_newtable(L);
     for (auto& f : fns) {
