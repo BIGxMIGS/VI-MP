@@ -15,6 +15,8 @@ This is a fan project. It is not affiliated with, endorsed by or connected to Ro
 Interactive. It contains no game files and no game code: you need your own copy of the game. Screenshots show
 the mod's own interface.
 
+**Community:** [Discord](https://discord.gg/PAAVfqVw6M) · [Fluxer](https://fluxer.gg/d1mOVKb1) · website [vimp.app](https://vimp.app).
+
 ![The in-game interface: name tags, the player list, notices and the connection badge](design/screenshots/overlay.png)
 
 | Part | What it is |
@@ -25,6 +27,7 @@ the mod's own interface.
 | `client/` | `vimp.asi`: the client, a ViceHook plugin (C++). |
 | `cli/` | `vimp`: install the client, list servers, host, and start the game connected (`vimp help`). |
 | `launcher/` | The window (server list, connect), in HTML; not hosted by `vimp` yet. |
+| `site/` | The vimp.app website and the masterlist, a Cloudflare Worker (`site/README.md`). |
 | `examples/` | Other ways to run the server: a Pterodactyl egg and node updater (`examples/README.md`). |
 | `design/`, `assets/fonts/` | The identity: wordmark, palette, typefaces (`docs/IDENTITY.md`). |
 
