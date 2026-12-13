@@ -7,3 +7,7 @@ third_party/opus/
 # The patched mlua-sys keeps its build script in a folder named build.
 !third_party/mlua-sys/build/
 dist/
+
+# site/: your own Wrangler config and its local state (site/README.md)
+site/wrangler.toml
+.wrangler/
