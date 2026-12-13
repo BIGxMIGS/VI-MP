@@ -29,11 +29,12 @@ int main() {
         bool all = true;
         for (bool p : o.part) all = all && p;
         check(all, "vimp_builtin_ui off turns every part off");
-        check(o.list() == "name tags, player list, notices, chat, voice chip, badge", "the list for the log");
+        check(o.list() == "name tags, player list, notices, chat, voice chip, badge, weapon tags", "the list for the log");
     }
     {
         Off o = with({{"vimp_ui_chat", "off"}});
-        check(o.part[kChat] && !o.part[kTags] && !o.part[kPlayers] && !o.part[kNotices] && !o.part[kVoice] && !o.part[kBadge],
+        check(o.part[kChat] && !o.part[kTags] && !o.part[kPlayers] && !o.part[kNotices] && !o.part[kVoice] && !o.part[kBadge] &&
+                  !o.part[kDrops],
               "one part's convar turns off that part only");
     }
     {
