@@ -275,10 +275,12 @@ impl Runtime {
     }
 
     /// The game the layer was pointed at: larp's game-dir.txt (a folder), Raptor's game-path.txt (the exe).
+    /// larp's configure.cmd writes it with Windows PowerShell's `Set-Content -Encoding utf8`, which starts it with a
+    /// byte order mark: not part of the path.
     pub fn known_game(&self) -> Option<PathBuf> {
         for f in ["game-dir.txt", "game-path.txt"] {
             let line = std::fs::read_to_string(self.root.join(f)).unwrap_or_default();
-            let p = PathBuf::from(line.lines().next().unwrap_or("").trim().trim_matches('"'));
+            let p = PathBuf::from(line.trim_start_matches('\u{feff}').lines().next().unwrap_or("").trim().trim_matches('"'));
             if p.as_os_str().is_empty() {
                 continue;
             }
@@ -437,6 +439,21 @@ mod tests {
         for d in [larp, vic, flat] {
             let _ = std::fs::remove_dir_all(d);
         }
+    }
+
+    #[test]
+    fn known_game_with_a_byte_order_mark() {
+        let dir = tmp("bom");
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("bin").join("larp.exe"), b"x").unwrap();
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("game_scarlett_master.exe"), b"x").unwrap();
+        // As larp's configure.ps1 writes it (Windows PowerShell 5.1, Set-Content -Encoding utf8).
+        std::fs::write(dir.join("game-dir.txt"), format!("\u{feff}{}\r\n", game.display())).unwrap();
+        let rt = Runtime::open(&dir, None, None, None).unwrap();
+        assert_eq!(rt.known_game(), Some(game.join("game_scarlett_master.exe")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -31,8 +31,9 @@ Play (join a friend's server)
 -----------------------------
 1. Unzip this folder anywhere, for example C:\Games\VI-MP. Keep the files together.
 2. Double-click vimp.exe. The VI:MP window opens.
-3. Open Settings and set your larp folder (the one with bin\larp.exe), the game exe if it is not found,
-   and your player name. Save.
+3. The first time, a quick setup asks which build you play with (larp, VIctory or Darner), its folder,
+   the game exe if the build does not know it, and your player name, with a tick on each one it finds.
+   (Later: Settings > Run quick setup, or set the same fields in Settings and Save.)
    The window then copies ViceHook.dll and vimp.asi into larp\mods by itself (and vimp.ini the first time),
    and updates them when this zip has newer ones. The footer shows their state. Close the game first
    if it is open, or it cannot replace them.

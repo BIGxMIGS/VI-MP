@@ -92,3 +92,13 @@ default. The profile menu (top right) keeps the names in `[profiles]`: picking o
 it. The page sends `{cmd:'settings', name, larp, game, resolution, upscaler, quality, fg, controls}`,
 `{cmd:'profile', name, remove}` and `{cmd:'browse', what}`; the host answers a pick with `window.vimp.picked({ what,
 path })`.
+
+Quick setup: on the first run (`state.setup` is true while config.ini has no `setup` key and no game layer works) the
+window covers itself with a wizard of five steps: the build (larp, VIctory, Darner or "not sure"), its folder, the game,
+the name, and a summary. Each step gets a tick when the host finds what it needs: the page sends `{cmd:'setup_check',
+seq, larp, game, runtime, name}` a moment after each change and the host answers `window.vimp.setupCheck({ seq, layer,
+game, client, name })`, each `{ ok, text, ... }`, without saving anything. `{cmd:'setup_scan'}` looks for builds in
+folders named like one (on local disks, their Games folder, the desktop, Downloads, Documents) and answers
+`window.vimp.setupFound([{ family, label, root, exe }])`; `{cmd:'browse', what, runtime}` narrows the picker to that
+build's program. Save sends `settings` with `setup:'done'`; Skip sends `{cmd:'setup_done'}`. Settings has "Run quick
+setup" to open it again.

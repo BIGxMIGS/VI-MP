@@ -531,7 +531,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
     };
     let opt = |o: Option<String>| o.map(|s| jstr(&s)).unwrap_or_else(|| "null".into());
     format!(
-        "{{\"profile\":{},\"profiles\":[{}],\"settings\":{},\"host\":{},\"hosting\":{hosting},\"game\":{},\"client\":{},\"vicehook\":{},\"publicList\":{public_json},\"clientVersion\":{},\"servers\":[{}]}}",
+        "{{\"profile\":{},\"profiles\":[{}],\"settings\":{},\"host\":{},\"hosting\":{hosting},\"game\":{},\"client\":{},\"vicehook\":{},\"publicList\":{public_json},\"clientVersion\":{},\"setup\":{},\"servers\":[{}]}}",
         jstr(&profile),
         profiles(ctx).iter().map(|p| jstr(p)).collect::<Vec<_>>().join(","),
         settings_json(ctx),
@@ -540,6 +540,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
         opt(client),
         opt(vicehook),
         jstr(&update::current()),
+        needs_setup(ctx, rt.is_ok()),
         servers.join(",")
     )
 }
@@ -763,13 +764,180 @@ fn profile_name(ctx: &Ctx) -> String {
     ctx.get("name").or_else(|| std::env::var("USERNAME").ok()).unwrap_or_else(|| "Player".into())
 }
 
+// ---- quick setup (the first-run wizard) ----------------------------------------------------------
+//
+// The page walks a new player through what Connect needs, one step at a time: which build ("port") they play
+// with, its folder, the game and their name. Each step is checked here while they go (`setup_check`, nothing is
+// saved), and saved at the end with the Settings screen's own `settings` message plus `setup: done`.
+
+/// Whether the window opens the quick setup by itself: it was never finished or skipped, and VI:MP has no game
+/// layer to play with yet (a player who set the folder before this screen existed never sees it).
+fn needs_setup(ctx: &Ctx, have_layer: bool) -> bool {
+    ctx.get("setup").is_none() && !have_layer
+}
+
+/// A build's name for people.
+fn family_name(f: crate::runtime::Family) -> &'static str {
+    use crate::runtime::Family;
+    match f {
+        Family::Larp => "larp",
+        Family::Victory => "VIctory",
+        Family::Darner => "Darner",
+        Family::Custom => "a custom layer",
+    }
+}
+
+/// One check for the page: whether it is fine, a line for people, and more fields (each already JSON).
+fn check_json(ok: bool, text: &str, more: &[(&str, String)]) -> String {
+    let mut s = format!("{{\"ok\":{ok},\"text\":{}", jstr(text));
+    for (k, v) in more {
+        s.push_str(&format!(",{}:{v}", jstr(k)));
+    }
+    s.push('}');
+    s
+}
+
+/// The checks of what the quick setup has so far: `runtime` (the build, empty for "find it"), `larp` (its folder
+/// or program), `game` (empty: the one the build knows) and `name`. `seq` comes back, so the page can drop an
+/// answer to something it has typed over since.
+fn setup_check_json(ctx: &Ctx, msg: &str) -> String {
+    use crate::runtime::{detect, Family, Runtime};
+    let f = |k: &str| field(msg, k).unwrap_or_default().trim().trim_matches('"').to_string();
+    let (larp, game, name) = (f("larp"), f("game"), f("name"));
+    let path = Path::new(&larp);
+    let layer: Result<Runtime, (String, Option<Family>)> = match Family::parse(&f("runtime")) {
+        Err(e) => Err((e, None)),
+        Ok(Some(Family::Custom)) => Err(("A custom layer is set in config.ini (runtime_command and runtime_mods), not here.".into(), None)),
+        Ok(_) if larp.is_empty() => Err(("No folder yet.".into(), None)),
+        Ok(_) if !path.exists() => Err((format!("{larp} does not exist."), None)),
+        Ok(want) => Runtime::open(path, want, None, None).map_err(|e| match (want, detect(path, None)) {
+            // The folder holds another build: say which, so the page can offer to switch to it.
+            (Some(w), Ok((other, _, _))) => (format!("This is a {} folder, not {}.", family_name(other), family_name(w)), Some(other)),
+            _ => (e, None),
+        }),
+    };
+    let layer_json = match &layer {
+        Ok(rt) => check_json(
+            true,
+            &format!("{} found: {}", family_name(rt.family), rt.exe.display()),
+            &[
+                ("family", jstr(rt.family.word())),
+                ("label", jstr(&rt.label())),
+                ("root", jstr(&rt.root.display().to_string())),
+                ("mods", jstr(&rt.mods.display().to_string())),
+            ],
+        ),
+        Err((e, other)) => check_json(false, e, &[("other", other.map(|o| jstr(o.word())).unwrap_or_else(|| "null".into()))]),
+    };
+
+    let first = "Pick the game folder first.";
+    let game_json = match &layer {
+        Err(_) => check_json(false, first, &[]),
+        Ok(_) if !game.is_empty() && !Path::new(&game).is_file() => check_json(false, &format!("{game} is not a file."), &[]),
+        Ok(_) if !game.is_empty() => {
+            let named = Path::new(&game).file_name().is_some_and(|n| n.eq_ignore_ascii_case("game_scarlett_master.exe"));
+            let text = if named {
+                "game_scarlett_master.exe picked."
+            } else {
+                "Picked, but it is not game_scarlett_master.exe: VI:MP is made for that one (1.0.2.1)."
+            };
+            check_json(true, text, &[("path", jstr(&game)), ("auto", "false".into()), ("warn", (!named).to_string())])
+        }
+        Ok(rt) => match rt.known_game().or_else(|| std::env::var_os("VIMP_GAME").map(PathBuf::from).filter(|p| p.is_file())) {
+            Some(p) => check_json(
+                true,
+                &format!("Found by itself: {}", p.display()),
+                &[("path", jstr(&p.display().to_string())), ("auto", "true".into())],
+            ),
+            None => check_json(false, &format!("{} does not say where the game is: pick game_scarlett_master.exe.", family_name(rt.family)), &[]),
+        },
+    };
+
+    let client_json = match &layer {
+        Err(_) => check_json(false, first, &[]),
+        Ok(rt) => {
+            let st = crate::client_state(ctx, rt);
+            let names = st.iter().map(|(n, _, _)| *n).collect::<Vec<_>>().join(", ");
+            let broken: Vec<String> = st.iter().filter(|(_, _, fix)| !fix).map(|(n, w, _)| format!("{n}: {w}")).collect();
+            if !broken.is_empty() {
+                check_json(false, &format!("{}. Unzip VI:MP again and keep its files together.", broken.join("; ")), &[])
+            } else if st.iter().all(|(_, w, _)| *w == "ready") {
+                check_json(true, &format!("{names}: already in {}.", rt.mods.display()), &[])
+            } else {
+                check_json(true, &format!("{names}: VI:MP puts them in {} when you connect.", rt.mods.display()), &[])
+            }
+        }
+    };
+
+    let clean = clean_name(&name);
+    let name_json = if clean.is_empty() {
+        check_json(false, "Type a name: up to 24 letters and numbers.", &[])
+    } else if clean != name {
+        check_json(true, &format!("Saved as {clean}: no = [ ] ; # or quotes, up to 24."), &[("value", jstr(&clean))])
+    } else {
+        check_json(true, &format!("The others see {clean} over your head and in the player list."), &[("value", jstr(&clean))])
+    };
+
+    let seq = field(msg, "seq").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    format!("{{\"seq\":{seq},\"layer\":{layer_json},\"game\":{game_json},\"client\":{client_json},\"name\":{name_json}}}")
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetLogicalDrives() -> u32;
+    fn GetDriveTypeW(root: *const u16) -> u32;
+}
+
+/// Game layers already on this PC, for the quick setup to offer: folders named like one (larp, VODKA, VIctory,
+/// Raptor, Darner) at the top of each local disk and in its Games folder, and on the desktop, in Downloads and in
+/// Documents. Local disks only: a network drive that is gone would hang the look.
+fn find_layers() -> Vec<crate::runtime::Runtime> {
+    const WORDS: [&str; 5] = ["larp", "vodka", "victory", "raptor", "darner"];
+    const DRIVE_FIXED: u32 = 3;
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mask = unsafe { GetLogicalDrives() };
+    for (i, letter) in (b'A'..=b'Z').enumerate() {
+        let root = format!("{}:\\", letter as char);
+        let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+        if mask & (1 << i) != 0 && unsafe { GetDriveTypeW(wide.as_ptr()) } == DRIVE_FIXED {
+            let root = PathBuf::from(root);
+            dirs.extend([root.clone(), root.join("Games"), root.join("Juegos")]);
+        }
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        dirs.extend(["Desktop", "Downloads", "Documents", "Games"].map(|d| home.join(d)));
+    }
+    let mut found: Vec<crate::runtime::Runtime> = Vec::new();
+    let mut add = |p: &Path| {
+        if let Ok(rt) = crate::runtime::Runtime::open(p, None, None, None) {
+            if !found.iter().any(|f| f.root == rt.root) {
+                found.push(rt);
+            }
+        }
+    };
+    if let Some(p) = std::env::var_os("VIMP_LARP") {
+        add(Path::new(&p));
+    }
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+            if WORDS.iter().any(|w| n.contains(w)) && e.path().is_dir() {
+                add(&e.path());
+            }
+        }
+    }
+    found.truncate(6);
+    found
+}
+
 // ---- messages from the page ---------------------------------------------------------------------
 
 /// One field of a flat JSON object from the page: a string (unescaped), or a bare value (true, 12...).
 fn field(json: &str, key: &str) -> Option<String> {
     let k = format!("\"{key}\"");
-    let at = json.find(&k)? + k.len();
-    let rest = json[at..].trim_start().strip_prefix(':')?.trim_start();
+    // The key, not the same word as a value ({"runtime":"larp","larp":"C:\\L"}): the first one a colon follows.
+    let rest = json.match_indices(&k).find_map(|(at, _)| json[at + k.len()..].trim_start().strip_prefix(':'))?.trim_start();
     if let Some(s) = rest.strip_prefix('"') {
         let mut out = String::new();
         let mut chars = s.chars();
@@ -1071,8 +1239,14 @@ impl Host {
                 if let Err(e) = game_saved {
                     bad.push(e);
                 }
+                // The quick setup's Save: done, unless something in it did not pass.
+                let setup = field(msg, "setup").as_deref() == Some("done");
+                if setup && bad.is_empty() {
+                    ctx.cfg.set("vimp", "setup", "done");
+                }
                 match ctx.save() {
                     Err(e) => self.notice("bad", &e),
+                    Ok(()) if bad.is_empty() && setup => self.notice("ok", "All set. Pick a server and press Connect."),
                     Ok(()) if bad.is_empty() => self.notice("ok", "Settings saved."),
                     Ok(()) => self.notice("bad", &format!("Saved the rest. {}", bad.join(". "))),
                 }
@@ -1097,13 +1271,55 @@ impl Host {
                 }
                 let _ = self.refresh.send(());
             }
+            // The quick setup: check what it has so far (off this thread: it reads the layer's program and the
+            // client's files), look for layers on this PC, or leave it for good (Skip).
+            "setup_check" => {
+                let (me, msg) = (self.clone(), msg.to_string());
+                std::thread::spawn(move || {
+                    let json = setup_check_json(&Ctx::load(), &msg);
+                    me.eval(format!("window.vimp.setupCheck&&window.vimp.setupCheck({json})"));
+                });
+            }
+            "setup_scan" => {
+                let me = self.clone();
+                std::thread::spawn(move || {
+                    let list: Vec<String> = find_layers()
+                        .iter()
+                        .map(|rt| {
+                            format!(
+                                "{{\"family\":{},\"label\":{},\"root\":{},\"exe\":{}}}",
+                                jstr(rt.family.word()),
+                                jstr(&rt.label()),
+                                jstr(&rt.root.display().to_string()),
+                                jstr(&rt.exe.display().to_string())
+                            )
+                        })
+                        .collect();
+                    me.eval(format!("window.vimp.setupFound&&window.vimp.setupFound([{}])", list.join(",")));
+                });
+            }
+            "setup_done" => {
+                let mut ctx = Ctx::load();
+                ctx.cfg.set("vimp", "setup", "done");
+                if let Err(e) = ctx.save() {
+                    self.notice("bad", &e);
+                }
+                let _ = self.refresh.send(());
+            }
             "browse" => {
                 let what = field(msg, "what").unwrap_or_default();
-                let picked = match what.as_str() {
-                    "larp" => pick_file(
+                // The quick setup says which build it is looking for: only that program in the list.
+                let (filter, title) = match field(msg, "runtime").as_deref() {
+                    Some("larp") => ("larp or a fork (larp.exe, vodka.exe)\0larp.exe;vodka.exe\0\0", "Pick larp.exe (in larp's bin folder) or vodka.exe"),
+                    Some("victory") => ("VIctory or a fork (victory.exe)\0victory.exe\0\0", "Pick victory.exe (VIctory, or a fork such as Raptor)"),
+                    Some("darner") => ("Darner (darner.exe)\0darner.exe\0\0", "Pick darner.exe (in Darner's bin folder)"),
+                    _ => (
                         "Game layer (larp, VODKA, VIctory, Darner)\0larp.exe;vodka.exe;victory.exe;darner.exe\0\0",
                         "Pick the game layer's program: larp.exe (larp and its forks), vodka.exe, victory.exe or darner.exe",
-                    )
+                    ),
+                };
+                let picked = match what.as_str() {
+                    "larp" => pick_file(filter, title)
                     .map(|p| crate::runtime::detect(&p, None).map(|(_, root, _)| root).unwrap_or_else(|_| p.parent().map(std::path::Path::to_path_buf).unwrap_or_default())),
                     "game" => pick_file("GTA VI\0game_scarlett_master.exe\0Programs\0*.exe\0\0", "Pick game_scarlett_master.exe"),
                     "resources" => pick_folder("Pick the resources folder (the one with a folder per resource)"),
@@ -1879,6 +2095,49 @@ mod tests {
         assert_eq!(check_game_setting("voice_output_device", ""), Ok("".into()));
         assert!(check_game_setting("voice_input_device", "a\nb").is_err());
         assert!(GAME_SETTINGS.iter().all(|(k, d)| check_game_setting(k, d).is_ok()));
+    }
+
+    #[test]
+    fn quick_setup_checks_each_step() {
+        let ctx = Ctx { cfg: Ini::parse(""), cfg_path: PathBuf::new() };
+        assert!(needs_setup(&ctx, false));
+        assert!(!needs_setup(&ctx, true), "a folder set before the quick setup existed");
+        assert!(!needs_setup(&Ctx { cfg: Ini::parse("[vimp]\nsetup=done\n"), cfg_path: PathBuf::new() }, false));
+
+        let dir = std::env::temp_dir().join(format!("vimp-setup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("bin").join("larp.exe"), b"..LARP_NO_MODS..").unwrap();
+        let ask = |runtime: &str, larp: &str, game: &str, name: &str| {
+            setup_check_json(&ctx, &format!(r#"{{"cmd":"setup_check","seq":7,"runtime":{},"larp":{},"game":{},"name":{}}}"#, jstr(runtime), jstr(larp), jstr(game), jstr(name)))
+        };
+        let larp = dir.display().to_string();
+
+        // Nothing yet: every step waits, the name too.
+        let j = ask("", "", "", "");
+        assert!(j.starts_with(r#"{"seq":7,"layer":{"ok":false"#), "{j}");
+        assert!(j.contains(r#""name":{"ok":false"#), "{j}");
+
+        // larp's folder: found, its mods folder; no game-dir.txt, so the game is not known yet.
+        let j = ask("larp", &larp, "", "Lu[c]ia");
+        assert!(j.contains(r#""layer":{"ok":true"#) && j.contains(r#""family":"larp""#), "{j}");
+        assert!(j.contains(&jstr(&dir.join("mods").display().to_string())), "{j}");
+        assert!(j.contains(r#""game":{"ok":false"#), "{j}");
+        assert!(j.contains(r#""value":"Lucia""#), "{j}");
+
+        // The same folder picked as Darner: it says which build it is, for the page to offer.
+        let j = ask("darner", &larp, "", "Lucia");
+        assert!(j.contains(r#""layer":{"ok":false,"text":"This is a larp folder, not Darner.","other":"larp""#), "{j}");
+
+        // larp's game-dir.txt points at the game: found by itself.
+        let game_dir = dir.join("game");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        std::fs::write(game_dir.join("game_scarlett_master.exe"), b"x").unwrap();
+        std::fs::write(dir.join("game-dir.txt"), game_dir.display().to_string()).unwrap();
+        let j = ask("", &larp, "", "Lucia");
+        assert!(j.contains(r#""game":{"ok":true"#) && j.contains(r#""auto":true"#), "{j}");
+        assert!(ask("", &larp, &dir.join("nope.exe").display().to_string(), "Lucia").contains(r#""game":{"ok":false"#));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
