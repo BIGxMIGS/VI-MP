@@ -36,6 +36,24 @@ to do without one.
 yet, and draws with natives VI:MP has no names for; `rconlog` logs chat lines through an event VI:MP's server does
 not raise.
 
+## From resources.vimp.app (the window's Resources tab)
+
+The VI:MP window lists the resources of [resources.vimp.app](https://github.com/VI-MP/resources): VI:MP's own
+(marked official) and the community's, each version reviewed before it shows. **Install** puts one in place in one
+click:
+
+- **Server** resources go into the resources folder of the server the window hosts (My server), and are added to
+  its `server.cfg` start list, what they need first (installed too, when the hub has it). Everyone on that server
+  gets them. A server that runs needs a restart to start a new one.
+- **Personal** ones (a page or a theme: no Lua at all, so never a mod menu) go into a `personal` folder beside
+  config.ini. Only you see them; the game shows them from an upcoming version.
+
+Each download is checked before anything is unzipped: its SHA-256 must be the one the hub lists, and its files
+must follow the hub's rules (one folder named as the resource, no programs or libraries, no Lua in a personal one).
+A folder the hub installed has a `.vimp-hub.json`; a folder of the same name that you put there yourself is never
+replaced. Updating or removing one moves the old folder to `hub-backups` beside config.ini instead of deleting it.
+`resources_hub` in config.ini's `[vimp]` points the tab at another hub (`http://127.0.0.1:<port>` for one on this PC).
+
 ## Changing resources while the server runs
 
 Edit a script and restart its resource from the server window; the server keeps running and players stay in.

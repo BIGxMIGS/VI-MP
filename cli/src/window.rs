@@ -23,10 +23,11 @@ use wry::http::{header::CONTENT_TYPE, Request, Response};
 use wry::{WebContext, WebViewBuilder};
 
 use crate::hostcfg::{self, HostCfg};
+use crate::hub;
 use crate::ini::Ini;
 use crate::masterlist;
 use crate::update::{self, Release};
-use crate::{exe_dir, game_exe, host_cfg_path, jstr, now_ms, resolve, Ctx};
+use crate::{config_path, exe_dir, game_exe, host_cfg_path, jstr, now_ms, resolve, Ctx};
 use vimp_proto::{
     info_request, ServerInfo, DEFAULT_PORT, DEFAULT_RANGE, DEFAULT_TICK_HZ, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, VERSION,
 };
@@ -559,6 +560,18 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
 
 // ---- the hosted server's settings ------------------------------------------------------------------
 
+/// resources.vimp.app, or `resources_hub` in config.ini (a test hub).
+fn hub_base() -> String {
+    hub::base(Ctx::load().get("resources_hub"))
+}
+
+/// Where the hub's resources go: the hosted server's resources folder, and `personal` and `hub-backups` beside
+/// config.ini.
+fn hub_places(ctx: &Ctx) -> hub::Places {
+    let dir = config_path().parent().map(Path::to_path_buf).unwrap_or_else(exe_dir);
+    hub::Places { resources: host_cfg(ctx).resources_dir(&host_cfg_path()), personal: dir.join("personal"), backups: dir.join("hub-backups") }
+}
+
 /// The Host server screen's settings: server.cfg if there is one, else defaults named after the profile.
 fn host_cfg(ctx: &Ctx) -> HostCfg {
     let defaults = HostCfg::new(&format!("{}'s server", profile_name(ctx)));
@@ -1010,6 +1023,20 @@ struct Host {
     public_open: AtomicBool,
     /// Read handles on client files beside vimp.exe (see client_digest::hold_client_files).
     client_hold: Mutex<Option<crate::client_digest::ClientHold>>,
+    /// resources.vimp.app's catalog, as last fetched (the Resources tab).
+    hub: Mutex<HubCatalog>,
+    /// A resource is being installed or taken away: one at a time.
+    hub_busy: AtomicBool,
+}
+
+/// What the window knows of the hub's catalog: the last list it got, and how the last try went.
+#[derive(Default)]
+struct HubCatalog {
+    list: Vec<hub::Entry>,
+    /// When the last try ended (None: not tried yet).
+    at: Option<Instant>,
+    /// Why the last try failed (the list above is then the one before, if any).
+    error: Option<String>,
 }
 
 impl Host {
@@ -1360,6 +1387,40 @@ impl Host {
                 }
             }
             // { on }: the page opened (or left) Servers > Public.
+            "hub" => {
+                let force = field(msg, "force").as_deref() == Some("true");
+                let me = self.clone();
+                std::thread::spawn(move || me.hub_list(force));
+            }
+            "hub_install" | "hub_remove" => {
+                let Some(name) = field(msg, "name").filter(|n| hub::valid_name(n)) else { return };
+                if self.hub_busy.swap(true, Ordering::SeqCst) {
+                    return self.notice("info", "One resource at a time: wait for the one in progress.");
+                }
+                let me = self.clone();
+                let install = cmd == "hub_install";
+                std::thread::spawn(move || {
+                    let done = if install { me.hub_install(&name) } else { me.hub_remove(&name) };
+                    me.hub_busy.store(false, Ordering::SeqCst);
+                    match done {
+                        Ok(t) => me.notice("ok", &t),
+                        Err(e) => me.notice("bad", &e),
+                    }
+                    me.hub_job(&name, "", false);
+                    me.send_hub();
+                    let _ = me.refresh.send(());
+                });
+            }
+            "hub_open" => {
+                let name = field(msg, "name");
+                if name.as_deref().is_some_and(|n| !hub::valid_name(n)) {
+                    return;
+                }
+                let Some(url) = hub::page_url(&hub_base(), name.as_deref()) else { return };
+                if !open_url(&url) {
+                    self.notice("bad", &format!("Could not open {url}"));
+                }
+            }
             "public" => {
                 let on = field(msg, "on").as_deref() == Some("true");
                 if self.public_open.swap(on, Ordering::SeqCst) != on {
@@ -1406,6 +1467,174 @@ impl Host {
             }
             _ => {}
         }
+    }
+
+    // ---- resources.vimp.app (the Resources tab) ----
+
+    /// Fetches the catalog when `force` (Refresh, opening the tab) or when the last list is 5 minutes old,
+    /// then sends the page what it shows.
+    fn hub_list(&self, force: bool) {
+        let due = match self.hub.lock().unwrap().at {
+            None => true,
+            Some(at) => force || at.elapsed() >= Duration::from_secs(300),
+        };
+        if due {
+            let got = hub::fetch(&hub_base());
+            let mut c = self.hub.lock().unwrap();
+            c.at = Some(Instant::now());
+            match got {
+                Ok(list) => {
+                    c.list = list;
+                    c.error = None;
+                }
+                Err(e) => c.error = Some(e),
+            }
+        }
+        self.send_hub();
+    }
+
+    fn hub_job(&self, name: &str, text: &str, busy: bool) {
+        self.eval(format!("window.vimp.hubJob&&window.vimp.hubJob({{name:{},text:{},busy:{busy}}})", jstr(name), jstr(text)));
+    }
+
+    /// window.vimp.hub({ base, tried, error, busy, current, resdir, personal, resources: [{ name, title, kind,
+    /// personal, summary, official, downloads, tags, version, size, minVimp, dependencies, installed, own, ensured }] })
+    /// installed: the version the hub put here (or null); own: a folder of that name that the hub did not put there.
+    fn send_hub(&self) {
+        let ctx = Ctx::load();
+        let places = hub_places(&ctx);
+        let cfg = host_cfg(&ctx);
+        let present = hostcfg::available(&places.resources);
+        let ours = [hub::installed(&places.resources), hub::installed(&places.personal)];
+        let list = |v: &[String]| v.iter().map(|s| jstr(s)).collect::<Vec<_>>().join(",");
+        let c = self.hub.lock().unwrap();
+        let rows: Vec<String> = c
+            .list
+            .iter()
+            .map(|e| {
+                let mine = ours[e.personal() as usize].iter().find(|i| i.name == e.name);
+                let here = places.dir_for(e).join(&e.name).exists() || (!e.personal() && present.contains(&e.name));
+                format!(
+                    "{{\"name\":{},\"title\":{},\"kind\":{},\"personal\":{},\"summary\":{},\"official\":{},\"downloads\":{},\"tags\":[{}],\
+                     \"version\":{},\"size\":{},\"minVimp\":{},\"dependencies\":[{}],\"installed\":{},\"own\":{},\"ensured\":{}}}",
+                    jstr(&e.name),
+                    jstr(&e.title),
+                    jstr(&e.kind),
+                    e.personal(),
+                    jstr(&e.summary),
+                    e.official,
+                    e.downloads,
+                    list(&e.tags),
+                    jstr(&e.version),
+                    e.size,
+                    jstr(&e.min_vimp),
+                    list(&e.dependencies),
+                    mine.map(|m| jstr(&m.version)).unwrap_or_else(|| "null".into()),
+                    mine.is_none() && here,
+                    cfg.ensure.contains(&e.name),
+                )
+            })
+            .collect();
+        let json = format!(
+            "{{\"base\":{},\"tried\":{},\"error\":{},\"busy\":{},\"current\":{},\"resdir\":{},\"personal\":{},\"resources\":[{}]}}",
+            jstr(&hub_base()),
+            c.at.is_some(),
+            c.error.as_deref().map(jstr).unwrap_or_else(|| "null".into()),
+            self.hub_busy.load(Ordering::SeqCst),
+            jstr(&update::current()),
+            jstr(&places.resources.display().to_string()),
+            jstr(&places.personal.display().to_string()),
+            rows.join(","),
+        );
+        drop(c);
+        self.eval(format!("window.vimp.hub&&window.vimp.hub({json})"));
+    }
+
+    /// Installs (or updates) `name` and what it needs, then `ensure`s the server ones in server.cfg, what it
+    /// needs first. A dependency already in the resources folder (the hub's or the user's own) stays as it is.
+    fn hub_install(&self, name: &str) -> Result<String, String> {
+        let base = hub_base();
+        if self.hub.lock().unwrap().list.is_empty() {
+            self.hub_list(true);
+        }
+        let catalog = self.hub.lock().unwrap().list.clone();
+        let order = hub::with_dependencies(&catalog, name);
+        let Some(target) = order.last().filter(|e| e.name == name).copied() else {
+            return Err(format!("{name} is not in the hub's list: Refresh, then try again"));
+        };
+        let ctx = Ctx::load();
+        let places = hub_places(&ctx);
+        let present = hostcfg::available(&places.resources);
+        let missing: Vec<&String> =
+            target.dependencies.iter().filter(|d| !catalog.iter().any(|e| &e.name == *d) && !present.contains(d)).collect();
+        let mut cfg = host_cfg(&ctx);
+        let before = cfg.ensure.clone();
+        let mut got = Vec::new();
+        let mut kept = Vec::new();
+        for e in &order {
+            let at = places.dir_for(e).join(&e.name);
+            let mine = hub::marker(&at);
+            let skip = if e.name == name {
+                mine.as_ref().is_some_and(|m| m.version == e.version)
+            } else {
+                mine.is_some() || at.exists() || present.contains(&e.name)
+            };
+            if !skip {
+                self.hub_job(name, &format!("Installing {} {}…", e.title, e.version), true);
+                let done = hub::install(&base, e, &places)?;
+                got.push(format!("{} {}", e.name, e.version));
+                if let Some(b) = done.backup {
+                    kept.push(b.display().to_string());
+                }
+            }
+            if !e.personal() && !cfg.ensure.contains(&e.name) {
+                // Before `name` if it is already started: what it needs starts first.
+                match cfg.ensure.iter().position(|x| x == name) {
+                    Some(i) if e.name != name => cfg.ensure.insert(i, e.name.clone()),
+                    _ => cfg.ensure.push(e.name.clone()),
+                }
+            }
+        }
+        if cfg.ensure != before {
+            let path = host_cfg_path();
+            path.parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|_| std::fs::write(&path, cfg.to_cfg()))
+                .map_err(|e| format!("installed, but cannot write {}: {e}", path.display()))?;
+        }
+        let mut t = if got.is_empty() { format!("{} {} is already installed.", target.title, target.version) } else { format!("Installed {}.", got.join(", ")) };
+        if target.personal() {
+            t.push_str(" Only you see it: it is in your personal folder.");
+        } else if cfg.ensure != before {
+            t.push_str(" Added to your server's start list (My server).");
+            if self.hosted.lock().unwrap().is_some() {
+                t.push_str(" Restart the server to start it.");
+            }
+        }
+        if !kept.is_empty() {
+            t.push_str(&format!(" The earlier version is kept in {}.", kept.join(", ")));
+        }
+        if !missing.is_empty() {
+            t.push_str(&format!(" It also needs {}, which is not on the hub: add it yourself.", missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+        }
+        Ok(t)
+    }
+
+    /// Takes away a resource the hub installed (to the backups folder), and out of server.cfg's start list.
+    fn hub_remove(&self, name: &str) -> Result<String, String> {
+        let ctx = Ctx::load();
+        let places = hub_places(&ctx);
+        let server = places.resources.join(name);
+        let personal = places.personal.join(name);
+        let dir = if hub::marker(&server).is_some() { server.clone() } else { personal };
+        let kept = hub::remove(&dir, &places)?;
+        let mut cfg = host_cfg(&ctx);
+        if dir == server && cfg.ensure.iter().any(|x| x == name) {
+            cfg.ensure.retain(|x| x != name);
+            let path = host_cfg_path();
+            std::fs::write(&path, cfg.to_cfg()).map_err(|e| format!("taken away, but cannot write {}: {e}", path.display()))?;
+        }
+        Ok(format!("{name} taken away. It is kept in {}.", kept.display()))
     }
 
     /// The page's `update`: { status, current, latest, beta, page, notes, progress, error, mode, channel, pin }.
@@ -2093,6 +2322,8 @@ pub fn run(from_explorer: bool) -> Result<(), String> {
         public_busy: AtomicBool::new(false),
         public_open: AtomicBool::new(false),
         client_hold: Mutex::new(Some(crate::client_digest::hold_client_files(&exe_dir()))),
+        hub: Mutex::new(HubCatalog::default()),
+        hub_busy: AtomicBool::new(false),
     });
 
     // The server list, every few seconds or when something changed.

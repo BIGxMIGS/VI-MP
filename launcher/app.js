@@ -46,6 +46,13 @@
 //                    { cmd: 'setup_scan' } -> window.vimp.setupFound([{ family, label, root, exe }])   builds on this PC
 //                    Save: { cmd: 'settings', larp, game, runtime, name, setup: 'done' } | Skip: { cmd: 'setup_done' }
 //                    { cmd: 'browse', what, runtime }: runtime narrows the picker to that build's program
+//   Resources (resources.vimp.app): { cmd: 'hub', force } -> window.vimp.hub({ base, tried, error, busy, current, resdir,
+//                    personal, resources: [{ name, title, kind, personal, summary, official, downloads, tags, version, size,
+//                    minVimp, dependencies, installed, own, ensured }] })   installed: the version the hub put here, or null;
+//                    own: a folder of that name the hub did not put there (never replaced); ensured: in server.cfg's start list
+//                    { cmd: 'hub_install', name } (what it needs too, then ensured) | { cmd: 'hub_remove', name } (to a backup)
+//                    -> window.vimp.hubJob({ name, text, busy }) while it works, then a notice and window.vimp.hub(...)
+//                    { cmd: 'hub_open', name } opens its page on the hub (no name: the hub itself)
 (() => {
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -489,14 +496,62 @@
     st.view = view;
     st.confirm = null;
     document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.view === view));
-    const set = view === 'settings', host = view === 'host';
+    const set = view === 'settings', host = view === 'host', res = view === 'resources';
     const m = document.querySelector('main');
-    m.classList.toggle('only-settings', set); m.classList.toggle('only-host', host);
-    $('#settings').hidden = !set; $('#hostpage').hidden = !host;
+    m.classList.toggle('only-settings', set); m.classList.toggle('only-host', host); m.classList.toggle('only-res', res);
+    $('#settings').hidden = !set; $('#hostpage').hidden = !host; $('#resources').hidden = !res;
     if (!set && st.micOn) micTest(false);
+    if (res) { drawResources(); send({ cmd: 'hub', force: false }); return; }
     if (set) { send({ cmd: 'audio_devices' }); askVersions(); st.verPick = null; if (st.verConfirm && st.verConfirm.from === 'settings') st.verConfirm = null; }
     if (set) drawSettings(); else if (host) openHost();
     else { $('#title').textContent = document.querySelector(`#nav a[data-view="${view}"]`).textContent; drawList(); }
+  }
+
+  // ---- resources (resources.vimp.app) ----
+  const HUB_KINDS = [['all', 'All'], ['official', 'Official'], ['server', 'Server'], ['personal', 'Personal'], ['installed', 'Installed']];
+  const kb = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+  function drawResources() {
+    const k = st.hubKind || 'all';
+    $('#resources').innerHTML = `<h1>Resources</h1>
+      <p class="lead">From <b>resources.vimp.app</b>. <b>Server</b> resources go into your server's resources folder and start with it (My server): everyone on it sees them. <b>Personal</b> ones are only for you: a HUD, a map, a theme. Each download is checked (SHA-256) before it is installed.</p>
+      <div class="hub-bar">
+        <label class="field"><input id="hub-q" placeholder="Search resources" spellcheck="false" value="${esc(st.hubQ || '')}"></label>
+        <div class="filters">${HUB_KINDS.map(([id, l]) => `<span data-hubkind="${id}" class="${k === id ? 'on' : ''}">${l}</span>`).join('')}</div>
+        <div class="btn2 sm" id="hub-refresh"><i class="spin">↻</i><span>Refresh</span></div>
+        <div class="btn2 sm" id="hub-site" title="Publish your own resource on resources.vimp.app">Publish yours</div>
+      </div>
+      <div class="hub-grid" id="hub-grid"></div>
+      <div class="hub-where" id="hub-where"></div>`;
+    $('#hub-q').addEventListener('input', (e) => { st.hubQ = e.target.value; drawHubGrid(); });
+    drawHubGrid();
+  }
+  function hubButton(r) {
+    const job = st.hubJob && st.hubJob.name === r.name;
+    if (job) return `<div class="btn2 busy"><i class="spin">↻</i>&nbsp;${esc(st.hubJob.text || 'Working…')}</div>`;
+    const busy = st.hub && st.hub.busy ? ' busy' : '';
+    if (r.own) return `<div class="btn2 busy" title="A folder named ${esc(r.name)} is already there and the hub did not put it there: it is never replaced">Your own copy</div>`;
+    if (r.minVimp && cmpVer(r.minVimp, (st.hub || {}).current) > 0) return `<div class="btn2 busy">Needs VI:MP ${esc(r.minVimp)}</div>`;
+    if (r.installed && cmpVer(r.installed, r.version) === 0) return `<div class="btn2 ok-btn busy">✓ Installed</div><div class="btn2 sm ghost${busy}" data-hubrm="${esc(r.name)}" title="Take it away (kept in hub-backups)">Remove</div>`;
+    if (r.installed) return `<div class="btn2 install${busy}" data-hubin="${esc(r.name)}">Update to v${esc(r.version)}</div><div class="btn2 sm ghost${busy}" data-hubrm="${esc(r.name)}">Remove</div>`;
+    return `<div class="btn2 install${busy}" data-hubin="${esc(r.name)}">Install</div>`;
+  }
+  function drawHubGrid() {
+    const grid = $('#hub-grid'); if (!grid) return;
+    const d = st.hub;
+    const where = $('#hub-where');
+    if (!d || !d.tried) { grid.innerHTML = '<div class="empty"><b>Loading the resources…</b></div>'; where.textContent = ''; return; }
+    const k = st.hubKind || 'all', q = (st.hubQ || '').trim().toLowerCase();
+    const keep = { all: () => true, official: (r) => r.official, server: (r) => !r.personal, personal: (r) => r.personal, installed: (r) => !!r.installed }[k];
+    const rows = d.resources.filter(keep).filter((r) => !q || [r.name, r.title, r.summary, ...r.tags].join(' ').toLowerCase().includes(q));
+    const err = d.error ? `<div class="hub-err">Could not reach the hub: ${esc(d.error)}${d.resources.length ? ' (showing the last list)' : ''}</div>` : '';
+    grid.innerHTML = err + (rows.length ? rows.map((r) => `<div class="hub-card">
+        <div class="hub-tags"><span class="tag ${r.personal ? 'personal' : 'server'}">${r.personal ? 'PERSONAL' : 'SERVER'}</span>${r.official ? '<span class="tag official">OFFICIAL</span>' : ''}${r.ensured ? '<span class="tag" title="In server.cfg\'s start list">STARTS WITH YOUR SERVER</span>' : ''}</div>
+        <h3>${esc(r.title)}</h3>
+        <p>${esc(r.summary)}</p>
+        <div class="hub-meta"><span>v${esc(r.version)}</span><span>${kb(r.size)}</span><span>${r.downloads} downloads</span>${r.dependencies.length ? `<span title="Installed with it">needs ${esc(r.dependencies.join(', '))}</span>` : ''}</div>
+        <div class="hub-act">${hubButton(r)}<a class="hub-page" data-hubpage="${esc(r.name)}" title="Its page on resources.vimp.app">Page ↗</a></div>
+      </div>`).join('') : `<div class="empty"><b>${d.resources.length ? 'Nothing matches' : 'No resources yet'}</b>${d.resources.length ? 'Try another search or filter.' : ''}</div>`);
+    where.innerHTML = `Server resources: <b>${esc(d.resdir)}</b> · Personal: <b>${esc(d.personal)}</b> · Personal pages show in game from an upcoming VI:MP version.`;
   }
 
   // ---- profiles ----
@@ -963,6 +1018,15 @@
     if (t.closest('#confirm-no')) { st.confirm = null; return drawConfirm(); }
     const nav = t.closest('#nav a');
     if (nav) return showView(nav.dataset.view);
+    if (st.view === 'resources') {
+      const hk = t.closest('[data-hubkind]'); if (hk) { st.hubKind = hk.dataset.hubkind; return drawResources(); }
+      if (t.closest('#hub-refresh')) { t.closest('#hub-refresh').classList.add('busy'); return send({ cmd: 'hub', force: true }); }
+      if (t.closest('#hub-site')) return send({ cmd: 'hub_open' });
+      const pg = t.closest('[data-hubpage]'); if (pg) return send({ cmd: 'hub_open', name: pg.dataset.hubpage });
+      const inst = t.closest('[data-hubin]:not(.busy)');
+      if (inst) { st.hubJob = { name: inst.dataset.hubin, text: 'Downloading…' }; drawHubGrid(); return send({ cmd: 'hub_install', name: inst.dataset.hubin }); }
+      const rm = t.closest('[data-hubrm]:not(.busy)'); if (rm) return send({ cmd: 'hub_remove', name: rm.dataset.hubrm });
+    }
     if (st.view === 'host') {
       const f = st.hf;
       if (t.closest('#h-back')) return showView('all');
@@ -1170,6 +1234,13 @@
       drawVersionRow();
       if (st.view !== 'settings' && st.view !== 'host') drawDetail();
     },
+    hub(d) {
+      st.hub = d;
+      if (!d.busy) st.hubJob = null;
+      const r = $('#hub-refresh'); if (r) r.classList.remove('busy');
+      if (st.view === 'resources') drawHubGrid();
+    },
+    hubJob(j) { st.hubJob = j.busy ? j : null; if (st.view === 'resources') drawHubGrid(); },
     server(s) { const i = st.servers.findIndex((x) => x.id === s.id); if (i < 0) st.servers.push(s); else Object.assign(st.servers[i], s); drawList(); },
   };
 
@@ -1288,11 +1359,43 @@
     } else return false;
     return true;
   }
+  // Resources, on sample data: a pretend hub.
+  function sampleHub(m) {
+    if (!m.cmd.startsWith('hub')) return false;
+    if (!st.sampleHub) {
+      const r = (x) => ({ personal: false, official: false, downloads: 0, tags: [], dependencies: [], minVimp: '', installed: null, own: false, ensured: false, size: 120000, ...x });
+      st.sampleHub = { base: 'https://resources.vimp.app', tried: true, error: null, busy: false, current: '0.2.9-beta.6', resdir: 'C:\\Users\\you\\AppData\\Roaming\\ViMP\\server\\resources', personal: 'C:\\Users\\you\\AppData\\Roaming\\ViMP\\personal', resources: [
+        r({ name: 'vimp-speedometer', title: 'Speedometer', kind: 'server', summary: 'A sports car speedometer: speed, revs, gear and the car\'s health, bottom right.', official: true, downloads: 412, tags: ['hud'], version: '1.0.3', installed: '1.0.2', ensured: true }),
+        r({ name: 'oxmysql', title: 'oxmysql', kind: 'server', summary: 'oxmysql\'s API over VI:MP\'s built-in database: ESX and QBCore resources save without a MySQL server.', official: true, downloads: 380, tags: ['database'], version: '2.0.0-vimp', installed: '2.0.0-vimp', ensured: true }),
+        r({ name: 'vimp-trainer', title: 'Trainer', kind: 'server', summary: 'Spawn cars, change the weather and the time, teleport: for your own test server.', official: true, downloads: 290, version: '1.1.0' }),
+        r({ name: 'car-dealer', title: 'Car Dealer', kind: 'server', summary: 'Buy and sell cars at Vice City\'s dealerships, saved in the database.', downloads: 57, tags: ['economy'], version: '0.4.1', dependencies: ['oxmysql'] }),
+        r({ name: 'neon-hud', title: 'Neon HUD', kind: 'page', personal: true, summary: 'A neon pink overlay for your speed and health. Only you see it.', downloads: 33, tags: ['hud'], version: '0.1.0' }),
+        r({ name: 'sunset-theme', title: 'Sunset', kind: 'theme', personal: true, summary: 'Warm orange colours for VI:MP\'s chat and lists.', downloads: 12, version: '1.0.0', minVimp: '0.3.0' }),
+        r({ name: 'chat', title: 'Chat', kind: 'server', summary: 'The classic chat with commands.', downloads: 5, version: '1.0.0', own: true }),
+      ] };
+    }
+    const h = st.sampleHub;
+    const find = (n) => h.resources.find((x) => x.name === n);
+    if (m.cmd === 'hub') setTimeout(() => window.vimp.hub(h), 300);
+    else if (m.cmd === 'hub_install') {
+      const x = find(m.name); if (!x) return true;
+      h.busy = true; window.vimp.hubJob({ name: m.name, text: `Installing ${x.title} ${x.version}…`, busy: true });
+      setTimeout(() => {
+        (x.dependencies || []).forEach((n) => { const dep = find(n); if (dep && !dep.installed) { dep.installed = dep.version; dep.ensured = true; } });
+        x.installed = x.version; if (!x.personal) x.ensured = true; h.busy = false;
+        window.vimp.notice({ kind: 'ok', text: `Installed ${x.name} ${x.version}.${x.personal ? ' Only you see it.' : ' Added to your server\'s start list (My server).'}` });
+        window.vimp.hub(h);
+      }, 1200);
+    } else if (m.cmd === 'hub_remove') { const x = find(m.name); if (x) { x.installed = null; x.ensured = false; } window.vimp.notice({ kind: 'ok', text: `${m.name} taken away. It is kept in hub-backups.` }); window.vimp.hub(h); }
+    else if (m.cmd === 'hub_open') window.open(`${h.base}${m.name ? `/#/r/${m.name}` : ''}`, '_blank', 'noopener');
+    return true;
+  }
   // What the host would do with a message, on the sample data.
   function sample(m) {
     console.log('to host:', m);
     if (m.cmd === 'open') { const l = LINKS.find((x) => x[0] === m.link); if (l) window.open(`https://${l[2]}`, '_blank', 'noopener'); return; }
     if (sampleSetup(m)) return;
+    if (sampleHub(m)) return;
     const d = st.sample; if (!d) return;
     if (m.cmd === 'versions') { setTimeout(() => window.vimp.versions(sampleVersions()), 500); return; }
     if (m.cmd === 'version_use') return sampleSwitch(m.to);

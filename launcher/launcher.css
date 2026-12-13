@@ -411,3 +411,33 @@ em.beta.pin { background: var(--warn); }
 .vermatch b { color: var(--warn); font-family: var(--display); font-weight: 700; font-size: 16px; letter-spacing: .04em; text-transform: uppercase; }
 .vermatch span, .vermatch .note { color: var(--mist-2); font-size: 12px; }
 .vermatch .ver-confirm { border: 0; border-top: 1px solid rgba(255, 154, 77, .3); background: none; }
+
+/* ---- resources (resources.vimp.app) ---- */
+main.only-res { grid-template-columns: 1fr; }
+main.only-res .list, main.only-res .detail { display: none; }
+.respage .lead { color: var(--mist); max-width: 900px; margin: -12px 0 16px; line-height: 1.5; }
+.respage .lead b { color: var(--sand); font-weight: 500; }
+.hub-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.hub-bar .field { flex: 1; min-width: 240px; max-width: 420px; }
+.hub-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+.hub-grid .empty, .hub-err { grid-column: 1 / -1; }
+.hub-err { color: var(--warn); border: 1px solid rgba(255,194,71,.4); padding: 10px 14px; }
+.hub-card { display: flex; flex-direction: column; gap: 8px; padding: 16px; background: var(--night-0); border: 1px solid var(--night-3); }
+.hub-card:hover { border-color: var(--line); }
+.hub-card h3 { font-family: var(--display); font-weight: 800; font-size: 22px; text-transform: uppercase; letter-spacing: .02em; line-height: 1.05; }
+.hub-card p { color: var(--mist); font-size: 13px; line-height: 1.45; flex: 1; }
+.hub-tags .tag { margin: 0 6px 0 0; }
+.tag.server { color: var(--sunset, #ff9a4d); border-color: rgba(255,154,77,.5); }
+.tag.personal { color: var(--aqua); }
+.tag.official { color: var(--night-0); background: var(--flamingo); border-color: var(--flamingo); }
+.hub-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--mist-2); font-size: 12px; }
+.hub-act { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.hub-act .install { border-color: var(--flamingo); color: var(--flamingo); }
+.hub-act .install:hover { background: var(--flamingo); color: var(--night-0); }
+.hub-act .ok-btn { color: var(--ok); border-color: rgba(62,224,161,.45); }
+.hub-act .ghost { border-color: transparent; color: var(--mist-2); }
+.hub-act .ghost:hover { color: var(--danger); border-color: var(--danger); }
+.hub-page { margin-left: auto; color: var(--mist-2); font-size: 13px; cursor: pointer; }
+.hub-page:hover { color: var(--sand); }
+.hub-where { margin-top: 18px; color: var(--mist-2); font-size: 12px; line-height: 1.6; }
+.hub-where b { color: var(--mist); font-weight: 500; word-break: break-all; }
