@@ -126,6 +126,11 @@ VI:MP's own, not FiveM's.
 `set vimp_pvp_commands off` in `server.cfg` takes `/passive`, `/pvp` and `/team` from the players, for servers that
 decide PvP themselves: the rule stays what `vimp_pvp` says, and those words are free for a resource to register.
 
+The commands the server answers (those three, the admin ones and every RegisterCommand) are listed in its
+`/info.json` as `"vimpChat":{"commands":[...],"tp":false}`: VI:MP clients send them to the server, list them in
+`/help` and complete them with Tab. `set vimp_chat_tp on` lets players use the client's `/tp` (to a player or to
+coordinates); it is off by default. A resource can also allow it with `setr vimp_chat_tp 1`.
+
 ## playerConnecting
 
 As in FiveM: `name`, `setKickReason` and `deferrals`, with `source` the temporary id of the player.

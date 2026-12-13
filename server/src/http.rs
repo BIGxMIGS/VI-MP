@@ -18,6 +18,9 @@ pub struct Info {
     pub resources: Vec<String>,
     /// The convars set with `sets` (public by definition), in order.
     pub vars: Vec<(String, String)>,
+    /// The chat commands the server answers (Core::chat_commands) and whether /tp is allowed: "vimpChat".
+    pub chat_commands: Vec<String>,
+    pub chat_tp: bool,
 }
 
 pub(crate) fn esc(s: &str) -> String {
@@ -53,11 +56,15 @@ impl Info {
                 if self.var("sv_maxClients").is_none() {
                     vars.push(format!("\"sv_maxClients\":{}", esc(&self.max.to_string())));
                 }
+                let cmds: Vec<String> = self.chat_commands.iter().map(|c| esc(c)).collect();
+                // FXServer's fields, then VI:MP's chat: the clients' /help lists these commands and sends them here.
                 Some(format!(
-                    "{{\"enhancedHostSupport\":false,\"resources\":[{}],\"server\":{},\"vars\":{{{}}},\"version\":0}}",
+                    "{{\"enhancedHostSupport\":false,\"resources\":[{}],\"server\":{},\"vars\":{{{}}},\"version\":0,\"vimpChat\":{{\"commands\":[{}],\"tp\":{}}}}}",
                     res.join(","),
                     esc(&format!("VI:MP {}", self.version)),
-                    vars.join(",")
+                    vars.join(","),
+                    cmds.join(","),
+                    self.chat_tp
                 ))
             }
             // The players' addresses are not given out: FXServer also answers a fixed one.
@@ -139,10 +146,12 @@ mod tests {
             players: vec![(1, "Ana".into()), (2, "Eva \"the boss\"".into())],
             resources: vec!["pma-voice".into(), "hello".into()],
             vars: vec![("sv_hostname".into(), "My server".into()), ("tags".into(), "rp, en".into())],
+            chat_commands: vec!["passive".into(), "kick".into(), "car".into()],
+            chat_tp: true,
         };
         assert_eq!(
             i.respond("/info.json").unwrap(),
-            r#"{"enhancedHostSupport":false,"resources":["pma-voice","hello"],"server":"VI:MP 0.1.0","vars":{"sv_hostname":"My server","tags":"rp, en","sv_maxClients":"32"},"version":0}"#
+            r#"{"enhancedHostSupport":false,"resources":["pma-voice","hello"],"server":"VI:MP 0.1.0","vars":{"sv_hostname":"My server","tags":"rp, en","sv_maxClients":"32"},"version":0,"vimpChat":{"commands":["passive","kick","car"],"tp":true}}"#
         );
         assert_eq!(
             i.respond("/players.json?x=1").unwrap(),

@@ -34,10 +34,14 @@ void drawRect(float x, float y, float w, float h, uint32_t rgba) {
     g_out->FillRectangle(&b, x * g_w, y * g_h, w * g_w, h * g_h);
 }
 void drawText(const char* utf8, float x, float y, float size, uint32_t rgba, int) {
-    Gdiplus::Font f(L"Segoe UI", size * g_h, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    // ViceHook's face is Segoe UI SemiBold (kit::plainMeasure measures with it), drawn as typographic text.
+    Gdiplus::FontFamily fam(L"Segoe UI Semibold");
+    Gdiplus::Font f(fam.IsAvailable() ? &fam : Gdiplus::FontFamily::GenericSansSerif(), size * g_h, Gdiplus::FontStyleRegular,
+                    Gdiplus::UnitPixel);
     Gdiplus::SolidBrush b(colour(rgba));
     std::wstring w = kit::wide(utf8);
-    g_out->DrawString(w.c_str(), -1, &f, Gdiplus::PointF(x * g_w, y * g_h), &b);
+    Gdiplus::StringFormat fmt(Gdiplus::StringFormat::GenericTypographic());
+    g_out->DrawString(w.c_str(), -1, &f, Gdiplus::PointF(x * g_w, y * g_h), &fmt, &b);
 }
 int createTexture(const char* utf8Path) {
     g_tex.push_back(Gdiplus::Bitmap::FromFile(kit::wide(utf8Path).c_str()));
@@ -196,6 +200,42 @@ int wmain(int argc, wchar_t** argv) {
                       {N, "Close the game", "", "", 0}};
             v.sel = 26;
             menu(v);
+        } else if (scene == 12 || scene == 13 || scene == 14) {
+            // The new chat (chatBox): 12 typing with a selection and history, 13 a command with its list, 14 not typing.
+            badge({1, "Leonida Roleplay", "Alex", "", 38});
+            if (pass == 0) {
+                g_chat.clear();
+                chatLine("", "Tomas R. joined the server", kMist);
+                chatLine("Lucia", "heading to the port, race at 10", kAqua);
+                chatLine("Mateo", "/me waves from the pier", kSunset);
+                chatLine("Tomas R.", "on my way, I am in Ocean Beach. Somebody bring the fast car, the long bridge "
+                                     "is closed and we go around by the highway past the stadium", kFlamingo);
+                chatNote("tp", "to Lucia (#4), 312 m");
+                chatNote("pos", "1204.5 -3311.2 21.0 · heading 92 (copied)");
+                chatLine("Alex", "give me 2 min", kSun);
+                for (size_t i = 0; i < g_chat.size(); ++i) g_chat[i].born = g_now - 1000 * (g_chat.size() - i);
+            }
+            ChatView v;
+            v.typing = scene != 14;
+            v.lastEdit = g_now;
+            if (scene == 12) {
+                v.entry = "meet at the port at 10, bring the fast car";
+                v.cur = v.entry.size();
+                v.selLo = 27;
+                v.selHi = v.entry.size();
+                v.pick = 2;
+            } else if (scene == 13) {
+                v.entry = "/p";
+                v.cur = 2;
+                v.hints = {{"players", "", "who is in the server, with ids and distances"},
+                           {"pos", "", "where you are (copied to the clipboard)"},
+                           {"ping", "", "your ping to the server"},
+                           {"passive", "[status]", "passive mode: nobody can hurt you, you hurt nobody", true},
+                           {"pvp", "[status]", "back to PvP", true}};
+                v.hintSel = 1;
+            }
+            chatBox(v);
+            if (scene == 14) fpsBadge(61);
         } else if (scene == 11) {
             joinScreen({2, "Leonida Roleplay · 190.12.44.7:7788", "Alex", "DOWNLOADING RESOURCES", "sessionmanager/shared.lua", 0.54f, 3,
                         {"Connecting to 190.12.44.7:7788", "Sending handshake...", "Requesting resources...", "Downloading sessionmanager/fxmanifest.lua",

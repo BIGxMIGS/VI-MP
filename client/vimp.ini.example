@@ -221,6 +221,21 @@ chat=1
 ; chat is drawn (that frame stood still 549 ms in a test). 0: as before. [ui: chat font loaded ahead in N ms]
 chat_font_warm=1
 chat_key=Enter
+;
+; The chat's look: new (plates with the sender's colour, long lines wrapped, times and scrolling while typing, the
+; commands that fit what you type) or classic (as it was before). The entry line's keys work in both: Left/Right,
+; Home/End, Ctrl for words, Shift selects, Ctrl+A, Ctrl+C/X/V (Windows' clipboard), Up/Down the lines you sent, Tab
+; completes a command. While typing, PgUp/PgDn scroll back, Ctrl+Up/Down pick a line and Ctrl+C copies it.
+chat_style=new
+; Lines shown while not typing, and while typing.
+chat_lines=7
+chat_lines_typing=12
+; Our chat commands: /help, /clear, /me, /players, /id, /pos, /tp (if the server allows it), /time, /kill, /ping,
+; /fps. The server's (/passive, /pvp, /team, admin and resource commands) go to it; /help lists both. 0: none of
+; ours, every line goes to the server as before.
+chat_commands=1
+; 1: a /command that neither we nor the server have goes to the server anyway (as it did before). 0: a note.
+chat_unknown_send=0
 
 ; The game's phone. disable_phone=1: control action phone_action is disabled every frame (VI's controls are the
 ; joaat of V's names: INPUT_PHONE, whatever opens it; -1: none), and the game never sees the keys in phone_key

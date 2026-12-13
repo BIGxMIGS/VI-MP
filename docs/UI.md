@@ -27,6 +27,20 @@ UI, and images, so `ui_kit.h` draws each string in Barlow Condensed into a textu
   typed with the game window's keyboard layout, accents with dead keys included (´ then a gives á). What players type
   is drawn in ViceHook's own Segoe UI, not as textures: every texture stays until the game closes, and a chat would
   run out of them. Each line also goes to `vimp.log` as `chat: ...`.
+  With `chat_style=new` (the default) each line sits on a plate with an edge in the sender's colour, long
+  lines wrap, `/me` lines read "* Name waves", and the answers of our commands carry a small tag (HELP, TP, POS).
+  The entry line is a text field: Left/Right, Home/End, Ctrl for whole words, Shift to select, Ctrl+A, Ctrl+C/X/V
+  with Windows' clipboard (also Ctrl+Insert, Shift+Insert, Shift+Delete), Up/Down for the lines sent before, Tab to
+  complete a command (again: the next one that fits). While it is open: 12 lines with their times, PgUp/PgDn scroll
+  back through the last 200, Ctrl+Up/Down pick one and Ctrl+C copies it. A line that starts with `/` shows the
+  commands that fit, ours in aqua and the server's in orange. `chat_style=classic` draws it as before.
+- **Chat commands** (client/chatcmd.h): `/help [command]`, `/clear`, `/me <action>`, `/players`, `/id`, `/pos`
+  (also copied to the clipboard), `/tp <id | name | x y z>` (only if the server allows it: `vimp_chat_tp on`),
+  `/time [hh[:mm] | day | night]` (only in your game), `/kill`, `/ping`, `/fps` (again: a counter, top centre).
+  A server lists the commands it answers in its info.json (`"vimpChat"`: /passive, /pvp, /team, the admin ones and
+  the resources' RegisterCommand); those go to it, even with the name of one of ours, and `/help` lists them. A
+  command neither we nor the server have stays here with a note (`chat_unknown_send=1`: sent anyway). An older
+  server lists nothing: every command we do not run goes to it, as before.
 - **Settings menu**, in the middle (`menu_key`, F2: Esc is the game's own menu): the debug panel, name tags and their
   distance, the player list, notices, the text chat, the interface size, and the voice chat (on or off, push to talk
   or open microphone, volume, microphone gain). Up and down choose a row, left and right or Enter change it, Esc or F2
@@ -52,6 +66,11 @@ without a native that is not tested yet.
 | `tags` | 1 | 0: no tags |
 | `chat` | 1 | 0: no chat lines are shown and T does nothing |
 | `chat_key` | Enter | the key that opens the chat: Enter (the main one or the keypad's), a letter, a digit or F1 to F24 |
+| `chat_style` | new | `classic`: the chat as it was before (the keys of the entry line stay) |
+| `chat_lines` | 7 | lines shown while not typing (1 to 30) |
+| `chat_lines_typing` | 12 | lines shown while typing (1 to 40) |
+| `chat_commands` | 1 | 0: none of our commands (/help, /tp...): every line goes to the server as before |
+| `chat_unknown_send` | 0 | 1: a command neither we nor the server have goes to the server anyway (as before) |
 | `disable_phone` | 1 | 1: `phone_action` is disabled every frame and the game never sees `phone_key`, so the phone does not open (F2: Game phone off). 2: also puts the phone away if it comes out anyway; untested. 0: off |
 | `phone_key` | T | Keys kept from the game, comma separated (letters, digits, F1-F24, UP DOWN LEFT RIGHT; `none`). Under larp T is the pad's d-pad up (controls.ini `dpad_up = UP, T`). The chat still gets them |
 | `phone_action` | INPUT_PHONE | The control action disabled: VI's controls are the joaat of V's names (INPUT_PHONE = 0x4CF871D0, seen by `controls`). A name, `0x<hash>`, a number, or -1 for none |
@@ -68,5 +87,6 @@ goes down for 4 s out of every 30, one has a pistol and aims half the time, and 
 
 ## Still to do
 
-- Chat: no history to scroll back, no commands yet (`/me`, FiveM's `chat` resource and its `chatMessage` event).
+- Chat: FiveM's `chat` resource and its `chatMessage` event; `/weather` (SET_WEATHER_TYPE takes arguments not yet
+  known in this game, and VI's weather names are unknown); the mouse to select lines.
 - Tags show through walls: there is no visibility test.

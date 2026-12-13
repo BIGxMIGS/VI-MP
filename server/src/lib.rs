@@ -112,6 +112,9 @@ pub struct Config {
     /// vimp_jacking: a player may take a seat from another player (blob::SEAT_REQUEST_JACK). Off: such a request
     /// is refused as taken, as before.
     pub jacking: bool,
+    /// vimp_chat_tp: players may use /tp in the chat (to a player or to coordinates; the client moves itself). Off by
+    /// default; info.json says it ("vimpChat") and new clients ask it there.
+    pub chat_tp: bool,
     /// vimp_weapon_drops (on by default): weapons players drop lie on the ground for everyone and can be picked up
     /// (`drops`). Off: the server answers no HELLO_DROPS, so clients drop nothing.
     pub weapon_drops: bool,
@@ -173,6 +176,7 @@ impl Default for Config {
             password: None,
             pvp: pvp::Rule::default(),
             jacking: true,
+            chat_tp: false,
             weapon_drops: true,
             client_logs: false,
             client_logs_dir: "client-logs".into(),
@@ -1786,6 +1790,25 @@ impl Core {
         for i in to {
             self.blob_to(i, blob::KIND_CHAT, &body);
         }
+    }
+
+    /// The chat commands this server answers, for info.json ("vimpChat"): the PvP ones (vimp_pvp_commands), the
+    /// admin ones and the resources' (RegisterCommand). A client sends these to the server and runs its own others.
+    pub fn chat_commands(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        if self.cfg.pvp_commands {
+            out.extend(["passive", "pvp", "team"].map(String::from));
+        }
+        out.extend(admin::COMMANDS.iter().map(|c| c.to_string()));
+        let mut scripts: Vec<String> = self.script_commands.iter().filter(|c| !out.contains(c)).cloned().collect();
+        scripts.sort();
+        out.extend(scripts);
+        out
+    }
+
+    /// vimp_chat_tp: whether players may /tp.
+    pub fn chat_tp(&self) -> bool {
+        self.cfg.chat_tp
     }
 
     /// The commands the server scripts have registered now.

@@ -180,6 +180,14 @@ target_compile_options(aim_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(combat_test combat_test.cpp)
 target_compile_options(combat_test PRIVATE /W4 /EHsc /utf-8)
 
+# chatedit_test: the chat's entry line as a text field (chatedit.h: cursor, selection, words, paste, history), no game.
+add_executable(chatedit_test chatedit_test.cpp)
+target_compile_options(chatedit_test PRIVATE /W4 /EHsc /utf-8)
+
+# chatcmd_test: the chat's commands (chatcmd.h: words, coordinates, times, players, the server's list, Tab), no game.
+add_executable(chatcmd_test chatcmd_test.cpp)
+target_compile_options(chatcmd_test PRIVATE /W4 /EHsc /utf-8)
+
 # ui_preview: the in-game interface (ui_kit.h) drawn on a picture, no game (see ui_preview.cpp).
 add_executable(ui_preview ui_preview.cpp ui_fonts.rc)
 target_compile_options(ui_preview PRIVATE /W4 /EHsc /utf-8)

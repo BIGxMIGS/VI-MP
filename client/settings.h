@@ -299,6 +299,13 @@ std::vector<Opt>& opts() {
     o.push_back(toggle("notices", "Interface", "Notices", "When the link drops or comes back, and for /car and drops.",
                        &ui::s.notices));
     o.push_back(toggle("chat", "Interface", "Text chat", "Off: no chat lines and Enter does nothing.", &ui::g_chatOn));
+    {
+        Opt c{"chat_style", "Interface", "Chat look", "New: plates, wrapped lines, times and commands. Classic: as before.",
+              {{"new", "New"}, {"classic", "Classic"}}, false, false};
+        c.get = [] { return std::string(ui::g_chatNew ? "new" : "classic"); };
+        c.set = [](const std::string& v) { ui::g_chatNew = v != "classic"; };
+        o.push_back(c);
+    }
     o.push_back(toggle("disable_phone", "Interface", "Game phone off",
                        "On: the game's phone does not open (INPUT_PHONE disabled, and the T key kept from the game).",
                        &g_phoneOff));

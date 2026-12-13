@@ -807,18 +807,56 @@ inline void notices() {
 }
 
 // The chat, bottom left above the badge: the last lines, each on a faint plate. With `typing`, the entry line.
-struct ChatLine { std::string name, body; uint32_t colour; uint64_t born; };  // name "": a system line
+// kind: what drew it (chatBox, the new look, tells them apart; chat, the classic one, only by the name).
+enum ChatKind { CHAT_PLAYER, CHAT_SYSTEM, CHAT_NOTE, CHAT_ME };
+struct ChatLine {
+    std::string name, body;  // name "": a system line
+    uint32_t colour;
+    uint64_t born;
+    int kind = CHAT_PLAYER;
+    std::string stamp;       // "14:05", the local time it came
+    // chatBox's rows for this line, kept until the width or the size changes.
+    std::vector<std::string> rows;
+    float rowsW = -1, rowsSize = -1;
+};
 inline std::deque<ChatLine> g_chat;
 constexpr uint64_t kChatMs = 14000;
+constexpr size_t kChatKept = 200;  // lines kept to scroll back through (40 before)
 
 inline uint32_t nameColour(uint32_t id) {
     static const uint32_t c[] = {kAqua, kSunset, kFlamingo, kSun};
     return c[id % 4];
 }
 
+inline std::string clockStamp() {
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    char b[8];
+    snprintf(b, sizeof b, "%02d:%02d", t.wHour, t.wMinute);
+    return b;
+}
+
+inline void chatPush(ChatLine l) {
+    while (g_chat.size() >= kChatKept) g_chat.pop_front();
+    l.stamp = clockStamp();
+    g_chat.push_back(std::move(l));
+}
+
 inline void chatLine(const std::string& name, const std::string& body, uint32_t colour) {
-    if (g_chat.size() >= 40) g_chat.pop_front();
-    g_chat.push_back({name, body, colour, g_now});
+    ChatLine l{name, body, colour, g_now};
+    l.kind = name.empty() ? CHAT_SYSTEM : CHAT_PLAYER;
+    // "/me waves" from a player: drawn as "* Name waves" (the classic look shows the line as it came).
+    if (!name.empty() && body.size() > 4 && (body[0] == '/') && (body[1] == 'm' || body[1] == 'M') &&
+        (body[2] == 'e' || body[2] == 'E') && body[3] == ' ' && body.find_first_not_of(' ', 4) != std::string::npos)
+        l.kind = CHAT_ME;
+    chatPush(std::move(l));
+}
+
+// An answer of ours (a command's), only in this game: a small tag ("HELP", "TP") and the text.
+inline void chatNote(const std::string& tag, const std::string& body, uint32_t colour = kAqua) {
+    ChatLine l{tag, body, colour, g_now};
+    l.kind = CHAT_NOTE;
+    chatPush(std::move(l));
 }
 
 // Text in ViceHook's own face (Segoe UI SemiBold), for what players type: every new string drawn with `text`
@@ -903,6 +941,253 @@ inline void chat(bool typing, const std::string& entry) {
         else plain(it->body, tx, ty + u(1), bodySize, kSand, a);
         y -= lineH;
     }
+}
+
+// ---- the chat, new look (chat_style=new; chat above is chat_style=classic) -------------------------------------
+// The lines on dark plates with a slanted edge in the sender's colour, long ones in several rows; the entry bar with
+// a SAY / CMD chip, the brand's stripe under it, a cursor that moves, the selection, and the commands that fit what
+// is typed. While typing: more lines, their times, scrolling back (PgUp/PgDn) and one picked to copy (Ctrl+Up/Down).
+struct ChatHint { std::string name, args, what; bool server = false; };
+
+struct ChatView {
+    bool typing = false;
+    std::string entry;            // UTF-8
+    size_t cur = 0, selLo = 0, selHi = 0;  // byte offsets; selLo == selHi: nothing selected
+    size_t maxChars = 150;
+    uint64_t lastEdit = 0;        // the caret stays lit a moment after a key
+    int lines = 7, linesTyping = 12;
+    int scroll = 0;               // lines back from the newest
+    int pick = -1;                // the picked line, counted back from the newest (-1: none)
+    std::vector<ChatHint> hints;  // the commands that fit the first word (or the one being given its arguments)
+    int hintSel = 0;
+    bool hintUsage = false;       // the hint is the usage of the command typed, not a list to pick from
+    std::string flash;            // "COPIED", "PASTED 12": in the bar for a moment
+    uint64_t flashAt = 0;
+    float width = 660;            // design pixels
+};
+
+// `s` cut into rows (between words, else anywhere) at most `first` wide for the first and `rest` for the others, in
+// the players' face (plainMeasure).
+inline std::vector<std::string> plainWrap(const std::string& s, float size, float first, float rest) {
+    std::vector<std::string> out;
+    if (plainMeasure(s, size) <= first) { out.push_back(s); return out; }
+    std::string line;
+    size_t i = 0;
+    auto max = [&] { return out.empty() ? first : rest; };
+    while (i < s.size() && out.size() < 12) {
+        size_t end = s.find(' ', i + 1);
+        if (end == std::string::npos) end = s.size();
+        std::string word = s.substr(i, end - i);
+        if (plainMeasure(line + word, size) <= max()) {
+            line += word;
+            i = end;
+        } else if (!line.empty()) {
+            out.push_back(line);
+            line.clear();
+            if (s[i] == ' ') ++i;
+        } else {  // one word wider than a row: as much of it as fits, whole characters
+            size_t n = 0;
+            while (n < word.size()) {
+                size_t next = n + 1;
+                while (next < word.size() && (static_cast<unsigned char>(word[next]) & 0xC0) == 0x80) ++next;
+                if (n && plainMeasure(word.substr(0, next), size) > max()) break;
+                n = next;
+            }
+            out.push_back(word.substr(0, n));
+            i += n;
+        }
+    }
+    if (!line.empty()) out.push_back(line);
+    return out;
+}
+
+// The entry line's text from byte `from` that fits in `room`, as [from, to).
+inline size_t fitTo(const std::string& s, size_t from, float room, float size) {
+    size_t to = from;
+    while (to < s.size()) {
+        size_t next = to + 1;
+        while (next < s.size() && (static_cast<unsigned char>(s[next]) & 0xC0) == 0x80) ++next;
+        if (plainMeasure(s.substr(from, next - from), size) > room) break;
+        to = next;
+    }
+    return to;
+}
+
+inline size_t g_entryFrom = 0;  // the first byte of the entry line shown (a long line scrolls with the cursor)
+
+inline void chatBox(const ChatView& v) {
+    const float x = u(24), w = u(v.width), size = u(21), body = std::round(size * 0.86f), rowH = u(27);
+    float bottom = H - u(24) - u(40) - u(20);
+    const bool cmd = !v.entry.empty() && v.entry[0] == '/';
+    if (v.typing) {
+        // ---- the entry bar ----
+        const float h = u(42), y = bottom - h;
+        plate(x, y, w, h, kNight0, 0.9f);
+        stripe(x, y + h, w * 0.42f, u(3), 1);
+        const std::string chipText = cmd ? "CMD" : "SAY";
+        const uint32_t chipCol = cmd ? kAqua : kFlamingo;
+        const float chipW = measure(chipText, u(15), XBOLD, 100) + u(22) + lean(h - u(12));
+        slant(x + u(8), y + u(6), chipW, h - u(12), chipCol, 1);
+        text(chipText, x + u(8) + chipW / 2, y + (h - u(15) * 1.2f) / 2 + u(1), u(15), XBOLD, kNight0, 1, 1, false, 100);
+        float tx = x + u(8) + chipW + u(12);
+        // On the right: how much is typed (near the limit, amber), or what the keys do.
+        float right = x + w - lean(h) - u(10);
+        size_t n = 0;
+        for (unsigned char c : v.entry) n += (c & 0xC0) != 0x80;
+        const bool flashing = !v.flash.empty() && g_now - v.flashAt < 1400;
+        if (flashing) {
+            right -= text(v.flash, right, y + (h - u(14) * 1.2f) / 2 + u(1), u(14), XBOLD, kOk, 1, 2, false, 100) + u(12);
+        } else if (v.entry.empty()) {
+            text("/HELP COMMANDS · ESC CLOSE", right, y + (h - u(14) * 1.2f) / 2 + u(1), u(14), SEMI, kMist2, 1, 2, false, 100);
+        } else {
+            char b[24];
+            snprintf(b, sizeof b, "%zu/%zu", n, v.maxChars);
+            float cw = plainMeasure(b, std::round(u(15)));
+            plain(b, right - cw, y + (h - u(15) * 1.25f) / 2, std::round(u(15)), n + 10 >= v.maxChars ? kWarn : kMist2, 1);
+            right -= cw + u(12);
+        }
+        // The text, scrolled so that the cursor shows.
+        const float room = std::max(u(60), right - tx - u(12));
+        const std::string& e = v.entry;
+        if (g_entryFrom > e.size() || plainMeasure(e, body) <= room) g_entryFrom = 0;
+        if (v.cur < g_entryFrom) g_entryFrom = v.cur;
+        while (g_entryFrom < v.cur && plainMeasure(e.substr(g_entryFrom, v.cur - g_entryFrom), body) > room) {
+            ++g_entryFrom;
+            while (g_entryFrom < e.size() && (static_cast<unsigned char>(e[g_entryFrom]) & 0xC0) == 0x80) ++g_entryFrom;
+        }
+        const size_t from = g_entryFrom, to = fitTo(e, from, room, body);
+        const float ty = y + (h - body * 1.25f) / 2;
+        auto at = [&](size_t i) { i = std::clamp(i, from, to); return tx + plainMeasure(e.substr(from, i - from), body); };
+        if (v.selHi > v.selLo && v.selHi > from && v.selLo < to) {
+            float a0 = at(v.selLo), a1 = at(v.selHi);
+            rect(a0, y + u(8), a1 - a0, h - u(16), kAqua, 0.42f);
+        }
+        plain(e.substr(from, to - from), tx, ty, body, kSand, 1);
+        if (from > 0) rect(tx - u(7), y + u(12), u(2), h - u(24), kMist2, 1);   // more to the left
+        if (to < e.size()) rect(tx + room + u(5), y + u(12), u(2), h - u(24), kMist2, 1);  // and to the right
+        bool lit = g_now - v.lastEdit < 600 || (g_now / 530) % 2 == 0;
+        if (lit) rect(std::round(at(v.cur)), y + u(9), u(2), h - u(18), cmd ? kAqua : kFlamingo, 1);
+        bottom = y - u(10);
+
+        // ---- the commands that fit ----
+        if (!v.hints.empty()) {
+            const float hh = u(30), pad = u(12);
+            const size_t most = std::min<size_t>(v.hints.size(), 6);
+            float colW = 0;
+            for (size_t i = 0; i < most; ++i) colW = std::max(colW, measure("/" + v.hints[i].name, u(19), XBOLD, 15));
+            const float panelH = most * hh + u(10) + (v.hints.size() > most ? hh * 0.8f : 0);
+            const float py = bottom - panelH;
+            rect(x, py, w * 0.86f, panelH, kNight0, 0.88f);
+            rect(x, py, u(3), panelH, kAqua, 1);
+            float ry = py + u(5);
+            for (size_t i = 0; i < most; ++i) {
+                const ChatHint& hn = v.hints[i];
+                const bool sel = !v.hintUsage && static_cast<int>(i) == v.hintSel;
+                if (sel) {
+                    rect(x + u(3), ry, w * 0.86f - u(3), hh, kNight2, 1);
+                    rect(x, ry, u(3), hh, kFlamingo, 1);
+                }
+                float hx = x + pad, hy = ry + (hh - u(19) * 1.2f) / 2;
+                text("/" + hn.name, hx, hy, u(19), XBOLD, hn.server ? kSunset : kAqua, 1, 0, false, 15);
+                hx += colW + u(12);
+                if (!hn.args.empty()) hx += text(hn.args, hx, hy + u(1), u(17), SEMI, kSand, 1, 0, false, 15) + u(12);
+                text(hn.what, hx, hy + u(1), u(17), SEMI, kMist, 1, 0, false, 15);
+                if (hn.server) text("SERVER", x + w * 0.86f - pad, hy + u(3), u(13), BOLD, kMist2, 1, 2, false, 100);
+                ry += hh;
+            }
+            if (v.hints.size() > most) {
+                char b[40];
+                snprintf(b, sizeof b, "+%zu MORE · TAB", v.hints.size() - most);
+                text(b, x + pad, ry + u(2), u(14), SEMI, kMist2, 1, 0, false, 100);
+            }
+            bottom = py - u(8);
+        }
+    }
+
+    // ---- the lines, newest at the bottom ----
+    const float maxW = w - u(20), indent = u(14);
+    const int most = v.typing ? v.linesTyping : v.lines;
+    int skip = v.typing ? std::max(0, v.scroll) : 0, shown = 0, index = 0;
+    float y = bottom;
+    if (v.typing && skip > 0) {
+        char b[48];
+        snprintf(b, sizeof b, "%d NEWER BELOW · PGDN", skip);
+        float bw = measure(b, u(14), BOLD, 100) + u(24);
+        y -= u(24);
+        slant(x, y, bw, u(22), kSun, 1);
+        text(b, x + bw / 2, y + (u(22) - u(14) * 1.2f) / 2 + u(1), u(14), BOLD, kNight0, 1, 1, false, 100);
+        y -= u(6);
+    }
+    for (auto it = g_chat.rbegin(); it != g_chat.rend() && shown < most; ++it, ++index) {
+        if (index < skip) continue;
+        const uint64_t age = g_now - it->born;
+        if (!v.typing && age > kChatMs) break;
+        const float a = v.typing || age < kChatMs - 1000 ? 1.0f : (kChatMs - age) / 1000.0f;
+        ChatLine& l = const_cast<ChatLine&>(*it);
+        // What goes before the text on the first row: the time (typing), the name, a tag or "*".
+        const float stampW = v.typing ? plainMeasure("00:00", std::round(u(15))) + u(10) : 0;
+        float headW = 0;
+        std::string head = l.name;
+        if (l.kind == CHAT_PLAYER) headW = measure(head, size, XBOLD, 15) + u(8);
+        else if (l.kind == CHAT_ME) head = "* " + l.name, headW = measure(head, size, XBOLD, 15) + u(8);
+        else if (l.kind == CHAT_NOTE) head = upper(l.name), headW = measure(head, u(14), XBOLD, 100) + u(16) + lean(u(18)) + u(8);
+        const std::string& said = l.kind == CHAT_ME ? l.body.substr(std::min(l.body.size(), l.body.find_first_not_of(' ', 4))) : l.body;
+        if (l.rowsW != maxW || l.rowsSize != body || l.rows.empty()) {
+            l.rows = plainWrap(said, body, std::max(u(80), maxW - stampW - headW - u(16)), maxW - indent - u(16));
+            if (l.rows.empty()) l.rows.push_back("");
+            l.rowsW = maxW;
+            l.rowsSize = body;
+        }
+        const bool picked = v.typing && v.pick == index;
+        // Bottom row first.
+        for (size_t r = l.rows.size(); r-- > 0;) {
+            y -= rowH;
+            const bool first = r == 0;
+            const float lead = first ? stampW + headW : indent;
+            const float rw = lead + plainMeasure(l.rows[r], body) + u(26);
+            const uint32_t edge = l.kind == CHAT_SYSTEM ? kMist2 : l.colour;
+            rect(x, y, picked ? w : std::min(rw, w), rowH - u(2), picked ? kNight2 : kNight0, (picked ? 0.95f : 0.58f) * a);
+            rect(x, y, u(picked ? 4.0f : 3.0f), rowH - u(2), picked ? kFlamingo : edge, a);
+            float tx = x + u(12), ty = y + (rowH - u(2) - size * 1.2f) / 2;
+            if (first) {
+                if (v.typing) {
+                    plain(l.stamp, tx, ty + u(4), std::round(u(15)), kMist2, a);
+                    tx += stampW;
+                }
+                if (l.kind == CHAT_PLAYER || l.kind == CHAT_ME) {
+                    text(head, tx, ty, size, XBOLD, l.colour, a, 0, true, 15);
+                    tx += headW;
+                } else if (l.kind == CHAT_NOTE) {
+                    float cw = headW - u(8), ch = u(18);
+                    slant(tx, y + (rowH - u(2) - ch) / 2, cw, ch, l.colour, a);
+                    text(head, tx + cw / 2, y + (rowH - u(2) - u(14) * 1.2f) / 2 + u(1), u(14), XBOLD, kNight0, a, 1, false, 100);
+                    tx += headW;
+                }
+            } else {
+                tx = x + u(12) + indent;
+            }
+            const uint32_t ink = l.kind == CHAT_SYSTEM ? kMist : l.kind == CHAT_ME ? kSun : kSand;
+            plain(l.rows[r], tx, ty + u(1), body, ink, a);
+            if (picked && first) text("CTRL+C COPY", x + w - u(10), ty + u(4), u(13), BOLD, kFlamingo, 1, 2, false, 100);
+        }
+        y -= u(2);
+        ++shown;
+    }
+    if (v.typing && index < static_cast<int>(g_chat.size()) && shown >= most)
+        text("PGUP OLDER", x + u(4), y - u(20), u(13), BOLD, kMist2, 1, 0, false, 100);
+}
+
+// /fps's counter, top centre: frames a second, its colour how smooth.
+inline void fpsBadge(int fps) {
+    char b[24];
+    snprintf(b, sizeof b, "%d", fps);
+    const float h = u(30), size = std::round(u(19));
+    const float nw = plainMeasure(b, size), lw = measure("FPS", u(13), XBOLD, 100);
+    const float w = nw + lw + u(34) + lean(h), x = std::round((W - w) / 2), y = u(14);
+    plate(x, y, w, h, kNight0, 0.85f);
+    rect(x, y, u(3), h, fps >= 50 ? kOk : fps >= 30 ? kWarn : kDanger, 1);
+    plain(b, x + u(14), y + (h - size * 1.25f) / 2, size, kSand, 1);
+    text("FPS", x + u(14) + nw + u(8), y + (h - u(13) * 1.2f) / 2 + u(1), u(13), XBOLD, kMist, 1, 0, false, 100);
 }
 
 // A level meter, segments lit from the left: green, then amber, then red; `mark` is a tick (-1: none).

@@ -277,12 +277,25 @@ std::mutex g_serverVerMu;
 std::string g_serverVer;
 bool g_serverVerAsked = false;
 
-void askServerVersion() {
+// What the server says of its chat commands (info.json, chatcmd::serverChat), asked as we join, again for /help and
+// every minute, so a resource's new command is known.
+std::mutex g_srvChatMu;
+chatcmd::ServerChat g_srvChat;
+uint64_t g_srvChatAt = 0;
+// The same info.json also says which chat commands the server has ("vimpChat", chatcmd.h). Set by the thread below.
+void setServerChat(const chatcmd::ServerChat& c);
+std::atomic<bool> g_infoAsking{false};
+
+// `version`: also the version (once, as we join); without it only the chat's commands (again for /help, each minute).
+void askServerVersion(bool version = true) {
+    if (g_infoAsking.exchange(true)) return;  // one question at a time
     std::string host = g_cfg.server, port = "7788";
     size_t colon = host.rfind(':');
     if (colon != std::string::npos && host.find(':') == colon) { port = host.substr(colon + 1); host = host.substr(0, colon); }
-    std::thread([host, port] {
+    std::thread([host, port, version] {
         std::string ver;
+        bool answered = false;
+        chatcmd::ServerChat chat;
         addrinfo hints{}, *res = nullptr;
         hints.ai_family = AF_UNSPEC;
         hints.ai_socktype = SOCK_STREAM;
@@ -306,15 +319,33 @@ void askServerVersion() {
                         for (; at < body.size() && body[at] != '"' && ver.size() < 24; ++at)
                             if (static_cast<unsigned char>(body[at]) >= 0x20) ver += body[at];
                     }
+                    answered = body.find("\r\n\r\n") != std::string::npos;
+                    chat = chatcmd::serverChat(body);
                 }
                 closesocket(sk);
             }
             freeaddrinfo(res);
         }
+        if (answered) setServerChat(chat);
+        g_infoAsking = false;
+        if (!version) return;
         logf("versions: this client %s, server %s", VIMP_VERSION_STR, ver.empty() ? "(did not say)" : ver.c_str());
+        logf("chat: the server %s", !chat.listed ? "does not list its commands (an older one): every other /command goes to it"
+                                                  : ("lists " + std::to_string(chat.commands.size()) + " commands" +
+                                                     (chat.tp ? ", /tp allowed" : ", no /tp")).c_str());
         std::lock_guard<std::mutex> lk(g_serverVerMu);
         g_serverVer = ver;
     }).detach();
+}
+
+void setServerChat(const chatcmd::ServerChat& c) {
+    std::lock_guard<std::mutex> lk(g_srvChatMu);
+    g_srvChat = c;
+}
+
+chatcmd::ServerChat serverChat() {
+    std::lock_guard<std::mutex> lk(g_srvChatMu);
+    return g_srvChat;
 }
 
 // ---- join / load screen (FiveM-style, full screen) ---------------------------------------------------
@@ -482,9 +513,27 @@ void playerList(const std::vector<Row>& rows, bool meValid) {
 // Enter opens the entry line (T was next to the game's phone key; chat_key= picks another), Enter sends, Esc
 // closes. While it is open, and until the key that closed it is let go, the game gets no keyboard. Lines go to
 // the server as a KIND_CHAT blob; what comes back (ours too) is shown by onChat. See docs/PROTOCOL.md.
+// The entry line is a text field (chatedit.h): Left/Right, Home/End, Ctrl for words, Shift to select, Ctrl+A,
+// Ctrl+C/X/V with Windows' clipboard (and Ctrl/Shift+Insert), Up/Down for the lines sent before, Tab completes a
+// command. PgUp/PgDn scroll the lines back, Ctrl+Up/Down pick one, and Ctrl+C copies it. chat_style=classic: the
+// look of before (the keys stay).
 constexpr size_t kMaxChatChars = 150;  // the server cuts longer lines (proto blob::MAX_CHAT_CHARS)
 bool g_typing = false;
-std::string g_entry;                   // UTF-8
+std::mutex g_editMu;                   // the key handler's thread edits, the frame draws
+chatedit::Line g_line;
+chatedit::History g_hist;
+std::string g_entry;                   // UTF-8: g_line.text as the frame last drew it (for the classic look)
+bool g_chatNew = true;                 // chat_style=new (default) or classic
+int g_chatLines = 7, g_chatLinesTyping = 12;  // chat_lines, chat_lines_typing
+bool g_chatUnknownSend = false;        // chat_unknown_send=1: a command the server does not list goes to it anyway
+bool g_chatCommands = true;            // chat_commands=0: no /help, /tp... of ours: every line goes out as before
+int g_chatScroll = 0, g_chatPick = -1; // lines back from the newest; the picked one (-1: none)
+uint64_t g_lastEdit = 0;
+std::string g_flash;                   // "COPIED" a moment in the bar
+uint64_t g_flashAt = 0;
+std::string g_tabBase;                 // Tab pressed again: the next command that fits this
+int g_tabNext = -1;
+std::atomic<bool> g_copyPickAsk{false};  // Ctrl+C on a picked line: copied by the frame (it owns the lines)
 wchar_t g_dead = 0;                    // a dead key (´ ¨ ` ^ ~) waiting for its letter
 int g_chatKey = VK_RETURN;             // chat_key=Enter (Enter, a letter, a digit or F1-F24)
 DWORD g_chatClosingKey = 0;            // the key that sent or closed it, still held: the game must not get it
@@ -562,6 +611,53 @@ std::wstring keyChars(DWORD vk, BYTE scan, bool& dead) {
 
 void sendChat(const std::string& line);  // vimp.cpp
 
+// Windows' clipboard, as text. The game's window owns what we put there (a null owner may make SetClipboardData fail).
+bool openClipboard() {
+    for (int i = 0; i < 3; ++i) {
+        if (OpenClipboard(g_game)) return true;
+        Sleep(2);  // another program has it for a moment
+    }
+    return false;
+}
+
+std::string clipboardText() {
+    std::string out;
+    if (!openClipboard()) return out;
+    if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
+        if (auto* w = static_cast<const wchar_t*>(GlobalLock(h))) {
+            out = kit::narrow(std::wstring(w, wcsnlen(w, 4096)));  // a chat line is 150 at most: no need for a book
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    return out;
+}
+
+bool setClipboard(const std::string& text) {
+    if (text.empty() || !openClipboard()) return false;
+    std::wstring w = kit::wide(text);
+    bool ok = false;
+    EmptyClipboard();
+    if (HGLOBAL m = GlobalAlloc(GMEM_MOVEABLE, (w.size() + 1) * sizeof(wchar_t))) {
+        if (void* p = GlobalLock(m)) {
+            memcpy(p, w.c_str(), (w.size() + 1) * sizeof(wchar_t));
+            GlobalUnlock(m);
+            ok = SetClipboardData(CF_UNICODETEXT, m) != nullptr;
+        }
+        if (!ok) GlobalFree(m);
+    }
+    CloseClipboard();
+    if (!ok) logf("chat: could not put %zu characters on the clipboard (error %lu)", w.size(), GetLastError());
+    return ok;
+}
+
+// A chat line as text, to copy: "Name: line", "* Name waves", or the line.
+std::string lineText(const kit::ChatLine& l) {
+    if (l.kind == kit::CHAT_PLAYER) return l.name + ": " + l.body;
+    if (l.kind == kit::CHAT_ME) return "* " + l.name + " " + chatcmd::meAction(l.body);
+    return l.body;
+}
+
 void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
     switch (key) {
     case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT: case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL:
@@ -590,32 +686,126 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
         // Only once in the world and joined, and only on a fresh press (not the key repeating), and not the
         // Enter that just sent a line (still held).
         if (static_cast<int>(key) == g_chatKey && !wasDown && g_myId >= 0 && !g_chatClosingKey) {
+            std::lock_guard<std::mutex> lk(g_editMu);
             g_typing = true;
-            g_entry.clear();
+            g_line.clear();
+            g_hist.reset();
+            g_chatScroll = 0;
+            g_chatPick = -1;
+            g_lastEdit = nowMs();
             g_dead = 0;
             blockGameInput(VH_BLOCK_KEYBOARD);  // from this frame on, not the next draw
         }
         return;
     }
+    std::lock_guard<std::mutex> lk(g_editMu);
     if (key == VK_RETURN) {
         if (!wasDown) {  // a held Enter repeating would send the line and open the chat again
-            if (!g_entry.empty()) sendChat(g_entry);
+            if (!g_line.text.empty()) {
+                sendChat(g_line.text);
+                g_hist.push(g_line.text);
+            }
+            g_hist.reset();
+            g_line.clear();
             g_typing = false;
             g_chatClosingKey = VK_RETURN;
         }
         return;
     }
-    if (key == VK_ESCAPE) { g_typing = false; g_chatClosingKey = VK_ESCAPE; return; }
-    if (key == VK_BACK) { popChar(g_entry); g_dead = 0; return; }
+    if (key == VK_ESCAPE) {
+        g_hist.reset();
+        g_typing = false;
+        g_chatClosingKey = VK_ESCAPE;
+        return;
+    }
+    const bool shift = modHeld(VK_SHIFT) || modHeld(VK_LSHIFT) || modHeld(VK_RSHIFT);
+    const bool ctrl = modHeld(VK_CONTROL) || modHeld(VK_LCONTROL) || modHeld(VK_RCONTROL);
+    const bool alt = modHeld(VK_MENU) || modHeld(VK_LMENU) || modHeld(VK_RMENU);
+    g_lastEdit = nowMs();
+    if (key != VK_TAB) g_tabNext = -1;
+    auto flash = [](const std::string& what) { g_flash = what; g_flashAt = nowMs(); };
+    auto copy = [&]() {
+        if (g_line.hasSel()) {
+            if (setClipboard(g_line.selected())) flash("COPIED");
+        } else if (g_chatPick >= 0) {
+            g_copyPickAsk = true;  // the frame copies it
+        }
+    };
+    auto paste = [&]() {
+        std::string clip = clipboardText();
+        if (clip.empty()) return;
+        size_t n = g_line.insert(clip, kMaxChatChars);
+        size_t all = chatedit::count(chatedit::clean(clip));
+        flash(n < all ? "PASTED " + std::to_string(n) + " OF " + std::to_string(all) : "PASTED");
+    };
+    switch (key) {
+    case VK_LEFT: g_line.left(shift, ctrl); g_dead = 0; return;
+    case VK_RIGHT: g_line.right(shift, ctrl); g_dead = 0; return;
+    case VK_HOME: g_line.home(shift); return;
+    case VK_END: g_line.end(shift); return;
+    case VK_BACK: g_line.backspace(ctrl); g_dead = 0; return;
+    case VK_DELETE:
+        if (shift && g_line.hasSel()) {  // Shift+Delete: cut
+            if (setClipboard(g_line.selected())) { g_line.eraseSel(); flash("CUT"); }
+            return;
+        }
+        g_line.del(ctrl);
+        return;
+    case VK_INSERT:
+        if (ctrl) copy();
+        else if (shift) paste();
+        return;
+    case VK_UP:
+        if (ctrl) {  // pick an older line, to copy it
+            g_chatPick = g_chatPick < 0 ? g_chatScroll : g_chatPick + 1;
+            if (g_chatPick > g_chatScroll + g_chatLinesTyping - 1) g_chatScroll = g_chatPick - g_chatLinesTyping + 1;
+        } else {
+            g_hist.up(g_line);
+        }
+        return;
+    case VK_DOWN:
+        if (ctrl) {
+            if (g_chatPick >= 0) --g_chatPick;
+            if (g_chatPick >= 0 && g_chatPick < g_chatScroll) g_chatScroll = g_chatPick;
+        } else {
+            g_hist.down(g_line);
+        }
+        return;
+    case VK_PRIOR: g_chatScroll += 5; return;  // clamped by the frame, which knows how many lines there are
+    case VK_NEXT: g_chatScroll = std::max(0, g_chatScroll - 5); return;
+    case VK_TAB: {
+        // Complete the command: the one that fits, else what all that fit share; again: each that fits in turn.
+        if (g_line.text.empty() || g_line.text[0] != '/' || g_line.text.find(' ') != std::string::npos) return;
+        if (g_tabNext < 0) g_tabBase = g_line.text.substr(1);
+        auto fit = chatcmd::matches(g_tabBase, serverChat(), g_cfg.debug);
+        if (fit.empty()) return;
+        std::string done = chatcmd::complete(g_line.text, fit);
+        if (g_tabNext < 0 && done != g_line.text) { g_line.set(done); return; }
+        g_tabNext = (g_tabNext + 1) % static_cast<int>(fit.size());
+        g_line.set("/" + fit[g_tabNext].name);
+        return;
+    }
+    }
+    if (ctrl && !alt) {  // Ctrl+letter: the field's shortcuts (AltGr, Ctrl+Alt, still types @ # and the like)
+        switch (key) {
+        case 'A': g_line.selectAll(); break;
+        case 'C': copy(); break;
+        case 'X':
+            if (g_line.hasSel() && setClipboard(g_line.selected())) { g_line.eraseSel(); flash("CUT"); }
+            break;
+        case 'V': paste(); break;
+        }
+        return;
+    }
     bool dead = false;
     std::wstring w = keyChars(key, scan, dead);
     if (w.empty()) return;
     if (dead) { g_dead = w[0]; return; }
     if (g_dead) { w = compose(g_dead, w[0]) + w.substr(1); g_dead = 0; }
-    for (wchar_t c : w) {
-        if (c < 0x20 || c == 0x7F || utf8Count(g_entry) >= kMaxChatChars) continue;
-        g_entry += kit::narrow(std::wstring(1, c));
-    }
+    std::wstring keep;
+    for (wchar_t c : w)
+        if (c >= 0x20 && c != 0x7F) keep += c;
+    if (!keep.empty()) g_line.insert(kit::narrow(keep), kMaxChatChars);
 }
 
 void chatLoad() {
@@ -628,7 +818,78 @@ void chatLoad() {
     else if (k.size() > 1 && (k[0] == 'F' || k[0] == 'f') && std::atoi(k.c_str() + 1) >= 1 && std::atoi(k.c_str() + 1) <= 24)
         g_chatKey = VK_F1 + std::atoi(k.c_str() + 1) - 1;
     keyboardHandlerRegister(onKey);  // always: the settings menu may turn the chat on later
-    logf("ui: chat %d (key %s)", (int)g_chatOn, k.c_str());
+    g_chatNew = iniString("chat_style", "new") != "classic";
+    g_chatLines = std::clamp(std::atoi(iniString("chat_lines", "7").c_str()), 1, 30);
+    g_chatLinesTyping = std::clamp(std::atoi(iniString("chat_lines_typing", "12").c_str()), 1, 40);
+    g_chatUnknownSend = iniString("chat_unknown_send", "0") == "1";
+    g_chatCommands = iniString("chat_commands", "1") != "0";
+    logf("ui: chat %d (key %s), style %s, %d lines (%d typing), commands %d%s", (int)g_chatOn, k.c_str(),
+         g_chatNew ? "new" : "classic", g_chatLines, g_chatLinesTyping, (int)g_chatCommands,
+         g_chatUnknownSend ? ", unknown commands sent to the server" : "");
+}
+
+// /fps: frames a second over the last second, and its counter on screen (fpsShown).
+int g_fps = 0;
+bool g_fpsShown = false;
+void countFrame(uint64_t now) {
+    static uint64_t since = 0;
+    static int frames = 0;
+    ++frames;
+    if (!since) since = now;
+    if (now - since >= 1000) {
+        g_fps = static_cast<int>(frames * 1000 / (now - since));
+        frames = 0;
+        since = now;
+    }
+}
+
+// The chat, every frame: the new look (chatBox) or the classic one.
+void drawChat(uint64_t now) {
+    // The server's commands again each minute while we are in it (a resource may register one).
+    if (g_myId >= 0 && g_serverVerAsked && now - g_srvChatAt > 60000) {
+        g_srvChatAt = now;
+        askServerVersion(false);
+    }
+    std::lock_guard<std::mutex> lk(g_editMu);
+    g_entry = g_line.text;
+    // Keep the scroll and the picked line among the lines there are.
+    const int lines = static_cast<int>(kit::g_chat.size());
+    g_chatScroll = std::clamp(g_chatScroll, 0, std::max(0, lines - 1));
+    if (g_chatPick >= lines) g_chatPick = lines - 1;
+    if (!g_typing) g_chatPick = -1;
+    if (g_copyPickAsk.exchange(false) && g_chatPick >= 0 && g_chatPick < lines) {
+        const kit::ChatLine& l = kit::g_chat[kit::g_chat.size() - 1 - g_chatPick];
+        if (setClipboard(lineText(l))) { g_flash = "LINE COPIED"; g_flashAt = nowMs(); }
+    }
+    if (!g_chatNew) {
+        kit::chat(g_typing, g_entry);
+        return;
+    }
+    kit::ChatView v;
+    v.typing = g_typing;
+    v.entry = g_line.text;
+    v.cur = g_line.cur;
+    v.selLo = g_line.selLo();
+    v.selHi = g_line.selHi();
+    v.maxChars = kMaxChatChars;
+    v.lastEdit = g_lastEdit;
+    v.lines = g_chatLines;
+    v.linesTyping = g_chatLinesTyping;
+    v.scroll = g_chatScroll;
+    v.pick = g_chatPick;
+    v.flash = g_flash;
+    v.flashAt = g_flashAt;
+    // The commands that fit what is typed, or the usage of the one being given its arguments.
+    const std::string& t = g_line.text;
+    if (g_typing && t.size() >= 1 && t[0] == '/') {
+        const bool args = t.find(' ') != std::string::npos;
+        const std::string w = args ? chatcmd::word(t) : chatcmd::lower(g_tabNext >= 0 ? g_tabBase : t.substr(1));
+        for (const chatcmd::Match& m : chatcmd::matches(w, serverChat(), g_cfg.debug))
+            if (!args || m.name == w) v.hints.push_back({m.name, m.args, m.what, m.server});
+        v.hintUsage = args;
+        v.hintSel = std::max(0, g_tabNext);
+    }
+    kit::chatBox(v);
 }
 
 // A KIND_CHAT blob from the server: u16 sender (0: the server), string name, string line (u16 lengths).
@@ -731,7 +992,9 @@ int draw(Ped me, bool meValid, uint64_t now) {
         fontWarm = true;
         logf("ui: chat font loaded ahead in %llu ms (chat_font_warm=0: at the first line)", (unsigned long long)kit::plainWarm());
     }
-    kit::chat(g_typing, g_entry);
+    drawChat(now);
+    countFrame(now);
+    if (g_fpsShown) kit::fpsBadge(g_fps);
     // The server went quiet (netlost.h): the countdown, then "disconnected" for 10 s.
     if (g_lost.lostSince || (g_lost.dropped && now - g_lostAt < 10000)) {
         const uint64_t count = static_cast<uint64_t>(g_cfg.connLostSeconds) * 1000;
