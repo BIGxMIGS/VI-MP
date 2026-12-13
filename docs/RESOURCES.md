@@ -46,13 +46,51 @@ click:
   its `server.cfg` start list, what they need first (installed too, when the hub has it). Everyone on that server
   gets them. A server that runs needs a restart to start a new one.
 - **Personal** ones (a page or a theme: no Lua at all, so never a mod menu) go into a `personal` folder beside
-  config.ini. Only you see them; the game shows them from an upcoming version.
+  config.ini. Only you see them (below).
 
 Each download is checked before anything is unzipped: its SHA-256 must be the one the hub lists, and its files
 must follow the hub's rules (one folder named as the resource, no programs or libraries, no Lua in a personal one).
 A folder the hub installed has a `.vimp-hub.json`; a folder of the same name that you put there yourself is never
 replaced. Updating or removing one moves the old folder to `hub-backups` beside config.ini instead of deleting it.
 `resources_hub` in config.ini's `[vimp]` points the tab at another hub (`http://127.0.0.1:<port>` for one on this PC).
+
+## Your own pages and theme (personal resources)
+
+The launcher tells the game where the `personal` folder is (`VIMP_PERSONAL_DIR`; `personal_dir` in vimp.ini for
+another one), and the game shows what is installed there (`client/personal.h`):
+
+- **Pages** (kind `page`) are drawn over the game like a resource's page, once you are in a server and its files
+  are in. Each is sandboxed apart from the server's pages (`cli/src/nui.rs`): it loads only its own files (nothing
+  from the internet), sends nothing to any server, has no callbacks, never takes the mouse or the keyboard, cannot
+  reach the server's pages, and goes under the pause menu. What it gets, ten times a second, is a `message` event
+  with only what you already see on your screen, never another player:
+
+  ```json
+  {"type": "vimp:state", "version": 1, "alive": true, "health": 200, "maxHealth": 200,
+   "position": [123.45, -678.9, 21.3], "heading": 90.0, "speed": 12.5, "kmh": 45, "mph": 28,
+   "vehicle": {"driver": true, "engine": 1000, "body": 987}, "time": {"hour": 14, "minute": 5},
+   "weather": "am_sunny", "weatherHash": 1234567, "voice": {"on": true, "talking": false, "mode": "ptt", "range": 15},
+   "paused": false}
+  ```
+
+  `vehicle` is `null` on foot; `weather` is `null` for a weather not in the trainer's list (`weatherHash` is the
+  game's). A page reads it with `addEventListener('message', e => { if (e.data.type === 'vimp:state') ... })`.
+  A server turns them off for its players with `setr vimp_personal 0`; you with `personal_pages=0` in vimp.ini.
+- **A theme** (kind `theme`) changes the colours of VI:MP's own interface (name tags, chat, player list, notices).
+  `theme.json` names them, `#RRGGBB` each, any left out stay as they are:
+
+  ```json
+  {"colors": {"night0": "#0B0914", "night2": "#1C1730", "flamingo": "#FF4F8B", "sunset": "#FF9A4D",
+              "aqua": "#27D3C3", "sun": "#FFD166", "sand": "#FFF3E4", "mist": "#A99FC2", "mist2": "#6F668C",
+              "ok": "#3EE0A1", "warn": "#FFC247", "danger": "#FF5A3C"}}
+  ```
+
+  night0 the darkest background, night2 panels, flamingo the main accent, sunset the second, aqua highlights, sun
+  gold (the badge), sand text, mist and mist2 quieter text and lines, ok/warn/danger good, careful and bad. The one
+  installed last is used, or the one `theme=` in vimp.ini names (`theme=none`: VI:MP's own). It is read when the
+  game starts, and a server cannot turn it off. Fonts and pictures in a theme are for a later version.
+
+What the game did with each is in vimp.log (`personal:` and `theme:` lines).
 
 ## Changing resources while the server runs
 

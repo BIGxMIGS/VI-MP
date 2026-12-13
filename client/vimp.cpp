@@ -43,6 +43,7 @@
 #include "native_prompts.h"
 #include "scripts.h"
 #include "nui.h"
+#include "personal.h"
 #include "voice.h"
 #include "pending.h"
 #include "pads.h"
@@ -295,6 +296,10 @@ struct Settings {
     int passengerSeats = 1;                  // passenger_seats=model (1): no more people than the model's seats; max (0): as beta.3
     bool passengerStay = true;               // passenger_stay=0: the game may move a passenger to an empty driver's seat, as beta.3
     int passengerFlag = 184;                 // passenger_flag: the ped flag set while riding by G (0: none)
+    // The player's own resources from resources.vimp.app (personal.h): pages over the game and a theme.
+    std::string personalDir;                 // personal_dir (VIMP_PERSONAL_DIR, set by the launcher): where they are
+    bool personalPages = true;               // personal_pages=0: none of our own pages shown (themes still apply)
+    std::string theme;                       // theme: a theme's name, none, or empty: the one installed last
 } g_cfg;
 // The game's phone (phone.h): disable_phone=1 keeps phone_key from the game (T: larp's dpad_up) and disables
 // control action phone_action (-1: not known yet); disable_phone=2 also puts the phone away when it comes out.
@@ -729,6 +734,9 @@ void loadSettings() {
     g_cfg.respawnMs = std::clamp(std::atoi(iniString("respawn_ms", "400").c_str()), 0, 1500);
     g_cfg.copyHealthFloor = std::clamp(std::atoi(iniString("copy_health_floor", "100").c_str()), 0, 200);
     g_cfg.playerBlips = iniString("player_blips", "1") != "0";
+    g_cfg.personalDir = iniString("personal_dir", "");
+    g_cfg.personalPages = iniString("personal_pages", "1") != "0";
+    g_cfg.theme = iniString("theme", "");
     g_cfg.interpHermite = iniString("interp", "hermite") != "linear";
     g_cfg.emptyWorld = iniString("empty_world", "1") != "0";
     g_cfg.connLostAfterMs = std::max(0, std::min(60, std::atoi(iniString("conn_lost_after", "3").c_str()))) * 1000;
@@ -6395,6 +6403,97 @@ void netDisconnect(uint64_t now) {
     }
 }
 
+// ---- the player's own pages and theme (personal.h) -----------------------------------------------------------
+// The theme: once, before anything is drawn. Only colours; what it holds otherwise is left for later versions.
+void loadTheme() {
+    if (g_cfg.personalDir.empty()) return;
+    personal::Found f = personal::scan(std::filesystem::u8path(g_cfg.personalDir), false);
+    int k = personal::pickTheme(f.themes, g_cfg.theme);
+    if (k < 0) {
+        if (!g_cfg.theme.empty() && g_cfg.theme != "none" && g_cfg.theme != "off" && g_cfg.theme != "0")
+            logf("theme: %s is not installed in %s: VI:MP's own colours", g_cfg.theme.c_str(), g_cfg.personalDir.c_str());
+        return;
+    }
+    const personal::Theme& t = f.themes[static_cast<size_t>(k)];
+    std::vector<std::string> problems;
+    auto colours = personal::themeColours(t.json, problems);
+    for (auto& [name, rgb] : colours) kit::setColour(name, rgb);
+    logf("theme: %s %s, %zu colour(s)%s", t.meta.name.c_str(), t.meta.version.c_str(), colours.size(),
+         g_cfg.theme.empty() ? " (the one installed last; theme= in vimp.ini picks another, or none)" : "");
+    for (auto& p : problems) logf("theme: %s: %s (left as it was)", t.meta.name.c_str(), p.c_str());
+}
+
+// The pages: shown once we are in a server and its files are in (its convars with them), unless it says
+// `setr vimp_personal 0` or vimp.ini personal_pages=0; gone when we leave or it says 0. Ten times a second each
+// gets the feed (personal::State): only what this player already sees.
+struct PersonalPages {
+    bool shown = false, said = false;
+    std::vector<std::string> names;
+    uint64_t joinedAt = 0, nextFeed = 0;
+} g_personal;
+
+void personalStep(Ped me, uint64_t now) {
+    if (g_cfg.personalDir.empty() || !g_cfg.personalPages || !nui::usable()) return;
+    if (g_myId < 0) g_personal.joinedAt = 0;
+    else if (!g_personal.joinedAt) g_personal.joinedAt = now;
+    std::string srv = scripts::serverConvar("vimp_personal");
+    bool serverSaysNo = serverui::says(srv) == 0;
+    bool want = g_myId >= 0 && now - g_personal.joinedAt > 3000 && !scripts::joinBusy() && !serverSaysNo;
+    if (!want && g_personal.shown) {
+        for (auto& n : g_personal.names) nui::personalDrop(n);
+        logf("personal: %zu page(s) put away (%s)", g_personal.names.size(), g_myId < 0 ? "left the server" : "this server says vimp_personal 0");
+        g_personal.names.clear();
+        g_personal.shown = false;
+    }
+    if (serverSaysNo && g_myId >= 0 && !g_personal.said) {
+        g_personal.said = true;
+        logf("personal: this server turns personal pages off (vimp_personal 0)");
+    }
+    if (g_myId < 0) g_personal.said = false;
+    if (want && !g_personal.shown) {
+        g_personal.shown = true;
+        personal::Found f = personal::scan(std::filesystem::u8path(g_cfg.personalDir), true);
+        for (auto& why : f.skipped) logf("personal: left out %s", why.c_str());
+        for (auto& p : f.pages) {
+            nui::personalPage(p.meta.name, p.meta.page, p.files);
+            g_personal.names.push_back(p.meta.name);
+            logf("personal: page %s %s (%zu files, %zu KB)", p.meta.name.c_str(), p.meta.version.c_str(), p.files.size(), p.bytes / 1024);
+        }
+    }
+    if (!g_personal.shown || g_personal.names.empty() || now < g_personal.nextFeed) return;
+    g_personal.nextFeed = now + 100;
+    personal::State st;
+    if (me.valid()) {
+        st.alive = !ENTITY::IS_ENTITY_DEAD(me);
+        st.health = ENTITY::GET_ENTITY_HEALTH(me);
+        st.maxHealth = ENTITY::GET_ENTITY_MAX_HEALTH(me, FALSE);
+        Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+        st.x = at.x, st.y = at.y, st.z = at.z;
+        st.heading = ENTITY::GET_ENTITY_HEADING(me);
+        Vehicle v = vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE);  // GET_VEHICLE_PED_IS_USING
+        st.inVehicle = v.valid() && PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
+        if (st.inVehicle) {
+            Entity d = pedInSeat(v, -1);
+            st.driver = d.a == me.a && d.b == me.b;
+            st.speed = ENTITY::GET_ENTITY_SPEED(v);
+            st.engine = VEHICLE::GET_VEHICLE_ENGINE_HEALTH(v);
+            st.body = VEHICLE::GET_VEHICLE_BODY_HEALTH(v);
+        } else {
+            st.speed = ENTITY::GET_ENTITY_SPEED(me);
+        }
+    }
+    st.hour = CLOCK::GET_CLOCK_HOURS();
+    st.minute = CLOCK::GET_CLOCK_MINUTES();
+    st.weatherHash = MISC::GET_PREV_WEATHER_TYPE_HASH_NAME();
+    st.voiceOn = g_voiceOn;
+    st.talking = g_voiceOn && voice::talkingFn && voice::talkingFn(g_myId);
+    st.voiceOpen = g_cfg.voiceOpen;
+    st.voiceRange = g_cfg.voiceRange;
+    st.paused = pausekeep::menuUp();
+    std::string json = personal::stateJson(st);
+    for (auto& n : g_personal.names) nui::personalMessage(n, json);
+}
+
 void tickBody();
 // A pass of ours over 500 ms: the game stood still for it (a copy being made waits up to 300 ticks).
 void tick() {
@@ -6435,6 +6534,8 @@ void tickBody() {
     native_prompts::tick();
     g_step = "voice";
     voiceFrame(me, now, gameInFront());
+    g_step = "personal";
+    personalStep(me, now);
 
     // The server dropped us (a long stall: a ped being made waits up to 300 frames) or restarted: join again.
     if (g_myId >= 0 && g_lastFromServer && now - g_lastFromServer > 8000) {
@@ -6686,6 +6787,7 @@ void tickBody() {
 
 void scriptMain() {
     loadSettings();
+    loadTheme();
     {
         int choice = pads::kAll;
         if (!pads::parse(g_cfg.pad, choice))

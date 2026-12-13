@@ -14,6 +14,13 @@
 //! foreground back. It ends when the game's process does, or when the socket closes.
 //!
 //! The socket carries frames: u32 length, then u8 kind and its fields, each u32 length and bytes.
+//!
+//! The player's own pages (kind `page` from resources.vimp.app, client/personal.h) are iframes of the same root,
+//! but served from another origin, `http://personal.localhost/<name>/<file>`, sandboxed (scripts only: no forms,
+//! popups, dialogs, top navigation, nor the root's or the resources' pages) and with a Content-Security-Policy
+//! that lets them load only their own files: nothing from the internet, nothing sent anywhere. They never take the
+//! mouse or the keyboard, have no callbacks, and get only the client's fixed feed as `message` events. The
+//! resources' pages ignore `message` events from them (SHIM).
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -37,6 +44,11 @@ const TO_DROP: u8 = 3;
 const TO_MESSAGE: u8 = 4;
 const TO_FOCUS: u8 = 5;
 const TO_REPLY: u8 = 6;
+// The player's own pages (client/nui.cpp has the same).
+const TO_PFILE: u8 = 7;
+const TO_PPAGE: u8 = 8;
+const TO_PDROP: u8 = 9;
+const TO_PMESSAGE: u8 = 12;
 const FROM_CALL: u8 = 10;
 const FROM_HELLO: u8 = 11;
 
@@ -196,6 +208,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 
     let files: Files = Arc::new(Mutex::new(HashMap::new()));
+    let personal: Files = Arc::new(Mutex::new(HashMap::new()));
+    let served_personal = personal.clone();
     let data = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("ViMP").join("nui"));
     let mut web = WebContext::new(data);
     let served = files.clone();
@@ -203,6 +217,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let webview = WebViewBuilder::new_with_web_context(&mut web)
         .with_transparent(true)
         .with_custom_protocol("nui".into(), move |_id, req| serve(&served, req))
+        .with_custom_protocol("personal".into(), move |_id, req| serve_personal(&served_personal, req))
         .with_ipc_handler(move |req: Request<String>| {
             // "id\nresource\nname\nbody", from the root page's __vimpCall.
             let mut it = req.body().splitn(4, '\n');
@@ -322,6 +337,36 @@ pub fn run(args: &[String]) -> Result<(), String> {
                             }
                         }
                     }
+                    TO_PFILE => {
+                        if let (Some(name), Some(path), Some(bytes)) = (f.first(), f.get(1), f.get(2)) {
+                            let name = String::from_utf8_lossy(name).to_string();
+                            let path = String::from_utf8_lossy(path).replace('\\', "/");
+                            if valid_personal_name(&name) && valid_file_path(&path) {
+                                personal.lock().unwrap().entry(name).or_default().insert(path, bytes.clone());
+                            }
+                        }
+                    }
+                    TO_PPAGE => {
+                        let (name, path) = (s(0), s(1).replace('\\', "/"));
+                        if !valid_personal_name(&name) || !valid_file_path(&path) {
+                            return;
+                        }
+                        let _ = webview.evaluate_script(&format!(
+                            "__vimpPPage({},{})",
+                            js_str(&name),
+                            js_str(&format!("http://personal.localhost/{name}/{path}"))
+                        ));
+                    }
+                    TO_PDROP => {
+                        let name = s(0);
+                        personal.lock().unwrap().remove(&name);
+                        let _ = webview.evaluate_script(&format!("__vimpPDrop({})", js_str(&name)));
+                    }
+                    TO_PMESSAGE => {
+                        let json = s(1);
+                        let value = if json.trim().is_empty() { "null".to_string() } else { json };
+                        let _ = webview.evaluate_script(&format!("__vimpPMsg({},JSON.parse({}))", js_str(&s(0)), js_str(&value)));
+                    }
                     TO_REPLY => {
                         let _ = webview.evaluate_script(&format!("__vimpReply({},{})", s(0).parse::<u32>().unwrap_or(0), js_str(&s(1))));
                     }
@@ -439,6 +484,67 @@ fn serve(files: &Files, req: Request<Vec<u8>>) -> Response<std::borrow::Cow<'sta
     }
 }
 
+/// A personal resource's name (the hub's rule): 2 to 48 of a-z 0-9 - _, starting with a letter or a digit.
+fn valid_personal_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    (2..=48).contains(&b.len())
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter().all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_')
+}
+
+/// What a personal page may load: its own folder and nothing else (no internet, no other page, no frames).
+fn personal_csp(name: &str) -> String {
+    let own = format!("http://personal.localhost/{name}/");
+    format!(
+        "default-src {own}; script-src {own} 'unsafe-inline' 'unsafe-eval'; style-src {own} 'unsafe-inline'; \
+         img-src {own} data: blob:; font-src {own} data:; media-src {own} data: blob:; connect-src {own}; \
+         worker-src 'none'; child-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'"
+    )
+}
+
+fn serve_personal(files: &Files, req: Request<Vec<u8>>) -> Response<std::borrow::Cow<'static, [u8]>> {
+    let path = percent_decode(req.uri().path());
+    // The page is sandboxed (its origin is "null"): its own fetches of its files need this answer; any other page
+    // (a resource's, origin nui.localhost) gets no such header, so cannot read the player's pages.
+    let sandboxed = req.headers().get("origin").map(|o| o.as_bytes() == b"null").unwrap_or(false);
+    let rest = path.trim_start_matches('/');
+    let (name, file) = rest.split_once('/').unwrap_or((rest, ""));
+    let reply = |status: u16, ty: &str, body: Vec<u8>| {
+        let mut r = Response::builder()
+            .status(status)
+            .header(CONTENT_TYPE, ty)
+            .header("Cache-Control", "no-store")
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Content-Security-Policy", personal_csp(if valid_personal_name(name) { name } else { "-" }));
+        if sandboxed {
+            r = r.header("Access-Control-Allow-Origin", "null");
+        }
+        r.body(std::borrow::Cow::Owned(body)).unwrap()
+    };
+    if !valid_personal_name(name) || !valid_file_path(file) {
+        return reply(404, "text/plain", b"not found".to_vec());
+    }
+    let got = files.lock().unwrap().get(name).and_then(|m| m.get(file).cloned());
+    match got {
+        Some(bytes) if mime(file).starts_with("text/html") => {
+            let html = String::from_utf8_lossy(&bytes).to_string();
+            let lower = html.to_ascii_lowercase();
+            let at = lower.find("<head>").map(|i| i + 6).unwrap_or(0);
+            let mut out = html[..at].to_string();
+            out.push_str(PSHIM);
+            out.push_str(&html[at..]);
+            reply(200, mime(file), out.into_bytes())
+        }
+        Some(bytes) => reply(200, mime(file), bytes),
+        None => reply(404, "text/plain", b"not found".to_vec()),
+    }
+}
+
+/// First in a personal page: what the sandbox and the CSP leave and a page does not need (peer-to-peer
+/// connections are not covered by connect-src).
+const PSHIM: &str = "<script>(function(){['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','WebTransport']\
+.forEach(function(k){try{delete window[k]}catch(e){}try{Object.defineProperty(window,k,{value:undefined,configurable:false})}catch(e){}});})();</script>";
+
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -462,6 +568,7 @@ const ROOT: &str = r#"<!doctype html><html><head><meta charset="utf-8"><style>
 html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
 iframe{position:fixed;inset:0;width:100%;height:100%;border:0;background:transparent;pointer-events:none;z-index:1}
 iframe.focus{pointer-events:auto;z-index:10}
+iframe.personal{z-index:0;pointer-events:none}iframe.personal.hide{visibility:hidden}
 </style></head><body><script>
 const frames={},calls={};let next=1,order=0;
 const msg=(w,d)=>{try{w.dispatchEvent(new MessageEvent('message',{data:d}))}catch(e){w.postMessage(d,'*')}};
@@ -477,11 +584,20 @@ window.__vimpFocus=(res,kb,cursor)=>{for(const k in frames){const f=frames[k];if
 window.__vimpCall=(res,name,body)=>new Promise(ok=>{const id=next++;calls[id]=ok;
  window.ipc.postMessage(id+'\n'+res+'\n'+name+'\n'+(body==null?'{}':String(body)))});
 window.__vimpReply=(id,text)=>{const ok=calls[id];delete calls[id];if(ok)ok(text==null||text===''?'{}':text)};
+const mine={};
+window.__vimpPPage=(name,url)=>{__vimpPDrop(name);const el=document.createElement('iframe');el.className='personal';
+ el.setAttribute('sandbox','allow-scripts');el.setAttribute('allowtransparency','true');el.setAttribute('tabindex','-1');
+ el.setAttribute('referrerpolicy','no-referrer');const fr={el,ready:false,last:null};mine[name]=fr;
+ el.onload=()=>{fr.ready=true;if(fr.last)el.contentWindow.postMessage(fr.last,'*')};el.src=url;document.body.prepend(el)};
+window.__vimpPDrop=name=>{const fr=mine[name];if(fr){fr.el.remove();delete mine[name]}};
+window.__vimpPMsg=(name,data)=>{const fr=mine[name];if(!fr)return;fr.el.classList.toggle('hide',!!(data&&data.paused));
+ if(fr.ready)fr.el.contentWindow.postMessage(data,'*');else fr.last=data};
 </script></body></html>"#;
 
 /// Put first in every resource page. `https://<resource>/<name>` (a host with no dot) is a callback; the rest
 /// goes out as usual.
 const SHIM: &str = r#"(function(){var R=__RES__;window.GetParentResourceName=function(){return R};var P=window.parent;
+window.addEventListener('message',function(e){if(e.origin==='null'||e.origin==='http://personal.localhost')e.stopImmediatePropagation()},true);
 function cb(u){try{var x=new URL(String(u),location.href);var h=x.hostname,p=x.protocol;
  if(p!=='https:'&&p!=='http:')return null;if(h.indexOf('.')>=0&&h!=='localhost')return null;
  var name=decodeURIComponent(x.pathname.replace(/^\//,''));if(!name)return null;
@@ -538,6 +654,42 @@ mod tests {
         }
         for bad in ["", "/x", "../x", "a/../b", "a//b", "./a", "a\\b", "c:/x", "a:stream", "a\0b", "x?y"] {
             assert!(!valid_file_path(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn personal_pages_are_kept_to_their_own_files() {
+        let files: Files = Arc::new(Mutex::new(HashMap::new()));
+        files.lock().unwrap().entry("my-hud".into()).or_default().insert("index.html".into(), b"<html><head></head><body>hi</body></html>".to_vec());
+        files.lock().unwrap().entry("my-hud".into()).or_default().insert("data.json".into(), b"{}".to_vec());
+        let get = |p: &str, origin: Option<&str>| {
+            let mut r = Request::builder().uri(format!("http://personal.localhost{p}"));
+            if let Some(o) = origin {
+                r = r.header("origin", o);
+            }
+            serve_personal(&files, r.body(Vec::new()).unwrap())
+        };
+        let page = get("/my-hud/index.html", None);
+        let body = String::from_utf8(page.body().to_vec()).unwrap();
+        assert!(body.starts_with("<html><head><script>(function(){['RTCPeerConnection'"), "{body}");
+        assert!(!body.contains("__vimpCall") && !body.contains("GetParentResourceName"), "no callbacks for personal pages");
+        let csp = page.headers()["Content-Security-Policy"].to_str().unwrap().to_string();
+        assert!(csp.starts_with("default-src http://personal.localhost/my-hud/;"), "{csp}");
+        assert!(csp.contains("connect-src http://personal.localhost/my-hud/;") && csp.contains("frame-src 'none'"), "{csp}");
+        assert!(!csp.contains("https:") && !csp.contains(" *"), "nothing from the internet: {csp}");
+        assert_eq!(get("/my-hud/data.json", Some("null")).headers()["Access-Control-Allow-Origin"], "null");
+        assert!(get("/my-hud/data.json", Some("http://nui.localhost")).headers().get("Access-Control-Allow-Origin").is_none());
+        assert_eq!(get("/my-hud/../x", None).status(), 404);
+        assert_eq!(get("/Bad/index.html", None).status(), 404);
+        assert_eq!(get("/other/index.html", None).status(), 404);
+        let root = String::from_utf8(serve(&files, Request::builder().uri("http://nui.localhost/").body(Vec::new()).unwrap()).body().to_vec()).unwrap();
+        assert!(root.contains("'sandbox','allow-scripts'") && root.contains("__vimpPMsg"));
+        assert!(SHIM.contains("e.origin==='null'"), "resource pages ignore the personal pages' messages");
+        for ok in ["my-hud", "a1", "9x"] {
+            assert!(valid_personal_name(ok), "{ok}");
+        }
+        for bad in ["a", "My-hud", "-a", "a.b", "a/b", &"x".repeat(49)] {
+            assert!(!valid_personal_name(bad), "{bad}");
         }
     }
 

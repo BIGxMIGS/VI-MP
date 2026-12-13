@@ -309,6 +309,7 @@ The main `vimp_*` convars (`set` in `server.cfg`; the `setr` ones are also sent 
 | `vimp_pose_hz` (`setr`) | `20` | How often clients send their pose (10 to 30). |
 | `vimp_delay_ms` (`setr`) | the client's `delay_ms` | The least interpolation delay on this server (30 to 400 ms). |
 | `vimp_builtin_ui` (`setr`) | `on` | `off`: VI:MP's own name tags, player list, notices, chat, voice chip and badge are not drawn for this server's players. Each has its own: `vimp_ui_tags`, `vimp_ui_players`, `vimp_ui_notices`, `vimp_ui_chat`, `vimp_ui_voice`, `vimp_ui_badge`. |
+| `vimp_personal` (`setr`) | `on` | `0`: the players' own pages from resources.vimp.app are not shown on this server (their themes still are). See docs/RESOURCES.md. |
 | `vimp_resources` | `resources` | The resources folder, next to `server.cfg`. |
 | `vimp_autoreload` | `0` | `1` restarts a resource when its files change (for development). |
 | `vimp_deferral_timeout` | `120` | Seconds a `playerConnecting` handler has to let a player in. |

@@ -490,6 +490,13 @@ copy_health_floor=100
 ; is on. 0: none of our own (the playerblips resource, if the server runs it, adds them). [blips:]
 player_blips=1
 
+; Your own resources from resources.vimp.app (docs/RESOURCES.md, "Your own pages and theme"). The launcher says
+; where it installs them (VIMP_PERSONAL_DIR); personal_dir= points at another folder. personal_pages=0: none of your
+; pages over the game (a server may also turn them off: vimp_personal 0). theme: which installed theme colours VI:MP's
+; interface (empty: the one installed last; none: VI:MP's own). [personal:] [theme:]
+personal_pages=1
+theme=
+
 ; Voice chat (docs/VOICE.md). voice=0 turns it off. voice_key: push to talk (a letter, F1..F12,
 ; CAPSLOCK, LALT or a virtual-key number). voice_mode=open talks whenever the microphone is louder
 ; than voice_vad (0..1). voice_range: metres you are heard at, until a resource (pma-voice) says.

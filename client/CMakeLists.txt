@@ -130,6 +130,10 @@ target_compile_options(netlost_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(roster_test roster_test.cpp)
 target_compile_options(roster_test PRIVATE /W4 /EHsc /utf-8)
 
+# personal_test: personal.h (the player's own pages and themes: the folder, the colours, the feed), no game.
+add_executable(personal_test personal_test.cpp)
+target_compile_options(personal_test PRIVATE /W4 /EHsc /utf-8)
+
 # serverui_test: serverui.h (the parts of the built-in interface a server turns off), no game.
 add_executable(serverui_test serverui_test.cpp)
 target_compile_options(serverui_test PRIVATE /W4 /EHsc /utf-8)

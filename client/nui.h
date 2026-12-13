@@ -32,6 +32,15 @@ void reply(uint32_t id, const std::string& text);
 void poll(const std::function<void(const std::string&, const std::string&, const std::string&, uint32_t)>& call);
 // The server dropped us: every page goes (the helper stays for the next server).
 void reset();
+
+// The player's own pages (personal.h): shown in a sandbox apart from the resources' pages (cli/src/nui.rs). They
+// call nothing back, never take the focus, and get only `personalMessage` (the fixed feed). reset() leaves them.
+void personalPage(const std::string& name, const std::string& path, const std::map<std::string, std::string>& files);
+void personalDrop(const std::string& name);
+void personalMessage(const std::string& name, const std::string& json);
+bool hasPersonal();
+// False once the page window could not start or went away: personal pages stay off this session.
+bool usable();
 // vimp.asi is unloaded while the game goes on (ViceHook's reload, the Insert key): the page window goes with it.
 // Without this the old window stayed over the game beside the new one's (12-13: two speedometers, the old one
 // shown on foot). Takes no lock and allocates nothing: it runs in DllMain.
