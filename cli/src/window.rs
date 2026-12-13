@@ -27,7 +27,7 @@ use crate::hub;
 use crate::ini::Ini;
 use crate::masterlist;
 use crate::update::{self, Release};
-use crate::{config_path, exe_dir, game_exe, host_cfg_path, jstr, now_ms, resolve, Ctx};
+use crate::{config_path, exe_dir, game_exe, host_cfg_path, jstr, now_ms, personal_dir, resolve, Ctx};
 use vimp_proto::{
     info_request, ServerInfo, DEFAULT_PORT, DEFAULT_RANGE, DEFAULT_TICK_HZ, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, VERSION,
 };
@@ -569,7 +569,7 @@ fn hub_base() -> String {
 /// config.ini.
 fn hub_places(ctx: &Ctx) -> hub::Places {
     let dir = config_path().parent().map(Path::to_path_buf).unwrap_or_else(exe_dir);
-    hub::Places { resources: host_cfg(ctx).resources_dir(&host_cfg_path()), personal: dir.join("personal"), backups: dir.join("hub-backups") }
+    hub::Places { resources: host_cfg(ctx).resources_dir(&host_cfg_path()), personal: personal_dir(), backups: dir.join("hub-backups") }
 }
 
 /// The Host server screen's settings: server.cfg if there is one, else defaults named after the profile.

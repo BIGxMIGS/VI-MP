@@ -6,6 +6,9 @@ The trainer (`vimp-trainer`, an F1 menu for vehicles, teleports, weapons and the
 resource of its own, kept and shipped apart from VI:MP: it is not in this repository, the example `server.cfg` or the
 release. A server adds it like any resource (copy it into `resources` and `ensure vimp-trainer`).
 
+The player's own pages from resources.vimp.app (kind `page`, no Lua) are shown by the same window, sandboxed apart
+from the resources' pages: see RESOURCES.md, "Your own pages and theme".
+
 ## How resource pages work
 
 FiveM draws every resource's `ui_page` with a Chromium inside the game. VI:MP uses the WebView2 that Windows already

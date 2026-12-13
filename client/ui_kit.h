@@ -31,9 +31,22 @@ namespace Gdiplus { using std::max; using std::min; }
 namespace kit {
 
 // ---- the palette (design/vimp.css), 0xRRGGBB ---------------------------------------------------------
-constexpr uint32_t kNight0 = 0x0B0914, kNight2 = 0x1C1730, kFlamingo = 0xFF4F8B, kSunset = 0xFF9A4D,
-                   kAqua = 0x27D3C3, kSun = 0xFFD166, kSand = 0xFFF3E4, kMist = 0xA99FC2, kMist2 = 0x6F668C,
-                   kOk = 0x3EE0A1, kWarn = 0xFFC247, kDanger = 0xFF5A3C;
+// The player's theme (a `theme` from resources.vimp.app, personal.h) may change them once, before anything is drawn
+// (setColour); without one they are these.
+inline uint32_t kNight0 = 0x0B0914, kNight2 = 0x1C1730, kFlamingo = 0xFF4F8B, kSunset = 0xFF9A4D,
+                kAqua = 0x27D3C3, kSun = 0xFFD166, kSand = 0xFFF3E4, kMist = 0xA99FC2, kMist2 = 0x6F668C,
+                kOk = 0x3EE0A1, kWarn = 0xFFC247, kDanger = 0xFF5A3C;
+
+// One colour of the palette by its theme.json name (personal::colourNames); false for an unknown name.
+inline bool setColour(const std::string& name, uint32_t rgb) {
+    struct N { const char* name; uint32_t* at; };
+    static const N kAll[] = {{"night0", &kNight0}, {"night2", &kNight2}, {"flamingo", &kFlamingo}, {"sunset", &kSunset},
+                             {"aqua", &kAqua},     {"sun", &kSun},       {"sand", &kSand},         {"mist", &kMist},
+                             {"mist2", &kMist2},   {"ok", &kOk},         {"warn", &kWarn},         {"danger", &kDanger}};
+    for (const N& n : kAll)
+        if (name == n.name) return *n.at = rgb & 0xFFFFFF, true;
+    return false;
+}
 
 inline uint32_t rgba(uint32_t rgb, float a) {
     return (rgb << 8) | static_cast<uint32_t>(std::clamp(a, 0.0f, 1.0f) * 255.0f + 0.5f);
@@ -828,7 +841,7 @@ constexpr uint64_t kChatMs = 14000;
 constexpr size_t kChatKept = 200;  // lines kept to scroll back through (40 before)
 
 inline uint32_t nameColour(uint32_t id) {
-    static const uint32_t c[] = {kAqua, kSunset, kFlamingo, kSun};
+    const uint32_t c[] = {kAqua, kSunset, kFlamingo, kSun};  // not static: a theme may change them (setColour)
     return c[id % 4];
 }
 

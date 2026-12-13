@@ -16,6 +16,8 @@ namespace {
 
 // Frame kinds (cli/src/nui.rs has the same).
 enum : uint8_t { TO_FILE = 1, TO_PAGE = 2, TO_DROP = 3, TO_MESSAGE = 4, TO_FOCUS = 5, TO_REPLY = 6, FROM_CALL = 10, FROM_HELLO = 11 };
+// The player's own pages (personal.h), apart from the resources' (an older page window ignores these kinds).
+enum : uint8_t { TO_PFILE = 7, TO_PPAGE = 8, TO_PDROP = 9, TO_PMESSAGE = 12 };
 
 std::string g_exe;
 void (*g_log)(const char*) = nullptr;
@@ -25,6 +27,7 @@ DWORD g_procId = 0;
 bool g_failed = false;     // the helper could not start: no pages this session (said once)
 std::string g_out, g_in;   // bytes waiting to go, bytes read and not yet a whole frame
 std::set<std::string> g_pages;
+std::set<std::string> g_personal;  // the player's own pages shown
 std::string g_focusRes;    // the resource that holds the focus ("" none)
 bool g_kb = false, g_cursor = false;
 
@@ -238,6 +241,31 @@ void poll(const std::function<void(const std::string&, const std::string&, const
         g_in.erase(0, 4 + static_cast<size_t>(len));
     }
 }
+
+void personalPage(const std::string& name, const std::string& path, const std::map<std::string, std::string>& files) {
+    start();
+    if (g_failed) return;
+    for (auto& [p, bytes] : files) frame(TO_PFILE, {&name, &p, &bytes});
+    frame(TO_PPAGE, {&name, &path});
+    g_personal.insert(name);
+    log("personal page " + name + ": " + path);
+}
+
+void personalDrop(const std::string& name) {
+    if (!g_personal.erase(name)) return;
+    frame(TO_PDROP, {&name});
+}
+
+void personalMessage(const std::string& name, const std::string& json) {
+    if (g_failed || !g_personal.count(name)) return;
+    // Only the newest feed matters: one that has not gone yet (the window not connected) is not queued behind others.
+    if (g_out.size() > (4u << 20)) return;
+    frame(TO_PMESSAGE, {&name, &json});
+}
+
+bool hasPersonal() { return !g_personal.empty(); }
+
+bool usable() { return !g_failed; }
 
 void reset() {
     std::set<std::string> pages = g_pages;

@@ -135,6 +135,12 @@ fn config_path() -> PathBuf {
     }
 }
 
+/// The player's own resources from resources.vimp.app (kinds page and theme): a `personal` folder beside config.ini.
+/// The window's Resources tab installs them here; vimp.asi shows them (VIMP_PERSONAL_DIR).
+fn personal_dir() -> PathBuf {
+    config_path().parent().map(Path::to_path_buf).unwrap_or_else(exe_dir).join("personal")
+}
+
 /// The server the window hosts: server.cfg (and its resources folder) in a `server` folder beside config.ini.
 fn host_cfg_path() -> PathBuf {
     config_path().parent().map(Path::to_path_buf).unwrap_or_else(exe_dir).join("server").join("server.cfg")
@@ -1030,6 +1036,8 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     if let Ok(me) = std::env::current_exe() {
         env.insert("VIMP_NUI_HOST".into(), me.display().to_string());
     }
+    // And shows the player's own pages and theme from here (client/personal.h).
+    env.insert("VIMP_PERSONAL_DIR".into(), personal_dir().display().to_string());
     for (k, v) in vimp {
         env.insert(k, v);
     }
