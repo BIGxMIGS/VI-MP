@@ -6835,7 +6835,8 @@ void personalStep(Ped me, uint64_t now) {
         st.maxHealth = ENTITY::GET_ENTITY_MAX_HEALTH(me, FALSE);
         Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
         st.x = at.x, st.y = at.y, st.z = at.z;
-        st.heading = ENTITY::GET_ENTITY_HEADING(me);
+        st.heading = personal::headingDegrees(ENTITY::GET_ENTITY_HEADING(me));  // radians in this build
+        st.camHeading = personal::headingDegrees(camYawRad());
         Vehicle v = vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE);  // GET_VEHICLE_PED_IS_USING
         st.inVehicle = v.valid() && PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
         if (st.inVehicle) {
