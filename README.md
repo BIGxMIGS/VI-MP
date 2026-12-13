@@ -239,6 +239,10 @@ a download (`SHA256SUMS.txt`, `gh attestation verify`) and how to report a vulne
 
 ## Host a server
 
+**Step by step, from the first start to the Public tab: [docs/HOSTING.md](docs/HOSTING.md)** (ports, firewall and
+router, `server.cfg`, password and admins, the public list, resources and `resources.key`, versions, Pterodactyl,
+backups). This section is the short reference.
+
 ### From the launcher
 
 "Host server" sets up a server (name, port, who can join, max players, password, spawn, resources to start,
@@ -259,13 +263,10 @@ vimp-server --bind 0.0.0.0:7788 --name "My server" --cfg server.cfg
   Flags win over the cfg. Without --bind (or endpoint_add_udp) it listens on this PC only.
 ```
 
-The server uses port **7788**: UDP for the game and voice, TCP on the same number for the server info. Allow
-`vimp-server.exe` in the Windows firewall (Windows asks once). Players outside your network need UDP 7788 and TCP
-7788 forwarded on your router, or a VPN such as Tailscale, ZeroTier or Radmin VPN with its IP. Without the launcher,
-each player sets `server=<host ip>:7788` in `vimp.ini`.
-
-To run it on a server or a hosting panel instead, see [examples/](examples/) (a Pterodactyl egg and a node updater
-so far).
+The server uses port **7788**, both **UDP** (the game and voice) and **TCP** on the same number (server info, the
+resources' download, the public list's check). Open both in the firewall and, for players outside your network, on
+your router: [docs/HOSTING.md](docs/HOSTING.md#2-let-players-in-ports-firewall-router). On a hosting panel, see
+[examples/](examples/) (a Pterodactyl egg and a node updater so far).
 
 ### server.cfg
 
@@ -368,6 +369,13 @@ player's install (`license:`) and network address (`ip:`, but never the server's
 the same address are kept out too. A player put out sees why on their screen; after a kick, they come back by
 starting the game again. A resource that registers `kick` or `ban` of its own takes the place of these.
 
+### Resources download and resources.key
+
+Players' launchers download the resources' client files before the game starts (`/vimp/files.json` and
+`/vimp/file/<sha256>` on the game's TCP port; with `sv_password`, only with the password), sealed with the key in
+`resources.key` beside `server.cfg`, made the first time. Back it up and keep it private: a new key makes every
+player download again. More in [docs/HOSTING.md](docs/HOSTING.md#6-resources-and-resourceskey).
+
 ## Build from source
 
 ### Needs
@@ -428,7 +436,7 @@ VI-MP/
 |-- examples/       other ways to run the server (Pterodactyl)
 |-- tools/          build, install, fetch ViceHook and libopus, package a release, test scripts
 |-- testdata/       an example server with the default resources, test configs
-|-- docs/           protocol, resources, FiveM compatibility, UI, voice, security, updates, releases
+|-- docs/           hosting, protocol, resources, FiveM compatibility, UI, voice, security, updates, releases
 |-- design/         identity sources and screenshots
 |-- assets/fonts/   Barlow, Barlow Condensed, Mr Dafoe
 `-- third_party/    CfxLua, mlua-sys, ViceHook patches, licences
@@ -442,6 +450,7 @@ VI-MP/
 | [docs/RUNTIMES.md](docs/RUNTIMES.md) | The game layers ("builds") VI:MP runs under |
 | [docs/UI.md](docs/UI.md), [docs/IDENTITY.md](docs/IDENTITY.md) | The in-game interface and the identity |
 | [docs/VOICE.md](docs/VOICE.md) | Voice chat |
+| [docs/HOSTING.md](docs/HOSTING.md) | Hosting a server, step by step |
 | [docs/MASTERLIST.md](docs/MASTERLIST.md) | The public server list |
 | [docs/UPDATES.md](docs/UPDATES.md) | Updates, channels, how a release is made |
 | [docs/SECURITY.md](docs/SECURITY.md) | Security and trust |
