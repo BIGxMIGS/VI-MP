@@ -4542,12 +4542,176 @@ void scriptCarStep() {
     while (g_scriptCarsDone.size() > 32) g_scriptCarsDone.erase(g_scriptCarsDone.begin());  // never asked for
 }
 
-// The script fiber that waits frames for the game: /car's car, the scripts' cars and the remotes' copies (spawnJobStep).
+// ---- SetPlayerModel (scripts): the player's own body becomes another model -------------------------------
+// GTA VI's SET_PLAYER_MODEL only queues a request that nothing in free roam applies, so the body cannot change
+// model in place. What works, as Kerosene's model changer found and documents (ACDevkit/Kerosene, src/game.cpp,
+// MIT; worked out in game 2026-12-02 on 1.0.2.1): make a ped of the model where the player stands, show it (a ped
+// of the game's async create comes out invisible), move the player's control and camera into it with the unnamed
+// native 0x0AB768C90340657C (int player, ped, bool fresh, bool, bool) -> bool, put it where the player was, and
+// hide the body the player had. The story character's ped is never deleted: it is kept invisible, frozen, without
+// collision and a mission entity (so the world sweep leaves it), under the player. A ped an earlier change made
+// is deleted. On foot only: a player in a vehicle is refused.
+constexpr uint64_t kChangePlayerPed = 0x0AB768C90340657Cull;
+struct ModelAsk {
+    int state = 0;        // 0 none, 1 asked, 2 being made
+    uint64_t model = 0;
+} g_modelAsk;
+int g_modelLast = 0;      // 0 none asked yet, 2 the last one done, -1 the last one failed
+Ped g_storyPed{};         // the body the game gave the player, hidden while they are in another
+Ped g_modelPed{};         // the ped the last change made (the player's body now)
+bool g_myModelStale = false;  // our appearance node: read the body's model again now, not at the next 5 s mark
+
+int askPlayerModel(uint64_t model) {
+    if (!model || g_modelAsk.state) return 0;
+    g_modelAsk.model = model;
+    g_modelAsk.state = 1;
+    return 1;
+}
+int playerModelState() { return g_modelAsk.state ? 1 : g_modelLast; }
+
+bool guardedChangePlayerPed(int player, Ped* ped) {
+    __try {
+        vh::invoke<uint64_t>(kChangePlayerPed, player, *ped, TRUE, FALSE, FALSE);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+void hideBody(Ped p, bool hide) {
+    ENTITY::SET_ENTITY_VISIBLE(p, hide ? FALSE : TRUE);
+    ENTITY::SET_ENTITY_COLLISION(p, hide ? FALSE : TRUE, hide ? FALSE : TRUE, FALSE);
+    ENTITY::FREEZE_ENTITY_POSITION(p, hide ? TRUE : FALSE);
+    ENTITY::SET_ENTITY_INVINCIBLE(p, hide ? TRUE : FALSE);
+}
+void deleteBody(Ped p) {
+    if (!p.valid() || !ENTITY::DOES_ENTITY_EXIST(p)) return;
+    ENTITY::SET_ENTITY_AS_MISSION_ENTITY(p, TRUE, TRUE);
+    Entity ref = p;
+    PED::DELETE_PED(reinterpret_cast<Any>(&ref));
+    if (ENTITY::DOES_ENTITY_EXIST(p)) {
+        ref = p;
+        ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&ref));
+    }
+}
+
+// Called by the worker, on its fiber (it waits frames).
+void playerModelStep() {
+    if (g_modelAsk.state != 1) return;
+    g_modelAsk.state = 2;
+    const uint64_t k = g_modelAsk.model;
+    auto end = [&](bool ok, const char* why) {
+        logf("player model 0x%016llX: %s", (unsigned long long)k, why);
+        g_modelLast = ok ? 2 : -1;
+        g_modelAsk = ModelAsk{};
+    };
+    Ped cur = PLAYER::PLAYER_PED_ID();
+    if (!cur.valid() || !ENTITY::DOES_ENTITY_EXIST(cur)) return end(false, "no body yet");
+    if (modelOf(cur) == k) return end(true, "the body is that model already");
+    if (PED::IS_PED_IN_ANY_VEHICLE(cur, FALSE, FALSE, FALSE)) return end(false, "refused in a vehicle (on foot only)");
+    if (ENTITY::IS_ENTITY_DEAD(cur)) return end(false, "refused while dead");
+    // Back to the body the game gave: no new ped, control moves home and the copy goes.
+    if (g_storyPed.valid() && ENTITY::DOES_ENTITY_EXIST(g_storyPed) && !(cur == g_storyPed) && modelOf(g_storyPed) == k) {
+        const Vector3 at = ENTITY::GET_ENTITY_COORDS(cur, FALSE);
+        const float hd = ENTITY::GET_ENTITY_HEADING(cur);
+        Ped home = g_storyPed;
+        hideBody(home, false);
+        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(home, vec(at.x, at.y, at.z + 0.5f), FALSE, FALSE, FALSE, -1.0f);
+        if (!guardedChangePlayerPed(PLAYER::GET_PLAYER_INDEX(), &home)) {
+            hideBody(home, true);
+            return end(false, "the control native failed (guarded)");
+        }
+        bool back = false;
+        for (int i = 0; i < 30 && !back; ++i) {
+            back = PLAYER::PLAYER_PED_ID() == home;
+            if (!back) WAIT(50);
+        }
+        if (!back) {
+            hideBody(home, true);
+            return end(false, "control did not move back to the first body");
+        }
+        deleteBody(cur);
+        g_modelPed = Ped{};
+        g_storyPed = Ped{};
+        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(home, at, FALSE, FALSE, FALSE, -1.0f);
+        ENTITY::SET_ENTITY_HEADING(home, hd);
+        g_myModelStale = true;
+        return end(true, "back in the first body");
+    }
+    if (!waitModel(k, "player model")) return end(false, "the model did not load");
+    const Vector3 pos = ENTITY::GET_ENTITY_COORDS(cur, FALSE);
+    const float heading = ENTITY::GET_ENTITY_HEADING(cur);
+    const int hp = ENTITY::GET_ENTITY_HEALTH(cur);
+    Ped np{};
+    // A little above, so it is not made inside our capsule; placed exactly once control has moved.
+    BOOL made = spawnPed(k, vec(pos.x, pos.y, pos.z + 0.5f), heading, &np);
+    if (!made || !np.valid() || !ENTITY::DOES_ENTITY_EXIST(np)) return end(false, "the game would not make a ped of it");
+    ENTITY::SET_ENTITY_VISIBLE(np, TRUE);
+    ENTITY::SET_ENTITY_AS_MISSION_ENTITY(np, TRUE, TRUE);
+    if (!guardedChangePlayerPed(PLAYER::GET_PLAYER_INDEX(), &np)) {
+        deleteBody(np);
+        return end(false, "the control native failed (guarded): this game build may not have it at that number");
+    }
+    bool moved = false;
+    for (int i = 0; i < 30 && !moved; ++i) {
+        moved = PLAYER::PLAYER_PED_ID() == np;
+        if (!moved) WAIT(50);
+    }
+    if (!moved) {
+        deleteBody(np);
+        return end(false, "control did not move to the new ped");
+    }
+    // The body we left: a copy an earlier change made goes; the game's own is kept, hidden.
+    if (g_modelPed.valid() && cur == g_modelPed) {
+        deleteBody(cur);
+    } else {
+        if (!g_storyPed.valid() || !ENTITY::DOES_ENTITY_EXIST(g_storyPed)) g_storyPed = cur;
+        ENTITY::SET_ENTITY_AS_MISSION_ENTITY(cur, TRUE, TRUE);
+        hideBody(cur, true);
+    }
+    g_modelPed = np;
+    ENTITY::SET_ENTITY_COORDS_NO_OFFSET(np, pos, FALSE, FALSE, FALSE, -1.0f);
+    ENTITY::SET_ENTITY_HEADING(np, heading);
+    ENTITY::SET_ENTITY_VISIBLE(np, TRUE);
+    if (hp > 0) {
+        const int full = ENTITY::GET_ENTITY_MAX_HEALTH(np, FALSE);
+        ENTITY::SET_ENTITY_HEALTH(np, hp > full ? hp : full, Entity{}, FALSE, FALSE);
+    }
+    g_myModelStale = true;
+    end(true, "done: control is in the new ped, the first body is kept hidden");
+}
+
+// Every pass: the hidden first body stays under the player (so the game never parks it somewhere of its own), and
+// is shown again if control came back to it some other way (a respawn, the game's own switch).
+void playerModelKeep(Ped me, uint64_t now) {
+    static uint64_t next = 0;
+    if (!g_storyPed.valid() || g_modelAsk.state == 2) return;
+    if (me == g_storyPed) {
+        hideBody(g_storyPed, false);
+        logf("player model: control is back in the first body (not by SetPlayerModel): shown again");
+        if (g_modelPed.valid() && !(g_modelPed == me)) deleteBody(g_modelPed);
+        g_modelPed = Ped{};
+        g_storyPed = Ped{};
+        g_myModelStale = true;
+        return;
+    }
+    if (now < next) return;
+    next = now + 2000;
+    if (!ENTITY::DOES_ENTITY_EXIST(g_storyPed)) {
+        logf("player model: the hidden first body is gone (the game dropped it)");
+        g_storyPed = Ped{};
+        return;
+    }
+    const Vector3 c = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    ENTITY::SET_ENTITY_COORDS_NO_OFFSET(g_storyPed, vec(c.x, c.y, c.z - 25.f), TRUE, TRUE, FALSE, -1.0f);
+    if (ENTITY::IS_ENTITY_VISIBLE(g_storyPed)) hideBody(g_storyPed, true);
+}
+
+// The script fiber that waits frames for the game: /car's car, the scripts' cars, the remotes' copies (spawnJobStep)
+// and the player's own model (playerModelStep).
 void spawnWorker() {
     while (true) {
         if (g_carAsk && g_carMe.valid()) carStep(g_carMe);
         scriptCarStep();
         spawnJobStep();
+        playerModelStep();
         WAIT(0);
     }
 }
@@ -6414,6 +6578,7 @@ void tickBody() {
     g_step = "freeroam";
     freeroam::step(me, now);
     phone::step(me, now);
+    playerModelKeep(me, now);
     population::step(me, now);
     clearworld::step(me, now);
     npcsync::step(me, now);
@@ -6520,7 +6685,8 @@ void tickBody() {
         }
         g_lastPose = now;
         static uint64_t myModel = 0;
-        if (!myModel || now % 5000 < 50) myModel = modelOf(me);
+        if (!myModel || g_myModelStale || now % 5000 < 50) myModel = modelOf(me);
+        g_myModelStale = false;
         // Our model (Jason, Lucia...), as a node: sent when it changes, and to each server we join.
         uint64_t model = g_cfg.sendRealModel && myModel ? myModel : g_cfg.model;
         if (g_myId >= 0 && model != g_sentModel) {
@@ -6700,6 +6866,8 @@ void scriptMain() {
         env.askVehicle = askScriptCar;
         env.vehicleResult = scriptCarResult;
         // GiveWeaponToPed: our own ped only, with the function that arms the copies (weaponsync.h).
+        env.askPlayerModel = [](uint64_t model) { return askPlayerModel(model); };
+        env.playerModelState = []() { return playerModelState(); };
         env.giveWeapon = [](Entity ped, uint32_t item, uint32_t ammo) {
             Ped me = PLAYER::PLAYER_PED_ID();
             if (!me.valid() || ped.a != me.a || ped.b != me.b || !wsync::on()) return -2;

@@ -691,6 +691,14 @@ if not IS_SERVER then
 	function GiveWeaponToPed(ped, weapon, ammo)
 		return host.give_weapon(ped, weapon, math.floor(tonumber(ammo) or 120))
 	end
+	-- The player's own body becomes `model` (a 64-bit key: "0x" + 16 hex digits, or an integer). GTA VI's own
+	-- SET_PLAYER_MODEL does nothing in free roam, so the client makes a ped of the model and moves the player
+	-- into it; that takes a few frames. True once asked (false: one is still being made). `player` is always
+	-- the local player. GetPlayerModelChangeState(): 0 none asked yet, 1 being made, 2 done, -1 the last failed.
+	function SetPlayerModel(player, model)
+		return host.set_player_model(model)
+	end
+	function GetPlayerModelChangeState() return host.player_model_state() end
 	function DeleteEntity(e) host.delete_entity(e) end
 	DeleteVehicle = DeleteEntity
 	DeletePed = DeleteEntity
