@@ -2226,8 +2226,8 @@ extern "system" {
     ) -> *mut core::ffi::c_void;
 }
 
-/// Opens a web address in the default browser.
-fn open_url(url: &str) -> bool {
+/// Opens a web address in the default browser (or the app that owns its scheme). Also used by `vimp nui`.
+pub(crate) fn open_url(url: &str) -> bool {
     let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
     let (op, file) = (wide("open"), wide(url));
     let null = std::ptr::null();

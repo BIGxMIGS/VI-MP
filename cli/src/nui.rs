@@ -21,6 +21,11 @@
 //! that lets them load only their own files: nothing from the internet, nothing sent anywhere. They never take the
 //! mouse or the keyboard, have no callbacks, and get only the client's fixed feed as `message` events. The
 //! resources' pages ignore `message` events from them (SHIM).
+//!
+//! Links out: a resource page's `window.open(url)` or `<a target="_blank">` never opens a browser window of its
+//! own. An `https:`, `http:` or `discord:` address goes to Windows (ShellExecute, as the launcher's links), so a
+//! `https://discord.gg/...` invite opens the Discord app if it is installed, otherwise the browser; anything else is
+//! dropped. The same goes for a page that tries to navigate the root page away. At most one address a second.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -226,6 +231,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 send(&calls, FROM_CALL, &[res.as_bytes(), name.as_bytes(), body.unwrap_or("").as_bytes(), id.as_bytes()]);
             }
         })
+        .with_new_window_req_handler(|url, _features| {
+            // Never WebView2's own popup window: the address, if allowed, goes to Windows.
+            open_external(&url);
+            wry::NewWindowResponse::Deny
+        })
+        .with_navigation_handler(|url| {
+            // The root page and the iframes' own origins stay; anything else would take every page down.
+            if is_own_page(&url) {
+                return true;
+            }
+            open_external(&url);
+            false
+        })
         .with_devtools(std::env::var_os("VIMP_NUI_DEVTOOLS").is_some())
         .with_url("http://nui.localhost/")
         .build(&window)
@@ -398,6 +416,53 @@ fn game_like(webview: &wry::WebView) {
     })();
     if let Err(e) = result {
         eprintln!("vimp nui: could not turn the browser features off: {e}");
+    }
+}
+
+/// An address a page may hand to Windows: `https:`, `http:` (to a host) or `discord:`, short, and with no space,
+/// quote or control character that ShellExecute or a command line could read another way. No `file:`,
+/// `ms-settings:`, `javascript:` nor any other scheme.
+fn external_link_allowed(url: &str) -> bool {
+    if url.is_empty() || url.len() > 2048 || url.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '<' | '>' | '\\' | '^' | '`' | '|')) {
+        return false;
+    }
+    let Some((scheme, rest)) = url.split_once(':') else {
+        return false;
+    };
+    match scheme.to_ascii_lowercase().as_str() {
+        "https" | "http" => rest.starts_with("//") && rest[2..].split(['/', '?', '#']).next().is_some_and(|h| !h.is_empty()),
+        "discord" => !rest.is_empty(),
+        _ => false,
+    }
+}
+
+/// The pages' own addresses (the root, the resources' and the player's pages), which the window may navigate to.
+fn is_own_page(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let rest = lower.strip_prefix("http://").or_else(|| lower.strip_prefix("https://"));
+    lower == "about:blank"
+        || rest.is_some_and(|r| {
+            let host = r.split(['/', '?', '#']).next().unwrap_or("");
+            host == "nui.localhost" || host == "personal.localhost"
+        })
+}
+
+/// Hands an allowed address to Windows, at most one a second (a page cannot open a flood of tabs).
+fn open_external(url: &str) {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    if !external_link_allowed(url) {
+        eprintln!("vimp nui: not opening {:?}: only https, http and discord links", url.chars().take(200).collect::<String>());
+        return;
+    }
+    {
+        let mut last = LAST.lock().unwrap();
+        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    if !crate::window::open_url(url) {
+        eprintln!("vimp nui: Windows could not open {url}");
     }
 }
 
@@ -721,5 +786,43 @@ mod tests {
     fn paths_are_decoded() {
         assert_eq!(percent_decode("/a%20b/c%2Fd"), "/a b/c/d");
         assert_eq!(percent_decode("/a%2"), "/a%2");
+    }
+
+    #[test]
+    fn only_web_and_discord_links_go_out() {
+        for ok in ["https://discord.gg/hJqGZ6JxWJ", "HTTPS://discord.com/invite/x", "http://example.com", "https://a.b/c?d=e#f", "discord://-/invite/x"] {
+            assert!(external_link_allowed(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "file:///C:/Windows/System32/calc.exe",
+            "ms-settings:privacy",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "nui://menu/x",
+            "C:\\Windows\\notepad.exe",
+            "https:",
+            "https://",
+            "https:///x",
+            "https:/discord.gg",
+            "discord:",
+            "https://a.b/ x",
+            "https://a.b/\"x",
+            "https://a.b/\nx",
+            "//discord.gg/x",
+        ] {
+            assert!(!external_link_allowed(bad), "{bad}");
+        }
+        assert!(!external_link_allowed(&format!("https://a.b/{}", "x".repeat(2048))));
+    }
+
+    #[test]
+    fn the_window_stays_on_its_own_pages() {
+        for own in ["http://nui.localhost/", "http://nui.localhost/menu/index.html", "https://personal.localhost/p/a", "about:blank"] {
+            assert!(is_own_page(own), "{own}");
+        }
+        for other in ["https://discord.gg/x", "http://nui.localhost.evil.com/", "http://evil.com/nui.localhost", "file:///C:/x"] {
+            assert!(!is_own_page(other), "{other}");
+        }
     }
 }

@@ -45,6 +45,23 @@ The frames on the socket are `u32 length`, then `u8 kind` and its fields (each `
 | 10 call | to the game | resource, callback name, body, call id |
 | 11 hello | to the game | (none) |
 
+### Links out of a page
+
+A page cannot open a browser window of its own. `window.open(url)` or a link with `target="_blank"` hands the address
+to Windows instead (as the launcher's links do), so a Discord invite opens the Discord app, or the default browser if
+Discord is not installed:
+
+```js
+window.open('https://discord.gg/your-invite'); // the Discord app, or the browser
+```
+
+- Only `https:`, `http:` and `discord:` addresses go out (no spaces or quotes, at most 2048 characters); `file:`,
+  `ms-settings:` and every other scheme are dropped. At most one address a second.
+- A page that tries to navigate the whole window away (`target="_top"`, `top.location = ...`) is stopped, and an
+  allowed address goes to Windows the same way. A plain link inside a page's own iframe is not caught: use
+  `window.open` or `target="_blank"`.
+- The player's own pages are sandboxed without popups, so they cannot open links.
+
 Limits, for now:
 
 - It does not work with the game in exclusive fullscreen (a window cannot be drawn over it). Larp's windowed and
