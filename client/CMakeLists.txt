@@ -126,6 +126,10 @@ target_compile_options(interp_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(netlost_test netlost_test.cpp)
 target_compile_options(netlost_test PRIVATE /W4 /EHsc /utf-8)
 
+# filecache_test: filecache.h (the resource cache on disk: SHA-256, the layout, only a right file read back), no game.
+add_executable(filecache_test filecache_test.cpp)
+target_compile_options(filecache_test PRIVATE /W4 /EHsc /utf-8)
+
 # roster_test: roster.h (the server's list of every player and the player list made of it), no game.
 add_executable(roster_test roster_test.cpp)
 target_compile_options(roster_test PRIVATE /W4 /EHsc /utf-8)

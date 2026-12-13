@@ -53,6 +53,9 @@ struct Env {
 };
 
 void init(const Env& env, const std::string& dataDir);
+// Whether we keep the server's files on disk (VIMP_CACHE_DIR): then we say KIND_HELLO_CACHE before HELLO_SCRIPTS,
+// and the server sends the files' hashes (KIND_FILE_REF) for us to take from the cache or ask for.
+bool caching();
 // A whole blob from the server (KIND_FILE, KIND_START, KIND_STOP, KIND_EVENT, KIND_STATE, KIND_CONVAR,
 // KIND_HELLO_LATENT, KIND_LATENT).
 void onBlob(uint8_t kind, const std::vector<uint8_t>& body);
