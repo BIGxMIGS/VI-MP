@@ -5,8 +5,11 @@
 //   player and red for one that is down.
 // - The connection badge, bottom left: the VI:MP wordmark, a dot (green connected, amber joining, red no
 //   answer), the server, our name and the ping.
-// - The player list, top right (players_key, F3 by default, shows and hides it), with ourselves first.
-// - Notices, top left, when a player comes near or leaves, and when the link drops.
+// - The player list, top right (players_key, F3 by default, shows and hides it), with ourselves first, then every
+//   player in the server (roster.h): the ones in our range nearest first, with their distance, then the far ones.
+// - Notices, top left, when the link drops or comes back (and for /car, drops, settings). Until 2026-12-12 also when
+//   a player came into our range ("is near") or went out of it ("left"): a player 300 m away "left" while still in
+//   the server. The server's own chat lines already say who joins and who leaves.
 //
 // This file turns the game's players into plain views; ui_kit.h draws them (the look, the typeface, the
 // colours), and ui_preview.cpp draws the same views without the game.
@@ -76,7 +79,25 @@ void lookAtWindow(uint64_t now) {
 // ---- state ------------------------------------------------------------------------------------------
 bool g_listShown = true;
 int g_maxHealth = 100;  // the largest health seen (ours or anyone's): the full bar
-std::map<uint16_t, std::string> g_near;  // players we told the player about
+// Every player in the server, us too (KIND_PLAYERS, roster.h). g_rosterOn false: no list from this server yet (an
+// older one never sends it), so the player list has the players in range only, as before.
+std::map<uint16_t, std::string> g_roster;
+bool g_rosterOn = false;
+
+void onRoster(const std::vector<uint8_t>& body) {
+    if (!roster::parse(body, g_roster)) {
+        logf("ui: a player list we could not read (%zu bytes)", body.size());
+        return;
+    }
+    if (!g_rosterOn) logf("ui: the server lists every player (%zu now)", g_roster.size());
+    g_rosterOn = true;
+}
+
+// A new session or none: the list of the server before is no longer true.
+void rosterReset() {
+    g_roster.clear();
+    g_rosterOn = false;
+}
 int g_link = 0;  // 0 joining, 1 connected, 2 no answer, 3 refused (for the notices)
 uint64_t g_linkSince = 0;
 
@@ -409,6 +430,7 @@ void badge(uint64_t now) {
 }
 
 // ---- player list (top right) ----------------------------------------------------------------------------
+// rm null: a player in the server but out of our range (roster.h).
 struct Row { uint16_t id; std::string name; float dist; const Remote* rm; };
 
 void playerList(const std::vector<Row>& rows, bool meValid) {
@@ -427,22 +449,31 @@ void playerList(const std::vector<Row>& rows, bool meValid) {
         }
         out.push_back(me);
     }
-    size_t n = std::min<size_t>(rows.size(), 12);
+    size_t n = std::min<size_t>(rows.size(), 12), inRange = 0;
+    for (const Row& row : rows) inRange += row.rm != nullptr;
     for (size_t i = 0; i < n; ++i) {
-        const Remote& rm = *rows[i].rm;
         kit::RowView r;
         r.name = rows[i].name;
+        r.talking = g_voiceOn && g_voice.talking(rows[i].id, g_now);
+        if (!rows[i].rm) {  // in the server, out of our range: no copy, so no distance, health or state
+            r.state = "far";
+            r.colour = kit::kMist2;
+            r.away = true;
+            out.push_back(r);
+            continue;
+        }
+        const Remote& rm = *rows[i].rm;
         uint32_t c = 0;
         r.state = stateText(rm, g_now, c);
         r.colour = c ? c : kit::kOk;
         r.down = rm.haveHealth && rm.dead;
         r.health = healthOf(rm);
         r.dist = rows[i].dist;
-        r.talking = g_voiceOn && g_voice.talking(rows[i].id, g_now);
         out.push_back(r);
     }
     char sum[48], key[8];
-    snprintf(sum, sizeof sum, "%zu near", rows.size());
+    if (g_rosterOn) snprintf(sum, sizeof sum, "%zu online · %zu near", g_roster.size(), inRange);
+    else snprintf(sum, sizeof sum, "%zu near", inRange);
     snprintf(key, sizeof key, "F%d", s.listKey - VK_F1 + 1);
     kit::playerList(out, rows.size() - n, "PLAYERS", sum, key);
 }
@@ -633,38 +664,26 @@ int draw(Ped me, bool meValid, uint64_t now) {
     if (g_sentHealth != INT32_MIN) g_maxHealth = std::max<int>(g_maxHealth, static_cast<int16_t>(g_sentHealth & 0xFFFF));
 
     Vector3 mePos = meValid ? ENTITY::GET_ENTITY_COORDS(me, FALSE) : vec(0, 0, 0);
-    std::vector<Row> rows;
-    std::map<uint16_t, std::string> seen;
+    // The players in our range (the game knows them), then the rest of the server's list as far ones.
+    std::vector<roster::Entry> inRange;
+    std::map<uint16_t, const Remote*> byId;
     for (auto& [id, rm] : g_remotes) {
         if (rm.kind != ENTITY_PLAYER || id == kMirrorId) continue;
         if (rm.haveHealth) g_maxHealth = std::max<int>(g_maxHealth, rm.health);
-        std::string name = rm.name.empty() ? "#" + std::to_string(id) : rm.name;
-        seen[id] = name;
         float dist = -1;
         if (rm.spawned && meValid) {
             Vector3 pp = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
             float dx = pp.x - mePos.x, dy = pp.y - mePos.y, dz = pp.z - mePos.z;
             dist = std::sqrt(dx * dx + dy * dy + dz * dz);
         }
-        rows.push_back({id, name, dist, &rm});
+        inRange.push_back({id, rm.name, dist, true});
+        byId[id] = &rm;
     }
-    // The mirror (mirror=1) is a remote too: it gets a tag, but no list row nor notices.
-    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
-        if ((a.dist < 0) != (b.dist < 0)) return a.dist >= 0;
-        return a.dist < b.dist;
-    });
-
-    // Notices: someone came near or left. Names arrive a moment after the entity: wait for one.
-    for (auto& [id, name] : seen) {
-        if (g_near.count(id)) continue;
-        const Remote& rm = g_remotes[id];
-        if (rm.name.empty() && now - rm.firstSeen < 3000) continue;
-        g_near[id] = name;
-        notice(name, "is near", kit::kAqua);
-    }
-    for (auto it = g_near.begin(); it != g_near.end();) {
-        if (!seen.count(it->first)) { notice(it->second, "left", kit::kMist); it = g_near.erase(it); }
-        else ++it;
+    // The mirror (mirror=1) is a remote too: it gets a tag, but no list row.
+    std::vector<Row> rows;
+    for (roster::Entry& e : roster::merge(std::move(inRange), g_roster, g_myId)) {
+        auto f = byId.find(e.id);
+        rows.push_back({e.id, std::move(e.name), e.dist, f == byId.end() ? nullptr : f->second});
     }
 
     int shown = 0;

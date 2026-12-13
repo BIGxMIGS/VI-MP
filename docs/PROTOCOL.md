@@ -190,6 +190,8 @@ u16 length and UTF-8. A blob over 4 MB is dropped. Kinds:
 | 27 | HELLO_NPCS | client: (none). Server: u8 the most people one player may share, u8 flags (1: hits on people are passed, `vimp_npc_damage`) | both ways: I share the game's own people (below); the server answers only with `vimp_npc_sync` on |
 | 28 | NPC_HIT | u16 the person's entity, u16 damage, u64 weapon (as HIT) | client: our shot, blow or car took that much health from the copy of someone's person |
 | 29 | NPC_HURT | u16 the person's entity, u16 player who did it, u16 damage, u64 weapon | server, to the person's owner: hurt it |
+| 30 | HELLO_PLAYERS | (none) | client: I list every player in the server, not only the ones in my range. The server answers with PLAYERS at once. An older server ignores it |
+| 31 | PLAYERS | u16 count, count × (u16 player id, string name) | server, to whoever sent HELLO_PLAYERS: every player that joined (the receiver too), lowest id first; the whole list again whenever someone joins or leaves. The in-game player list shows the ones out of range as far |
 
 Chat: the server cleans each line (control characters and new lines become spaces, runs of spaces fold, at most
 150 characters), lets a player send at most 5 lines in 5 s (past that it answers that player alone with a server

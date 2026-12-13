@@ -126,6 +126,10 @@ target_compile_options(interp_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(netlost_test netlost_test.cpp)
 target_compile_options(netlost_test PRIVATE /W4 /EHsc /utf-8)
 
+# roster_test: roster.h (the server's list of every player and the player list made of it), no game.
+add_executable(roster_test roster_test.cpp)
+target_compile_options(roster_test PRIVATE /W4 /EHsc /utf-8)
+
 # anim_test: the animation sync's pure decisions (anim.h: motion, jumps, getting in and out, seats, wire data), no game.
 add_executable(anim_test anim_test.cpp)
 target_compile_options(anim_test PRIVATE /W4 /EHsc /utf-8)

@@ -380,6 +380,42 @@ fn a_claimed_vehicle_is_shared_and_goes_with_its_owner() {
     assert!(w.cl[b].remotes.is_empty(), "{:?}", w.cl[b].remotes.keys().collect::<Vec<_>>());
 }
 
+/// The in-game player list (KIND_HELLO_PLAYERS): the whole server, a player out of range too, and again at every
+/// join and leave. Before (2026-12-12) the list knew only the players in range, so one 300 m away was gone from it.
+#[test]
+fn the_player_list_has_everyone_far_or_near_and_follows_joins_and_leaves() {
+    use vimp_proto::blob;
+    let mut w = World::new(Conditions::bad(0.30), 41);
+    let (a, b) = (w.add("Ana"), w.add("Beto"));
+    let last = |c: &Client| -> Option<Vec<(u16, String)>> {
+        c.blobs.iter().rev().find(|(k, _)| *k == blob::KIND_PLAYERS).and_then(|(_, body)| blob::read_players(body))
+    };
+    // Only who asked is sent the list.
+    w.cl[a].send_blob(blob::KIND_HELLO_PLAYERS, &[]);
+    let walk = |w: &mut World| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(4000.0));
+    };
+    w.run(3000, walk);
+    let (ida, idb) = (w.id(a), w.id(b));
+    assert!(!w.cl[a].remotes.contains_key(&idb), "4 km apart: out of range");
+    assert_eq!(last(&w.cl[a]), Some(vec![(ida, "Ana".into()), (idb, "Beto".into())]), "Beto is listed, far as he is");
+    assert_eq!(last(&w.cl[b]), None, "Beto never asked");
+    // Someone joins: the list again.
+    let c = w.add("Carla");
+    w.run(2000, walk);
+    let idc = w.id(c);
+    assert_eq!(last(&w.cl[a]), Some(vec![(ida, "Ana".into()), (idb, "Beto".into()), (idc, "Carla".into())]));
+    // Someone leaves: the list again, without them.
+    for _ in 0..8 {
+        let bye = w.cl[b].bye();
+        w.net.send(w.now, b + 1, SERVER, bye);
+    }
+    w.dead[b] = true;
+    w.run(3000, |w| w.walk(a, at(0.0)));
+    assert_eq!(last(&w.cl[a]), Some(vec![(ida, "Ana".into()), (idc, "Carla".into())]));
+}
+
 /// How old, on average, the newest pose of A that B holds is, and how long A's events take to reach B (sender's
 /// clock to B's), over an internet-like network (25 ms each way, up to 20 ms of jitter, `loss`).
 fn freshness(instant: bool, loss: f64, seed: u64) -> (f64, f64) {

@@ -487,6 +487,7 @@ struct RowView {
     bool down = false, me = false;
     float health = -1, dist = -1;
     bool talking = false;        // moving bars instead of the dot
+    bool away = false;           // in the server, out of range: the name fainter
 };
 
 inline void playerList(const std::vector<RowView>& rows, size_t more, const std::string& title, const std::string& summary,
@@ -538,7 +539,7 @@ inline void playerList(const std::vector<RowView>& rows, size_t more, const std:
         std::wstring name = wide(r.name);
         bool cut = false;
         while (name.size() > 2 && measure(narrow(name) + (cut ? "…" : ""), u(20), SEMI) > maxW) { name.pop_back(); cut = true; }
-        text(narrow(name) + (cut ? "…" : ""), nx, cy - u(20) * 0.62f, u(20), SEMI, r.down ? kDanger : (r.me ? kSun : kSand), 1, 0, false);
+        text(narrow(name) + (cut ? "…" : ""), nx, cy - u(20) * 0.62f, u(20), SEMI, r.down ? kDanger : (r.me ? kSun : (r.away ? kMist : kSand)), 1, 0, false);
         ry += rowH;
     }
     if (more) {

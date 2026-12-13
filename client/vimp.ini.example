@@ -114,7 +114,8 @@ tag_lead_ms=33
 ; The player list, top right (1/0), and the key that shows and hides it.
 players_list=1
 players_key=F3
-; Corner notices when a player comes near or leaves and when the connection drops or comes back (1/0).
+; Corner notices when the connection drops or comes back, and for /car and dropped weapons (1/0). Who joins and
+; who leaves the server is in the chat; a player going out of range is still in the list, as far.
 notices=1
 ; Everything bigger or smaller (0.5 to 3).
 ui_scale=1
