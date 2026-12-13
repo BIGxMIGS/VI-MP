@@ -350,6 +350,10 @@ chatcmd::ServerChat serverChat() {
 
 // ---- join / load screen (FiveM-style, full screen) ---------------------------------------------------
 uint64_t g_joinHideAfter = 0;
+// Set once the join screen has closed with the player in the world. From then on it does not come back for this
+// game: resources a server starts or restarts while one plays download behind the game and start when they are
+// whole (scripts.cpp), and a fade (death, a cutscene) is not a join. Only a refusal shows it again.
+bool g_joinScreenDone = false;
 
 bool worldReady(Ped me, bool meValid) {
     return meValid && !DLC::GET_IS_LOADING_SCREEN_ACTIVE() && CAM::IS_SCREEN_FADED_IN();
@@ -363,6 +367,7 @@ bool joinScreenOpen(Ped me, bool meValid, uint64_t now) {
         return true;
     }
     if (g_myId >= 0) {
+        if (g_joinScreenDone) return false;
         if (g_cfg.scripts && scripts::joinBusy()) {
             g_joinHideAfter = 0;
             return true;
@@ -372,7 +377,9 @@ bool joinScreenOpen(Ped me, bool meValid, uint64_t now) {
             return true;
         }
         if (!g_joinHideAfter) g_joinHideAfter = now + 800;
-        return now < g_joinHideAfter;
+        if (now < g_joinHideAfter) return true;
+        g_joinScreenDone = true;
+        return false;
     }
     return false;
 }
