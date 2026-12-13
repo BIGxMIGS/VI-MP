@@ -179,6 +179,23 @@ The commands the server answers (those three, the admin ones and every RegisterC
 `/help` and complete them with Tab. `set vimp_chat_tp on` lets players use the client's `/tp` (to a player or to
 coordinates); it is off by default. A resource can also allow it with `setr vimp_chat_tp 1`.
 
+### A server with its own interface
+
+VI:MP draws name tags, a player list, notices, a chat, a voice chip and a connection badge. A server that has its
+own turns VI:MP's off for its players with replicated convars in `server.cfg`:
+
+```
+setr vimp_builtin_ui off      # all of them
+setr vimp_ui_chat off         # or one by one: vimp_ui_tags, vimp_ui_players, vimp_ui_notices,
+                              #                vimp_ui_chat, vimp_ui_voice, vimp_ui_badge
+```
+
+A part's own convar wins over `vimp_builtin_ui`, so `setr vimp_builtin_ui off` with `setr vimp_ui_badge on` keeps
+only the badge. It holds while a player is on that server, whatever their `vimp.ini` says; a player can still turn
+off more in their settings, never bring a part back. With the chat off its key does nothing and VI:MP's client
+commands (`/help`, `/tp`...) are not there: a chat resource carries the lines and the commands (above). The join
+screen, the connection-lost box and the settings menu always stay. Clients older than this ignore the convars.
+
 ## playerConnecting
 
 As in FiveM: `name`, `setKickReason` and `deferrals`, with `source` the temporary id of the player.
