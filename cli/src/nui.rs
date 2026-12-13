@@ -390,10 +390,10 @@ fn game_like(webview: &wry::WebView) {
     use wry::WebViewExtWindows;
     let result: windows_core::Result<()> = (|| unsafe {
         let settings = webview.controller().CoreWebView2()?.Settings()?;
-        settings.SetAreDefaultContextMenusEnabled(false.into())?;
-        settings.SetIsZoomControlEnabled(false.into())?;
-        settings.SetIsStatusBarEnabled(false.into())?;
-        settings.cast::<ICoreWebView2Settings3>()?.SetAreBrowserAcceleratorKeysEnabled(false.into())?;
+        settings.SetAreDefaultContextMenusEnabled(false)?;
+        settings.SetIsZoomControlEnabled(false)?;
+        settings.SetIsStatusBarEnabled(false)?;
+        settings.cast::<ICoreWebView2Settings3>()?.SetAreBrowserAcceleratorKeysEnabled(false)?;
         Ok(())
     })();
     if let Err(e) = result {
