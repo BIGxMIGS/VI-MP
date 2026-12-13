@@ -237,6 +237,11 @@ ped_guard=1
 ; enter_anim=1: a remote player getting into a car near you walks in with the animation (TASK_ENTER_VEHICLE),
 ; and gets out with it (TASK_LEAVE_VEHICLE with leave_flags, 1 or 0); 0: put in and out at once. [enter anim:] [leave anim:]
 enter_anim=1
+; enter_no_jack=1: a remote player getting into a passenger seat of a car a player drives here (you, or another
+; player) is seated at once, without walking to the door: its animation could take the driver's door and pull the
+; driver out (a G press threw the driver out of his own car). A copy seen pulling a player out is stopped and seated.
+; 0: always with the animation, as before. [enter anim:]
+enter_no_jack=1
 ; enter_keep=1: a copy that sits down before its sender (its animation was quicker) stays in until the sender's
 ; VEHICLE node comes; 0: pulled out and told to get in again, as before.
 enter_keep=1

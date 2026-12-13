@@ -177,6 +177,7 @@ struct Settings {
     // Animation sync (animsync.h, anim.h).
     bool pedGuard = true;                    // ped_guard=0: orders to remote peds without checking they can take them
     bool enterAnim = true;                   // enter_anim=0: remote players are put in and out of vehicles at once
+    bool enterNoJack = true;                 // enter_no_jack=0: a copy walks to a passenger seat past a player driver, as before
     bool enterKeep = true;                   // enter_keep=0: a copy seated before its sender is pulled out again (as before)
     int leaveFlags = 1;                      // leave_flags: TASK_LEAVE_VEHICLE's flags for a remote getting out (1 or 0)
     float jumpVz = 2.5f;                     // jump_vz: rising faster than this on foot is a jump (0: IS_PED_JUMPING only)
@@ -677,6 +678,7 @@ void loadSettings() {
     }
     g_cfg.pedGuard = iniString("ped_guard", "1") != "0";
     g_cfg.enterAnim = iniString("enter_anim", "1") != "0";
+    g_cfg.enterNoJack = iniString("enter_no_jack", "1") != "0";
     g_cfg.enterKeep = iniString("enter_keep", "1") != "0";
     g_cfg.leaveFlags = std::atoi(iniString("leave_flags", "1").c_str());
     g_cfg.jumpVz = static_cast<float>(std::atof(iniString("jump_vz", "2.5").c_str()));
