@@ -156,6 +156,12 @@ pub struct Config {
     /// resource may register commands of those names, or they go out as chat), and the rule (vimp_pvp) stays as the
     /// server set it. For servers that decide PvP themselves.
     pub pvp_commands: bool,
+    /// vimp_recv_batch: datagrams read in one pass of the server's loop, those already waiting after the first
+    /// (default 64). The loop read one a pass, and did its other work (scripts, the info page, the master list,
+    /// client logs to disk) between each: with 7 players it got 1000-1500 a second (12-13 test), each waiting for
+    /// the ones before. Also waits for the next datagram no longer than until the next tick (a tick could be 5 ms
+    /// late). 1: one a pass and a 5 ms wait, as before.
+    pub recv_batch: usize,
 }
 
 /// A death is put down to the last player who hurt the victim this long before it, at most.
@@ -185,6 +191,7 @@ impl Default for Config {
             relay_batch_ms: 10,
             death_messages: true,
             pvp_commands: true,
+            recv_batch: 64,
             npc_sync: true,
             npc_max: DEFAULT_NPC_CLAIMS,
             npc_damage: true,

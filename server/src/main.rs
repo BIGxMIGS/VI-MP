@@ -205,6 +205,12 @@ fn config() -> (String, Config, Opts) {
                         }
                     }
                 }
+                if let Some(v) = cfg.var("vimp_recv_batch").filter(|s| !s.trim().is_empty()) {
+                    match v.trim().parse::<usize>() {
+                        Ok(n) if (1..=1024).contains(&n) => c.recv_batch = n,
+                        _ => log(&format!("server.cfg: vimp_recv_batch {v} is not 1 to 1024: keeping {}", c.recv_batch)),
+                    }
+                }
                 if let Some(d) = cfg.var("vimp_weapon_drops").filter(|s| !s.trim().is_empty()) {
                     match d.trim().to_ascii_lowercase().as_str() {
                         "on" | "1" | "true" | "yes" => c.weapon_drops = true,
@@ -696,6 +702,7 @@ fn main() {
     let locked = cfg.password.is_some();
     let port = bind.parse::<std::net::SocketAddr>().map(|a| a.port()).unwrap_or(DEFAULT_PORT);
     let tick_hz = cfg.tick_hz;
+    let recv_batch_cfg = cfg.recv_batch;
     // vimp_server_log: this console to a file too, beside server.cfg unless the path is absolute.
     {
         let base = opts.cfg_path.as_ref().and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf())).unwrap_or_default();
@@ -771,16 +778,48 @@ fn main() {
     let mut next_stats = Instant::now() + STATS_EVERY;
     let (mut pkts_in, mut pkts_out, mut bytes_out) = (0u64, 0u64, 0u64);
     let mut buf = [0u8; 1500];
+    // vimp_recv_batch (see Config::recv_batch); and for the stats line: the longest pass (its work, not its wait),
+    // how late the latest tick ran, the most datagrams read in one pass.
+    let recv_batch = recv_batch_cfg.max(1);
+    let mut wait_set = Duration::from_millis(5);
+    let (mut pass_max, mut tick_late_max, mut batch_max) = (Duration::ZERO, Duration::ZERO, 0usize);
+    log(&format!(
+        "loop: up to {recv_batch} datagram(s) a pass (vimp_recv_batch){}",
+        if recv_batch > 1 { ", waiting no longer than until the next tick" } else { ", 5 ms waits (as before)" }
+    ));
     loop {
+        if recv_batch > 1 {
+            let wait = next_tick.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(1), Duration::from_millis(5));
+            if wait.as_millis() != wait_set.as_millis() && sock.set_read_timeout(Some(wait)).is_ok() {
+                wait_set = wait;
+            }
+        }
         match sock.recv_from(&mut buf) {
             Ok((n, from)) => {
                 pkts_in += 1;
                 core.on_datagram(from, &buf[..n], ms());
+                // The ones already waiting, in this pass too.
+                let mut got = 1;
+                if recv_batch > 1 && sock.set_nonblocking(true).is_ok() {
+                    while got < recv_batch {
+                        match sock.recv_from(&mut buf) {
+                            Ok((n, from)) => {
+                                pkts_in += 1;
+                                got += 1;
+                                core.on_datagram(from, &buf[..n], ms());
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    let _ = sock.set_nonblocking(false);
+                }
+                batch_max = batch_max.max(got);
             }
             // Timeouts, and on Windows the ICMP "port unreachable" of an earlier send
             // (WSAECONNRESET): the peer is gone, the timeout drops it.
             Err(_) => {}
         }
+        let pass_start = Instant::now();
         handle_in(rt.as_mut(), &mut core);
         if let Some(h) = &http {
             h.poll(|| vimp_server::http::Info {
@@ -842,6 +881,7 @@ fn main() {
             }
         }
         if now >= next_tick {
+            tick_late_max = tick_late_max.max(now - next_tick);
             if let Some(s) = rt.as_mut() {
                 for id in core.player_ids() {
                     s.rt.set_player_pos(id, core.player_pos(id));
@@ -879,17 +919,22 @@ fn main() {
             let secs = STATS_EVERY.as_secs_f64();
             let names = core.player_names();
             log(&format!(
-                "{} player(s) [{}], {} entities | in {:.0} pkt/s | out {:.0} pkt/s, {:.1} KB/s",
+                "{} player(s) [{}], {} entities | in {:.0} pkt/s | out {:.0} pkt/s, {:.1} KB/s | loop: longest pass {:.1} ms, tick up to {:.1} ms late, up to {} datagram(s) a pass",
                 names.len(),
                 names.join(", "),
                 core.entity_count(),
                 pkts_in as f64 / secs,
                 pkts_out as f64 / secs,
-                bytes_out as f64 / secs / 1024.0
+                bytes_out as f64 / secs / 1024.0,
+                pass_max.as_secs_f64() * 1000.0,
+                tick_late_max.as_secs_f64() * 1000.0,
+                batch_max
             ));
             (pkts_in, pkts_out, bytes_out) = (0, 0, 0);
+            (pass_max, tick_late_max, batch_max) = (Duration::ZERO, Duration::ZERO, 0);
             next_stats = now + STATS_EVERY;
         }
+        pass_max = pass_max.max(pass_start.elapsed());
     }
 }
 

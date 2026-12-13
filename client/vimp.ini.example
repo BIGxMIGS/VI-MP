@@ -81,6 +81,11 @@ retask_slow=0
 ; 1.15 (it does nothing at all then), so a copy behind ran at its normal pace and was slid the rest, seen gliding
 ; without legs. Rates are kept at or under this. 0: not capped, as before.
 rate_cap=1.15
+; lead_goal_min_m (move=lead): a copy's walk order aims at least this many metres away while its player moves. The
+; game slows a ped down as it nears its goal, and the goal was 1-2 m ahead: in the 0.2.8-beta.8 logs copies went at
+; 50-70 % of their player's speed (walking too), 1.4-1.9 m behind when running, and were slid in 60-75 % of the
+; running seconds. The copy still stops the moment its player does. 0: the goal as before. [catch-up: ... lead_goal_min_m]
+lead_goal_min_m=5
 ; place_offset=0: a remote ped placed (far off, or part of the way when it lags 3 m) is put at its pose's height
 ; (SET_ENTITY_COORDS_NO_OFFSET); 1: SET_ENTITY_COORDS, which lifts it ~1 m (it flew, then fell), as before.
 place_offset=0
@@ -237,6 +242,11 @@ ped_guard=1
 ; enter_anim=1: a remote player getting into a car near you walks in with the animation (TASK_ENTER_VEHICLE),
 ; and gets out with it (TASK_LEAVE_VEHICLE with leave_flags, 1 or 0); 0: put in and out at once. [enter anim:] [leave anim:]
 enter_anim=1
+; enter_no_jack=1: a remote player getting into a passenger seat of a car a player drives here (you, or another
+; player) is seated at once, without walking to the door: its animation could take the driver's door and pull the
+; driver out (a G press threw the driver out of his own car). A copy seen pulling a player out is stopped and seated.
+; 0: always with the animation, as before. [enter anim:]
+enter_no_jack=1
 ; enter_keep=1: a copy that sits down before its sender (its animation was quicker) stays in until the sender's
 ; VEHICLE node comes; 0: pulled out and told to get in again, as before.
 enter_keep=1

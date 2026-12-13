@@ -157,6 +157,18 @@ float distTo(Entity a, Entity b) {
     return std::sqrt((p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y) + (p.z - q.z) * (p.z - q.z));
 }
 
+// enter_no_jack: a player at the wheel here (us, or another player's copy). A copy that walks in to a passenger seat
+// past such a driver may take the driver's door and pull them out: 12-13 test of 0.2.8-beta.8, Atomik0 pressed G by
+// ItsLenny's car, and in ItsLenny's game Atomik0's copy opened the driver's door and ItsLenny was out 929 ms later.
+bool playerAt(Ped p) {
+    if (!p.valid()) return false;
+    if (p == PLAYER::PLAYER_PED_ID()) return true;
+    for (auto& [net, r] : g_remotes)
+        if (r.kind == ENTITY_PLAYER && r.spawned && r.ped == p) return true;
+    return false;
+}
+int g_noJack = 0;  // copies seated at once, or stopped jacking, for the log
+
 // Once a frame for a remote player: true while its getting in or out plays (no walk order, no placing, no seating).
 bool boardRemote(uint16_t id, Remote& rm, uint64_t now) {
     static const anim::BoardParams k;
@@ -180,6 +192,21 @@ bool boardRemote(uint16_t id, Remote& rm, uint64_t now) {
         if (!in.inAny) rm.board.leaveGaveUp = false;
         return false;
     }
+    // enter_no_jack: a copy walking in that starts to pull a player out is stopped and seated at once.
+    if (g_cfg.enterNoJack && rm.board.phase == anim::P_BOARDING && in.vehExists && !in.inTarget &&
+        vh::invoke<bool>(0xE2049E25B51B006Eull, rm.ped)) {  // IS_PED_JACKING
+        Entity victim = vh::invoke<Entity>(0x6042CBD2AB795862ull, rm.ped);  // GET_JACK_TARGET
+        if (playerAt(victim) && rm.board.seat >= 0) {
+            TASK::CLEAR_PED_TASKS_IMMEDIATELY(rm.ped, FALSE, FALSE);
+            PED::SET_PED_INTO_VEHICLE(rm.ped, v, rm.board.seat);
+            ++g_noJack;
+            logf("enter anim: player %u (%s) was pulling a player out of vehicle %u: stopped, seated in seat %d (%d so far)", id,
+                 rm.name.c_str(), rm.board.veh, rm.board.seat, g_noJack);
+            rm.board = anim::BoardState{};
+            rm.board.refused = target;
+            return false;
+        }
+    }
     anim::BoardOut o = anim::boardStep(k, rm.board, in, now);
     if (o.act == anim::A_NONE) return o.hold;
     const char* guardWhy = "";
@@ -193,6 +220,17 @@ bool boardRemote(uint16_t id, Remote& rm, uint64_t now) {
                  "VEHICLE node says)", id, rm.name.c_str(), o.seat, o.veh);
             rm.board = anim::BoardState{};
             rm.board.refused = o.veh;
+            return false;
+        }
+        // enter_no_jack: a passenger seat past a player at the wheel here: seated at once, no walk to the door.
+        if (g_cfg.enterNoJack && o.seat >= 0 && canOrder && playerAt(pedInSeat(vehicleFor(o.veh), -1))) {
+            PED::SET_PED_INTO_VEHICLE(rm.ped, vehicleFor(o.veh), o.seat);
+            ++g_noJack;
+            logf("enter anim: player %u (%s) gets into seat %d of vehicle %u, a player at its wheel: seated at once, no animation "
+                 "(it could pull them out; %d so far)", id, rm.name.c_str(), o.seat, o.veh, g_noJack);
+            rm.board = anim::BoardState{};
+            rm.board.refused = o.veh;
+            rm.lastSeatTry = now;
             return false;
         }
         if (!canOrder) {
