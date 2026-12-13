@@ -3,8 +3,9 @@
 //! Public and asks each one itself, as it does every other server, for the ping and the live player count.
 //!
 //! Each entry, as the masterlist gives it (only servers it could reach back, unless `?all=1`):
-//! `{"name","ip","port","players","max_players","version","verified","locked"}`. `max_players` may be null,
-//! `locked` missing counts as false. An entry without a usable IPv4 address and port is skipped (the window
+//! `{"name","ip","port","players","max_players","version","verified","locked","official"}`. `max_players` may
+//! be null, `locked` and `official` missing count as false (older lists have no `official`: the masterlist's
+//! official.json decides it, never the server itself). An entry without a usable IPv4 address and port is skipped (the window
 //! asks servers over IPv4 only).
 //!
 //! Std only: Windows' own curl.exe fetches it (as for updates).
@@ -25,6 +26,8 @@ pub struct Listed {
     pub players: u32,
     pub max: u32,
     pub locked: bool,
+    /// On the masterlist's list of official servers: the window marks it OFFICIAL and lists it first.
+    pub official: bool,
     /// The server's own version, as it announced it ("" when it did not say).
     pub version: String,
 }
@@ -93,6 +96,7 @@ fn entry(e: &Json) -> Option<Listed> {
         players: num(e, "players").unwrap_or(0),
         max: num(e, "max_players").unwrap_or(0),
         locked: e.truthy("locked"),
+        official: e.truthy("official"),
         version: e.str("version").unwrap_or_default().chars().filter(|c| !c.is_control()).take(24).collect::<String>().trim().to_string(),
         addr,
         ..Default::default()
@@ -109,7 +113,7 @@ mod tests {
         // As GET /servers gives it.
         let l = parse(
             r#"{"servers":[
-              {"name":"Leonida RP","ip":"203.0.113.7","port":7790,"players":12,"max_players":64,"version":"0.2.5-beta.4","verified":true,"locked":true},
+              {"name":"Leonida RP","ip":"203.0.113.7","port":7790,"players":12,"max_players":64,"version":"0.2.5-beta.4","verified":true,"locked":true,"official":true},
               {"name":"","ip":"198.51.100.2","port":30120,"players":0,"max_players":null,"version":"","verified":true},
               {"name":"duplicate","ip":"203.0.113.7","port":7790,"players":1,"max_players":8,"verified":true,"locked":false},
               {"name":"v6","ip":"2001:db8::1","port":7788,"players":0},
@@ -121,6 +125,8 @@ mod tests {
         assert_eq!(l.len(), 2);
         assert_eq!((l[0].addr.as_str(), l[0].name.as_str(), l[0].players, l[0].max, l[0].locked), ("203.0.113.7:7790", "Leonida RP", 12, 64, true));
         assert_eq!((l[0].version.as_str(), l[1].version.as_str()), ("0.2.5-beta.4", ""));
+        // official missing (an older list): false.
+        assert_eq!((l[0].official, l[1].official), (true, false));
         // No name: the address; max_players null: 0; locked missing: false.
         assert_eq!((l[1].addr.as_str(), l[1].name.as_str(), l[1].max, l[1].locked), ("198.51.100.2:30120", "198.51.100.2:30120", 0, false));
         assert!(parse("<html>").is_err());

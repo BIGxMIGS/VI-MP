@@ -16,7 +16,8 @@ body { min-width: 1100px; overflow: hidden; user-select: none; cursor: default; 
 .titlebar .win { display: flex; height: 100%; }
 .titlebar .win i { width: 46px; display: grid; place-items: center; color: var(--mist); font-style: normal; font-size: 13px; }
 
-main { display: grid; grid-template-columns: 1fr 470px; min-height: 0; }
+/* The details pane grows with the window: narrower at the smallest size, wider on big screens. */
+main { display: grid; grid-template-columns: 1fr clamp(400px, 28vw, 540px); min-height: 0; }
 
 /* ---- list ---- */
 .list { display: flex; flex-direction: column; min-width: 0; background: var(--night-1); }
@@ -53,7 +54,7 @@ main { display: grid; grid-template-columns: 1fr 470px; min-height: 0; }
 .adv-head.open .chev { transform: rotate(90deg); }
 .adv-head small { margin-left: auto; font-family: var(--body); letter-spacing: 0; text-transform: none; font-weight: 400; font-size: 12px; color: var(--mist-2); }
 .adv-body .unit { color: var(--mist-2); font-family: var(--display); font-weight: 700; font-size: 12px; letter-spacing: .1em; }
-.filters span { font-family: var(--display); font-weight: 700; font-size: 13px; letter-spacing: .1em; text-transform: uppercase; padding: 4px 10px; color: var(--mist); border: 1px solid var(--night-3); }
+.filters span { white-space: nowrap; font-family: var(--display); font-weight: 700; font-size: 13px; letter-spacing: .1em; text-transform: uppercase; padding: 4px 10px; color: var(--mist); border: 1px solid var(--night-3); }
 .filters span.on { background: var(--sand); color: var(--night-0); border-color: var(--sand); }
 
 table { width: 100%; border-collapse: collapse; }
@@ -170,9 +171,9 @@ main.only-settings .list, main.only-settings .detail { display: none; }
 .settings .save .connect { flex: none; width: 260px; height: 48px; font-size: 24px; }
 
 /* ---- host server ---- */
-.host-btn { gap: 8px; }
-.host-btn .live { display: none; width: 7px; height: 7px; background: var(--ok); transform: skewX(-12deg); }
-.host-btn.on .live { display: inline-block; }
+/* Host server, up in the title bar: a green mark while your server runs. */
+.titlebar nav a .live { display: none; width: 7px; height: 7px; margin-right: 8px; background: var(--ok); transform: skewX(-12deg); }
+.titlebar nav a.live-on .live { display: inline-block; }
 main.only-host { grid-template-columns: 1fr; }
 main.only-host .list, main.only-host .detail { display: none; }
 .hostpage { display: grid; grid-template-columns: 1fr 420px; min-height: 0; }
@@ -272,6 +273,9 @@ em.beta { font-style: normal; font-family: var(--display); font-weight: 700; fon
 .sources a:hover { color: var(--sand); }
 .sources a.on { color: var(--sand); }
 .sources a.on em { color: var(--aqua); }
+/* Your own lists (Favorites, Recent) after the sources, set apart by a thin line. */
+.sources a.mine { margin-left: 14px; }
+.sources a.mine::before { content: ""; position: absolute; left: -10px; top: 22%; bottom: 30%; width: 1px; background: var(--night-3); }
 .sources a.on::after { content: ""; position: absolute; left: 0; right: 6px; bottom: -1px; height: 3px; background: var(--flamingo); transform: skewX(-24deg); }
 .sources .src-note { margin-left: auto; padding-bottom: 10px; color: var(--mist-2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
@@ -424,7 +428,7 @@ main.only-res .list, main.only-res .detail { display: none; }
 .hub-err { color: var(--warn); border: 1px solid rgba(255,194,71,.4); padding: 10px 14px; }
 .hub-card { display: flex; flex-direction: column; gap: 8px; padding: 16px; background: var(--night-0); border: 1px solid var(--night-3); }
 .hub-card:hover { border-color: var(--line); }
-.hub-card h3 { font-family: var(--display); font-weight: 800; font-size: 22px; text-transform: uppercase; letter-spacing: .02em; line-height: 1.05; }
+.hub-card h3 { color: var(--sand); font-family: var(--display); font-weight: 800; font-size: 22px; text-transform: uppercase; letter-spacing: .02em; line-height: 1.05; }
 .hub-card p { color: var(--mist); font-size: 13px; line-height: 1.45; flex: 1; }
 .hub-tags .tag { margin: 0 6px 0 0; }
 .tag.server { color: var(--sunset, #ff9a4d); border-color: rgba(255,154,77,.5); }
@@ -441,3 +445,17 @@ main.only-res .list, main.only-res .detail { display: none; }
 .hub-page:hover { color: var(--sand); }
 .hub-where { margin-top: 18px; color: var(--mist-2); font-size: 12px; line-height: 1.6; }
 .hub-where b { color: var(--mist); font-weight: 500; word-break: break-all; }
+
+/* Smaller windows (down to the 1100 px minimum): the title and its count on a line of their own, the
+   search and Direct connect under them; the tab note and Refresh's word give way. */
+@media (max-width: 1439px) {
+  .bar { flex-wrap: wrap; row-gap: 12px; }
+  .bar .count { flex: 1 0 calc(100% - 220px); }
+  .bar .field:not(.direct) { flex: 1 1 250px; }
+  .sources .src-note { display: none; }
+  #btn-refresh span { display: none; }
+  /* The version keeps one line: its column takes what it needs, the other three share the rest. */
+  .detail .stats { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
+  .detail .stats div:last-child b { white-space: nowrap; }
+  .detail .stats div:last-child { padding-right: 2px; }
+}

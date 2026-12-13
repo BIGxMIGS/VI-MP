@@ -19,6 +19,8 @@ pub mod blob;
 pub mod client;
 pub mod latent;
 pub mod rec;
+pub mod seal;
+pub mod sha256;
 pub mod sim;
 mod timeline;
 pub use timeline::Timeline;

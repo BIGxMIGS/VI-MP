@@ -26,6 +26,7 @@ use crate::hostcfg::{self, HostCfg};
 use crate::hub;
 use crate::ini::Ini;
 use crate::masterlist;
+use crate::rescache;
 use crate::update::{self, Release};
 use crate::{config_path, exe_dir, game_exe, host_cfg_path, jstr, now_ms, personal_dir, resolve, Ctx};
 use vimp_proto::{
@@ -325,8 +326,9 @@ fn manual_addr(host: &str, port: &str) -> Result<String, String> {
 /// server this window hosts (`hosting`, from Host::hosting_json).
 ///
 /// Each server says where it comes from, for the page's tabs: `public` (on the masterlist), `manual` (added by
-/// hand: the address it was added as), `local`/`lan` (this PC / the local network), `fav`, `recent`, and
-/// `from`, the first of fav, manual, public, scan (found by asking this PC and the network) and recent.
+/// hand: the address it was added as), `official` (on the masterlist's official list), `local`/`lan` (this PC /
+/// the local network), `fav`, `recent`, and `from`, the first of fav, manual, public, scan (found by asking this
+/// PC and the network) and recent.
 ///
 /// The masterlist's servers are only listed (and asked) while the Public tab is open (`public_open`); else
 /// only how many there were last time is sent, for the tab.
@@ -490,7 +492,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
             };
             format!(
                 "{{\"id\":{a},\"addr\":{a},\"name\":{},\"sub\":{},\"mode\":\"free\",\"players\":{players},\"slots\":{slots},\"ping\":{ping},\
-                 \"fav\":{},\"manual\":{},\"recent\":{},\"public\":{},\"from\":\"{}\",\"local\":{here},\"lan\":{lan},\"locked\":{locked},\
+                 \"fav\":{},\"manual\":{},\"recent\":{},\"public\":{},\"official\":{},\"from\":\"{}\",\"local\":{here},\"lan\":{lan},\"locked\":{locked},\
                  \"version\":{},\"otherVersion\":{other_version},\"description\":{},\"resources\":[{resources}],\"who\":[{who}]}}",
                 jstr(&name),
                 jstr(&format!("{} · {place}", r.addr)),
@@ -498,6 +500,8 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
                 r.manual.as_deref().map(jstr).unwrap_or_else(|| "null".into()),
                 recent.iter().any(|x| x == &r.addr),
                 pl.is_some(),
+                // Also outside the Public tab (a favourite, Recent): from the last list fetched.
+                pl.is_some_and(|l| l.official) || public.servers.iter().any(|l| l.official && l.addr.eq_ignore_ascii_case(&r.addr)),
                 r.from,
                 jstr(&version),
                 jstr(&desc),
@@ -1027,6 +1031,8 @@ struct Host {
     hub: Mutex<HubCatalog>,
     /// A resource is being installed or taken away: one at a time.
     hub_busy: AtomicBool,
+    /// A server from a vimp:// link, until the page says it has it (`link_seen`).
+    link: Mutex<Option<String>>,
 }
 
 /// What the window knows of the hub's catalog: the last list it got, and how the last try went.
@@ -1057,6 +1063,50 @@ impl Host {
 
     fn notice(&self, kind: &str, text: &str) {
         self.eval(format!("window.vimp.notice&&window.vimp.notice({{kind:{},text:{}}})", jstr(kind), jstr(text)));
+    }
+
+    /// Downloads the server's resources into the cache (rescache) before the game starts, with the progress in the
+    /// join panel (0.08 to 0.84). A server that does not list its files, or a download that fails, is no stop: the
+    /// game gets what is missing from the server, as before.
+    fn prefetch(&self, addr: &str, password: Option<&str>, log: &mut Vec<String>) {
+        let Some(a) = resolve(addr) else { return };
+        self.join_progress("Checking resources", "Asking the server which resources it runs…", 0.08, log);
+        let dir = rescache::dir();
+        let mut last = Instant::now() - Duration::from_secs(1);
+        let mut shown = String::new();
+        let r = rescache::fetch(&a, password, &dir, |done, total, file| {
+            if !file.is_empty() && file != shown {
+                shown = file.to_string();
+                log.push(format!("Downloading {file}"));
+                if log.len() > 40 {
+                    log.drain(..log.len() - 40);
+                }
+            }
+            // At most ten updates a second: a page eval per file of a big server would be too many.
+            if last.elapsed() < Duration::from_millis(100) && !file.is_empty() {
+                return;
+            }
+            last = Instant::now();
+            let part = if total == 0 { 1.0 } else { done as f64 / total as f64 };
+            let sub = if file.is_empty() {
+                "Resources ready".to_string()
+            } else {
+                format!("{file} · {:.1} of {:.1} MB", done as f64 / 1048576.0, total as f64 / 1048576.0)
+            };
+            self.join_progress("Downloading resources", &sub, 0.10 + 0.74 * part, log);
+        });
+        match r {
+            Ok(d) if d.unsupported => log.push("The server sends its resources in game (an older server)".into()),
+            Ok(d) if d.fetched == 0 => log.push(format!("Resources up to date ({} files in the cache)", d.files)),
+            Ok(d) => log.push(format!(
+                "Downloaded {} of {} files ({:.1} MB); the rest were in the cache",
+                d.fetched,
+                d.files,
+                d.bytes as f64 / 1048576.0
+            )),
+            Err(e) => log.push(format!("Resources: {e}; the game downloads them instead")),
+        }
+        self.join_progress("Resources ready", "Starting the game…", 0.84, log);
     }
 
     fn join_progress(&self, step: &str, sub: &str, progress: f64, log: &[String]) {
@@ -1424,6 +1474,9 @@ impl Host {
                     self.notice("bad", &format!("Could not open {url}"));
                 }
             }
+            "link_seen" => {
+                *self.link.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
             "public" => {
                 let on = field(msg, "on").as_deref() == Some("true");
                 if self.public_open.swap(on, Ordering::SeqCst) != on {
@@ -1609,7 +1662,7 @@ impl Host {
         if target.personal() {
             t.push_str(" Only you see it: it is in your personal folder.");
         } else if cfg.ensure != before {
-            t.push_str(" Added to your server's start list (My server).");
+            t.push_str(" Added to your server's start list (Host server).");
             if self.hosted.lock().unwrap().is_some() {
                 t.push_str(" Restart the server to start it.");
             }
@@ -1943,10 +1996,11 @@ impl Host {
             let name = profile_name(&ctx);
             let label = server_label.as_deref().unwrap_or(&addr);
             let mut log = vec![format!("Connecting to {addr}"), format!("Profile: {name}")];
-            me.join_progress("Preparing client", "Checking client files beside vimp.exe…", 0.12, &log);
+            me.join_progress("Preparing client", "Checking client files beside vimp.exe…", 0.06, &log);
+            me.prefetch(&addr, password.as_deref(), &mut log);
             me.notice("info", &format!("Starting the game on {addr} as {name}..."));
             log.push("Starting vimp play…".into());
-            me.join_progress("Installing mods", &format!("Joining {label}"), 0.28, &log);
+            me.join_progress("Installing mods", &format!("Joining {label}"), 0.86, &log);
             let out = Command::new(std::env::current_exe().unwrap_or_else(|_| exe_dir().join("vimp.exe")))
                 .args(["play", &addr, "--name", &name])
                 .args(password.iter().flat_map(|p| ["--password".to_string(), p.clone()]))
@@ -2288,7 +2342,8 @@ fn clipboard(text: &str) -> bool {
 
 // ---- the window ---------------------------------------------------------------------------------
 
-pub fn run(from_explorer: bool) -> Result<(), String> {
+/// `link`: a server a vimp:// link named (link.rs), shown to the player once the page is up.
+pub fn run(from_explorer: bool, link: Option<String>) -> Result<(), String> {
     if from_explorer {
         drop_own_console();
     }
@@ -2327,7 +2382,32 @@ pub fn run(from_explorer: bool) -> Result<(), String> {
         client_hold: Mutex::new(Some(crate::client_digest::hold_client_files(&exe_dir()))),
         hub: Mutex::new(HubCatalog::default()),
         hub_busy: AtomicBool::new(false),
+        link: Mutex::new(link),
     });
+
+    // vimp:// opens this copy (link.rs); Settings > Apps shows the version an update put in.
+    if !update::dev_build(&exe_dir()) {
+        std::thread::spawn(|| {
+            if let Ok(exe) = std::env::current_exe() {
+                crate::link::register(&exe);
+            }
+            crate::link::note_version(&exe_dir(), &update::current());
+        });
+    }
+    // Links opened while this window is up: another vimp.exe leaves the server here (link::hand_over).
+    {
+        let host = host.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(250));
+            if let Some(server) = crate::link::take() {
+                *host.link.lock().unwrap_or_else(|e| e.into_inner()) = Some(server);
+                let _ = host.proxy.send_event(UserEvent::Win("front".into()));
+                if host.refresh.send(()).is_err() {
+                    return;
+                }
+            }
+        });
+    }
 
     // The server list, every few seconds or when something changed.
     {
@@ -2358,6 +2438,10 @@ pub fn run(from_explorer: bool) -> Result<(), String> {
                 state_json(&ctx, &host.hosting_json(), &public, host.public_open.load(Ordering::SeqCst))
             };
             host.eval(format!("window.vimp&&window.vimp.state({state})"));
+            // Again with every state until the page has it: the first ones can come before the page is up.
+            if let Some(server) = host.link.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                host.eval(format!("window.vimp&&window.vimp.link&&window.vimp.link({{addr:{}}})", jstr(&server)));
+            }
             if let Some(js) = test.take() {
                 host.eval(js);
             }
@@ -2384,6 +2468,10 @@ pub fn run(from_explorer: bool) -> Result<(), String> {
             }
             Event::UserEvent(UserEvent::Win(w)) => match w.as_str() {
                 "min" => window.set_minimized(true),
+                "front" => {
+                    window.set_minimized(false);
+                    window.set_focus();
+                }
                 "max" => window.set_maximized(!window.is_maximized()),
                 "drag" => {
                     let _ = window.drag_window();

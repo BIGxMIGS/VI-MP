@@ -711,6 +711,52 @@ fn dir_size(d: &std::path::Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// 32 bytes from the system's random source.
+fn os_random() -> Option<[u8; 32]> {
+    let mut k = [0u8; 32];
+    #[cfg(windows)]
+    {
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn SystemFunction036(buf: *mut u8, len: u32) -> u8; // RtlGenRandom
+        }
+        // SAFETY: the buffer is 32 writable bytes.
+        if unsafe { SystemFunction036(k.as_mut_ptr(), 32) } == 0 {
+            return None;
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::Read;
+        std::fs::File::open("/dev/urandom").ok()?.read_exact(&mut k).ok()?;
+    }
+    Some(k)
+}
+
+/// The key in `path` (64 hex digits), or a new one written there; `true` with a new one.
+fn resource_key(path: &std::path::Path) -> Result<([u8; 32], bool), String> {
+    if let Ok(t) = std::fs::read_to_string(path) {
+        let k = vimp_proto::sha256::from_hex(t.trim()).ok_or_else(|| format!("{} is not a key (64 hex digits)", path.display()))?;
+        return Ok((k, false));
+    }
+    let k = os_random().ok_or("no random source for a key")?;
+    std::fs::write(path, vimp_proto::sha256::hex(&k) + "\n").map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok((k, true))
+}
+
+/// What the console says about resources.key at `path` (absolute), for each outcome of `resource_key`.
+fn resource_key_line(path: &std::path::Path, r: &Result<([u8; 32], bool), String>) -> String {
+    match r {
+        Ok((_, true)) => format!(
+            "resources: made a new key in {}; keep this file (back it up, copy it when you move the server) and keep it \
+             private: a new key makes every player download the resources again",
+            path.display()
+        ),
+        Ok((_, false)) => format!("resources: client files sealed with {}", path.display()),
+        Err(e) => format!("resources: WARNING: no key from {} ({e}): the cache and the launcher get the files unsealed", path.display()),
+    }
+}
+
 fn main() {
     let (bind, cfg, opts) = config();
     let sock = UdpSocket::bind(&bind).unwrap_or_else(|e| {
@@ -773,6 +819,18 @@ fn main() {
     });
     let mut core = Core::new(cfg);
     core.set_unix_time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs());
+    // resources.key beside server.cfg: the key the client files are sealed with for the players' cache and the
+    // launcher's download. Made once and kept, so a restart does not make every player download them again.
+    {
+        let dir = opts.cfg_path.as_deref().and_then(|p| std::path::Path::new(p).parent()).unwrap_or(std::path::Path::new("."));
+        let path = dir.join("resources.key");
+        let path = std::path::absolute(&path).unwrap_or(path);
+        let r = resource_key(&path);
+        log(&resource_key_line(&path, &r));
+        if let Ok((k, _)) = r {
+            core.set_file_key(k);
+        }
+    }
     // bans.json beside server.cfg. One that cannot be read stops the server: an empty list written
     // over it would lose every ban.
     if let Some(p) = &opts.cfg_path {
@@ -874,6 +932,8 @@ fn main() {
                 vars: public.clone(),
                 chat_commands: core.chat_commands(),
                 chat_tp: core.chat_tp(),
+                files: core.file_index(),
+                password: core.password(),
             });
         }
         while let Ok(line) = con_rx.try_recv() {
@@ -1055,6 +1115,32 @@ mod server_log_tests {
         assert!(off.line("[15:32:00] early").is_none());
         assert!(off.open(None).is_none());
         assert!(off.early.is_empty() && off.line("[15:32:01] later").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod resource_key_tests {
+    use super::{resource_key, resource_key_line};
+
+    #[test]
+    fn made_once_then_loaded_and_the_console_says_which() {
+        let dir = std::env::temp_dir().join(format!("vimp-resource-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("resources.key");
+        let made = resource_key(&path);
+        let (k, new) = made.clone().unwrap();
+        assert!(new);
+        assert!(resource_key_line(&path, &made).contains("made a new key in"));
+        let loaded = resource_key(&path);
+        assert_eq!(loaded, Ok((k, false)));
+        assert!(resource_key_line(&path, &loaded).contains("client files sealed with"));
+        std::fs::write(&path, "not a key\n").unwrap();
+        let bad = resource_key(&path);
+        assert!(bad.is_err());
+        let line = resource_key_line(&path, &bad);
+        assert!(line.contains("WARNING") && line.contains(&path.display().to_string()), "{line}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

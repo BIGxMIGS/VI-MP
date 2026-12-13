@@ -22,6 +22,8 @@
 //                    { cmd: 'public', on } the page shows Servers > Public (or left it): only then does the host
 //                    fetch the masterlist (on opening the tab, every minute while open, and on Refresh) and ask
 //                    its servers; meanwhile state.servers has none of them and publicList.count is the last count
+//   vimp:// links:   window.vimp.link({ addr }) a link named that server (cli/src/link.rs): the page shows it with its
+//                    Connect button (never joins by itself) and answers { cmd: 'link_seen' }; the host repeats it until then
 //                    { cmd: 'refresh' } | { cmd: 'ready' } | { cmd: 'settings', name, larp, game, resolution, ... }
 //                    { cmd: 'profile', name, remove } | { cmd: 'browse', what: 'larp'|'game'|'resources' }
 //   state.host: the Host server screen's server.cfg; state.hosting: the server this window runs (or null)
@@ -68,13 +70,17 @@
     ['races', 'Racing', (s) => s.mode === 'races'], ['room', 'Has room', (s) => s.players < s.slots],
     ['open', 'No password', (s) => !s.locked],
   ];
-  // Servers' tabs, by where a server comes from. A server can be in more than one (a public server you also
-  // added); Favorites and Recent are views of their own, up in the title bar.
+  // Servers' tabs: by where a server comes from (Public, Added, Local), then your own lists (Favorites,
+  // Recent). A server can be in more than one (a public server you also added and starred).
   const SOURCES = [
     ['public', 'Public', (s) => !!s.public],
     ['added', 'Added', (s) => !!s.manual],
     ['local', 'Local', (s) => (s.local || s.lan) && s.from !== 'recent'],
+    ['favorites', 'Favorites', (s) => !!s.fav],
+    ['recent', 'Recent', (s) => !!s.recent],
   ];
+  // Your own lists: never picked by themselves as the first tab.
+  const MINE = ['favorites', 'recent'];
   let savedSrc = null;
   try { savedSrc = localStorage.getItem('vimp.source'); } catch (_) { /* no storage */ }
   const st = { servers: [], sel: null, view: 'all', src: SOURCES.some((x) => x[0] === savedSrc) ? savedSrc : null, filter: 'all', q: '', info: {}, update: null, updHidden: false, confirm: null, versions: null, verAsked: false, verPick: null, verConfirm: null, gone: { manual: new Set(), recent: new Set() }, join: null, joinTick: null };
@@ -89,13 +95,15 @@
   const alive = (s) => s.ping != null;
   const inSource = (k) => SOURCES.find((x) => x[0] === k)[2];
   // The list the current view or tab shows, before the mode filter and the search.
-  const inView = (s) => (st.view === 'favorites' ? s.fav : st.view === 'recent' ? s.recent : inSource(st.src || 'public')(s));
+  const inView = (s) => inSource(st.src || 'public')(s);
+  const onTab = (k) => st.view === 'all' && (st.src || 'public') === k;
+  const inRecent = () => onTab('recent');
   // Which rows have a remove button: Added (out of the list for good) and Recent (forget it).
-  const removable = (s) => (st.view === 'all' && st.src === 'added' && !!s.manual) || (st.view === 'recent' && s.recent);
+  const removable = (s) => (onTab('added') && !!s.manual) || (inRecent() && s.recent);
   // Until a tab is picked: the first one with something in it.
   const pickSource = () => {
     if (st.src) return;
-    const s = SOURCES.find((x) => st.servers.some(x[2]));
+    const s = SOURCES.find((x) => !MINE.includes(x[0]) && st.servers.some(x[2]));
     if (s) st.src = s[0];
   };
   const setSource = (k) => {
@@ -111,7 +119,7 @@
       .filter(inView)
       .filter(f)
       .filter((s) => !q || [s.name, s.sub, s.addr, ...(s.resources || [])].join(' ').toLowerCase().includes(q))
-      .sort((a, b) => alive(b) - alive(a) || !!b.fav - !!a.fav || b.players - a.players);
+      .sort((a, b) => alive(b) - alive(a) || !!b.official - !!a.official || !!b.fav - !!a.fav || b.players - a.players);
   }
 
   function drawList() {
@@ -121,10 +129,10 @@
     $('#rows').innerHTML = rows.map((s) => {
       const m = MODES[s.mode] || [s.mode || '', ''];
       const full = s.players >= s.slots;
-      const rm = removable(s) ? `<span class="rm" data-rm title="${st.view === 'recent' ? 'Take it out of Recent' : 'Remove it from Added'}">✕</span>` : '';
+      const rm = removable(s) ? `<span class="rm" data-rm title="${inRecent() ? 'Take it out of Recent' : 'Remove it from Added'}">✕</span>` : '';
       return `<tr data-id="${esc(s.id)}" class="${s.id === st.sel ? 'sel' : ''} ${alive(s) ? '' : 'offline'}">
         <td><span class="fav ${s.fav ? 'on' : ''}" data-fav title="${s.fav ? 'Take it out of Favorites' : 'Add to Favorites'}">${s.fav ? '★' : '☆'}</span></td>
-        <td class="name"><b>${esc(s.name)}</b>${s.locked ? '<span class="lock">LOCKED</span>' : ''}${s.otherVersion ? `<span class="tag warn" title="This server runs ${esc(s.version)}; you have ${esc(st.info.clientVersion || 'another version')}.">v${esc(s.version)}</span>` : ''}${s.manual && !inAdded ? '<span class="tag" title="You added it by hand">ADDED</span>' : ''}<small>${esc(s.sub || s.addr)}${s.version && !s.otherVersion ? ` · v${esc(s.version)}` : ''}</small></td>
+        <td class="name"><b>${esc(s.name)}</b>${s.official ? '<span class="tag official" title="Run by the VI:MP team">OFFICIAL</span>' : ''}${s.locked ? '<span class="lock">LOCKED</span>' : ''}${s.otherVersion ? `<span class="tag warn" title="This server runs ${esc(s.version)}; you have ${esc(st.info.clientVersion || 'another version')}.">v${esc(s.version)}</span>` : ''}${s.manual && !inAdded ? '<span class="tag" title="You added it by hand">ADDED</span>' : ''}<small>${esc(s.sub || s.addr)}${s.version && !s.otherVersion ? ` · v${esc(s.version)}` : ''}</small></td>
         <td class="mode ${m[1]}">${esc(m[0])}</td>
         <td><div class="players"><span class="num">${alive(s) ? `${s.players}<em>/${s.slots}</em>` : '–'}</span>
           <div class="slots ${full ? 'full' : ''}"><i style="width:${alive(s) ? Math.round((100 * s.players) / Math.max(1, s.slots)) : 0}%"></i></div></div></td>
@@ -141,13 +149,13 @@
     // (After the first state: until then the tab is not picked yet.)
     const pubOn = !!st.got && st.view === 'all' && (st.src || 'public') === 'public';
     if (pubOn !== st.pubOn) { st.pubOn = pubOn; send({ cmd: 'public', on: pubOn }); }
-    $('#sources').innerHTML = SOURCES.map(([k, label, f]) => `<a data-src="${k}" class="${k === (st.src || 'public') ? 'on' : ''}">${label}<em>${k === 'public' ? publicCount() : st.servers.filter(f).length}</em></a>`).join('')
+    $('#sources').innerHTML = SOURCES.map(([k, label, f]) => `<a data-src="${k}" class="${k === (st.src || 'public') ? 'on' : ''}${k === MINE[0] ? ' mine' : ''}">${label}<em>${k === 'public' ? publicCount() : st.servers.filter(f).length}</em></a>`).join('')
       + `<span class="src-note">${esc(sourceNote())}</span>`;
     // Remove all (Added) or Clear (Recent), when there is something to take out.
     const clr = $('#btn-clear');
     const n = shown.filter(removable).length;
     clr.hidden = !n;
-    clr.textContent = st.view === 'recent' ? 'Clear recent' : 'Remove all';
+    clr.textContent = inRecent() ? 'Clear recent' : 'Remove all';
     if (!n && st.confirm) st.confirm = null;
     drawConfirm();
     drawDetail();
@@ -164,13 +172,15 @@
       return p.error ? `The public list did not answer: ${p.error}` : 'Servers that announce themselves on the VI:MP masterlist.';
     }
     if (st.src === 'added') return 'Servers you added by IP or host name. They stay until you remove them.';
+    if (st.src === 'favorites') return 'The servers you starred (☆), from any list.';
+    if (st.src === 'recent') return 'The servers you played on. Forget one with ✕, or clear them all.';
     return 'Servers on this PC and on your local network, found by themselves.';
   }
   function emptyText() {
     const searching = st.q.trim() || st.filter !== 'all';
     if (searching && st.servers.some(inView)) return '<b>Nothing matches</b>Change the filter or the search.';
-    if (st.view === 'favorites') return '<b>No favorites</b>Star a server in any list (☆) to keep it here.';
-    if (st.view === 'recent') return '<b>Nothing played yet</b>The servers you join show here.';
+    if (st.src === 'favorites') return '<b>No favorites</b>Star a server in any list (☆) to keep it here.';
+    if (st.src === 'recent') return '<b>Nothing played yet</b>The servers you join show here.';
     if (st.src === 'added') return '<b>Nothing added</b>Add a server by its IP or host name with + Add server. It stays here until you remove it.';
     if (st.src === 'local') return '<b>Nothing on this PC</b>Run a server with Host server, or start vimp-server. Servers on your local network show up here by themselves.';
     const p = st.info.publicList || {};
@@ -204,11 +214,11 @@
   };
   const removeOne = (s) => {
     if (!s) return;
-    if (st.view === 'recent') send({ cmd: 'recent_remove', addr: s.addr });
+    if (inRecent()) send({ cmd: 'recent_remove', addr: s.addr });
     else if (s.manual) send({ cmd: 'manual', addr: s.manual, on: false });
     // Gone from the list now; the host's next state agrees (see hide()).
     const i = st.servers.indexOf(s);
-    if (st.view === 'recent') { st.gone.recent.add(s.addr); s.recent = false; } else { st.gone.manual.add(s.manual); s.manual = null; }
+    if (inRecent()) { st.gone.recent.add(s.addr); s.recent = false; } else { st.gone.manual.add(s.manual); s.manual = null; }
     if (st.sel === s.id) { const v = visible(); st.sel = v.length ? v[Math.min(i, v.length - 1)].id : null; }
     drawList();
   };
@@ -231,7 +241,7 @@
     const shown = who.slice(0, 10);
     const more = Math.max(s.players || 0, who.length) - shown.length;
     d.innerHTML = `
-      <div class="photo" style="${s.photo ? `background-image:url('${esc(s.photo)}')` : ''}"><div class="over"><div class="mode">${esc([m[0], s.language].filter(Boolean).join(' · '))}</div><h2>${esc(s.name)}</h2></div></div>
+      <div class="photo" style="${s.photo ? `background-image:url('${esc(s.photo)}')` : ''}"><div class="over"><div class="mode">${esc([m[0], s.language].filter(Boolean).join(' · '))}${s.official ? '<span class="tag official">OFFICIAL</span>' : ''}</div><h2>${esc(s.name)}</h2></div></div>
       <div class="stripe"><i></i><i></i><i></i></div>
       <div class="body-pane">
         <div class="stats">
@@ -249,7 +259,7 @@
         ${s.locked && can ? '<label class="field pw"><input id="join-pw" type="password" placeholder="Server password" spellcheck="false"></label>' : ''}
         <div class="connect ${can ? '' : 'no'}" id="connect"><span>${!alive(s) ? 'No answer' : can ? 'Connect' : 'Full'}</span><small>${can ? 'ENTER' : ''}</small></div>
         <div class="btn2" id="copy">Copy IP</div>
-        ${st.view === 'recent' && s.recent ? '<div class="btn2 rm" id="rm-one" title="Take it out of Recent">Forget</div>'
+        ${inRecent() && s.recent ? '<div class="btn2 rm" id="rm-one" title="Take it out of Recent">Forget</div>'
           : s.manual ? '<div class="btn2 rm" id="rm-one" title="Remove it from Added, for good">Remove</div>' : ''}
       </div>`;
   }
@@ -451,7 +461,7 @@
       ${run ? `<div class="stats" style="margin-top:18px"><div><small>Players</small><b>${srv && srv.ping != null ? `${srv.players}<em>/${srv.slots}</em>` : '–'}</b></div>
         <div><small>Port</small><b>${esc(h.port)}</b></div><div><small>Uptime</small><b>${fmtUp(h.uptime || 0)}</b></div></div>` : ''}
       <div class="body">
-        ${run ? '' : '<p>Save &amp; start runs it with the settings on the left. It shows in the server list under My server, and stops when you close VI:MP.</p>'}
+        ${run ? '' : '<p>Save &amp; start runs it with the settings on the left. It shows in the server list under Local, and stops when you close VI:MP.</p>'}
         ${h && h.log && h.log.length ? `<h3>Server log</h3><div class="log">${h.log.map((l) => `<span>${esc(l)}</span>`).join('')}</div>` : ''}
       </div>
       <div class="enter">${run ? `<div class="btn2" id="h-play">Play on it</div><div class="btn2 stop" id="h-stop">Stop</div>` : ''}</div>`;
@@ -504,7 +514,7 @@
     if (res) { drawResources(); send({ cmd: 'hub', force: false }); return; }
     if (set) { send({ cmd: 'audio_devices' }); askVersions(); st.verPick = null; if (st.verConfirm && st.verConfirm.from === 'settings') st.verConfirm = null; }
     if (set) drawSettings(); else if (host) openHost();
-    else { $('#title').textContent = document.querySelector(`#nav a[data-view="${view}"]`).textContent; drawList(); }
+    else { $('#title').textContent = 'Servers'; drawList(); }
   }
 
   // ---- resources (resources.vimp.app) ----
@@ -513,7 +523,7 @@
   function drawResources() {
     const k = st.hubKind || 'all';
     $('#resources').innerHTML = `<h1>Resources</h1>
-      <p class="lead">From <b>resources.vimp.app</b>. <b>Server</b> resources go into your server's resources folder and start with it (My server): everyone on it sees them. <b>Personal</b> ones are only for you: a HUD, a map, a theme. Each download is checked (SHA-256) before it is installed.</p>
+      <p class="lead">From <b>resources.vimp.app</b>. <b>Server</b> resources go into your server's resources folder and start with it (Host server): everyone on it sees them. <b>Personal</b> ones are only for you: a HUD, a map, a theme. Each download is checked (SHA-256) before it is installed.</p>
       <div class="hub-bar">
         <label class="field"><input id="hub-q" placeholder="Search resources" spellcheck="false" value="${esc(st.hubQ || '')}"></label>
         <div class="filters">${HUB_KINDS.map(([id, l]) => `<span data-hubkind="${id}" class="${k === id ? 'on' : ''}">${l}</span>`).join('')}</div>
@@ -988,6 +998,30 @@
     ['#add-host', '#add-port', '#add-name'].forEach((k) => { $(k).value = ''; });
     toggleAdd(false);
   };
+  // A vimp:// link (vimp.app's Join button): show that server with its Connect button, never join by itself
+  // (any page can open a link). Not listed (yet): wait for the Public list a little, then Direct connect.
+  const findLink = () => {
+    const l = st.link;
+    if (!l) return;
+    if (st.setup) { l.at = Date.now(); return; }
+    const a = l.addr.toLowerCase();
+    const s = st.servers.find((x) => [x.addr, x.id, x.manual].some((v) => (v || '').toLowerCase() === a));
+    if (s) {
+      st.link = null;
+      st.q = ''; $('#search').value = ''; st.filter = 'all';
+      if (st.view !== 'all') showView('all');
+      st.sel = s.id;
+      setSource(s.public ? 'public' : s.manual ? 'added' : (s.local || s.lan) && s.from !== 'recent' ? 'local' : s.fav ? 'favorites' : 'recent');
+      window.vimp.notice({ kind: 'info', text: `Press Connect to join ${s.name}.` });
+      return;
+    }
+    if (st.view !== 'all') showView('all');
+    if ((st.src || 'public') !== 'public') setSource('public');
+    if (Date.now() - l.at < 10000) return;
+    st.link = null;
+    $('#direct').value = l.addr; $('#direct').focus();
+    window.vimp.notice({ kind: 'info', text: `${l.addr} is not in the list: press Direct connect to join it.` });
+  };
   const direct = () => {
     const a = $('#direct').value.trim();
     if (!a) return;
@@ -1013,7 +1047,7 @@
     if (t.closest('[data-f]')) { st.filter = t.closest('[data-f]').dataset.f; drawList(); return; }
     if (t.closest('[data-src]')) return setSource(t.closest('[data-src]').dataset.src);
     if (t.closest('[data-open]')) return send({ cmd: 'open', link: t.closest('[data-open]').dataset.open });
-    if (t.closest('#btn-clear')) { st.confirm = st.confirm ? null : st.view === 'recent' ? 'recent' : 'added'; drawConfirm(); return; }
+    if (t.closest('#btn-clear')) { st.confirm = st.confirm ? null : inRecent() ? 'recent' : 'added'; drawConfirm(); return; }
     if (t.closest('#confirm-ok')) return clearAll();
     if (t.closest('#confirm-no')) { st.confirm = null; return drawConfirm(); }
     const nav = t.closest('#nav a');
@@ -1085,7 +1119,6 @@
     if (t.closest('#add-ok')) return addServer();
     if (t.closest('#add-cancel')) return toggleAdd(false);
     if (t.closest('#rm-one')) return removeOne(st.servers.find((x) => x.id === st.sel));
-    if (t.closest('#btn-host')) return showView('host');
     const w = t.closest('[data-win]'); if (w) send({ cmd: 'win', what: w.dataset.win });
   });
   document.addEventListener('dblclick', (e) => {
@@ -1147,7 +1180,7 @@
       drawFooter();
       // First run: the quick setup, once per window (Skip leaves it for good).
       if (e.setup && !st.setupSeen && !st.setup) openSetup(false);
-      $('#btn-host').classList.toggle('on', !!(e.hosting && e.hosting.running));
+      document.querySelector('#nav a[data-view="host"]').classList.toggle('live-on', !!(e.hosting && e.hosting.running));
       if (st.view === 'host' && st.hf) {
         // What the folder holds may have changed (saved, or resources added by hand).
         const h = e.host || {};
@@ -1156,6 +1189,14 @@
         const btn = document.querySelector('#h-start span'); if (btn) btn.textContent = e.hosting && e.hosting.running ? 'Save & restart' : 'Save & start';
         drawHostStatus();
       } else if (st.view !== 'settings') drawList();
+      findLink();
+    },
+    link(l) {
+      send({ cmd: 'link_seen' });
+      if (!l || !l.addr) return;
+      st.link = { addr: String(l.addr), at: Date.now() };
+      if (st.got) findLink();
+      setTimeout(findLink, 10500);
     },
     audio(a) {
       st.audio = a;
@@ -1194,6 +1235,9 @@
     join(j) {
       if (!st.join) return;
       if (j.active === false) return endJoin();
+      // The host says how far it really is (the resources it downloads first): the made-up steps stop.
+      clearInterval(st.joinTick);
+      st.joinTick = null;
       if (j.step) st.join.step = j.step;
       if (j.sub) st.join.sub = j.sub;
       if (j.progress != null) st.join.progress = j.progress;
@@ -1262,6 +1306,7 @@
     const pub = (x) => ({ public: true, from: 'public', ...x });
     const servers = kind === 'empty' ? [] : [
       { id: 'home', name: 'Home', addr: '192.168.1.10:7788', sub: '192.168.1.10:7788 · local network', mode: 'free', players: 3, slots: 32, ping: 2, fav: true, recent: true, lan: true, from: 'fav' },
+      pub({ id: 'stable', official: true, version: '0.2.8-beta.5', name: 'VI:MP Public Server #1 (Stable)', addr: '201.188.198.177:7788', sub: '201.188.198.177:7788 · internet', mode: 'free', players: 4, slots: 32, ping: 62 }),
       pub({ id: 'leonida', version: '0.2.8-beta.5', name: 'Leonida Roleplay', addr: '203.0.113.7:7788', sub: '203.0.113.7:7788 · internet', mode: 'rp', language: 'English', players: 48, slots: 64, ping: 38, fav: true, recent: true, from: 'fav',
         description: 'Roleplay across all of Leonida. Proximity voice, radio and phone. Bring your character or make one when you arrive.',
         resources: ['pma-voice', 'chat', 'spawnmanager', 'economy', 'jobs', ...Array(18).fill('x')],
@@ -1383,7 +1428,7 @@
       setTimeout(() => {
         (x.dependencies || []).forEach((n) => { const dep = find(n); if (dep && !dep.installed) { dep.installed = dep.version; dep.ensured = true; } });
         x.installed = x.version; if (!x.personal) x.ensured = true; h.busy = false;
-        window.vimp.notice({ kind: 'ok', text: `Installed ${x.name} ${x.version}.${x.personal ? ' Only you see it.' : ' Added to your server\'s start list (My server).'}` });
+        window.vimp.notice({ kind: 'ok', text: `Installed ${x.name} ${x.version}.${x.personal ? ' Only you see it.' : ' Added to your server\'s start list (Host server).'}` });
         window.vimp.hub(h);
       }, 1200);
     } else if (m.cmd === 'hub_remove') { const x = find(m.name); if (x) { x.installed = null; x.ensured = false; } window.vimp.notice({ kind: 'ok', text: `${m.name} taken away. It is kept in hub-backups.` }); window.vimp.hub(h); }

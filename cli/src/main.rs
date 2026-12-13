@@ -20,8 +20,10 @@ mod hostcfg;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod hub;
 mod ini;
+mod link;
 mod masterlist;
 mod modguard;
+mod rescache;
 mod runtime;
 mod update;
 #[cfg(windows)]
@@ -43,6 +45,7 @@ const USAGE: &str = "\
 vimp: VI:MP for larp, its forks, VIctory and Darner (GTA VI multiplayer)
 
   vimp                                   the window: servers on this PC, the network and saved ones
+  vimp vimp://connect/<host[:port]>      the window, on that server (how a vimp:// link opens VI:MP)
   vimp servers [--json] [--timeout ms]   saved servers, with name, players and ping
   vimp servers add <name> <host[:port]>
   vimp servers remove <name>
@@ -1038,6 +1041,9 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     }
     // And shows the player's own pages and theme from here (client/personal.h).
     env.insert("VIMP_PERSONAL_DIR".into(), personal_dir().display().to_string());
+    // The resources the launcher downloaded (rescache): the game takes them from here and asks the server only for
+    // the ones it does not find.
+    env.insert("VIMP_CACHE_DIR".into(), rescache::dir().display().to_string());
     for (k, v) in vimp {
         env.insert(k, v);
     }
@@ -1692,10 +1698,37 @@ impl Args {
 
 #[cfg(windows)]
 fn open_window(from_explorer: bool) -> ExitCode {
-    match window::run(from_explorer) {
+    link::first_window();
+    match window::run(from_explorer, None) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => fail(e),
     }
+}
+
+/// `vimp vimp://connect/<host>:<port>` (how Windows opens a link, link.rs): the window, on that server. When a
+/// window is open already, that one gets the server and this vimp.exe quits.
+#[cfg(windows)]
+fn open_link(url: &str) -> ExitCode {
+    let server = link::server(url);
+    if server.is_none() {
+        eprintln!("vimp: {url} is not a server link (vimp://connect/<host>:<port>)");
+    }
+    let first = link::first_window();
+    if let Some(s) = &server {
+        if !first && link::hand_over(s) {
+            return ExitCode::SUCCESS;
+        }
+    }
+    match window::run(true, server) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => fail(e),
+    }
+}
+
+#[cfg(not(windows))]
+fn open_link(_: &str) -> ExitCode {
+    print!("{USAGE}");
+    ExitCode::from(2)
 }
 
 #[cfg(not(windows))]
@@ -1714,6 +1747,10 @@ fn main() -> ExitCode {
         // No command: the window (a double click in Explorer lands here).
         return open_window(true);
     };
+    if cmd.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("vimp:")) {
+        // A vimp:// link (link.rs): Windows passes it as the only argument.
+        return open_link(&cmd);
+    }
     let mut ctx = Ctx::load();
     match cmd.as_str() {
         "servers" | "list" => cmd_servers(&mut ctx, &mut a),

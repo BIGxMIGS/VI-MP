@@ -16,6 +16,7 @@
 #include "scripts.h"
 #include "native_prompts.h"
 #include "voice.h"
+#include "filecache.h"
 
 #include <algorithm>
 #include <cmath>
@@ -44,7 +45,7 @@ namespace {
 
 // proto/src/blob.rs
 enum : uint8_t { KIND_HELLO_SCRIPTS = 1, KIND_EVENT = 2, KIND_FILE = 3, KIND_START = 4, KIND_STOP = 5, KIND_STATE = 6, KIND_CONVAR = 7,
-                 KIND_HELLO_LATENT = 14, KIND_LATENT = 15 };
+                 KIND_HELLO_LATENT = 14, KIND_LATENT = 15, KIND_FILE_REF = 33, KIND_FILE_WANT = 34, KIND_FILE_KEY = 35 };
 constexpr int kFromServer = 65535;
 // The file that holds a resource's ui_page path (server/src/manager.rs, UI_PAGE_FILE).
 const char* const kUiPageFile = "__vimp_ui_page";  // `source` of an event from the server, as in FiveM
@@ -97,6 +98,21 @@ size_t g_resourcesStarted = 0;
 std::string g_currentFile;
 uint64_t g_lastFileAt = 0;
 uint64_t g_scriptsHelloAt = 0;
+
+// The resource cache (filecache.h): VIMP_CACHE_DIR, set by the vimp.exe that started the game. Empty: no cache, and
+// no HELLO_CACHE (the server sends the files whole, as before).
+std::filesystem::path g_cacheDir;
+// The files a resource still waits for (asked with KIND_FILE_WANT), and its START when it came before them: it
+// runs once the last one is in.
+struct Waiting {
+    std::set<std::string> paths;
+    bool start = false;
+    std::vector<std::string> scripts;
+};
+std::map<std::string, Waiting> g_waiting;
+// The key this server seals its cached files with (KIND_FILE_KEY); none: they are plain.
+bool g_hasFileKey = false;
+filecache::Key g_fileKey{};
 
 void joinLog(const std::string& line) {
     if (line.empty()) return;
@@ -1804,6 +1820,71 @@ bool gameFocused() {
     return pid == GetCurrentProcessId();
 }
 
+// Whether a server's file may be kept: a resource name and a path script_guard.h allows (the ui_page file holds a
+// path; the rest are the resource's own files).
+bool fileAllowed(const std::string& res, const std::string& path) {
+    if (!script_guard::validResourceName(res)) {
+        refusedName(res);
+        return false;
+    }
+    if (path != kUiPageFile && !script_guard::validResourceFile(path)) {
+        logLine("scripts: " + res + ": a file with a path that is not allowed was left out");
+        return false;
+    }
+    return true;
+}
+
+// Keeps a file of a resource (sent whole, or found in the cache), no more than script_guard.h allows: a server
+// cannot fill the game's memory with files. False if it was left out.
+bool keepFile(const std::string& res, const std::string& path, std::string bytes, const char* how) {
+    const size_t n = bytes.size();
+    auto rf = g_files.find(res);
+    size_t have = rf == g_files.end() ? 0 : rf->second.size(), old = 0;
+    bool newFile = true;
+    if (rf != g_files.end())
+        if (auto f = rf->second.find(path); f != rf->second.end()) old = f->second.size(), newFile = false;
+    if (!g_fileBudget.fits(n, old, newFile, have, rf == g_files.end(), g_files.size())) {
+        static int said = 0;
+        if (said++ < 4)
+            logLine("scripts: " + res + ": a file was left out: the server's files are over the limit (" +
+                    std::to_string(script_guard::kMaxFilesBytes >> 20) + " MB, " + std::to_string(script_guard::kMaxResourceFiles) +
+                    " files a resource, " + std::to_string(script_guard::kMaxResources) + " resources)");
+        return false;
+    }
+    g_fileBudget.kept(n, old);
+    g_files[res][path] = std::move(bytes);
+    g_currentFile = res + "/" + path;
+    g_lastFileAt = GetTickCount64();
+    joinLog(how + res + "/" + path);
+    return true;
+}
+
+void runStart(const std::string& res, const std::vector<std::string>& list) {
+    joinLog("Starting " + res);
+    ++g_resourcesStarted;
+    g_currentFile = res;
+    g_lastFileAt = GetTickCount64();
+    if (!startResource(res, list)) logLine("scripts: could not start " + res);
+}
+
+// Whether we asked for this file (KIND_FILE_WANT) and wait for it.
+bool wanted(const std::string& res, const std::string& path) {
+    auto w = g_waiting.find(res);
+    return w != g_waiting.end() && w->second.paths.count(path);
+}
+
+// A file we asked for came (or was left out: the resource must not wait for it forever). The last one starts the
+// resource if its START already came.
+void arrived(const std::string& res, const std::string& path) {
+    auto w = g_waiting.find(res);
+    if (w == g_waiting.end()) return;
+    w->second.paths.erase(path);
+    if (!w->second.paths.empty()) return;
+    Waiting done = std::move(w->second);
+    g_waiting.erase(w);
+    if (done.start) runStart(res, done.scripts);
+}
+
 }  // namespace
 
 void init(const Env& env, const std::string& dataDir) {
@@ -1811,7 +1892,12 @@ void init(const Env& env, const std::string& dataDir) {
     g_dataDir = dataDir;
     g_enabled = env.enabled;
     nui::init(env.nuiHost, env.log);
+    wchar_t buf[1024];
+    DWORD got = GetEnvironmentVariableW(L"VIMP_CACHE_DIR", buf, sizeof buf / sizeof buf[0]);
+    g_cacheDir = got > 0 && got < sizeof buf / sizeof buf[0] ? std::filesystem::path(std::wstring(buf, got)) : std::filesystem::path();
 }
+
+bool caching() { return g_enabled && !g_cacheDir.empty(); }
 
 void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {
     if (!script_guard::acceptBlob(kind, g_enabled)) return;
@@ -1822,34 +1908,50 @@ void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {
         if (!g_scriptsHelloAt) g_scriptsHelloAt = GetTickCount64();
         std::string res, path;
         if (!takeStr(p, n, res) || !takeStr(p, n, path)) break;
-        if (!script_guard::validResourceName(res)) {
-            refusedName(res);
-            break;
-        }
-        // The ui_page file holds a path; the rest are the resource's own files.
-        if (path != kUiPageFile && !script_guard::validResourceFile(path)) {
-            logLine("scripts: " + res + ": a file with a path that is not allowed was left out");
-            break;
-        }
-        // No more than script_guard.h allows: a server cannot fill the game's memory with files.
-        auto rf = g_files.find(res);
-        size_t have = rf == g_files.end() ? 0 : rf->second.size(), old = 0;
-        bool newFile = true;
-        if (rf != g_files.end())
-            if (auto f = rf->second.find(path); f != rf->second.end()) old = f->second.size(), newFile = false;
-        if (!g_fileBudget.fits(n, old, newFile, have, rf == g_files.end(), g_files.size())) {
+        if (!fileAllowed(res, path)) break;
+        const bool asked = wanted(res, path);
+        if (keepFile(res, path, std::string(reinterpret_cast<const char*>(p), n), "Downloading ") && asked && !g_cacheDir.empty() &&
+            !filecache::write(g_cacheDir, g_hasFileKey ? filecache::seal(g_fileKey, g_files[res][path]) : g_files[res][path])) {
             static int said = 0;
-            if (said++ < 4)
-                logLine("scripts: " + res + ": a file was left out: the server's files are over the limit (" +
-                        std::to_string(script_guard::kMaxFilesBytes >> 20) + " MB, " + std::to_string(script_guard::kMaxResourceFiles) +
-                        " files a resource, " + std::to_string(script_guard::kMaxResources) + " resources)");
+            if (said++ < 2) logLine("scripts: cannot write the resource cache (" + g_cacheDir.u8string() + ")");
+        }
+        if (asked) arrived(res, path);
+        break;
+    }
+    case KIND_FILE_KEY:
+        if (n == 32) {
+            std::memcpy(g_fileKey.data(), p, 32);
+            g_hasFileKey = true;
+        }
+        break;
+    case KIND_FILE_REF: {
+        // A file by its hash (we said HELLO_CACHE): from the cache when it is there, else we ask for it.
+        if (!g_scriptsHelloAt) g_scriptsHelloAt = GetTickCount64();
+        std::string res, path;
+        if (!takeStr(p, n, res) || !takeStr(p, n, path) || n < 36) break;
+        if (!fileAllowed(res, path)) break;
+        filecache::Hash h;
+        std::memcpy(h.data(), p, 32);
+        uint32_t size = uint32_t(p[32]) | (uint32_t(p[33]) << 8) | (uint32_t(p[34]) << 16) | (uint32_t(p[35]) << 24);
+        std::string bytes, plain;
+        if (size <= script_guard::kMaxFilesBytes && filecache::read(g_cacheDir, h, size, bytes) &&
+            (!g_hasFileKey || filecache::open(g_fileKey, bytes, plain))) {
+            keepFile(res, path, g_hasFileKey ? std::move(plain) : std::move(bytes), "Cached ");
             break;
         }
-        g_fileBudget.kept(n, old);
-        g_files[res][path] = std::string(reinterpret_cast<const char*>(p), n);
+        std::vector<uint8_t> want;
+        auto put = [&](const std::string& s) {
+            want.push_back(static_cast<uint8_t>(s.size()));
+            want.push_back(static_cast<uint8_t>(s.size() >> 8));
+            want.insert(want.end(), s.begin(), s.end());
+        };
+        put(res);
+        put(path);
+        want.insert(want.end(), h.begin(), h.end());
+        g_waiting[res].paths.insert(path);
         g_currentFile = res + "/" + path;
         g_lastFileAt = GetTickCount64();
-        joinLog("Downloading " + res + "/" + path);
+        if (g_env.sendBlob) g_env.sendBlob(KIND_FILE_WANT, want);
         break;
     }
     case KIND_START: {
@@ -1862,17 +1964,20 @@ void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {
             break;
         }
         while (n && takeStr(p, n, s)) list.push_back(s);
-        joinLog("Starting " + res);
-        ++g_resourcesStarted;
-        g_currentFile = res;
-        g_lastFileAt = GetTickCount64();
-        if (!startResource(res, list)) logLine("scripts: could not start " + res);
+        // Files it asked for are still on their way: it starts when the last one is in (arrived).
+        if (auto w = g_waiting.find(res); w != g_waiting.end() && !w->second.paths.empty()) {
+            w->second.start = true;
+            w->second.scripts = std::move(list);
+            break;
+        }
+        runStart(res, list);
         break;
     }
     case KIND_STOP: {
         std::string res(reinterpret_cast<const char*>(p), n);
         if (!script_guard::validResourceName(res)) break;
         stopResource(res);
+        g_waiting.erase(res);
         // A restart sends the files again; a file the new version dropped must not linger.
         if (auto rf = g_files.find(res); rf != g_files.end()) {
             for (auto& [path, bytes] : rf->second) g_fileBudget.dropped(bytes.size());
@@ -1966,6 +2071,8 @@ void reset() {
     g_latentOut.clear();
     g_latentIn.clear();
     g_joinLog.clear();
+    g_waiting.clear();
+    g_hasFileKey = false;
     g_resourcesStarted = 0;
     g_currentFile.clear();
     g_lastFileAt = 0;
@@ -1999,7 +2106,7 @@ bool joinBusy() {
     const size_t resN = g_files.size();
     if (g_scriptsHelloAt && now - g_scriptsHelloAt < 60000) {
         if (resN == 0) return true;
-        if (g_resourcesStarted < resN) return true;
+        if (g_resourcesStarted < resN || !g_waiting.empty()) return true;
         if (g_lastFileAt && now - g_lastFileAt < 500) return true;
     }
     return false;

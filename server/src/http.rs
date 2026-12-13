@@ -2,12 +2,22 @@
 //! `/players.json` and `/dynamic.json`, on the TCP port of the same number as the game's UDP port.
 //! Server lists, launchers and bots written for FiveM read these.
 //!
+//! VI:MP's own: `/vimp/files.json`, every client file of the started resources by its SHA-256, and
+//! `/vimp/file/<sha256>`, one of them: the launcher downloads them into its cache before the game starts. On a
+//! server with a password (sv_password) both need it, in an `X-VIMP-Password` header: 401 without it.
+//!
 //! Std only and polled from the server's one thread, never waiting on a connection: a request is answered
-//! and closed as soon as it has all come.
+//! and closed as soon as it has all come. A file goes out on a thread of its own (a few at once), so a slow
+//! download never holds the game's tick.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use crate::FileIndex;
+use vimp_proto::sha256;
 
 /// What the answers are made of, taken from the server when a request comes.
 #[derive(Debug, Default, Clone)]
@@ -22,6 +32,21 @@ pub struct Info {
     /// The chat commands the server answers (Core::chat_commands) and whether /tp is allowed: "vimpChat".
     pub chat_commands: Vec<String>,
     pub chat_tp: bool,
+    /// The client files (Core::file_index), for `/vimp/files.json` and `/vimp/file/<sha256>`.
+    pub files: Arc<FileIndex>,
+    /// sv_password: the client files are given only to a request that says it (`X-VIMP-Password`).
+    pub password: Option<String>,
+}
+
+/// The value of header `name` in a request (its first line skipped), trimmed.
+fn header<'a>(req: &'a str, name: &str) -> Option<&'a str> {
+    req.lines().skip(1).find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim()))
+}
+
+/// Whether two strings are the same, taking as long whichever byte differs (a password compared byte by byte must not
+/// say how much of it was right by how fast it answers).
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
 pub(crate) fn esc(s: &str) -> String {
@@ -83,6 +108,7 @@ impl Info {
                     .collect();
                 Some(format!("[{}]", p.join(",")))
             }
+            "/vimp/files.json" => Some(self.files.list.clone()),
             "/dynamic.json" => Some(format!(
                 "{{\"clients\":{},\"gametype\":{},\"hostname\":{},\"iv\":\"0\",\"mapname\":{},\"sv_maxclients\":{}}}",
                 self.players.len(),
@@ -106,6 +132,11 @@ const MAX_REQUEST: usize = 1024;
 const MAX_PENDING: usize = 32;
 /// New connections taken per poll.
 const ACCEPT_PER_POLL: usize = 4;
+/// Files going out at once (`/vimp/file/`); past it a request is answered 503 and the launcher tries again.
+const MAX_SENDING: usize = 8;
+/// How long writing one file may wait on a reader that does not read.
+const FILE_WRITE_WAIT: Duration = Duration::from_secs(20);
+static SENDING: AtomicUsize = AtomicUsize::new(0);
 
 /// A connection whose request has not all come yet.
 struct Pending {
@@ -217,6 +248,32 @@ impl Http {
 fn answer(p: Pending, info_now: &mut Option<Info>, info: &impl Fn() -> Info) {
     let Pending { mut s, buf, .. } = p;
     let (method, path) = request_line(&buf);
+    let bare = path.split('?').next().unwrap_or("");
+    if method == "GET" && bare.starts_with("/vimp/") {
+        let need = info_now.get_or_insert_with(info).password.clone().filter(|p| !p.is_empty());
+        if let Some(pw) = need {
+            let req = String::from_utf8_lossy(&buf);
+            if !header(&req, "x-vimp-password").is_some_and(|got| same(got, &pw)) {
+                let body = "{\"error\":\"password\"}";
+                let _ = s.set_nonblocking(false);
+                let _ = s.set_write_timeout(Some(Duration::from_millis(30)));
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+                return;
+            }
+        }
+    }
+    if method == "GET" {
+        if let Some(hex) = bare.strip_prefix("/vimp/file/") {
+            let file = sha256::from_hex(hex).and_then(|h| info_now.get_or_insert_with(info).files.by_hash.get(&h).cloned());
+            return send_file(s, file);
+        }
+    }
     let body = if method == "GET" { info_now.get_or_insert_with(info).respond(&path) } else { None };
     let (status, body) = match body {
         Some(b) => ("200 OK", b),
@@ -234,6 +291,37 @@ fn answer(p: Pending, info_now: &mut Option<Info>, info: &impl Fn() -> Info) {
     );
 }
 
+/// Sends one client file (404 if there is no such file, 503 when MAX_SENDING are going out), on a thread of its own.
+fn send_file(mut s: TcpStream, file: Option<Arc<Vec<u8>>>) {
+    let head = |status: &str, len: usize, kind: &str| {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {len}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+        )
+    };
+    let _ = s.set_nonblocking(false);
+    let _ = s.set_write_timeout(Some(Duration::from_millis(30)));
+    let Some(bytes) = file else {
+        let body = "{\"error\":\"not found\"}";
+        let _ = s.write_all(format!("{}{body}", head("404 Not Found", body.len(), "application/json")).as_bytes());
+        return;
+    };
+    if SENDING.fetch_add(1, Ordering::SeqCst) >= MAX_SENDING {
+        SENDING.fetch_sub(1, Ordering::SeqCst);
+        let _ = s.write_all(head("503 Service Unavailable", 0, "text/plain").as_bytes());
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("http-file".into()).spawn(move || {
+        let _ = s.set_write_timeout(Some(FILE_WRITE_WAIT));
+        if s.write_all(head("200 OK", bytes.len(), "application/octet-stream").as_bytes()).is_ok() {
+            let _ = s.write_all(&bytes);
+        }
+        SENDING.fetch_sub(1, Ordering::SeqCst);
+    });
+    if spawned.is_err() {
+        SENDING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +336,7 @@ mod tests {
             vars: vec![("sv_hostname".into(), "My server".into()), ("tags".into(), "rp, en".into())],
             chat_commands: vec!["passive".into(), "kick".into(), "car".into()],
             chat_tp: true,
+            ..Default::default()
         };
         assert_eq!(
             i.respond("/info.json").unwrap(),
@@ -266,6 +355,78 @@ mod tests {
 
     /// Sends `parts` to a fresh server, `gap` apart, after waiting `first` from the connection, polling it
     /// meanwhile as the server's loop does: the answer.
+    #[test]
+    fn client_files_by_hash() {
+        let cr = crate::ClientResource {
+            name: "hud".into(),
+            files: vec![("hud".into(), "c.lua".into(), b"print(1)".to_vec().into())],
+            scripts: vec!["c.lua".into()],
+            cached: vec![(sha256::sha256(b"print(1)"), Arc::new(b"print(1)".to_vec()))],
+        };
+        let files = Arc::new(FileIndex::of(&[cr]));
+        let hex = sha256::hex(&sha256::sha256(b"print(1)"));
+        assert_eq!(
+            Info { files: files.clone(), ..Default::default() }.respond("/vimp/files.json").unwrap(),
+            format!(r#"{{"files":[{{"resource":"hud","path":"c.lua","sha256":"{hex}","size":8}}]}}"#)
+        );
+        let get = |path: String| {
+            let mut h = Http::bind("127.0.0.1:0").unwrap();
+            let addr = h.listener.local_addr().unwrap();
+            let t = std::thread::spawn(move || {
+                let mut s = TcpStream::connect(addr).unwrap();
+                s.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes()).unwrap();
+                let mut out = String::new();
+                s.read_to_string(&mut out).unwrap();
+                out
+            });
+            for _ in 0..400 {
+                h.poll(|| Info { files: files.clone(), ..Default::default() });
+                if t.is_finished() {
+                    return t.join().unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("no answer");
+        };
+        let ok = get(format!("/vimp/file/{hex}"));
+        assert!(
+            ok.starts_with("HTTP/1.1 200 OK") && ok.contains("application/octet-stream") && ok.ends_with("\r\n\r\nprint(1)"),
+            "{ok}"
+        );
+        assert!(get(format!("/vimp/file/{}", "0".repeat(64))).starts_with("HTTP/1.1 404"));
+        assert!(get("/vimp/file/nothex".into()).starts_with("HTTP/1.1 404"));
+    }
+
+    #[test]
+    fn a_locked_server_gives_its_files_only_with_the_password() {
+        let ask = |path: &'static str, pw: Option<&'static str>| {
+            let mut h = Http::bind("127.0.0.1:0").unwrap();
+            let addr = h.listener.local_addr().unwrap();
+            let t = std::thread::spawn(move || {
+                let mut s = TcpStream::connect(addr).unwrap();
+                let extra = pw.map(|p| format!("X-VIMP-Password: {p}\r\n")).unwrap_or_default();
+                s.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n{extra}\r\n").as_bytes()).unwrap();
+                let mut out = String::new();
+                s.read_to_string(&mut out).unwrap();
+                out
+            });
+            for _ in 0..400 {
+                h.poll(|| Info { password: Some("secreto".into()), ..Default::default() });
+                if t.is_finished() {
+                    return t.join().unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("no answer");
+        };
+        assert!(ask("/vimp/files.json", None).starts_with("HTTP/1.1 401"));
+        assert!(ask("/vimp/files.json", Some("otro")).starts_with("HTTP/1.1 401"));
+        assert!(ask(&*Box::leak(format!("/vimp/file/{}", "0".repeat(64)).into_boxed_str()), None).starts_with("HTTP/1.1 401"));
+        assert!(ask("/vimp/files.json", Some("secreto")).starts_with("HTTP/1.1 200"));
+        // FiveM's documents stay open: the server lists show a locked server too.
+        assert!(ask("/info.json", None).starts_with("HTTP/1.1 200"));
+    }
+
     fn ask(first: Duration, gap: Duration, parts: &'static [&'static [u8]]) -> String {
         let mut h = Http::bind("127.0.0.1:0").unwrap();
         let addr = h.listener.local_addr().unwrap();

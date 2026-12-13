@@ -15,3 +15,6 @@ site/wrangler.toml
 # The server database a server.cfg run makes beside itself (server/src/db.rs)
 vimp.db
 vimp.db-*
+
+# The key a server seals its client files with for the players' cache (server/src/main.rs resource_key)
+resources.key

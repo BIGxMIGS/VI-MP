@@ -49,17 +49,17 @@ pub fn client_resource(r: &Resource, log: &mut Vec<String>) -> ClientResource {
     let mut files = Vec::new();
     for f in r.client_files() {
         match std::fs::read(r.dir.join(&f)) {
-            Ok(b) => files.push((r.name.clone(), f, b)),
+            Ok(b) => files.push((r.name.clone(), f, b.into())),
             Err(e) => log.push(format!("resource {}: {f}: {e}", r.name)),
         }
     }
     // The client does not get the manifest: its `ui_page` (the resource's NUI page) goes as a file of its own,
     // UI_PAGE_FILE, holding the page's path. An older client keeps it as a file no script asks for.
     if let Some(page) = r.manifest.first("ui_page") {
-        files.push((r.name.clone(), UI_PAGE_FILE.to_string(), page.into_bytes()));
+        files.push((r.name.clone(), UI_PAGE_FILE.to_string(), page.into_bytes().into()));
     }
     let scripts = r.client_scripts().into_iter().filter(|s| s.ends_with(".lua")).collect();
-    ClientResource { name: r.name.clone(), files, scripts }
+    ClientResource { name: r.name.clone(), files, scripts, cached: Vec::new() }
 }
 
 /// Every resource folder under `root` (a folder with a manifest), by name; `[category]` folders
@@ -349,7 +349,7 @@ mod tests {
         let cr = client_resource(&r, &mut log);
         assert!(log.is_empty(), "{log:?}");
         let page = cr.files.iter().find(|(_, p, _)| p == UI_PAGE_FILE).expect("the ui_page file");
-        assert_eq!(page.2, b"html/index.html");
+        assert_eq!(page.2.as_slice(), b"html/index.html");
         assert!(cr.files.iter().any(|(_, p, _)| p == "html/index.html"));
         assert_eq!(cr.scripts, vec!["cl.lua"]);
         let _ = std::fs::remove_dir_all(&d);
