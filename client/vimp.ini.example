@@ -495,6 +495,10 @@ mic_gain=1
 voice_input_device=
 voice_output_device=
 voice_hud=1
+; voice_hud_style: icon (default): a loudspeaker in the bottom right corner, lit while you talk, with the others
+; talking beside it; chip: the old chip with the push-to-talk key and the talkers above it (it sat under a
+; speedometer). [voice: the corner]
+voice_hud_style=icon
 
 ; ---- Developer tools (need dev=1, or VIMP_DEV=1) ----
 ; Without dev=1 every key below is ignored (vimp.log names what it skipped). Leave dev=0 for a normal game.

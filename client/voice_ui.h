@@ -54,7 +54,9 @@ void draw(uint64_t now) {
         v.talkers.push_back(f != g_remotes.end() && !f->second.name.empty() ? f->second.name : "#" + std::to_string(id));
     }
     std::sort(v.talkers.begin(), v.talkers.end());
-    kit::voiceHud(v);
+    // voice_hud_style=chip: the chip with the key and the talkers' names above it, as before 0.2.9-beta.4.
+    if (g_cfg.voiceHudChip) kit::voiceHud(v);
+    else kit::voiceCorner(v);
 }
 
 }  // namespace voiceui

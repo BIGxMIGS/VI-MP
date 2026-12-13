@@ -5,7 +5,8 @@
 // It stands in for ViceHook's overlay: rectangles, Segoe UI text and images, painted with GDI+ in the same
 // order. Scenes: 0 everything (every part with sample players), 1 joining, 2 no answer, 4 the settings menu,
 // 5 voice (we talk, two others talk), 6 the menu's voice rows, 7 voice problems (no reply, silent microphone),
-// 8 waiting on playerConnecting, 9 refused with a long reason, 10 the menu's debug page (more rows than fit: scrolled).
+// 8 waiting on playerConnecting, 9 refused with a long reason, 10 the menu's debug page (more rows than fit: scrolled),
+// 11 voice as the corner loudspeaker (we talk, two others talk), 12 the loudspeaker quiet.
 #include <windows.h>
 
 #include <algorithm>
@@ -156,6 +157,18 @@ int wmain(int argc, wchar_t** argv) {
                 v.warn = "THE MICROPHONE HEARS NOTHING";
             }
             voiceHud(v);
+        } else if (scene == 11 || scene == 12) {
+            // voice_hud_style=icon: 11 we talk (heard by two) while two others talk; 12 quiet, no one talking.
+            badge({1, "Leonida Roleplay", "Alex", "", 38});
+            VoiceView v;
+            v.talking = scene == 11;
+            v.level = 0.12f;
+            if (scene == 11) {
+                v.status = "HEARD BY 2 PLAYERS";
+                v.statusColour = kOk;
+                v.talkers = {"Lucia", "Mateo"};
+            }
+            voiceCorner(v);
         } else if (scene == 6) {
             badge({1, "Leonida Roleplay", "Alex", "", 38});
             VoiceView idle;

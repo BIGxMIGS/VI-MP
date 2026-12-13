@@ -89,8 +89,15 @@
   }
   requestAnimationFrame(frame);
 
-  const bar = (el, hp) => {
-    const f = Math.max(0, Math.min(hp / 1000, 1));
+  // GTA V gives a vehicle's health as 0..1000; GTA VI may not (in the first test both bars stayed empty): the
+  // scale is taken from the largest value seen in this car, 1, 100 or 1000. A missing value hides the bars.
+  const scale = { eng: 0, body: 0 };
+  const guess = (hp) => (hp > 100 ? 1000 : hp > 1.5 ? 100 : 1);
+  const bar = (el, hp, key) => {
+    if (typeof hp !== 'number' || !isFinite(hp)) { el.parentElement.style.visibility = 'hidden'; return; }
+    el.parentElement.style.visibility = '';
+    scale[key] = Math.max(scale[key], guess(hp));
+    const f = Math.max(0, Math.min(hp / scale[key], 1));
     el.style.width = `${(f * 100).toFixed(0)}%`;
     el.style.background = f > 0.6 ? '#3ee0a1' : f > 0.3 ? '#ffc247' : '#ff5a3c';
   };
@@ -115,11 +122,12 @@
       prevSpeed = m.speed;
       lastWant = now;
       Object.assign(want, m);
-      bar($('eng'), m.engine);
-      bar($('body'), m.body);
+      bar($('eng'), m.engine, 'eng');
+      bar($('body'), m.body, 'body');
       dash.hidden = false;
     } else if (m.type === 'hide') {
       dash.hidden = true;
+      scale.eng = scale.body = 0;  // the next car may differ
     }
   });
 

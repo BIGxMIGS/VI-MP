@@ -25,9 +25,16 @@ end
 CreateThread(function()
 	setup()
 	local shown, every = false, math.max(30, tonumber(Config.UpdateMs) or 60)
+	local lastVeh = 0
 	while true do
 		local veh = vehicleOf(PlayerPedId())
 		if veh ~= 0 and not IsScreenFadedOut() then
+			if veh ~= lastVeh then
+				lastVeh = veh
+				-- What the game says of this car's health, once, for whoever tunes the bars (F8 / the log).
+				print(('speedometer: vehicle %s, engine %s, body %s, top speed %s m/s'):format(tostring(veh),
+					tostring(GetVehicleEngineHealth(veh)), tostring(GetVehicleBodyHealth(veh)), tostring(GetVehicleEstimatedMaxSpeed(veh))))
+			end
 			local along = GetEntitySpeedVector(veh, true)  -- the vehicle's own axes: y is forwards
 			SendNUIMessage({
 				type = 'car',
@@ -36,6 +43,7 @@ CreateThread(function()
 				top = GetVehicleEstimatedMaxSpeed(veh),
 				engine = GetVehicleEngineHealth(veh),
 				body = GetVehicleBodyHealth(veh),
+				model = GetEntityModel(veh),
 			})
 			shown = true
 			Wait(every)
