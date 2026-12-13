@@ -343,9 +343,13 @@ passenger_key=G
 map_key=DOWN
 map_show_s=8
 map_lift=200
-; In a vehicle the game shows its minimap the whole time: the badge and the chat stay up while you sit in one.
-; map_lift_vehicle=0: only the key lifts them, as before.
+; In a vehicle the game shows its minimap the whole time, with status icons over its top: the badge and the chat stay
+; up while you sit in one. map_lift_vehicle=1 (250 px), how far in 1080p pixels (e.g. 280), or 0: only the key
+; lifts them, as before.
 map_lift_vehicle=1
+; pause_hide_hud=1: VI:MP's badge, chat, player list, name tags and voice icon go while the game's pause menu
+; (Escape) is up; the connection-lost box stays. 0: they stay over the menu, as before.
+pause_hide_hud=1
 ; passenger_seats=model: no more people in a car than its model has seats (a two-seater took three in beta.3); max:
 ; as beta.3. passenger_stay=1: the game moving you over to an empty driver's seat after G puts you back in your seat
 ; (passenger_flag: the ped flag set meanwhile to stop that move, 184 as in GTA V; 0: none). 0: as beta.3.
