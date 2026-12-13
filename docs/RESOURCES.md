@@ -256,6 +256,24 @@ off more in their settings, never bring a part back. With the chat off its key d
 commands (`/help`, `/tp`...) are not there: a chat resource carries the lines and the commands (above). The join
 screen, the connection-lost box and the settings menu always stay. Clients older than this ignore the convars.
 
+## Server events from the players' games
+
+The server tells its resources what the players' games say about them. `source` is the player (for an entity, its
+owner). Models and weapons are `"0x"` + 16 hex digits, as a Lua number would lose the upper bits on a client. These
+come from the players' own games: a server that hands out weapons or models can check them against what it gave,
+but should not pay out or punish on them alone.
+
+| Event | Arguments | When |
+| --- | --- | --- |
+| `playerWeaponChanged` | player, weapon (`"0x0000000000000000"`: nothing) | the weapon in hand changes |
+| `playerModelChanged` | player, model, model before (all zeros the first time) | a player's body is said or changes |
+| `entityModelChanged` | entity, owner, kind (2 a vehicle, 3 a person), model, model before | the same for a vehicle or a shared person |
+| `entityCreated` | entity, owner, kind | a player claims a vehicle or a shared person (FiveM gives only the entity) |
+| `playerDied` | player, killer (0: nobody credited) | a player's health says they died |
+| `playerRevived` | player | alive again after that |
+
+Clients get `SetPlayerOutfit(items)` and `GetPlayerOutfit()` for the player's own clothes ([NUI.md](NUI.md)).
+
 ## playerConnecting
 
 As in FiveM: `name`, `setKickReason` and `deferrals`, with `source` the temporary id of the player.
