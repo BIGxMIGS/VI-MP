@@ -5571,7 +5571,7 @@ void sendStage2(Ped me, uint64_t now) {
             if (!mv.parkAsked) {
                 mv.parkAsked = now;
                 logf("our vehicle %u (entity %u): left behind, parked: the server keeps it for everyone", local, mv.net);
-                sendBlob(36, {static_cast<uint8_t>(mv.net & 0xFF), static_cast<uint8_t>(mv.net >> 8)});  // KIND_PARK
+                sendBlob(38, {static_cast<uint8_t>(mv.net & 0xFF), static_cast<uint8_t>(mv.net >> 8)});  // KIND_PARK
             }
             if (now - mv.parkAsked < 5000) {
                 ++it;

@@ -149,7 +149,7 @@ The world's clock and weather (0.3.0): a server with `vimp_world` on (the defaul
 (`vimp_time`, 12:00 by default) running at `vimp_time_scale` real ms a game minute (2000, the game's own; 0 stands
 still) and a weather (`vimp_weather`, an id such as am_sunny; "none": each game keeps its own), and the console
 commands worldtime HH:MM, worldweather <id|none> and worldscale <ms> change them. A client that sends HELLO_WORLD
-(37) is sent WORLD (38) at once, every 30 s and on each change; once a second it sets its clock when it is 2 minutes
+(39) is sent WORLD (40) at once, every 30 s and on each change; once a second it sets its clock when it is 2 minutes
 or more off (or stands still) and says the weather again (`world_sync`). A resource that sets the time or weather
 itself (vimp-timeweather, a trainer: SetClockTime, PauseClock, SetWeatherType and the like) wins: while one did in
 the last 10 s the client sets nothing.
@@ -188,7 +188,7 @@ blob, takes part; an older client or server ignores the blob and everything stay
   else drives it by then, it is theirs: the car in our game becomes their copy and we get out of it.
 - Parked cars (0.3.0, `car_park=1`): a car of ours left 30 s behind (150 m away) used to be let go with GONE, so
   it went from every other game while it stayed in ours. To a server that says it takes PARK, the client sends
-  PARK (36) instead: the server hands it to the nearest other player within 150 m, else keeps it (owner 0, reason
+  PARK (38) instead: the server hands it to the nearest other player within 150 m, else keeps it (owner 0, reason
   5) where it stands, so it stays in everyone's game and anyone can take its wheel. Our car becomes a copy
   (as for any hand-over). A PARK while someone sits at the wheel, or of a vehicle not the sender's, is ignored;
   no OWNER within 5 s and the client sends GONE as before. A vehicle the server keeps goes after
@@ -233,12 +233,12 @@ u16 length and UTF-8. A blob over 4 MB is dropped. Kinds:
 | 32 | HELLO_CACHE | empty | client, before HELLO_SCRIPTS: it keeps resource files on disk by their SHA-256. It is then sent FILE_REF in place of FILE. An older server ignores it and sends the files whole. |
 | 33 | FILE_REF | string resource, string path, 32-byte SHA-256, u32 size | server, to a client that sent HELLO_CACHE: a resource file by its hash. The client takes it from its cache (`%LOCALAPPDATA%\ViMP\cache\files`, filled by the launcher from `/vimp/files.json` and `/vimp/file/<sha256>` over HTTP) or asks with FILE_WANT; it starts the resource once all its files are there. |
 | 34 | FILE_WANT | string resource, string path, 32-byte SHA-256 | client: send me this file whole (a FILE). Only a file it was offered, once each. |
-| 36 | PARK | u16 vehicle | client, to a server whose HELLO_VEHICLES answer has bit 0: I leave this vehicle of mine behind (below) |
-| 37 | HELLO_WORLD | (none) | client: I take the server's clock and weather; a server with `vimp_world` on answers with WORLD |
-| 38 | WORLD | u8 hour, u8 minute, u8 second, u8 flags (bit 0 the clock stands still), u16 real ms a game minute lasts, u32 weather (joaat of its id; 0 each game keeps its own) | server: on HELLO_WORLD, every 30 s and on each change (below) |
 | 35 | FILE_KEY | 32 bytes | server, to a client that sent HELLO_CACHE, before its first FILE_REF: the key the files are sealed with for the cache and `/vimp/file/` (ChaCha20, proto/src/seal.rs; kept in resources.key beside server.cfg). FILE_REF hashes are those of the sealed files; the client opens them in memory, and seals a FILE it asked for before keeping it. |
 | 36 | RESMON_ASK | empty | client, from the F8 console's `resmon` once a second while it shows: what do your resources use? An older server ignores it. |
 | 37 | RESMON | u8 status (0 ok, 1 denied: no `command.resmon`, 2 no scripts), u16 count, then per resource: string name, f32 ms of the last second, f32 its longest call (ms), u32 KiB of its Lua | server, the answer to RESMON_ASK. |
+| 38 | PARK | u16 vehicle | client, to a server whose HELLO_VEHICLES answer has bit 0: I leave this vehicle of mine behind (below) |
+| 39 | HELLO_WORLD | (none) | client: I take the server's clock and weather; a server with `vimp_world` on answers with WORLD |
+| 40 | WORLD | u8 hour, u8 minute, u8 second, u8 flags (bit 0 the clock stands still), u16 real ms a game minute lasts, u32 weather (joaat of its id; 0 each game keeps its own) | server: on HELLO_WORLD, every 30 s and on each change (below) |
 
 Chat: the server cleans each line (control characters and new lines become spaces, runs of spaces fold, at most
 150 characters), lets a player send at most 5 lines in 5 s (past that it answers that player alone with a server

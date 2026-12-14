@@ -121,12 +121,12 @@ pub const KIND_FILE_KEY: u8 = 35;
 /// Client to server, to a server whose KIND_HELLO_VEHICLES answer has VEHICLES_PARK: "I leave this vehicle of mine
 /// behind" (see `park`). The server hands it to the nearest player who can take it, else keeps it (owner 0) where it
 /// stands, so it stays in everyone's game; an older client sends GONE and it went from the others' games.
-pub const KIND_PARK: u8 = 36;
+pub const KIND_PARK: u8 = 38;
 /// Client to server, after WELCOME: "I take the server's clock and weather" (body: nothing). A server with
 /// vimp_world on answers with a KIND_WORLD at once and again every WORLD_EVERY_MS and on each change.
-pub const KIND_HELLO_WORLD: u8 = 37;
+pub const KIND_HELLO_WORLD: u8 = 39;
 /// Server to client: the world's clock and weather (see `world`).
-pub const KIND_WORLD: u8 = 38;
+pub const KIND_WORLD: u8 = 40;
 
 /// The flags byte a server puts in its KIND_HELLO_VEHICLES answer (an older one sends it empty, an older client
 /// does not read it). Bit 0: it takes KIND_PARK.

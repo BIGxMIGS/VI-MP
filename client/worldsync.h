@@ -9,7 +9,7 @@
 
 namespace wsync {
 
-constexpr uint8_t KIND_HELLO_WORLD = 37, KIND_WORLD = 38;
+constexpr uint8_t KIND_HELLO_WORLD = 39, KIND_WORLD = 40;
 constexpr uint64_t kYieldMs = 10000;
 
 struct World {
