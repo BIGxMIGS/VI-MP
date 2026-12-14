@@ -2902,7 +2902,6 @@ fn an_explosion_reaches_the_others_once() {
 fn games_are_told_the_servers_clock_and_weather() {
     use vimp_proto::blob;
     let mut w = World::new(Conditions::PERFECT, 32);
-    w.core.cfg.world = true; // off by default until it is tried in game
     let a = w.add("Ana");
     w.run(500, |w| w.walk(a, at(0.0)));
     w.cl[a].send_blob(blob::KIND_HELLO_WORLD, &[]);
@@ -2932,8 +2931,9 @@ fn games_are_told_the_servers_clock_and_weather() {
     assert!(w.core.world_convar("vimp_time", "off"));
     w.run(500, |w| w.walk(a, at(0.0)));
     assert!(worlds(&w).last().unwrap().no_clock);
-    // vimp_world off (the default): a game that asks is told nothing.
+    // vimp_world off: a game that asks is told nothing.
     let mut w2 = World::new(Conditions::PERFECT, 33);
+    w2.core.cfg.world = false;
     let b = w2.add("Bea");
     w2.run(500, |w| w.walk(b, at(0.0)));
     w2.cl[b].send_blob(blob::KIND_HELLO_WORLD, &[]);

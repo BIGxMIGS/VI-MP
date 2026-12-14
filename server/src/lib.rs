@@ -160,8 +160,8 @@ pub struct Config {
     /// vimp_vehicle_keep (minutes): how long a vehicle no one drives stays in everyone's game, kept by the server
     /// (left parked with KIND_PARK, or its owner left). 0: until the server stops (MAX_KEPT at most).
     pub vehicle_keep_ms: u64,
-    /// vimp_world (off by default until it is tried in game): the server's clock and weather go to every game that
-    /// takes them (KIND_HELLO_WORLD), so all show the same time and sky. Off: each game keeps its own, as before.
+    /// vimp_world (on by default): the server's clock and weather go to every game that takes them
+    /// (KIND_HELLO_WORLD), so all show the same time and sky. Off: each game keeps its own, as before.
     pub world: bool,
     /// server.cfg's world convars (`world::CONVARS`: vimp_time, vimp_weather, ...), in order, applied at the start.
     pub world_settings: Vec<(String, String)>,
@@ -217,7 +217,7 @@ impl Default for Config {
             npc_max: DEFAULT_NPC_CLAIMS,
             npc_damage: true,
             vehicle_keep_ms: DEFAULT_VEHICLE_KEEP_MS,
-            world: false,
+            world: true,
             world_settings: Vec::new(),
         }
     }
