@@ -2,7 +2,8 @@
 // (vimp.exe with a WebView). Without a host (opened in a browser) it uses sample data, for design work.
 //
 // Contract with the host (docs/IDENTITY.md):
-//   host -> window:  window.vimp.state({ profile, game, client, vicehook, servers: [...] })
+//   host -> window:  window.vimp.state({ profile, game, client, vicehook, clientParts: [{ name, state }], servers: [...] })
+//                    clientParts: vimp.asi, ViceHook, loader as ready|missing|other|changed|absent (the footer's word)
 //                    window.vimp.server({ id, ...fields })        one server that changed (ping, players)
 //                    window.vimp.notice({ kind: 'ok'|'bad'|'info', text })   a short notice, bottom left
 //   window -> host:  { cmd: 'play', id } | { cmd: 'direct', addr } | { cmd: 'fav', id, on, name }
@@ -933,11 +934,28 @@
     const i = st.info;
     $('#profile').textContent = i.profile || t('profile.player');
     $('#av').textContent = (i.profile || '?').trim().charAt(0).toUpperCase();
+    // One line: the game, the client in a word (the long lines in its tooltip), the version, the links and the
+    // fan notice. What does not fit ends in "…" and shows whole on hover.
     $('#footer').innerHTML = `
-      <span><i class="p" style="${i.game ? '' : 'background:var(--danger)'}"></i>${i.game ? th('foot.game', { game: i.game }) : t('foot.nogame', { setup: `<a class="upd" id="f-setup">${esc(t('foot.nogame.link'))}</a>` })}</span>
-      ${i.client ? `<span>${th('foot.client', { client: i.client })}</span>` : ''}${i.vicehook ? `<span ${/^missing:/.test(i.vicehook) ? 'style="color:var(--danger)"' : ''}>ViceHook <b>${esc(i.vicehook)}</b></span>` : ''}
+      <span class="game" title="${esc(i.game ? `${t('foot.game.title')}: ${i.game}` : t('foot.nogame.title'))}"><i class="p" style="${i.game ? '' : 'background:var(--danger)'}"></i>${i.game ? th('foot.game.short', { game: i.game }) : t('foot.nogame', { setup: `<a class="upd" id="f-setup">${esc(t('foot.nogame.link'))}</a>` })}</span>
+      ${clientFooter(i)}
       ${updFooter()}<span class="links">${LINKS.map(([k, label, addr]) => `<a data-open="${k}" title="${addr}">${label}</a>`).join('')}</span>
-      <span class="end">${esc(t('foot.fan'))}</span>`;
+      <span class="end" title="${esc(t('foot.fan'))}">${esc(t('foot.fan'))}</span>`;
+  }
+
+  // The client (vimp.asi, ViceHook and its loader) in one word, the worst of them: ready, installs or updates on
+  // Connect, or a problem in red. The host's long English lines are the tooltip. An older host sends no
+  // clientParts: its lines then show as before.
+  const CLIENT_ORDER = ['ready', 'other', 'missing', 'changed', 'absent'];
+  function clientFooter(i) {
+    const parts = Array.isArray(i.clientParts) ? i.clientParts : null;
+    if (!parts || !parts.length) {
+      return `${i.client ? `<span>${th('foot.client', { client: i.client })}</span>` : ''}${i.vicehook ? `<span ${/^missing:/.test(i.vicehook) ? 'style="color:var(--danger)"' : ''}>ViceHook <b>${esc(i.vicehook)}</b></span>` : ''}`;
+    }
+    const worst = parts.reduce((w, p) => (CLIENT_ORDER.indexOf(p.state) > CLIENT_ORDER.indexOf(w) ? p.state : w), 'ready');
+    const tip = [i.client, i.vicehook && `ViceHook ${i.vicehook}`].filter(Boolean).join('\n');
+    const bad = worst === 'changed' || worst === 'absent';
+    return `<span class="client${bad ? ' bad' : ''}" title="${esc(tip)}">${t(`foot.client.${CLIENT_ORDER.includes(worst) ? worst : 'other'}`)}</span>`;
   }
 
   // ---- updates ----
@@ -1575,7 +1593,9 @@
     // ?setup: a first run, with the quick setup.
     if (st.sampleSetup == null) st.sampleSetup = new URLSearchParams(location.search).has('setup');
     window.vimp.state({ profile: 'Alex', setup: st.sampleSetup, settings: { language: st.sampleLang ?? I18N.pref, name: 'Alex', update_channel: (st.update || {}).channel || 'stable', ingame: { debug: '0', tags: '1', tag_range: '150', players_list: '1', notices: '1', chat: '1', ui_scale: '1', voice: '1', voice_mode: 'ptt', voice_volume: '1', mic_gain: '1', voice_input_device: 'mic-2', voice_output_device: '' } },
-      game: 'larp 1.3.0 · GTA VI 1.0.2.1', client: 'vimp.asi 0.1 installed', vicehook: '0.3.2',
+      // ?client=missing (or other, changed, absent): the footer's word for the client.
+      ...((c) => (c ? { game: 'vodka · vodka-release', client: `vimp.asi ${c === 'missing' ? 'missing, installs on Connect' : c}`, vicehook: c === 'missing' ? 'missing, installs on Connect' : 'ready', clientParts: [{ name: 'ViceHook', state: c === 'missing' ? 'missing' : 'ready' }, { name: 'vimp.asi', state: c }] }
+        : { game: 'larp 1.3.0 · GTA VI 1.0.2.1', client: 'vimp.asi ready', vicehook: 'ready', clientParts: [{ name: 'ViceHook', state: 'ready' }, { name: 'vimp.asi', state: 'ready' }] }))(new URLSearchParams(location.search).get('client')),
       host: { name: "Alex's server", port: 7788, lan: false, max: 32, password: '', spawn: '-2283.9,-5936.5,2.9,0', defaultSpawn: '-2283.9,-5936.5,2.9,0', resources: '',
         ensure: ['chat', 'hello'], convars: [['game_mode', 'freeroam']], path: 'C:\\Users\\alex\\AppData\\Roaming\\ViMP\\server\\server.cfg', saved: true,
         resdir: 'C:\\Users\\alex\\AppData\\Roaming\\ViMP\\server\\resources', available: ['chat', 'hello', 'pma-voice', 'spawnmanager'],

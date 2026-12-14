@@ -116,6 +116,12 @@ footer .end { margin-left: auto; color: var(--mist-2); }
 /* When the window is narrow, only the game's status and the disclaimer break into two lines. */
 footer > span { flex-shrink: 0; white-space: nowrap; }
 footer > span:first-child, footer .end { flex-shrink: 1; min-width: 0; white-space: normal; line-height: 1.25; }
+/* One line, always: the game's name and the fan notice give way first, ending in "…" (whole on hover). */
+footer > span.game, footer > span.end { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: normal; }
+footer > span.game { flex: 0 1 auto; } footer > span.end { flex: 0 10 auto; }
+/* The window's grid must not grow to the footer's full text: the footer takes the window's width, its items shrink. */
+footer { min-width: 0; overflow: hidden; }
+footer .client { cursor: default; } footer .client.bad, footer .client.bad b { color: var(--danger); }
 footer .end { text-align: right; }
 footer .links { margin-left: auto; display: flex; gap: 16px; } footer .links + .end { margin-left: 0; }
 footer .links a { font-family: var(--display); font-weight: 700; text-transform: uppercase; letter-spacing: .1em; color: var(--mist); cursor: pointer; }
