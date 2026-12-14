@@ -105,6 +105,22 @@ in `server.cfg`); versions without it never contact the masterlist.
 
 Nothing else is contacted: no analytics, no telemetry, no crash reporting, no accounts.
 
+### Resources and their data (a server you host)
+
+- **The database** is a file, `vimp.db` beside `server.cfg` (SQLite). No database server, user, password or port:
+  nobody connects to it from outside, and only the server's resources reach it. The `oxmysql` and `mysql-async`
+  resources that come with VI:MP are VI:MP's own, small Lua over that file. They are not FiveM's packages and hold no
+  connection string.
+- **A resource's SQL is kept to its tables** (`vimp_db_strict`, on by default, `server/src/db.rs`). It cannot open or
+  write other files (ATTACH, VACUUM INTO), use PRAGMAs but to read a table's shape, load extensions, or read another
+  resource's KVP. Several statements in one query are allowed only for a schema, so a query that pastes a player's
+  text (`'; DROP TABLE users; --`) fails. Parameters (`?`, `@name`) are never read as SQL.
+- **A resource is code with the server's rights**, as in FiveM: its Lua can read and write files and start
+  programs on the machine. Install resources from people you trust, and read what a new one does.
+- **Admin rights by name or address**: `identifier.vimp:<name>` is whatever name a player types, and
+  `identifier.ip:<address>` is shared by everyone behind one router. The console warns when either is given a right.
+  Use `identifier.license:<license>`.
+
 ### Mod loading into the game
 
 VI:MP does not inject code into a running process. It drops files where the game layer looks for plugins:

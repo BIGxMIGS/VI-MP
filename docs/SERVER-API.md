@@ -193,6 +193,15 @@ All server KVP and SQL calls share one local SQLite file (`vimp.db` beside `serv
 
 For FiveM resources expecting `oxmysql` / `mysql-async`, ensure the bundled `oxmysql` resource before dependent resources and include `'@oxmysql/lib/MySQL.lua'` in `server_scripts`.
 
+**What a resource's SQL may not do** (`vimp_db_strict`, on by default), so that a query built from a player's text cannot reach past the resource's tables:
+
+- **Several statements in one query** only for a schema: `CREATE TABLE`, `CREATE INDEX`, `ALTER TABLE ... ADD`. Anything else goes one statement per query, as with oxmysql on MySQL (`multipleStatements` off). `'; DROP TABLE users; --` in a player's name therefore fails instead of running.
+- **No `ATTACH`, `DETACH` or `VACUUM`**: they open or write other files on the machine (`VACUUM INTO` writes a copy anywhere).
+- **`PRAGMA` only to read a table's shape** (`table_info`, `table_xinfo`, `table_list`, `index_list`, `index_info`, `index_xinfo`, `foreign_key_list`) and `user_version`. No `load_extension`.
+- **No `vimp_kvp`**: that table holds every resource's KVP. Each resource reads its own through the KVP natives. A view or trigger that reaches it fails when it runs.
+
+A refused query raises an error that names `vimp_db_strict`. `set vimp_db_strict 0` in `server.cfg` allows all of it again, for a resource that needs it. Whatever the setting, pass a player's text as a parameter (`?` or `@name`), never pasted into the SQL.
+
 ### Resources & utilities (shared)
 
 `GetCurrentResourceName()`, `GetResourceState(res)`, `GetResourcePath(res)`, `GetNumResources()`, `GetResourceByFindIndex(i)`, `GetNumResourceMetadata(res, key)` *(server)*, `GetResourceMetadata(res, key, i)` *(server)*, `IsDuplicityVersion()`, `IsVimp()` *(VI:MP extension — returns `true`)*, `GetGameName()` *(returns `'fivem'` by default)*, `GetGameTimer()` *(uptime in **ms**)*, `GetHashKey(s)` / `joaat(s)` *(32-bit JOAAT hash)*.
@@ -298,6 +307,7 @@ Directives: `ensure <res>`, `start <res>`, `stop <res>`, `set <k> <v>` (server o
 | `sv_masterUrl` | `https://masterlist.vimp.app/heartbeat` | URL | Custom masterlist heartbeat endpoint. |
 | `vimp_resources` | `./resources` | path | Override resources directory (CLI `--resources` wins). |
 | `vimp_db` | `vimp.db` | path \| `off` | SQLite database file beside `server.cfg` (`off` = in-memory). |
+| `vimp_db_strict` | `1` | `1` \| `0` | `0` lets a resource's SQL stack statements, ATTACH files, use any PRAGMA and reach `vimp_kvp` ([Storage](#storage-kvp-files--sqlite-vimpdbquery--oxmysql)). Read at start. |
 | `vimp_autoreload` | `0` | `0` \| `1` | Watches started resources and hot-restarts 300 ms after file edits. |
 | `vimp_min_client_version` | `server` | `server` \| `off` \| `x.y.z` | Minimum allowed client version (`server` = require this server's version). |
 

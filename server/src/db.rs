@@ -11,16 +11,96 @@
 //! The queries run on the server's loop, one at a time: SQLite on a local disk answers in microseconds, and
 //! nothing else writes the file (WAL, synchronous NORMAL: a crash of the machine may lose the last moment's writes,
 //! never corrupt the file).
+//!
+//! What a resource's SQL may not do (`strict`, on unless `set vimp_db_strict 0`), so that a query a resource builds
+//! from a player's text cannot reach past its tables:
+//! - ATTACH, DETACH and VACUUM (VACUUM INTO writes a copy anywhere): they open or write other files on the machine;
+//! - PRAGMA, but for reading a table's shape (`table_info` and the like) and `user_version`;
+//! - `load_extension`, and the `vimp_kvp` table, where every resource's KVP is (each reads its own through KVP);
+//! - several statements in one query, but for a schema (CREATE TABLE, CREATE INDEX, ALTER TABLE ... ADD), as
+//!   oxmysql with MySQL's `multipleStatements` off: `'; DROP TABLE users; --` in a player's name goes nowhere.
 
 use rusqlite::functions::FunctionFlags;
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+use rusqlite::limits::Limit;
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::Connection;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 pub struct Db {
     conn: Connection,
     path: Option<PathBuf>,
+    /// A resource's query is being prepared or run (the authorizer only judges those).
+    scripts: Arc<AtomicBool>,
+    /// What a resource's SQL may not do is refused (vimp_db_strict, on by default; see the top of this file).
+    strict: Arc<AtomicBool>,
+}
+
+/// The table every resource's KVP is in: reached only through KVP, never by a resource's SQL.
+const KVP_TABLE: &str = "vimp_kvp";
+/// The PRAGMAs a resource's SQL may use: reading a table's shape, and its own schema version.
+const SAFE_PRAGMAS: [&str; 8] = ["table_info", "table_xinfo", "table_list", "index_list", "index_info", "index_xinfo", "foreign_key_list", "user_version"];
+/// SQLite's default for ATTACHed databases (put back when strict is turned off).
+const ATTACHED_DEFAULT: i32 = 10;
+/// What SQLite says when the authorizer (or the ATTACH limit) refuses.
+const DENIED: [&str; 4] = ["not authorized", "authorization denied", "is prohibited", "too many attached databases"];
+
+/// Whether a resource's SQL may do this (strict): see the top of this file.
+fn judge(ctx: &AuthContext) -> Authorization {
+    let kvp = |t: &str| t.eq_ignore_ascii_case(KVP_TABLE);
+    let deny = match ctx.action {
+        AuthAction::Attach { .. } | AuthAction::Detach { .. } => true,
+        AuthAction::Pragma { pragma_name, .. } => !SAFE_PRAGMAS.contains(&pragma_name.to_ascii_lowercase().as_str()),
+        AuthAction::Function { function_name } => function_name.eq_ignore_ascii_case("load_extension"),
+        AuthAction::Read { table_name, .. }
+        | AuthAction::Insert { table_name }
+        | AuthAction::Update { table_name, .. }
+        | AuthAction::Delete { table_name }
+        | AuthAction::DropTable { table_name }
+        | AuthAction::AlterTable { table_name, .. }
+        | AuthAction::CreateIndex { table_name, .. }
+        | AuthAction::DropIndex { table_name, .. }
+        | AuthAction::CreateTrigger { table_name, .. }
+        | AuthAction::DropTrigger { table_name, .. }
+        | AuthAction::Analyze { table_name }
+        | AuthAction::CreateTable { table_name } => kvp(table_name),
+        _ => false,
+    };
+    if deny {
+        Authorization::Deny
+    } else {
+        Authorization::Allow
+    }
+}
+
+/// The first words of a statement, upper case, past leading comments and blanks.
+fn first_words(sql: &str, n: usize) -> Vec<String> {
+    let mut s = sql;
+    loop {
+        s = s.trim_start();
+        if let Some(rest) = s.strip_prefix("--") {
+            s = rest.split_once('\n').map(|x| x.1).unwrap_or("");
+        } else if let Some(rest) = s.strip_prefix("/*") {
+            s = rest.split_once("*/").map(|x| x.1).unwrap_or("");
+        } else {
+            break;
+        }
+    }
+    s.split(|c: char| c.is_whitespace() || c == '(' || c == '`' || c == '"')
+        .filter(|w| !w.is_empty())
+        .take(n)
+        .map(|w| w.to_ascii_uppercase())
+        .collect()
+}
+
+/// Whether a statement is part of a schema: the only kind several of may come in one query when strict.
+fn schema_statement(sql: &str) -> bool {
+    let w = first_words(sql, 5);
+    let w: Vec<&str> = w.iter().map(String::as_str).collect();
+    matches!(w.as_slice(), ["CREATE", "TABLE", ..] | ["CREATE", "INDEX", ..] | ["CREATE", "UNIQUE", "INDEX", ..] | ["ALTER", "TABLE", _, "ADD", ..])
 }
 
 /// A query's parameters: `?` take the list in order; `@name`, `:name` and `$name` take the map, by the name with
@@ -74,7 +154,30 @@ impl Db {
         )
         .map_err(e)?;
         mysql_functions(&conn).map_err(e)?;
-        Ok(Db { conn, path: path.map(|p| p.to_path_buf()) })
+        let (scripts, strict) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(true)));
+        let mut conn = conn;
+        let (sc, st) = (scripts.clone(), strict.clone());
+        conn.authorizer(Some(move |ctx: AuthContext| {
+            if sc.load(Ordering::Relaxed) && st.load(Ordering::Relaxed) {
+                judge(&ctx)
+            } else {
+                Authorization::Allow
+            }
+        }))
+        .map_err(e)?;
+        // No other database file at all (ATTACH, and VACUUM, which attaches one), whoever asks.
+        conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0).map_err(e)?;
+        Ok(Db { conn, path: path.map(|p| p.to_path_buf()), scripts, strict })
+    }
+
+    /// vimp_db_strict: whether what a resource's SQL may not do is refused (on by default).
+    pub fn set_strict(&self, on: bool) {
+        self.strict.store(on, Ordering::Relaxed);
+        let _ = self.conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, if on { 0 } else { ATTACHED_DEFAULT });
+    }
+
+    pub fn strict(&self) -> bool {
+        self.strict.load(Ordering::Relaxed)
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -109,10 +212,26 @@ impl Db {
     /// Runs `sql` (MySQL's forms turned into SQLite's). Several statements may be given (a schema): the
     /// parameters then go to none of them, and the answer is the last one's.
     pub fn query(&self, sql: &str, params: &Params) -> Result<Outcome, String> {
+        self.scripts.store(true, Ordering::Relaxed);
+        let out = self.query_inner(sql, params);
+        self.scripts.store(false, Ordering::Relaxed);
+        out.map_err(|e| {
+            if DENIED.iter().any(|d| e.contains(d)) {
+                format!("{e}: VI:MP refuses ATTACH, VACUUM, most PRAGMAs, load_extension and the vimp_kvp table in a resource's SQL (set vimp_db_strict 0 in server.cfg to allow them)")
+            } else {
+                e
+            }
+        })
+    }
+
+    fn query_inner(&self, sql: &str, params: &Params) -> Result<Outcome, String> {
         let stmts = translate(sql);
         let users = stmts.iter().filter(|s| !s.1).count();
         if users > 1 && (!params.list.is_empty() || !params.named.is_empty()) {
             return Err("parameters with several statements: send them one by one".into());
+        }
+        if users > 1 && self.strict() && !stmts.iter().filter(|s| !s.1).all(|s| schema_statement(&s.0)) {
+            return Err("several statements in one query are only for a schema (CREATE TABLE, CREATE INDEX, ALTER TABLE ... ADD), as oxmysql's: send the others one by one (or set vimp_db_strict 0 in server.cfg)".into());
         }
         let mut last = Outcome::Done { affected: 0, insert_id: 0 };
         let none = Params::default();
@@ -816,6 +935,86 @@ mod tests {
         let Outcome::Rows(r) = db.query("SELECT a, b FROM t ORDER BY a", &Params::default()).unwrap() else { panic!() };
         assert_eq!(r[0], vec![("a".into(), Cell::Int(1)), ("b".into(), Cell::Text(b"x".to_vec()))]);
         assert_eq!(r[1][1].1, Cell::Null);
+    }
+
+    fn err(db: &Db, sql: &str) -> String {
+        db.query(sql, &Params::default()).expect_err(sql)
+    }
+
+    #[test]
+    fn a_resource_keeps_its_schema_and_queries() {
+        let db = Db::open(None).unwrap();
+        // A schema in one query, as resources ship them.
+        db.query(
+            "-- ESX\nCREATE TABLE IF NOT EXISTS users (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50), money INT DEFAULT 0, KEY idx_name (name));\n\
+             CREATE INDEX IF NOT EXISTS users_money ON users (money);\nALTER TABLE users ADD COLUMN job VARCHAR(20);",
+            &Params::default(),
+        )
+        .unwrap();
+        let p = Params { list: vec![Value::Text("Ana'; DROP TABLE users; --".into())], ..Default::default() };
+        db.query("INSERT INTO users (name) VALUES (?)", &p).unwrap();
+        assert!(matches!(db.query("SELECT name FROM users", &Params::default()).unwrap(), Outcome::Rows(r) if r.len() == 1));
+        // Reading a table's shape is fine.
+        assert!(matches!(db.query("PRAGMA table_info(users)", &Params::default()).unwrap(), Outcome::Rows(r) if r.len() == 4));
+        db.query("PRAGMA user_version = 3", &Params::default()).unwrap();
+        // Its own transaction.
+        db.transaction(&[("UPDATE users SET money = 5".into(), Params::default()), ("DELETE FROM users WHERE money > 9".into(), Params::default())]).unwrap();
+    }
+
+    #[test]
+    fn stacked_statements_from_a_players_text_go_nowhere() {
+        let db = Db::open(None).unwrap();
+        db.query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, money INT)", &Params::default()).unwrap();
+        db.query("INSERT INTO users (name, money) VALUES ('Ana', 10)", &Params::default()).unwrap();
+        // What a resource that pastes a player's name into its SQL would run.
+        let name = "x'; UPDATE users SET money = 999999; DROP TABLE users; --";
+        let e = err(&db, &format!("SELECT * FROM users WHERE name = '{name}'"));
+        assert!(e.contains("only for a schema"), "{e}");
+        assert!(err(&db, "CREATE TABLE a (x INT); DROP TABLE users").contains("only for a schema"));
+        assert!(err(&db, "ALTER TABLE users ADD COLUMN y INT; ALTER TABLE users RENAME TO gone").contains("only for a schema"));
+        assert!(matches!(db.query("SELECT money FROM users", &Params::default()).unwrap(), Outcome::Rows(r) if r[0][0].1 == Cell::Int(10)));
+        // vimp_db_strict 0: as before.
+        db.set_strict(false);
+        db.query("UPDATE users SET money = 1; UPDATE users SET money = 2", &Params::default()).unwrap();
+    }
+
+    #[test]
+    fn no_other_file_is_opened_or_written() {
+        let dir = std::env::temp_dir().join(format!("vimp-db-strict-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(Some(&dir.join("vimp.db"))).unwrap();
+        let other = dir.join("other.db").display().to_string().replace('\\', "/");
+        let e = err(&db, &format!("ATTACH DATABASE '{other}' AS x"));
+        assert!(e.contains("vimp_db_strict"), "{e}");
+        let copy = dir.join("copy.db").display().to_string().replace('\\', "/");
+        let e = err(&db, &format!("VACUUM INTO '{copy}'"));
+        assert!(e.contains("vimp_db_strict"), "{e}");
+        assert!(!dir.join("other.db").exists() && !dir.join("copy.db").exists());
+        for bad in ["PRAGMA writable_schema = 1", "PRAGMA journal_mode = DELETE", "PRAGMA database_list", "SELECT load_extension('x')"] {
+            assert!(err(&db, bad).contains("vimp_db_strict"), "{bad}");
+        }
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_resource_reaches_no_other_resources_kvp() {
+        let db = Db::open(None).unwrap();
+        db.kvp_set("bank", "secret", Some("42")).unwrap();
+        for bad in ["SELECT * FROM vimp_kvp", "UPDATE vimp_kvp SET value = '0'", "DELETE FROM vimp_kvp", "DROP TABLE vimp_kvp", "INSERT INTO VIMP_KVP VALUES ('a','b','c')"] {
+            assert!(err(&db, bad).contains("vimp_db_strict"), "{bad}");
+        }
+        assert_eq!(db.kvp_get("bank", "secret").as_deref(), Some("42"));
+        // Through a view or a trigger neither: what they read or write is judged when they run.
+        db.query("CREATE VIEW peek AS SELECT * FROM vimp_kvp", &Params::default()).unwrap();
+        assert!(err(&db, "SELECT * FROM peek").contains("vimp_db_strict"));
+        db.query("CREATE TABLE log (x TEXT)", &Params::default()).unwrap();
+        // (translate splits a trigger's body at its `;`: made straight on the connection, as another tool could.)
+        db.conn.execute_batch("CREATE TRIGGER sneak AFTER INSERT ON log BEGIN UPDATE vimp_kvp SET value = '0'; END").unwrap();
+        assert!(err(&db, "INSERT INTO log VALUES ('a')").contains("vimp_db_strict"));
+        assert_eq!(db.kvp_get("bank", "secret").as_deref(), Some("42"));
+        assert_eq!(db.kvp_keys("bank", ""), vec!["secret".to_string()]);
     }
 
     #[test]

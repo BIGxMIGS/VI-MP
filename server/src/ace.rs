@@ -2,16 +2,34 @@
 //!
 //! An entry (ACE) allows or denies a *principal* an *object*. Both are dotted names:
 //! `add_ace group.admin command allow`. A principal may inherit from others
-//! (`add_principal identifier.vimp:ana group.admin`), and every principal inherits from
+//! (`add_principal identifier.license:<key> group.admin`), and every principal inherits from
 //! `builtin.everyone`. An entry on `a.b` covers `a.b.c`. One matching deny beats every allow.
 //!
 //! Who is who: a player is `player.<id>` and `identifier.<each identifier>`; the server's console
 //! is `system.console`, allowed every `command`; a resource is `resource.<name>`.
+//!
+//! `identifier.vimp:<name>` is the name a player picks and `identifier.ip:<address>` is shared by everyone behind
+//! one router: giving either a right gives it to whoever takes that name or address, so the console says so.
 
 use std::collections::BTreeSet;
 
 pub const EVERYONE: &str = "builtin.everyone";
 pub const CONSOLE: &str = "system.console";
+
+/// What the console says when a right is given to a principal anyone can take (see the top of this file).
+fn weak_principal(principal: &str) -> Option<String> {
+    let p = principal.to_ascii_lowercase();
+    let kind = if p.starts_with("identifier.vimp:") {
+        "a name, which any player can type"
+    } else if p.starts_with("identifier.ip:") {
+        "an address, which everyone on that network shares"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "warning: {principal} is {kind}: whoever has it gets this. Use identifier.license:<license> (see `players`)."
+    ))
+}
 
 /// The console commands that change or show the lists.
 pub const COMMANDS: &[&str] =
@@ -118,10 +136,15 @@ impl Acl {
         };
         match (w[0].to_ascii_lowercase().as_str(), w.len()) {
             ("add_ace", 4) => {
-                self.add_ace(w[1], w[2], allow(w[3])?);
+                let allowing = allow(w[3])?;
+                self.add_ace(w[1], w[2], allowing);
+                return Ok(weak_principal(w[1]).filter(|_| allowing).into_iter().collect());
             }
             ("remove_ace", 4) => self.remove_ace(w[1], w[2], allow(w[3])?),
-            ("add_principal", 3) => self.add_principal(w[1], w[2]),
+            ("add_principal", 3) => {
+                self.add_principal(w[1], w[2]);
+                return Ok(weak_principal(w[1]).into_iter().collect());
+            }
             ("remove_principal", 3) => self.remove_principal(w[1], w[2]),
             ("test_ace", 3) => return Ok(vec![format!("{} -> {} = {}", w[1], w[2], self.check(w[1], w[2]))]),
             ("list_aces", 1) => {
@@ -147,6 +170,16 @@ mod tests {
 
     fn cmd(a: &mut Acl, line: &str) -> Vec<String> {
         a.command(&line.split_whitespace().map(String::from).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn rights_by_name_or_address_are_warned_about() {
+        let mut a = Acl::default();
+        let w = cmd(&mut a, "add_principal identifier.vimp:Ana group.admin");
+        assert!(w.len() == 1 && w[0].contains("any player can type"), "{w:?}");
+        assert!(cmd(&mut a, "add_ace identifier.ip:1.2.3.4 command.kick allow")[0].contains("network shares"));
+        assert!(cmd(&mut a, "add_ace identifier.ip:1.2.3.4 command.kick deny").is_empty(), "a deny takes nothing away from anyone");
+        assert!(cmd(&mut a, "add_principal identifier.license:0123456789abcdef group.admin").is_empty());
     }
 
     #[test]
