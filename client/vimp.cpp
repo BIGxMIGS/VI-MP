@@ -313,8 +313,9 @@ struct Settings {
     std::string personalDir;                 // personal_dir (VIMP_PERSONAL_DIR, set by the launcher): where they are
     bool personalPages = true;               // personal_pages=0: none of our own pages shown (themes still apply)
     std::string theme;                       // theme: a theme's name, none, or empty: the one installed last
-    // Phase 1-6 sync plan flags (all OFF by default until tested in game).
-    bool objectSync = false;                 // S4: object_sync=1
+    // Phase 1-6 sync plan flags. Server-gated HELLO_* capabilities default to ready (server.cfg keeps them OFF
+    // by default; setting =0 in vimp.ini opts out locally). Client-only switches default to OFF and replicate from server.cfg.
+    bool objectSync = true;                  // S4: object_sync=1 (server gate: vimp_object_sync)
     bool pedActivitySync = false;            // S5: ped_activity_sync=1
     bool vehHorn = false;                    // S6: veh_horn=1
     bool vehIndicators = false;              // S6: veh_indicators=1
@@ -322,15 +323,16 @@ struct Settings {
     bool vehRadio = false;                   // S7: veh_radio=1
     bool vehLocks = false;                   // S8: veh_locks=1
     bool npcReactions = false;               // S9: npc_reactions=1
-    bool npcHandover = false;                // S10: npc_handover=1
+    bool npcHandover = true;                 // S10: npc_handover=1 (server gate: vimp_npc_handover)
     bool npcDedup = false;                   // S11: npc_dedup=1
     bool npcInVehicles = false;              // S12: npc_in_vehicles=1
-    bool trafficSync = false;                // S13: traffic_sync=1
-    bool parkedSync = false;                 // S14/S15: parked_sync=1
-    bool trafficHandover = false;            // S16: traffic_handover=1
+    bool trafficSync = true;                 // S13: traffic_sync=1 (server gate: vimp_traffic_sync)
+    bool parkedSync = true;                  // S14/S15: parked_sync=1 (server gate: vimp_parked_sync)
+    bool trafficHandover = true;             // S16: traffic_handover=1 (server gate: vimp_traffic_handover)
     int trafficMax = 12;                     // S13: traffic_max
     int parkedMax = 16;                      // S14: parked_max
     float trafficRadius = 150.0f;            // S13: traffic_radius
+    bool crimeSync = true;                   // S17-S21: crime_sync=1 (server gate: vimp_crime_sync)
     bool wantedSync = false;                 // S17: wanted_sync=1
     bool npcCombatSync = false;              // S18/S19: npc_combat_sync=1
     bool robberySync = false;                // S20/S21: robbery_sync=1
@@ -347,6 +349,14 @@ struct Settings {
     bool parachuteSync = false;              // S31: parachute_sync=1
     bool syncScoreboard = false;             // S34: sync_scoreboard=1 (F4 test diagnostics)
     int scoreboardKey = VK_F4;               // S34: scoreboard_key=F4
+    // Phase 0 network transport switches (HELLO_NET bits server-gated off by default; RTO/fast-retransmit replicate from server.cfg).
+    bool netBatch = true;                    // N1: net_batch=1 (server gate: vimp_net_batch)
+    bool netRto = false;                     // N2: net_rto=1 (Jacobson/Karels SRTT + 4*RTTVAR)
+    bool netFastRetransmit = false;          // N2: net_fast_retransmit=1 (resend on ACK mask gap)
+    bool netQuant = true;                    // N3: net_quant=1 (server gate: vimp_net_quant)
+    bool netDelta = true;                    // N4: net_delta=1 (server gate: vimp_net_delta)
+    bool netSessionToken = true;             // N12: net_session_token=1 (server gate: vimp_session_token)
+    int maxDgramBytes = 1200;                // N11: max_dgram_bytes (512..1200)
 } g_cfg;
 // The game's phone (phone.h): disable_phone=1 keeps phone_key from the game (T: larp's dpad_up) and disables
 // control action phone_action (-1: not known yet); disable_phone=2 also puts the phone away when it comes out.
@@ -417,6 +427,17 @@ namespace npcsync {
 bool full();
 float radius();
 void step(Ped me, uint64_t now);
+}
+namespace trafficsync {
+bool active();
+bool drivenActive();
+bool parkedActive();
+bool shares(uintptr_t p);
+bool full();
+float radius();
+}
+namespace population {
+void emptyWorld();
 }
 namespace logsend {  // below, after drops.h
 void hello();
@@ -806,8 +827,9 @@ void loadSettings() {
     g_cfg.explosionDamage = std::max(0.0f, std::min(1.0f, static_cast<float>(std::atof(iniString("explosion_damage", "0").c_str()))));
     g_cfg.vehWreck = iniString("veh_wreck", "1") != "0";
     g_cfg.worldSync = iniString("world_sync", "1") != "0";
-    // Phase 1-6 sync plan switches (all off by default until tested in game).
-    g_cfg.objectSync = iniString("object_sync", "0") == "1";
+    // Phase 1-6 sync plan switches: HELLO_*-gated capabilities advertise support by default and only activate when
+    // the server turns them on in server.cfg (setting =0 in vimp.ini opts out locally). Client-only switches default OFF.
+    g_cfg.objectSync = iniString("object_sync", "1") != "0";
     g_cfg.pedActivitySync = iniString("ped_activity_sync", "0") == "1";
     g_cfg.vehHorn = iniString("veh_horn", "0") == "1";
     g_cfg.vehIndicators = iniString("veh_indicators", "0") == "1";
@@ -815,15 +837,16 @@ void loadSettings() {
     g_cfg.vehRadio = iniString("veh_radio", "0") == "1";
     g_cfg.vehLocks = iniString("veh_locks", "0") == "1";
     g_cfg.npcReactions = iniString("npc_reactions", "0") == "1";
-    g_cfg.npcHandover = iniString("npc_handover", "0") == "1";
+    g_cfg.npcHandover = iniString("npc_handover", "1") != "0";
     g_cfg.npcDedup = iniString("npc_dedup", "0") == "1";
     g_cfg.npcInVehicles = iniString("npc_in_vehicles", "0") == "1";
-    g_cfg.trafficSync = iniString("traffic_sync", "0") == "1";
-    g_cfg.parkedSync = iniString("parked_sync", "0") == "1";
-    g_cfg.trafficHandover = iniString("traffic_handover", "0") == "1";
+    g_cfg.trafficSync = iniString("traffic_sync", "1") != "0";
+    g_cfg.parkedSync = iniString("parked_sync", "1") != "0";
+    g_cfg.trafficHandover = iniString("traffic_handover", "1") != "0";
     g_cfg.trafficMax = std::max(1, std::min(48, std::atoi(iniString("traffic_max", "12").c_str())));
     g_cfg.parkedMax = std::max(1, std::min(48, std::atoi(iniString("parked_max", "16").c_str())));
     g_cfg.trafficRadius = std::max(40.0f, std::min(300.0f, static_cast<float>(std::atof(iniString("traffic_radius", "150").c_str()))));
+    g_cfg.crimeSync = iniString("crime_sync", "1") != "0";
     g_cfg.wantedSync = iniString("wanted_sync", "0") == "1";
     g_cfg.npcCombatSync = iniString("npc_combat_sync", "0") == "1";
     g_cfg.robberySync = iniString("robbery_sync", "0") == "1";
@@ -840,6 +863,15 @@ void loadSettings() {
     g_cfg.parachuteSync = iniString("parachute_sync", "0") == "1";
     g_cfg.syncScoreboard = iniString("sync_scoreboard", "0") == "1";
     g_cfg.scoreboardKey = keyByName(iniString("scoreboard_key", "F4"));
+    // Phase 0 capabilities (HELLO_NET): client advertises support by default and lets server.cfg decide which
+    // bits to enable (old 0.3.0 servers ignore HELLO_NET; net_*=0 in vimp.ini still opts out locally).
+    g_cfg.netBatch = iniString("net_batch", "1") != "0";
+    g_cfg.netRto = iniString("net_rto", "0") == "1";
+    g_cfg.netFastRetransmit = iniString("net_fast_retransmit", "0") == "1";
+    g_cfg.netQuant = iniString("net_quant", "1") != "0";
+    g_cfg.netDelta = iniString("net_delta", "1") != "0";
+    g_cfg.netSessionToken = iniString("net_session_token", "1") != "0";
+    g_cfg.maxDgramBytes = std::max(512, std::min(1200, std::atoi(iniString("max_dgram_bytes", "1200").c_str())));
     g_cfg.logUpload = iniString("log_upload", "1") != "0";
     g_cfg.crashLog = iniString("crash_log", "1") != "0";
     g_cfg.hangLogMs = std::max(0, std::min(600000, std::atoi(iniString("hang_log_ms", "5000").c_str())));
@@ -1049,8 +1081,22 @@ bool openSocket() {
 // Per second, for the "net:" line: datagrams and bytes each way.
 struct NetCount { uint32_t sent = 0, got = 0; uint64_t sentBytes = 0, gotBytes = 0; } g_net;
 
+// Phase 0 negotiated transport state (N1/N3/N4/N12).
+uint8_t g_netWant = 0, g_netCaps = 0;
+std::atomic<uint32_t> g_sessionToken{0};
+wire::QuantDecoder g_quantDec;
+
 void sendMsg(const Writer& w) {
     if (g_sock == INVALID_SOCKET) return;
+    uint32_t tok = g_sessionToken.load(std::memory_order_relaxed);
+    if (tok != 0 && w.b.size() >= 3 && w.b[2] != HELLO && w.b[2] != 6 /* INFO */) {
+        std::vector<uint8_t> wrapped = wire::wrapToken(tok, w.b);
+        ++g_net.sent;
+        g_net.sentBytes += wrapped.size();
+        sendto(g_sock, reinterpret_cast<const char*>(wrapped.data()), static_cast<int>(wrapped.size()), 0,
+               reinterpret_cast<const sockaddr*>(&g_server), g_serverLen);
+        return;
+    }
     ++g_net.sent;
     g_net.sentBytes += w.b.size();
     sendto(g_sock, reinterpret_cast<const char*>(w.b.data()), static_cast<int>(w.b.size()), 0,
@@ -1396,6 +1442,20 @@ void applyServerUi() {
     g_srvUi = o;
 }
 
+// Parses a server.cfg boolean convar (on/1/true/yes -> 1, off/0/false/no -> 0, unset/other -> -1).
+int parseConvarBool(const std::string& raw) {
+    size_t a = 0, b = raw.size();
+    while (a < b && (raw[a] == ' ' || raw[a] == '\t' || raw[a] == '\r' || raw[a] == '\n')) ++a;
+    while (b > a && (raw[b - 1] == ' ' || raw[b - 1] == '\t' || raw[b - 1] == '\r' || raw[b - 1] == '\n')) --b;
+    if (a == b) return -1;
+    std::string s = raw.substr(a, b - a);
+    for (char& ch : s)
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    if (s == "on" || s == "1" || s == "true" || s == "yes") return 1;
+    if (s == "off" || s == "0" || s == "false" || s == "no") return 0;
+    return -1;
+}
+
 // A yes/no setting the server may hold (replicated convar `name`: `on` or `off`), else vimp.ini's (kept in `ini`,
 // -1 while the server's is not in force).
 int g_iniSnap = -1, g_iniStraight = -1, g_iniAheadCap = -1;
@@ -1414,6 +1474,83 @@ void serverSwitch(const char* name, const char* on, const char* off, bool& value
         ini = -1;
     }
 }
+
+bool serverBool(const char* name, bool& value, int& ini) {
+    int parsed = parseConvarBool(scripts::serverConvar(name));
+    if (parsed >= 0) {
+        if (ini < 0) ini = value ? 1 : 0;
+        bool want = parsed != 0;
+        if (value != want) {
+            logf("sync: %s %s (server's; vimp.ini says %s)", name, want ? "on" : "off", ini ? "on" : "off");
+            value = want;
+            return true;
+        }
+    } else if (ini >= 0) {
+        bool prev = ini != 0;
+        ini = -1;
+        if (value != prev) {
+            logf("sync: %s back to vimp.ini's %s", name, prev ? "on" : "off");
+            value = prev;
+            return true;
+        }
+    }
+    return false;
+}
+
+void serverInt(const char* name, int lo, int hi, int& value, int& ini) {
+    int parsed = convarInt(name, lo, hi);
+    if (parsed >= lo) {
+        if (ini < 0) ini = value;
+        if (value != parsed) {
+            logf("sync: %s %d (server's; vimp.ini says %d)", name, parsed, ini);
+            value = parsed;
+        }
+    } else if (ini >= 0) {
+        if (value != ini) {
+            logf("sync: %s back to vimp.ini's %d", name, ini);
+            value = ini;
+        }
+        ini = -1;
+    }
+}
+
+void serverFloat(const char* name, float lo, float hi, float& value, float& ini) {
+    std::string raw = scripts::serverConvar(name);
+    if (!raw.empty()) {
+        char* end = nullptr;
+        float parsed = std::strtof(raw.c_str(), &end);
+        if (end != raw.c_str() && std::isfinite(parsed)) {
+            parsed = std::max(lo, std::min(hi, parsed));
+            if (ini < 0.0f) ini = value;
+            if (std::fabs(value - parsed) > 0.01f) {
+                logf("sync: %s %.1f (server's; vimp.ini says %.1f)", name, parsed, ini);
+                value = parsed;
+            }
+            return;
+        }
+    }
+    if (ini >= 0.0f) {
+        if (std::fabs(value - ini) > 0.01f) {
+            logf("sync: %s back to vimp.ini's %.1f", name, ini);
+            value = ini;
+        }
+        ini = -1.0f;
+    }
+}
+
+// Saved vimp.ini values while a server's replicated sync/net convars are in force (-1: none).
+struct ServerSyncIni {
+    int delayMaxMs = -1, maxDgramBytes = -1, npcOutfitRef = -1;
+    float trafficRadius = -1.0f;
+    int playersOnly = -1, emptyWorld = -1;
+    int netRto = -1, netFastRetransmit = -1;
+    int pedActivitySync = -1, vehHorn = -1, vehIndicators = -1, vehEngine = -1, vehSiren = -1, vehRadio = -1, vehLocks = -1;
+    int npcReactions = -1, npcDedup = -1, npcInVehicles = -1;
+    int wantedSync = -1, npcCombatSync = -1, robberySync = -1, alarmSync = -1;
+    int reloadSync = -1, drivebySync = -1, vehBikes = -1, vehBoats = -1, vehAircraft = -1;
+    int vehDamageSync = -1, pedPropsSync = -1, injuredWalkSync = -1, projectileSync = -1, parachuteSync = -1;
+    int syncScoreboard = -1;
+} g_srvIni;
 
 // TASK_GO_STRAIGHT_TO_COORD as the game reads it (rp-beta6 probe 7, from the exe: handler 0x44C5BE0 copies argument
 // cells 2-11 byte for byte into an 80-byte C struct and calls 0x44E7260). The struct is packed by 4 bytes:
@@ -1513,6 +1650,46 @@ void applyServerSync(uint64_t now) {
     serverSwitch("vimp_catchup_mode", "snap", "slide", g_cfg.catchupSnap, g_iniSnap);
     serverSwitch("vimp_walk_order", "straight", "anymeans", g_cfg.walkStraight, g_iniStraight);
     serverSwitch("vimp_ahead_cap", "1", "0", g_cfg.aheadCap, g_iniAheadCap);
+    // World mode (vimp_world_mode -> players_only / empty_world).
+    bool worldChanged = serverBool("players_only", g_cfg.playersOnly, g_srvIni.playersOnly);
+    worldChanged |= serverBool("empty_world", g_cfg.emptyWorld, g_srvIni.emptyWorld);
+    if (worldChanged && g_cfg.playersOnly) population::emptyWorld();
+    // Phase 0 (client-side transport tuning from server.cfg).
+    serverInt("vimp_delay_max_ms", 100, 2000, g_cfg.delayMaxMs, g_srvIni.delayMaxMs);
+    g_cfg.delayMaxMs = std::max(g_cfg.delayMaxMs, g_cfg.delayMs);
+    serverInt("vimp_max_dgram_bytes", 512, 1200, g_cfg.maxDgramBytes, g_srvIni.maxDgramBytes);
+    serverBool("vimp_net_rto", g_cfg.netRto, g_srvIni.netRto);
+    serverBool("vimp_net_fast_retransmit", g_cfg.netFastRetransmit, g_srvIni.netFastRetransmit);
+    g_relSend.rtoMode = g_cfg.netRto;
+    g_relSend.fastRetransmit = g_cfg.netFastRetransmit;
+    // Phases 1-6 sync plan switches (replicated automatically from server.cfg so vimp.ini edits are not required).
+    serverInt("vimp_npc_outfit_ref", 0, 2, g_cfg.npcOutfitRef, g_srvIni.npcOutfitRef);
+    serverBool("vimp_ped_activity_sync", g_cfg.pedActivitySync, g_srvIni.pedActivitySync);
+    serverBool("vimp_veh_horn", g_cfg.vehHorn, g_srvIni.vehHorn);
+    serverBool("vimp_veh_indicators", g_cfg.vehIndicators, g_srvIni.vehIndicators);
+    serverBool("vimp_veh_engine", g_cfg.vehEngine, g_srvIni.vehEngine);
+    serverBool("vimp_veh_siren", g_cfg.vehSiren, g_srvIni.vehSiren);
+    serverBool("vimp_veh_radio", g_cfg.vehRadio, g_srvIni.vehRadio);
+    serverBool("vimp_veh_locks", g_cfg.vehLocks, g_srvIni.vehLocks);
+    serverBool("vimp_npc_reactions", g_cfg.npcReactions, g_srvIni.npcReactions);
+    serverBool("vimp_npc_dedup", g_cfg.npcDedup, g_srvIni.npcDedup);
+    serverBool("vimp_npc_in_vehicles", g_cfg.npcInVehicles, g_srvIni.npcInVehicles);
+    serverFloat("vimp_traffic_radius", 40.0f, 300.0f, g_cfg.trafficRadius, g_srvIni.trafficRadius);
+    serverBool("vimp_wanted_sync", g_cfg.wantedSync, g_srvIni.wantedSync);
+    serverBool("vimp_npc_combat_sync", g_cfg.npcCombatSync, g_srvIni.npcCombatSync);
+    serverBool("vimp_robbery_sync", g_cfg.robberySync, g_srvIni.robberySync);
+    serverBool("vimp_alarm_sync", g_cfg.alarmSync, g_srvIni.alarmSync);
+    serverBool("vimp_reload_sync", g_cfg.reloadSync, g_srvIni.reloadSync);
+    serverBool("vimp_driveby_sync", g_cfg.drivebySync, g_srvIni.drivebySync);
+    serverBool("vimp_veh_bikes", g_cfg.vehBikes, g_srvIni.vehBikes);
+    serverBool("vimp_veh_boats", g_cfg.vehBoats, g_srvIni.vehBoats);
+    serverBool("vimp_veh_aircraft", g_cfg.vehAircraft, g_srvIni.vehAircraft);
+    serverBool("vimp_veh_damage_sync", g_cfg.vehDamageSync, g_srvIni.vehDamageSync);
+    serverBool("vimp_ped_props_sync", g_cfg.pedPropsSync, g_srvIni.pedPropsSync);
+    serverBool("vimp_injured_walk_sync", g_cfg.injuredWalkSync, g_srvIni.injuredWalkSync);
+    serverBool("vimp_projectile_sync", g_cfg.projectileSync, g_srvIni.projectileSync);
+    serverBool("vimp_parachute_sync", g_cfg.parachuteSync, g_srvIni.parachuteSync);
+    serverBool("vimp_sync_scoreboard", g_cfg.syncScoreboard, g_srvIni.syncScoreboard);
 }
 
 bool logServerTime(uint32_t& ms) {
@@ -1933,9 +2110,12 @@ void onNode(uint16_t net, const std::vector<uint8_t>& d);
 namespace trafficsync {
 void hello();
 void reset();
+void forget(uint16_t net);
+void onNode(uint16_t net, const std::vector<uint8_t>& d);
 bool onBlob(uint8_t kind, const std::vector<uint8_t>& b);
 bool onEntity(uint16_t net, uint16_t local);
 bool onOwner(uint16_t net, uint16_t owner);
+uint16_t matchParkedOnEntry(Vehicle v);
 }  // namespace trafficsync
 namespace crimesync {
 void hello();
@@ -1948,10 +2128,14 @@ void reset();
 void forget(uint16_t net);
 void onEvent(uint16_t net, uint8_t ev, const std::vector<uint8_t>& d);
 void onNode(uint16_t net, uint8_t node, const std::vector<uint8_t>& d);
+void applyParachute(uint16_t net, Ped copy, int state);
+bool isChuting();
+bool isInjured();
 }  // namespace polishsync
 namespace npcsync {
 void onReactNode(uint16_t net, const std::vector<uint8_t>& d);
 bool onOwner(uint16_t net, uint16_t owner);
+bool adoptAmbient(const Remote& rm, Ped& out);
 }  // namespace npcsync
 
 // KIND_HELLO_VEHICLES (10), KIND_OWNER (11), KIND_SEAT (13); false: not one of these.
@@ -1965,7 +2149,13 @@ bool vehicleBlob(uint8_t kind, const std::vector<uint8_t>& b, uint64_t now) {
         return true;
     }
     if (kind == 11) {
-        if (b.size() >= 7) onOwner(rd16(b, 0), rd16(b, 2), rd16(b, 4), b[6], now);
+        if (b.size() >= 7) {
+            uint16_t net = rd16(b, 0), owner = rd16(b, 2), epoch = rd16(b, 4);
+            // S10 / S16: check NPC and shared-traffic ownership handover first.
+            if (npcsync::onOwner(net, owner)) return true;
+            if (trafficsync::onOwner(net, owner)) return true;
+            onOwner(net, owner, epoch, b[6], now);
+        }
         return true;
     }
     if (kind == 13) {
@@ -2197,6 +2387,9 @@ void onItem(const Item& it, uint64_t now) {
     switch (it.kind) {
     case ITEM_ENTITY: {
         vsync::forget(it.net);
+        pedactivity::forget(it.net);
+        trafficsync::forget(it.net);
+        polishsync::forget(it.net);
         g_controlsVersion.erase(it.net);  // its nodes follow
         if (it.owner == g_myId && it.local) {
             if (npcsync::onEntity(it.net, it.local)) break;  // one of the people we share
@@ -2234,6 +2427,9 @@ void onItem(const Item& it, uint64_t now) {
         break;
     }
     case ITEM_GONE: {
+        pedactivity::forget(it.net);
+        trafficsync::forget(it.net);
+        polishsync::forget(it.net);
         auto f = g_remotes.find(it.net);
         if (f != g_remotes.end() && !f->second.left) {
             f->second.left = true;
@@ -2264,6 +2460,10 @@ void onItem(const Item& it, uint64_t now) {
         }
         if (it.node == 15) {  // NODE_NPC_REACT (S9)
             npcsync::onReactNode(it.net, it.data);
+            break;
+        }
+        if (it.node == 16) {  // NODE_TRAFFIC (S13-S16)
+            trafficsync::onNode(it.net, it.data);
             break;
         }
         if (it.node == 17) {  // NODE_WANTED (S17)
@@ -2321,13 +2521,28 @@ void onItem(const Item& it, uint64_t now) {
             }
             else if (wsync::onBlob(it.blobKind, body, now)) {
             }
+            else if (it.blobKind == 41 /* KIND_HELLO_NET */) {
+                if (!body.empty()) {
+                    uint8_t agreed = body[0] & g_netWant;
+                    uint32_t tok = 0;
+                    if (body.size() >= 5) std::memcpy(&tok, body.data() + 1, 4);
+                    g_netCaps = agreed;
+                    if ((agreed & NET_TOKEN) && tok != 0) g_sessionToken.store(tok, std::memory_order_relaxed);
+                    if (agreed != 0)
+                        logf("net: Phase 0 caps negotiated (batch=%d quant=%d delta=%d token=%d)",
+                             !!(agreed & NET_BATCH), !!(agreed & NET_QUANT), !!(agreed & NET_DELTA), !!(agreed & NET_TOKEN));
+                }
+            }
             else if (objsync::onBlob(it.blobKind, body)) {
             }
             else if (trafficsync::onBlob(it.blobKind, body)) {
             }
             else if (crimesync::onBlob(it.blobKind, body)) {
             }
-            else if (g_cfg.scripts) scripts::onBlob(it.blobKind, body);  // scripts=0: none of their blobs
+            else if (g_cfg.scripts) {
+                scripts::onBlob(it.blobKind, body);  // scripts=0: none of their blobs
+                if (it.blobKind == 7 /* KIND_CONVAR */) g_syncReadAt = 0;
+            }
         }
         break;
     }
@@ -2388,6 +2603,13 @@ void voiceStart() {
     if (!g_cfg.voice || g_voiceOn) return;
     g_voice.send = [](const std::vector<uint8_t>& d) {
         if (g_sock == INVALID_SOCKET || g_myId < 0) return;
+        uint32_t tok = g_sessionToken.load(std::memory_order_relaxed);
+        if (tok != 0) {
+            std::vector<uint8_t> wrapped = wire::wrapToken(tok, d);
+            sendto(g_sock, reinterpret_cast<const char*>(wrapped.data()), static_cast<int>(wrapped.size()), 0,
+                   reinterpret_cast<const sockaddr*>(&g_server), g_serverLen);
+            return;
+        }
         sendto(g_sock, reinterpret_cast<const char*>(d.data()), static_cast<int>(d.size()), 0,
                reinterpret_cast<const sockaddr*>(&g_server), g_serverLen);
     };
@@ -2483,8 +2705,55 @@ void voiceFrame(Ped me, uint64_t now, bool focused) {
     }
 }
 
+void applySnapshotEntries(const std::vector<wire::QuantEntry>& entries, uint64_t now) {
+    // The remotes whose newest pose this snapshot brought (a server may send several poses of one, oldest first).
+    uint16_t newer[32];
+    int newerN = 0;
+    for (const wire::QuantEntry& e : entries) {
+        uint16_t net = e.net;
+        uint32_t t = e.t;
+        const Pose& p = e.pose;
+        if (net == g_myId) continue;
+        auto f = g_remotes.find(net);
+        if (f == g_remotes.end() || f->second.left) continue;  // not told about it yet
+        Remote& rm = f->second;
+        if (rm.stale) {
+            logf("player %u (%s): news again after %llu s: shown again", net, rm.name.c_str(),
+                 (unsigned long long)((now - rm.staleSince) / 1000));
+            rm.stale = false;
+            rm.samples.clear();
+            rm.events.clear();
+            rm.nextSpawnTry = now;
+        }
+        bool fresh = pushSample(rm, t, p, 64);
+        rm.lastSeen = now;
+        if (fresh && rm.samples.back().first == t && newerN < 32 &&
+            std::find(newer, newer + newerN, net) == newer + newerN)
+            newer[newerN++] = net;
+    }
+    if (g_clock.have && !jitter::ownStall(g_passGap, jitterParams())) {
+        uint32_t sn = sharedNow(now);
+        jitter::Params k = jitterParams();
+        for (int i = 0; i < newerN; ++i) {
+            auto f = g_remotes.find(newer[i]);
+            if (f == g_remotes.end() || f->second.localClock || f->second.samples.empty()) continue;
+            g_lateness[f->second.owner].add(tdiff(sn, f->second.samples.back().first), now, k.window);
+        }
+    }
+}
+
 void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
     if (n < 3 || b[0] != 'V' || b[1] != 'M') return;
+    std::vector<uint8_t> unwrapped;
+    if (b[2] == TOKEN_WRAP) {
+        uint32_t tok = 0;
+        if (!wire::unwrapToken(b, n, tok, unwrapped)) return;
+        uint32_t expect = g_sessionToken.load(std::memory_order_relaxed);
+        if (expect != 0 && tok != expect) return;
+        b = unwrapped.data();
+        n = unwrapped.size();
+        if (n < 3) return;
+    }
     g_lastHeard = now;
     if (b[2] == 13 /* INFO_REPLY */) return freeroam::onInfo(b, n);
     if (b[2] == voice::kVoiceFrom) {
@@ -2525,6 +2794,18 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             scripts::reset();
             g_blob.clear();
             g_blobKind = 0;
+            // Phase 0 (N1/N2/N3/N4/N12): reset transport caps and negotiate enabled switches via KIND_HELLO_NET (41).
+            g_netCaps = 0;
+            g_sessionToken.store(0, std::memory_order_relaxed);
+            g_quantDec.reset();
+            g_relSend.rtoMode = g_cfg.netRto;
+            g_relSend.fastRetransmit = g_cfg.netFastRetransmit;
+            g_netWant = 0;
+            if (g_cfg.netBatch) g_netWant |= NET_BATCH;
+            if (g_cfg.netQuant || g_cfg.netDelta) g_netWant |= NET_QUANT;
+            if (g_cfg.netDelta) g_netWant |= NET_DELTA;
+            if (g_cfg.netSessionToken) g_netWant |= NET_TOKEN;
+            if (g_netWant != 0) sendBlob(41, {g_netWant});
             if (g_cfg.scripts) {
                 sendBlob(14, {});                 // KIND_HELLO_LATENT: before the scripts, so none is sent whole
                 if (scripts::caching()) sendBlob(32, {});  // KIND_HELLO_CACHE: the files' hashes, not the files
@@ -2604,20 +2885,13 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
         g_lastFromServer = now;
         r.get<uint32_t>();  // server tick
         uint8_t count = r.get<uint8_t>();
-        // Its entries, then the spins of the vehicles among them (SNAP_SPIN, in the tail after every entry; a server
-        // before car_spin sends none), then each entry as before.
-        struct SnapEntry {
-            uint16_t net = 0;
-            uint32_t t = 0;
-            Pose p;
-        };
-        static std::vector<SnapEntry> entries;
+        static std::vector<wire::QuantEntry> entries;
         entries.clear();
         for (int i = 0; i < count && r.ok; ++i) {
-            SnapEntry e;
+            wire::QuantEntry e;
             e.net = r.get<uint16_t>();
             e.t = r.get<uint32_t>();
-            e.p = r.pose();
+            e.pose = r.pose();
             if (r.ok) entries.push_back(e);
         }
         if (r.ok && r.n >= 2 && r.p[0] == SNAP_SPIN) {
@@ -2628,47 +2902,27 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
                 float sp[3];
                 r.spin(sp);
                 if (!r.ok || at >= entries.size()) continue;
-                entries[at].p.hasSpin = true;
-                std::memcpy(entries[at].p.spin, sp, sizeof sp);
+                entries[at].pose.hasSpin = true;
+                std::memcpy(entries[at].pose.spin, sp, sizeof sp);
             }
         }
-        // The remotes whose newest pose this snapshot brought (a server may send several poses of one, oldest first).
-        uint16_t newer[32];
-        int newerN = 0;
-        for (const SnapEntry& e : entries) {
-            uint16_t net = e.net;
-            uint32_t t = e.t;
-            Pose p = e.p;
-            if (net == g_myId) continue;
-            auto f = g_remotes.find(net);
-            if (f == g_remotes.end() || f->second.left) continue;  // not told about it yet
-            Remote& rm = f->second;
-            if (rm.stale) {
-                // News again after none for 5 s: the server still has it in our range (it sends no ENTITY again), so
-                // it is made again from the record we kept. Before, it was forgotten and never shown again.
-                logf("player %u (%s): news again after %llu s: shown again", net, rm.name.c_str(),
-                     (unsigned long long)((now - rm.staleSince) / 1000));
-                rm.stale = false;
-                rm.samples.clear();
-                rm.events.clear();
-                rm.nextSpawnTry = now;
-            }
-            bool fresh = pushSample(rm, t, p, 64);
-            rm.lastSeen = now;
-            if (fresh && rm.samples.back().first == t && newerN < 32 &&
-                std::find(newer, newer + newerN, net) == newer + newerN)
-                newer[newerN++] = net;
+        // N1: optional piggybacked ACK tail (SNAP_ACK).
+        if (r.ok && r.n >= 9 && r.p[0] == SNAP_ACK) {
+            r.get<uint8_t>();
+            uint32_t upto = r.get<uint32_t>(), mask = r.get<uint32_t>();
+            if (r.ok) g_relSend.onAck(upto, mask, now);
         }
-        // How late each sender's newest pose came (adaptive_delay): once per snapshot, the newest only (the ones
-        // before it in the same snapshot waited at the server for its tick, which the next pose will not).
-        if (g_clock.have && !jitter::ownStall(g_passGap, jitterParams())) {
-            uint32_t sn = sharedNow(now);
-            jitter::Params k = jitterParams();
-            for (int i = 0; i < newerN; ++i) {
-                auto f = g_remotes.find(newer[i]);
-                if (f == g_remotes.end() || f->second.localClock || f->second.samples.empty()) continue;
-                g_lateness[f->second.owner].add(tdiff(sn, f->second.samples.back().first), now, k.window);
-            }
+        applySnapshotEntries(entries, now);
+        break;
+    }
+    case SNAPSHOT_QUANT: {
+        g_lastFromServer = now;
+        static std::vector<wire::QuantEntry> qentries;
+        uint32_t qtick = 0, qUpto = 0, qMask = 0;
+        bool hasAck = false;
+        if (g_quantDec.decode(b, n, qtick, hasAck, qUpto, qMask, qentries)) {
+            if (hasAck) g_relSend.onAck(qUpto, qMask, now);
+            applySnapshotEntries(qentries, now);
         }
         break;
     }
@@ -2678,6 +2932,20 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
         Item it = r.item();
         if (!r.ok) break;
         for (const Item& got : g_relRecv.onRel(seq, std::move(it), now)) onItem(got, now);
+        break;
+    }
+    case REL_BATCH: {
+        g_lastFromServer = now;
+        uint32_t ackUpto = r.get<uint32_t>(), ackMask = r.get<uint32_t>();
+        uint8_t count = r.get<uint8_t>();
+        if (!r.ok) break;
+        g_relSend.onAck(ackUpto, ackMask, now);
+        for (uint8_t i = 0; i < count && r.ok; ++i) {
+            uint32_t seq = r.get<uint32_t>();
+            Item it = r.item();
+            if (!r.ok) break;
+            for (const Item& got : g_relRecv.onRel(seq, std::move(it), now)) onItem(got, now);
+        }
         break;
     }
     case ACK: {
@@ -3872,6 +4140,20 @@ bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
     if (rm.kind == ENTITY_PED) {
         // A person someone shares: players' copies first, its own model only (no fallback: a crowd of our model).
         if (!g_job.state && !npcsync::mayMake(rm)) return false;
+        // S11: adopt a matching local ambient ped within 2.5 m instead of double-spawning.
+        Ped adopted;
+        if (!g_job.state && npcsync::adoptAmbient(rm, adopted)) {
+            rm.ped = adopted;
+            rm.spawned = true;
+            rm.spawnedModel = rm.model;
+            rm.follow.standing = false;
+            rm.follow.lastTask = 0;
+            ENTITY::SET_ENTITY_INVINCIBLE(adopted, TRUE);
+            PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(adopted, TRUE);
+            csync::tame(id, rm);
+            setState(id, rm, "adopted", now);
+            return true;
+        }
     } else if (rm.kind != ENTITY_PLAYER) return false;
     SpawnJob got;
     if (!spawnResult(id, rm, got)) {
@@ -4111,6 +4393,8 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         return;
     }
     applyWeapon(id, rm);
+    if (g_cfg.parachuteSync && rm.haveMotionShown)
+        polishsync::applyParachute(id, rm.ped, rm.motionShown.motion == anim::M_PARACHUTE ? 2 : 0);
     if (boardRemote(id, rm, now)) return;  // getting in or out with the animation: left alone
     if (seatPed(id, rm, now)) return;  // in a vehicle: the vehicle carries it
     Vector3 cur = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
@@ -5638,6 +5922,23 @@ void sendStage2(Ped me, uint64_t now) {
                     break;
                 }
             if (!theirs) {
+                // S15: if we entered a local parked car matching an already-shared parked entity, take over that entity.
+                uint16_t matched = trafficsync::matchParkedOnEntry(veh);
+                if (matched) {
+                    theirs = true;
+                    vnet = matched;
+                    mnet = matched;
+                    if (g_srvVehicles &&
+                        !(matched == g_seatAsk.net && seat == g_seatAsk.seat && now - g_seatAsk.at < 5000)) {
+                        g_seatAsk = SeatAsk{matched, static_cast<int8_t>(seat), now, false, 0};
+                        std::vector<uint8_t> body{static_cast<uint8_t>(matched & 0xFF), static_cast<uint8_t>(matched >> 8),
+                                                  static_cast<uint8_t>(static_cast<int8_t>(seat)), 1};
+                        sendBlob(12, body);  // KIND_SEAT_REQUEST
+                        logf("traffic: matched local parked car to entity %u, asking for seat %d", matched, seat);
+                    }
+                }
+            }
+            if (!theirs) {
                 uint16_t local = 0;
                 for (auto& [l, mv] : g_myVehicles)
                     if (mv.veh == veh) local = l;
@@ -6855,7 +7156,15 @@ void netDisconnect(uint64_t now) {
     g_lateness.clear();
     g_relSend = RelSend{};
     g_relRecv = RelRecv{};
+    g_netCaps = 0;
+    g_sessionToken.store(0, std::memory_order_relaxed);
+    g_quantDec.reset();
     vsync::reset();
+    objsync::reset();
+    pedactivity::reset();
+    trafficsync::reset();
+    crimesync::reset();
+    polishsync::reset();
     g_controlsVersion.clear();
     scripts::reset();
     drops::reset();
@@ -7021,7 +7330,15 @@ void tickBody() {
         g_session = newSession();  // our lanes start over: a new session on the server too
         g_relSend = RelSend{};
         g_relRecv = RelRecv{};
+        g_netCaps = 0;
+        g_sessionToken.store(0, std::memory_order_relaxed);
+        g_quantDec.reset();
         vsync::reset();
+        objsync::reset();
+        pedactivity::reset();
+        trafficsync::reset();
+        crimesync::reset();
+        polishsync::reset();
         g_controlsVersion.clear();
     }
     // The server going quiet: the box, its countdown, and leaving at 0 (netlost.h).
@@ -7138,11 +7455,28 @@ void tickBody() {
         meleeOurs(me, now);
         carControlsOurs(me, now);
     }
-    // The reliable lane: items due (new, or not acked in 200 ms), and our ack of what came in.
-    if (g_myId >= 0) g_relSend.due(now, 32, [](const Writer& w) { sendMsg(w); });
+    // The reliable lane: items due (new, or not acked in time), and our ack of what came in.
+    if (g_myId >= 0) {
+        if (g_netCaps & NET_BATCH) {
+            uint32_t u = 0, m = 0;
+            g_relRecv.ackPair(u, m);
+            if (g_relSend.dueBatches(now, 32, static_cast<size_t>(g_cfg.maxDgramBytes), u, m, [](const Writer& w) { sendMsg(w); }) > 0)
+                g_relRecv.ackDue = false;
+        } else {
+            g_relSend.due(now, 32, [](const Writer& w) { sendMsg(w); });
+        }
+    }
     if (g_relRecv.ackDue) {
-        sendMsg(g_relRecv.ack());
+        if ((g_netCaps & NET_DELTA) && g_quantDec.hasSnapTick) {
+            sendMsg(g_relRecv.ackWithSnap(g_quantDec.lastSnapTick));
+            g_quantDec.hasSnapTick = false;
+        } else {
+            sendMsg(g_relRecv.ack());
+        }
         g_relRecv.ackDue = false;
+    } else if ((g_netCaps & NET_DELTA) && g_quantDec.hasSnapTick) {
+        sendMsg(g_relRecv.ackWithSnap(g_quantDec.lastSnapTick));
+        g_quantDec.hasSnapTick = false;
     }
 
     // Players who left, or the server stopped sending (out of range, or gone).
@@ -7397,8 +7731,15 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         // The BYE goes first, from fixed bytes: at process exit the other threads are gone, perhaps holding the lock
         // scriptUnregister takes, or the heap's, and then nothing after that point runs.
         if (g_sock != INVALID_SOCKET) {
-            static const char bye[] = {'V', 'M', static_cast<char>(BYE)};  // Writer(BYE), without allocating
-            sendto(g_sock, bye, sizeof bye, 0, reinterpret_cast<const sockaddr*>(&g_server), g_serverLen);
+            uint32_t tok = g_sessionToken.load(std::memory_order_relaxed);
+            if (tok != 0) {
+                char bye[8] = {'V', 'M', static_cast<char>(TOKEN_WRAP), 0, 0, 0, 0, static_cast<char>(BYE)};
+                std::memcpy(bye + 3, &tok, 4);
+                sendto(g_sock, bye, sizeof bye, 0, reinterpret_cast<const sockaddr*>(&g_server), g_serverLen);
+            } else {
+                static const char bye[] = {'V', 'M', static_cast<char>(BYE)};  // Writer(BYE), without allocating
+                sendto(g_sock, bye, sizeof bye, 0, reinterpret_cast<const sockaddr*>(&g_server), g_serverLen);
+            }
         }
         scriptUnregister(module);
         if (g_sock != INVALID_SOCKET) closesocket(g_sock);

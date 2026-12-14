@@ -582,8 +582,11 @@ impl Runtime {
             "set_convar",
             lua.create_function(move |_, (name, value, rep): (String, String, bool)| {
                 {
+                    let sync_var = crate::resources::is_client_sync_convar(&name);
+                    let rep = rep || sync_var;
+                    let key = if sync_var { name.to_ascii_lowercase() } else { name.clone() };
                     let mut h = h.lock().unwrap();
-                    h.convars.insert(name.clone(), (value.clone(), rep));
+                    h.convars.insert(key.clone(), (value.clone(), rep));
                     if name.starts_with("rateLimiter_") {
                         h.out.push(Out::RateLimit { name: name.clone(), value: value.clone() });
                     }
@@ -591,7 +594,7 @@ impl Runtime {
                         h.out.push(Out::World { name: name.clone(), value: value.clone() });
                     }
                     if rep {
-                        h.out.push(Out::Convar { name: name.clone(), value });
+                        h.out.push(Out::Convar { name: key, value });
                     }
                 }
                 // AddConvarChangeListener, in every resource.

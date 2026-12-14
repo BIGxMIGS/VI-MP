@@ -136,6 +136,67 @@
 # version like 0.2.9-beta.2. Games before 0.2.9-beta.2 say no version, and count as older. Default: server.
 #set vimp_min_client_version "server"
 
+# ---------------------------------------------------------------- Sync plan (Phases 0-6, all OFF by default)
+# Every switch below works from server.cfg alone (clients do not need to edit vimp.ini; both `set` and `setr`
+# replicate automatically). See docs/SYNC-TEST-CHECKLIST.md for what each one tests.
+#
+# Phase 0 — Network transport, quantization, priority budget and anti-spoofing:
+#set vimp_net_batch "on"
+#set vimp_net_rto "on"
+#set vimp_net_fast_retransmit "on"
+#set vimp_net_quant "on"
+#set vimp_net_delta "on"
+#set vimp_priority_sync "on"
+#set vimp_net_budget_kbps 256
+#set vimp_congestion_control "on"
+#set vimp_max_dgram_bytes 1200
+#set vimp_session_token "on"
+#set vimp_delay_max_ms 700
+#
+# Phase 1 — World objects, ped activities, vehicle polish and NPC outfit refs:
+#set vimp_npc_outfit_ref 1
+#set vimp_object_sync "on"
+#set vimp_ped_activity_sync "on"
+#set vimp_veh_horn "on"
+#set vimp_veh_indicators "on"
+#set vimp_veh_engine "on"
+#set vimp_veh_siren "on"
+#set vimp_veh_radio "on"
+#set vimp_veh_locks "on"
+#
+# Phase 2 — NPC reactions, seamless handover, dedup and NPCs in vehicles:
+#set vimp_npc_reactions "on"
+#set vimp_npc_handover "on"
+#set vimp_npc_dedup "on"
+#set vimp_npc_in_vehicles "on"
+#
+# Phase 3 — Shared ambient traffic and parked cars:
+#set vimp_traffic_sync "on"
+#set vimp_parked_sync "on"
+#set vimp_traffic_handover "on"
+#set vimp_traffic_max 12
+#set vimp_parked_max 16
+#set vimp_traffic_radius 150
+#
+# Phase 4 — Police, wanted level, armed NPCs, robberies and alarms:
+#set vimp_crime_sync "on"
+#set vimp_npc_combat_sync "on"
+#
+# Phase 5 — Player and vehicle polish:
+#set vimp_reload_sync "on"
+#set vimp_driveby_sync "on"
+#set vimp_veh_bikes "on"
+#set vimp_veh_boats "on"
+#set vimp_veh_aircraft "on"
+#set vimp_veh_damage_sync "on"
+#set vimp_ped_props_sync "on"
+#set vimp_injured_walk_sync "on"
+#set vimp_projectile_sync "on"
+#set vimp_parachute_sync "on"
+#
+# Phase 6 — Live F4 diagnostic scoreboard (logs RTT, remotes, vehicles, NPCs, traffic, objects, crime):
+#set vimp_sync_scoreboard "on"
+
 # ---------------------------------------------------------------- Resources
 # Folder with the resources. Default: the "resources" folder next to this file.
 #set vimp_resources "resources"

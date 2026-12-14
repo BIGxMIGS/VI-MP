@@ -41,6 +41,12 @@ static void motionTests() {
     w.gait = 9;
     CHECK(motionOf(w) == M_SPRINT);
     CHECK(std::string(motionName(M_CLIMB)) == "climb");
+    CHECK(std::string(motionName(M_PARACHUTE)) == "parachute");
+    MotionNode chute;
+    chute.motion = M_PARACHUTE;
+    chute.bits = MB_INJURED;
+    MotionNode chuteBack;
+    CHECK(readMotion(motionData(chute), chuteBack) && chuteBack == chute && (chuteBack.bits & MB_INJURED));
 }
 
 static void jumpTests() {

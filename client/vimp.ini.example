@@ -587,28 +587,32 @@ dev=0
 ; Beside the first remote player; logs sync stats (mirror lines) — for two-player aim/movement tests.
 ;observe=1
 
-; ---- Sync plan features (Phases 1-6: all OFF by default until tested in game; see docs/SYNC-TEST-CHECKLIST.md) ----
-; Phase 1: world objects, pedestrian activities, vehicle polish (horn, indicators, engine, radio, locks).
-object_sync=0
+; ---- Sync plan features (Phases 0-6: all OFF by default on the server; see docs/SYNC-TEST-CHECKLIST.md) ----
+; Server-gated HELLO_* capabilities default to 1 here so enabling them in server.cfg alone works without touching
+; vimp.ini (just like npc_sync=1 and world_sync=1); set any of them to 0 here to opt out locally.
+; Client-only switches default to 0 and replicate automatically from server.cfg.
+; Phase 1: world objects (server gate: vimp_object_sync), pedestrian activities, vehicle polish.
+object_sync=1
 ped_activity_sync=0
 veh_horn=0
 veh_indicators=0
 veh_engine=0
 veh_radio=0
 veh_locks=0
-; Phase 2: NPC reactions, seamless handover, ambient ped deduplication, NPCs inside vehicles.
+; Phase 2: NPC reactions, seamless handover (server gate: vimp_npc_handover), ambient ped dedup, NPCs in vehicles.
 npc_reactions=0
-npc_handover=0
+npc_handover=1
 npc_dedup=0
 npc_in_vehicles=0
-; Phase 3: shared driven traffic and ambient parked cars (quotas and handover).
-traffic_sync=0
-parked_sync=0
-traffic_handover=0
+; Phase 3: shared driven traffic and parked cars (server gates: vimp_traffic_sync, vimp_parked_sync, vimp_traffic_handover).
+traffic_sync=1
+parked_sync=1
+traffic_handover=1
 traffic_max=12
 parked_max=16
 traffic_radius=150
-; Phase 4: wanted level, armed/police NPCs, store robberies, registers, safes and alarms.
+; Phase 4: wanted level, armed/police NPCs, robberies, registers, safes and alarms (server gate: vimp_crime_sync).
+crime_sync=1
 wanted_sync=0
 npc_combat_sync=0
 robbery_sync=0
@@ -627,3 +631,11 @@ parachute_sync=0
 ; Phase 6: F4 test scoreboard (logs live per-subsystem counters on key press).
 sync_scoreboard=0
 scoreboard_key=F4
+; Phase 0: network transport & compression (HELLO_NET bits server-gated off by default; RTO/fast-retransmit replicate from server.cfg).
+net_batch=1
+net_rto=0
+net_fast_retransmit=0
+net_quant=1
+net_delta=1
+net_session_token=1
+max_dgram_bytes=1200

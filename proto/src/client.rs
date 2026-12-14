@@ -167,27 +167,38 @@ impl Client {
             if let Some((upto, mask)) = ack {
                 self.tx.on_ack_at(upto, mask, now);
             }
-            // Start from the base_tick snapshot if present (matching server's p.quant_confirmed), else empty.
-            let base_tick = if b.len() >= 13 && (b[8] & 2) != 0 {
-                let off = if (b[8] & 1) != 0 { 17 } else { 9 };
-                b.get(off..off + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]])).unwrap_or(0)
-            } else {
-                0
-            };
-            let mut snap_map = if base_tick != 0 {
-                self.quant_history.iter().rev().find(|(t, _)| *t == base_tick).map(|(_, m)| m.clone()).unwrap_or_default()
-            } else {
-                HashMap::new()
-            };
-            for Moved { net, t, pose } in moved {
-                snap_map.insert(net, pose);
-                if let Some(r) = self.remotes.get_mut(&net) {
-                    r.timeline.push(t, pose);
+            if self.quant_history.back().map(|(t, _)| *t) == Some(tick) {
+                if let Some((_, map)) = self.quant_history.back_mut() {
+                    for Moved { net, t, pose } in moved {
+                        map.insert(net, pose);
+                        if let Some(r) = self.remotes.get_mut(&net) {
+                            r.timeline.push(t, pose);
+                        }
+                    }
                 }
-            }
-            self.quant_history.push_back((tick, snap_map));
-            while self.quant_history.len() > 128 {
-                self.quant_history.pop_front();
+            } else {
+                // Start from the base_tick snapshot if present (matching server's p.quant_confirmed), else empty.
+                let base_tick = if b.len() >= 13 && (b[8] & 2) != 0 {
+                    let off = if (b[8] & 1) != 0 { 17 } else { 9 };
+                    b.get(off..off + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]])).unwrap_or(0)
+                } else {
+                    0
+                };
+                let mut snap_map = if base_tick != 0 {
+                    self.quant_history.iter().rev().find(|(t, _)| *t == base_tick).map(|(_, m)| m.clone()).unwrap_or_default()
+                } else {
+                    HashMap::new()
+                };
+                for Moved { net, t, pose } in moved {
+                    snap_map.insert(net, pose);
+                    if let Some(r) = self.remotes.get_mut(&net) {
+                        r.timeline.push(t, pose);
+                    }
+                }
+                self.quant_history.push_back((tick, snap_map));
+                while self.quant_history.len() > 128 {
+                    self.quant_history.pop_front();
+                }
             }
             return;
         }

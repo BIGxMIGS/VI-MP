@@ -17,13 +17,13 @@ namespace anim {
 // ---- motion -------------------------------------------------------------------------------------
 enum Motion : uint8_t {
     M_IDLE = 0, M_WALK = 1, M_RUN = 2, M_SPRINT = 3, M_JUMP = 4, M_FALL = 5, M_SWIM = 6, M_CLIMB = 7,
-    M_RAGDOLL = 8, M_COVER = 9, M_VEHICLE = 10, M_DEAD = 11,
+    M_RAGDOLL = 8, M_COVER = 9, M_VEHICLE = 10, M_DEAD = 11, M_PARACHUTE = 12,
 };
-constexpr int kMotionCount = 12;
+constexpr int kMotionCount = 13;
 
 inline const char* motionName(uint8_t m) {
     static const char* n[kMotionCount] = {"idle", "walk", "run", "sprint", "jump", "fall",
-                                          "swim", "climb", "ragdoll", "cover", "vehicle", "dead"};
+                                          "swim", "climb", "ragdoll", "cover", "vehicle", "dead", "parachute"};
     return m < kMotionCount ? n[m] : "?";
 }
 
@@ -257,7 +257,7 @@ constexpr uint8_t NODE_CONTROLS = 7;
 // weapon, f32 x y z where we are.
 constexpr uint8_t EVENT_MELEE = 5;
 
-enum : uint8_t { MB_DUCK = 1, MB_ENTERING = 2 };
+enum : uint8_t { MB_DUCK = 1, MB_ENTERING = 2, MB_INJURED = 4 };
 
 struct MotionNode {
     uint8_t motion = 0, bits = 0;

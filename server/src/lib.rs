@@ -1375,9 +1375,10 @@ impl Core {
                 e.pose = Some((t, pose));
 
                 if reported {
+                    let what = if e.kind == ENTITY_PED { "npc" } else { "vehicle" };
                     e.skipped.clear();
                     let name = self.players[&id].name.clone();
-                    self.log.push(format!("vehicle {net}: {name} (id {id}) reports it"));
+                    self.log.push(format!("{what} {net}: {name} (id {id}) reports it"));
                 }
                 if first {
                     let name = self.players[&id].name.clone();
@@ -1818,14 +1819,27 @@ impl Core {
                             return;
                         }
                     }
+                    if event == vimp_proto::EVENT_PROJECTILE {
+                        let now = self.now;
+                        let fair = self.players.get_mut(&id).is_some_and(|p| p.explosions.take(now, world::EXPLOSION_RATE, world::EXPLOSION_BURST));
+                        if net != id || !fair || vimp_proto::read_projectile(&data).is_none() {
+                            return;
+                        }
+                    }
                     self.to_seers(net, Item::Event { net, t, event, data });
                 }
             }
             Item::Claim { local, kind } => {
-                // People (HELLO_NPCS) count apart from vehicles, so sharing them takes no vehicle's place.
+                // People (HELLO_NPCS) count apart from vehicles; shared traffic/parked cars expand the vehicle quota.
                 let npc = kind == ENTITY_PED;
                 let claimed = self.entities.values().filter(|e| e.owner == id && e.kind != ENTITY_PLAYER && (e.kind == ENTITY_PED) == npc).count();
-                let limit = if npc { self.cfg.npc_max.min(MAX_NPC_CLAIMS) } else { MAX_CLAIMS };
+                let extra_veh = if !npc && self.players.get(&id).is_some_and(|p| p.traffic) {
+                    (if self.cfg.traffic_sync { self.cfg.traffic_max.min(traffic::MAX_TRAFFIC_CLAIMS) } else { 0 })
+                        + (if self.cfg.parked_sync { self.cfg.parked_max.min(traffic::MAX_TRAFFIC_CLAIMS) } else { 0 })
+                } else {
+                    0
+                };
+                let limit = if npc { self.cfg.npc_max.min(MAX_NPC_CLAIMS) } else { MAX_CLAIMS + extra_veh };
                 if kind == ENTITY_PLAYER || claimed >= limit {
                     return;
                 }
@@ -2028,7 +2042,7 @@ impl Core {
                             if let Some(e) = self.entities.get(&net) {
                                 if e.kind == ENTITY_VEHICLE && e.owner == id {
                                     let pos = e.pose.map(|p| p.1.pos);
-                                    if let Some(to) = pos.and_then(|p| self.nearest_capable(p, &[id])) {
+                                    if let Some(to) = pos.and_then(|p| self.nearest_traffic_capable(p, &[id])) {
                                         self.traffic.handovers += 1;
                                         self.hand_over(net, to, blob::OWNER_NEAREST);
                                     } else {
@@ -2591,6 +2605,22 @@ impl Core {
         best.map(|b| b.1)
     }
 
+    /// S16: Nearest player within OWNER_REACH who announced both HELLO_VEHICLES and HELLO_TRAFFIC (excluding `skip`).
+    fn nearest_traffic_capable(&self, pos: [f32; 3], skip: &[u16]) -> Option<u16> {
+        let mut best: Option<(f32, u16)> = None;
+        for (&id, p) in &self.players {
+            if !p.vehicles || !p.traffic || skip.contains(&id) {
+                continue;
+            }
+            let Some(at) = self.player_pos(id) else { continue };
+            let d = (at[0] - pos[0]).powi(2) + (at[1] - pos[1]).powi(2) + (at[2] - pos[2]).powi(2);
+            if d <= OWNER_REACH * OWNER_REACH && best.is_none_or(|b| d < b.0) {
+                best = Some((d, id));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
     /// S10: Nearest player within OWNER_REACH who announced HELLO_NPCS (excluding `skip`).
     fn nearest_npc_capable(&self, pos: [f32; 3], skip: &[u16]) -> Option<u16> {
         let mut best: Option<(f32, u16)> = None;
@@ -2900,13 +2930,22 @@ impl Core {
             .collect();
         for net in late {
             let e = self.entities.get_mut(&net).unwrap();
-            let failed = e.owner;
+            let (kind, failed) = (e.kind, e.owner);
             e.skipped.push(failed);
             let (skip, pos) = (e.skipped.clone(), e.pose.map(|p| p.1.pos));
-            let to = pos.and_then(|p| self.nearest_capable(p, &skip)).unwrap_or(0);
             let name = self.who(failed);
-            self.log.push(format!("vehicle {net}: {name} sent no pose of it in {HANDOVER_MS} ms"));
-            self.hand_over(net, to, blob::OWNER_SILENT);
+            if kind == ENTITY_PED {
+                self.log.push(format!("npc {net}: {name} sent no pose of it in {HANDOVER_MS} ms"));
+                if let Some(to) = pos.and_then(|p| self.nearest_npc_capable(p, &skip)) {
+                    self.hand_over_npc(net, to, blob::OWNER_SILENT);
+                } else {
+                    self.remove_entity(net);
+                }
+            } else {
+                let to = pos.and_then(|p| self.nearest_capable(p, &skip)).unwrap_or(0);
+                self.log.push(format!("vehicle {net}: {name} sent no pose of it in {HANDOVER_MS} ms"));
+                self.hand_over(net, to, blob::OWNER_SILENT);
+            }
         }
         let mut stale = Vec::new();
         for (&net, e) in self.entities.iter_mut() {

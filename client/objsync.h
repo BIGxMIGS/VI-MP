@@ -50,8 +50,8 @@ inline void hello() {
 
 inline bool onBlob(uint8_t kind, const std::vector<uint8_t>& b) {
     if (kind == KIND_HELLO_OBJECTS) {
-        g.active = g_cfg.objectSync;
-        if (g.active) logf("objects: server shares broken/looted world objects (object_sync=1)");
+        g.active = true;
+        logf("objects: server shares broken/looted world objects");
         return true;
     }
     if (kind != KIND_OBJ_STATE) return false;
@@ -96,19 +96,19 @@ inline bool applyDamage(Entity e, uint8_t fragIdx) {
 }
 
 inline void step(Ped me, uint64_t now) {
-    if (!g_cfg.objectSync || !g.active || g.broken || g_myId < 0) return;
+    if (!g.active || g.broken || g_myId < 0) return;
     if (now - g.sumAt >= 60000) {
         if (g.sumAt && (g.sent || g.received || g.applied || g.errors))
             logf("objects: tracked %zu, sent %u, recv %u, applied %u, err %u", g.remote.size(), g.sent, g.received, g.applied, g.errors);
         g.sumAt = now;
     }
     if (population::g.posAt < 0) return;
-    // Every 500 ms: scan nearby objects in object pool (pool 2) for newly broken fragments or incoming damage to apply.
+    // Every 500 ms: scan nearby objects in object pool (pool 4) for newly broken fragments or incoming damage to apply.
     if (now - g.scanAt < 500) return;
     g.scanAt = now;
     Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
     const float r2 = 80.f * 80.f;
-    for (uintptr_t p : poolEntries(2, 2048)) {
+    for (uintptr_t p : poolEntries(4, 2048)) {
         float x = 0, y = 0, z = 0;
         if (!population::entityPos(p, x, y, z)) continue;
         float d2 = (x - at.x) * (x - at.x) + (y - at.y) * (y - at.y) + (z - at.z) * (z - at.z);

@@ -486,12 +486,76 @@ pub struct Loaded {
     pub log: Vec<String>,
 }
 
+/// Convars in `server.cfg` that configure client-side sync and transport behavior.
+/// Replicated automatically to every connecting client even when written with `set` instead of `setr`,
+/// so server owners only need to edit `server.cfg` (no per-player `vimp.ini` edits required).
+pub const CLIENT_SYNC_CONVARS: &[&str] = &[
+    // Existing client sync tuning
+    "vimp_pose_hz",
+    "vimp_delay_ms",
+    "vimp_delay_max_ms",
+    "vimp_catchup_rate",
+    "vimp_trim_max_m",
+    "vimp_blend_as",
+    "vimp_catchup_mode",
+    "vimp_walk_order",
+    "vimp_ahead_cap",
+    "players_only",
+    "empty_world",
+    // Phase 0 (client-side transport tuning)
+    "vimp_net_rto",
+    "vimp_net_fast_retransmit",
+    "vimp_max_dgram_bytes",
+    // Phase 1 (cheap & visible)
+    "vimp_npc_outfit_ref",
+    "vimp_ped_activity_sync",
+    "vimp_veh_horn",
+    "vimp_veh_indicators",
+    "vimp_veh_engine",
+    "vimp_veh_siren",
+    "vimp_veh_radio",
+    "vimp_veh_locks",
+    // Phase 2 (NPC behavior)
+    "vimp_npc_reactions",
+    "vimp_npc_dedup",
+    "vimp_npc_in_vehicles",
+    // Phase 3 (traffic)
+    "vimp_traffic_radius",
+    // Phase 4 (police & crime)
+    "vimp_wanted_sync",
+    "vimp_npc_combat_sync",
+    "vimp_robbery_sync",
+    "vimp_alarm_sync",
+    // Phase 5 (player & vehicle polish)
+    "vimp_reload_sync",
+    "vimp_driveby_sync",
+    "vimp_veh_bikes",
+    "vimp_veh_boats",
+    "vimp_veh_aircraft",
+    "vimp_veh_damage_sync",
+    "vimp_ped_props_sync",
+    "vimp_injured_walk_sync",
+    "vimp_projectile_sync",
+    "vimp_parachute_sync",
+    // Phase 6 (diagnostics)
+    "vimp_sync_scoreboard",
+];
+
+/// Whether `name` is a server-driven client sync convar that should always replicate to clients.
+pub fn is_client_sync_convar(name: &str) -> bool {
+    CLIENT_SYNC_CONVARS.iter().any(|c| c.eq_ignore_ascii_case(name))
+}
+
 /// Reads `server.cfg` and every resource it starts from `root`. Problems go to `log`;
 /// a resource that cannot be read is left out, not the whole server.
 pub fn load(cfg: &ServerCfg, root: &Path) -> Loaded {
     let mut l = Loaded::default();
     for (k, v) in &cfg.convars {
-        l.convars.insert(k.clone(), v.clone());
+        if is_client_sync_convar(k) {
+            l.convars.insert(k.to_ascii_lowercase(), (v.0.clone(), true));
+        } else {
+            l.convars.insert(k.clone(), v.clone());
+        }
     }
     let mut stack: Vec<String> = Vec::new();
     fn add(name: &str, root: &Path, l: &mut Loaded, stack: &mut Vec<String>) {
@@ -646,6 +710,25 @@ convar_category 'PMA-Voice' {
         assert_eq!(voice.server_files(), vec!["shared.lua", "server/main.lua"]);
         assert!(l.log.iter().any(|s| s.contains("base: missing file missing.lua")));
         assert!(l.log.iter().any(|s| s.contains("nope: not found")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn client_sync_convars_auto_replicate_from_set() {
+        let root = std::env::temp_dir().join(format!("vimp-sync-cfg-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("server.cfg"),
+            "set vimp_veh_horn on\nset VIMP_SYNC_SCOREBOARD 1\nset vimp_delay_max_ms 700\nset sv_hostname \"Private\"\n",
+        )
+        .unwrap();
+        let cfg = ServerCfg::load(&root.join("server.cfg")).unwrap();
+        let l = load(&cfg, &root.join("resources"));
+        assert_eq!(l.convars.get("vimp_veh_horn"), Some(&("on".to_string(), true)));
+        assert_eq!(l.convars.get("vimp_sync_scoreboard"), Some(&("1".to_string(), true)));
+        assert_eq!(l.convars.get("vimp_delay_max_ms"), Some(&("700".to_string(), true)));
+        assert_eq!(l.convars.get("sv_hostname"), Some(&("Private".to_string(), false)));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

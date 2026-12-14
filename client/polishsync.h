@@ -38,6 +38,9 @@ struct State {
     uint32_t projTx = 0, projRx = 0, injuredCount = 0, aircraftRx = 0, damageRx = 0, propsRx = 0, errors = 0;
 } g;
 
+inline bool isChuting() { return g.lastChuteState > 0; }
+inline bool isInjured() { return g.wasInjured; }
+
 inline void reset() {
     g.wasReloading = g.wasDriveby = g.wasInjured = false;
     g.lastChuteState = -1;

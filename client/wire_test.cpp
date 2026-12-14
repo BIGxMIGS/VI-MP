@@ -29,6 +29,7 @@ namespace {
 
 std::mt19937 g_rng(12345);
 double g_loss = 0.3;
+bool g_phase0 = false;
 bool lose() { return std::uniform_real_distribution<double>(0, 1)(g_rng) < g_loss; }
 uint64_t nowMs() { return GetTickCount64(); }
 
@@ -72,6 +73,12 @@ struct Client {
     // PvP (blob kinds 16 HELLO_COMBAT, 17 HIT, 18 HURT; docs/PROTOCOL.md): the server's rule, and the hurts we got.
     bool combat = false;
     uint8_t pvpRule = 0xFF;
+    // Phase 0 (N1/N2/N3/N4/N12): negotiated via KIND_HELLO_NET (41) when --phase0 is passed.
+    uint8_t netCaps = 0;
+    uint32_t sessionToken = 0;
+    QuantDecoder qdec;
+    uint32_t quantSnaps = 0, batchRx = 0, tokenRx = 0;
+    uint64_t session = 0;
     struct Hurt { uint16_t from, damage; uint64_t weapon; };
     std::vector<Hurt> hurts;
     void hit(uint16_t target, uint16_t damage, uint64_t weapon) {
@@ -123,6 +130,23 @@ struct Client {
 
     void send(const Writer& w) {
         if (lose()) return;
+        if (sessionToken != 0 && w.b.size() >= 3 && w.b[2] != HELLO) {
+            auto wrapped = wrapToken(sessionToken, w.b);
+            sendto(s, reinterpret_cast<const char*>(wrapped.data()), static_cast<int>(wrapped.size()), 0,
+                   reinterpret_cast<const sockaddr*>(&server), sizeof server);
+            return;
+        }
+        sendto(s, reinterpret_cast<const char*>(w.b.data()), static_cast<int>(w.b.size()), 0,
+               reinterpret_cast<const sockaddr*>(&server), sizeof server);
+    }
+
+    void sendRaw(const Writer& w) {
+        if (sessionToken != 0 && w.b.size() >= 3 && w.b[2] != HELLO) {
+            auto wrapped = wrapToken(sessionToken, w.b);
+            sendto(s, reinterpret_cast<const char*>(wrapped.data()), static_cast<int>(wrapped.size()), 0,
+                   reinterpret_cast<const sockaddr*>(&server), sizeof server);
+            return;
+        }
         sendto(s, reinterpret_cast<const char*>(w.b.data()), static_cast<int>(w.b.size()), 0,
                reinterpret_cast<const sockaddr*>(&server), sizeof server);
     }
@@ -186,6 +210,10 @@ struct Client {
                 else if (u16(3)) seats[{u16(0), static_cast<int8_t>(d[2])}] = u16(3);
                 else seats.erase({u16(0), static_cast<int8_t>(d[2])});
             }
+            if (it.blobKind == 41 && !d.empty()) {
+                netCaps = d[0];
+                if ((netCaps & NET_TOKEN) && d.size() >= 5) std::memcpy(&sessionToken, d.data() + 1, 4);
+            }
             break;
         }
         }
@@ -197,8 +225,20 @@ struct Client {
             int n = recv(s, reinterpret_cast<char*>(buf), sizeof buf, 0);
             if (n <= 0) break;
             if (lose() || n < 3) continue;
-            Reader r{buf + 3, static_cast<size_t>(n - 3)};
-            switch (buf[2]) {
+            const uint8_t* ptr = buf;
+            size_t len = static_cast<size_t>(n);
+            std::vector<uint8_t> unwrapped;
+            if (ptr[2] == TOKEN_WRAP) {
+                uint32_t tok = 0;
+                if (!unwrapToken(ptr, len, tok, unwrapped)) continue;
+                if (sessionToken != 0 && tok != sessionToken) continue;
+                ++tokenRx;
+                ptr = unwrapped.data();
+                len = unwrapped.size();
+                if (len < 3) continue;
+            }
+            Reader r{ptr + 3, len - 3};
+            switch (ptr[2]) {
             case WELCOME: {
                 uint16_t got = r.get<uint16_t>();
                 r.get<uint16_t>();
@@ -246,11 +286,34 @@ struct Client {
                     }
                     if (!r.ok) ++badTails;
                 }
+                if (r.ok && r.n >= 9 && r.p[0] == SNAP_ACK) {
+                    r.get<uint8_t>();
+                    uint32_t au = r.get<uint32_t>(), am = r.get<uint32_t>();
+                    if (r.ok) tx.onAck(au, am, now);
+                }
                 for (auto& [net, tp] : got) {
                     auto f = remotes.find(net);
                     if (f != remotes.end()) {
                         f->second.samples.push_back(tp);
                         if (f->second.samples.size() > 64) f->second.samples.pop_front();
+                    }
+                }
+                break;
+            }
+            case SNAPSHOT_QUANT: {
+                uint32_t tick = 0, au = 0, am = 0;
+                bool hasAck = false;
+                std::vector<QuantEntry> entries;
+                if (qdec.decode(ptr, len, tick, hasAck, au, am, entries)) {
+                    ++quantSnaps;
+                    if (hasAck) tx.onAck(au, am, now);
+                    if (netCaps & NET_DELTA) rx.ackDue = true;
+                    for (const auto& e : entries) {
+                        auto f = remotes.find(e.net);
+                        if (f != remotes.end()) {
+                            f->second.samples.push_back({e.t, e.pose});
+                            if (f->second.samples.size() > 64) f->second.samples.pop_front();
+                        }
                     }
                 }
                 break;
@@ -262,9 +325,24 @@ struct Client {
                     for (const Item& got : rx.onRel(sq, std::move(it))) onItem(got);
                 break;
             }
+            case REL_BATCH: {
+                uint32_t au = r.get<uint32_t>(), am = r.get<uint32_t>();
+                uint8_t count = r.get<uint8_t>();
+                if (r.ok) {
+                    ++batchRx;
+                    tx.onAck(au, am, now);
+                    for (uint8_t i = 0; i < count && r.ok; ++i) {
+                        uint32_t sq = r.get<uint32_t>();
+                        Item it = r.item();
+                        if (r.ok)
+                            for (const Item& got : rx.onRel(sq, std::move(it))) onItem(got);
+                    }
+                }
+                break;
+            }
             case ACK: {
                 uint32_t upto = r.get<uint32_t>(), mask = r.get<uint32_t>();
-                if (r.ok) tx.onAck(upto, mask);
+                if (r.ok) tx.onAck(upto, mask, now);
                 break;
             }
             }
@@ -275,9 +353,16 @@ struct Client {
         static uint64_t lastHello[3] = {0, 0, 0}, lastPing[3] = {0, 0, 0};
         int k = label[0] - 'A';
         if (id < 0 && now - lastHello[k] >= 300) {
+            if (!session) session = (static_cast<uint64_t>(now) << 8) ^ static_cast<uint64_t>(k + 1);
             Writer w(HELLO);
             w.put<uint16_t>(kVersion);
             w.str(std::string("cpp") + label);
+            w.put<uint8_t>(0);  // install key (empty)
+            w.put<uint8_t>(0);  // password (empty)
+            w.put<uint64_t>(session);
+            const char* ver = "0.3.0";
+            w.put<uint8_t>(static_cast<uint8_t>(std::strlen(ver)));
+            for (const char* p = ver; *p; ++p) w.put<uint8_t>(static_cast<uint8_t>(*p));
             send(w);
             lastHello[k] = now;
         }
@@ -287,9 +372,18 @@ struct Client {
             send(w);
             lastPing[k] = now;
         }
-        if (id >= 0) tx.due(now, 32, [this](const Writer& w) { send(w); });
-        if (rx.ackDue) {
-            send(rx.ack());
+        bool piggybacked = false;
+        if (id >= 0) {
+            if (netCaps & NET_BATCH) {
+                uint32_t au = 0, am = 0;
+                rx.ackPair(au, am);
+                if (tx.dueBatches(now, 32, 1200, au, am, [this](const Writer& w) { send(w); }) > 0) piggybacked = true;
+            } else {
+                tx.due(now, 32, [this](const Writer& w) { send(w); });
+            }
+        }
+        if (rx.ackDue && (!piggybacked || ((netCaps & NET_DELTA) && qdec.hasSnapTick))) {
+            send((netCaps & NET_DELTA) && qdec.hasSnapTick ? rx.ackWithSnap(qdec.lastSnapTick) : rx.ack());
             rx.ackDue = false;
         }
     }
@@ -353,6 +447,137 @@ void spinChecks() {
     Reader rx{x.b.data() + 3, 6};
     rx.spin(back);
     check(back[0] == kSpinMax && back[1] == -kSpinMax && back[2] == 0.0f, "spin: held within an i16, not a number sent as 0");
+}
+
+void phase0AndPolishChecks() {
+    // N12: session token wrap & unwrap round-trip.
+    Writer ping(PING);
+    ping.put<uint64_t>(123456ull);
+    auto wrapped = wrapToken(0xCAFEBABEu, ping.b);
+    uint32_t tok = 0;
+    std::vector<uint8_t> inner;
+    check(wrapped.size() == ping.b.size() + 5 && unwrapToken(wrapped.data(), wrapped.size(), tok, inner) &&
+              tok == 0xCAFEBABEu && inner == ping.b,
+          "N12: session token wrap/unwrap round-trip");
+
+    // N1: RelSend::dueBatches packs multiple items with piggybacked ACK into <= 1200 bytes.
+    RelSend tx;
+    for (uint16_t i = 1; i <= 10; ++i) {
+        Item it;
+        it.kind = ITEM_NODE;
+        it.net = i;
+        it.node = 9;
+        it.version = 1;
+        it.data.assign(180, 0x5A);
+        tx.push(it);
+    }
+    size_t batches = 0, unpacked = 0;
+    bool allFit = true, ackOk = true;
+    tx.dueBatches(100, 32, 1200, 7, 0b101, [&](const Writer& w) {
+        ++batches;
+        if (w.b.size() > 1200 || w.b.size() < 12 || w.b[2] != REL_BATCH) allFit = false;
+        Reader r{w.b.data() + 3, w.b.size() - 3};
+        uint32_t u = r.get<uint32_t>(), m = r.get<uint32_t>();
+        uint8_t c = r.get<uint8_t>();
+        if (u != 7 || m != 0b101) ackOk = false;
+        for (uint8_t i = 0; i < c && r.ok; ++i) {
+            r.get<uint32_t>();
+            r.item();
+            ++unpacked;
+        }
+        if (!r.ok) allFit = false;
+    });
+    check(batches >= 2 && batches <= 4 && unpacked == 10 && allFit && ackOk, "N1: REL_BATCH packing + piggybacked ACK");
+
+    // N2: Jacobson/Karels RTO + fast retransmit on ACK gap.
+    RelSend rtoTx;
+    rtoTx.rtoMode = true;
+    rtoTx.fastRetransmit = true;
+    Item g1, g2;
+    g1.kind = ITEM_GONE; g1.net = 1;
+    g2.kind = ITEM_GONE; g2.net = 2;
+    rtoTx.push(g1);
+    rtoTx.push(g2);
+    size_t sent0 = 0;
+    rtoTx.due(100, 16, [&](const Writer&) { ++sent0; });
+    rtoTx.onAck(0, 1, 140);  // seq 2 acked, seq 1 missing
+    size_t fastCount = 0;
+    rtoTx.due(140, 16, [&](const Writer&) { ++fastCount; });
+    check(sent0 == 2 && fastCount == 1 && rtoTx.fastResents == 1, "N2: fast retransmit on ACK mask gap");
+
+    // N3/N4: QuantDecoder decodes full quantized snapshot and delta snapshot against base_tick.
+    QuantDecoder qdec;
+    Writer q1(SNAPSHOT_QUANT);
+    q1.put<uint32_t>(10u);           // tick
+    q1.put<uint8_t>(1);              // count
+    q1.put<uint8_t>(1);              // flags: bit 0 = ack
+    q1.put<uint32_t>(3u);            // ack_upto
+    q1.put<uint32_t>(0b10u);         // ack_mask
+    q1.put<uint16_t>(7);             // net
+    q1.put<uint32_t>(1000u);         // t
+    q1.put<uint8_t>(Q_POS | Q_HEADING | Q_VEL | Q_FLAGS);
+    auto putI24 = [&](int32_t v) {
+        q1.b.push_back(static_cast<uint8_t>(v & 0xFF));
+        q1.b.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+        q1.b.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+    };
+    putI24(12345); putI24(-54321); putI24(2500);  // pos (12.345, -54.321, 2.500)
+    q1.put<uint16_t>(16384);         // heading 90.0 deg
+    q1.put<int16_t>(500); q1.put<int16_t>(-250); q1.put<int16_t>(0);  // vel (5.0, -2.5, 0)
+    q1.put<uint8_t>(5);              // flags
+    uint32_t tickOut = 0, au = 0, am = 0;
+    bool hasAck = false;
+    std::vector<QuantEntry> entries;
+    bool ok1 = qdec.decode(q1.b.data(), q1.b.size(), tickOut, hasAck, au, am, entries);
+    check(ok1 && tickOut == 10 && hasAck && au == 3 && am == 2 && entries.size() == 1 &&
+              std::fabs(entries[0].pose.pos[0] - 12.345f) < 0.002f && std::fabs(entries[0].pose.heading - 90.0f) < 0.02f,
+          "N3: SNAPSHOT_QUANT full quantized decode");
+
+    Writer q2(SNAPSHOT_QUANT);
+    q2.put<uint32_t>(11u);
+    q2.put<uint8_t>(1);
+    q2.put<uint8_t>(2);              // flags: bit 1 = base_tick
+    q2.put<uint32_t>(10u);           // base_tick
+    q2.put<uint16_t>(7);
+    q2.put<uint32_t>(1050u);
+    q2.put<uint8_t>(Q_POS_DELTA);
+    q2.put<int16_t>(1500); q2.put<int16_t>(0); q2.put<int16_t>(0);  // +1.5 m on x
+    bool ok2 = qdec.decode(q2.b.data(), q2.b.size(), tickOut, hasAck, au, am, entries);
+    check(ok2 && tickOut == 11 && entries.size() == 1 &&
+              std::fabs(entries[0].pose.pos[0] - 13.845f) < 0.003f && std::fabs(entries[0].pose.vel[0] - 5.0f) < 0.02f,
+          "N4: SNAPSHOT_QUANT delta decode against base_tick");
+
+    // Multi-chunk same-tick SNAPSHOT_QUANT merges both chunks into history[11] without losing chunk 1.
+    Writer q2b(SNAPSHOT_QUANT);
+    q2b.put<uint32_t>(11u);
+    q2b.put<uint8_t>(1);
+    q2b.put<uint8_t>(0);
+    q2b.put<uint16_t>(8);
+    q2b.put<uint32_t>(1050u);
+    q2b.put<uint8_t>(Q_POS | Q_HEADING | Q_VEL | Q_FLAGS);
+    auto putI24b = [&](int32_t v) {
+        q2b.b.push_back(static_cast<uint8_t>(v & 0xFF));
+        q2b.b.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+        q2b.b.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+    };
+    putI24b(2000); putI24b(3000); putI24b(4000);
+    q2b.put<uint16_t>(0);
+    q2b.put<int16_t>(0); q2b.put<int16_t>(0); q2b.put<int16_t>(0);
+    q2b.put<uint8_t>(0);
+    bool ok2b = qdec.decode(q2b.b.data(), q2b.b.size(), tickOut, hasAck, au, am, entries);
+    Pose p7, p8;
+    check(ok2b && qdec.lookup(11u, 7, p7) && qdec.lookup(11u, 8, p8) &&
+              std::fabs(p7.pos[0] - 13.845f) < 0.003f && std::fabs(p8.pos[0] - 2.0f) < 0.003f,
+          "N4: multi-chunk same-tick SNAPSHOT_QUANT preserves both chunks in history");
+
+    // S6/S7/S8: vehstate flags2 + radioStation round-trip and backwards compatibility.
+    vehstate::State vs, vsBack;
+    vs.flags2 = vehstate::kHorn | vehstate::kEngineOn | vehstate::kDoorsLocked | vehstate::kRadioKnown;
+    vs.radioStation = 42u;
+    auto vb = vehstate::data(vs);
+    check(vb.size() == vehstate::kSize + 5 && vehstate::read(vb, vsBack) && vsBack == vs &&
+              (vsBack.flags2 & vehstate::kRadioKnown) && vsBack.radioStation == 42u,
+          "S6-S8: vehstate flags2 + radioStation round-trip");
 }
 
 // vehstate.h alone: the node's bytes, what is worth sending and when only a repair will do.
@@ -422,8 +647,13 @@ void latentChecks() {
 constexpr uint64_t kPistol = 0x1B06D571;
 
 int main(int argc, char** argv) {
-    std::string addr = argc > 1 ? argv[1] : "127.0.0.1:7799";
-    if (argc > 2) g_loss = atof(argv[2]);
+    std::string addr = "127.0.0.1:7799";
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--phase0") g_phase0 = true;
+        else if (arg.find(':') != std::string::npos) addr = arg;
+        else g_loss = atof(arg.c_str());
+    }
     std::string host = addr.substr(0, addr.find(':')), port = addr.substr(addr.find(':') + 1);
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
@@ -433,6 +663,7 @@ int main(int argc, char** argv) {
     latentChecks();
     vehStateChecks();
     spinChecks();
+    phase0AndPolishChecks();
 
     const uint64_t model = 0xFBF1DAE41545B75Dull;
     uint64_t start = nowMs(), lastMove = 0;
@@ -460,8 +691,24 @@ int main(int argc, char** argv) {
             modelSet = true;
         }
         static bool helloV[2] = {false, false};
-        if (a.id >= 0 && !helloV[0]) { a.blob(10, {}); a.blob(16, {}); helloV[0] = true; }
-        if (b.id >= 0 && !helloV[1]) { b.blob(10, {}); b.blob(16, {}); helloV[1] = true; }
+        if (a.id >= 0 && !helloV[0]) {
+            if (g_phase0) {
+                a.tx.rtoMode = a.tx.fastRetransmit = true;
+                a.blob(41, {static_cast<uint8_t>(NET_BATCH | NET_QUANT | NET_DELTA | NET_TOKEN)});
+            }
+            a.blob(10, {});
+            a.blob(16, {});
+            helloV[0] = true;
+        }
+        if (b.id >= 0 && !helloV[1]) {
+            if (g_phase0) {
+                b.tx.rtoMode = b.tx.fastRetransmit = true;
+                b.blob(41, {static_cast<uint8_t>(NET_BATCH | NET_QUANT | NET_DELTA | NET_TOKEN)});
+            }
+            b.blob(10, {});
+            b.blob(16, {});
+            helloV[1] = true;
+        }
         // PvP (only with a server that answered HELLO_COMBAT): at 11 s A hits B twice (the second over the cap),
         // itself, and C (who never said HELLO_COMBAT).
         static bool hitsSent = false;
@@ -715,15 +962,23 @@ int main(int argc, char** argv) {
         check(lateWorn != joiner.outfits.end() && lateWorn->second.size() == 3 && lateWorn->second[0].hash == 0xBEEF0001u,
               "C, who joined later, gets A's OUTFIT (its stale second part set apart)");
         Writer quit(BYE);
-        sendto(joiner.s, reinterpret_cast<const char*>(quit.b.data()), static_cast<int>(quit.b.size()), 0,
-               reinterpret_cast<const sockaddr*>(&joiner.server), sizeof joiner.server);
+        joiner.sendRaw(quit);
+    }
+
+    if (g_phase0) {
+        const uint8_t want = NET_BATCH | NET_QUANT | NET_DELTA | NET_TOKEN;
+        check(a.netCaps == want && b.netCaps == want, "Phase 0: both negotiated NET_BATCH|NET_QUANT|NET_DELTA|NET_TOKEN");
+        check(a.sessionToken != 0 && b.sessionToken != 0 && a.sessionToken != b.sessionToken,
+              "Phase 0: distinct non-zero per-session tokens assigned");
+        check(a.tokenRx > 0 && b.tokenRx > 0, "Phase 0: TOKEN_WRAP datagrams exchanged live");
+        check(a.quantSnaps > 0 && b.quantSnaps > 0, "Phase 0: SNAPSHOT_QUANT datagrams decoded live");
+        check(a.batchRx > 0 && b.batchRx > 0, "Phase 0: REL_BATCH datagrams decoded live");
     }
 
     // A leaves (BYE three times: it may be lost): B is told.
     for (int i = 0; i < 3; ++i) {
         Writer w(BYE);
-        sendto(a.s, reinterpret_cast<const char*>(w.b.data()), static_cast<int>(w.b.size()), 0,
-               reinterpret_cast<const sockaddr*>(&a.server), sizeof a.server);
+        a.sendRaw(w);
     }
     uint64_t t0 = nowMs();
     while (nowMs() - t0 < 4000 && !b.gone.count(static_cast<uint16_t>(a.id))) {
@@ -736,8 +991,7 @@ int main(int argc, char** argv) {
         printf("        B also sees %u '%s' model 0x%016llX, %zu poses\n", net, r.name.c_str(), (unsigned long long)r.model,
                r.samples.size());
     Writer bye(BYE);
-    sendto(b.s, reinterpret_cast<const char*>(bye.b.data()), static_cast<int>(bye.b.size()), 0,
-           reinterpret_cast<const sockaddr*>(&b.server), sizeof b.server);
+    b.sendRaw(bye);
     printf(fails ? "wire_test: %d FAILED\n" : "wire_test: all ok\n", fails);
     return fails ? 1 : 0;
 }

@@ -533,7 +533,6 @@ void ours(Ped me, uint64_t now) {
                 st.paintSec = sec;
             }
         }
-        if (g_cfg.vehSiren) st.flags = static_cast<uint8_t>(st.flags | vehstate::kSiren);
         st.flags2 = 0;
         st.radioStation = 0;
         bool dead = false;

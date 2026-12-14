@@ -3136,3 +3136,58 @@ fn soak_one_hour_keeps_counters_bounded() {
     assert!(w.core.crime.len() <= vimp_server::crime::MAX_CRIME_LOCS);
     assert_eq!(w.core.player_names().len(), 2);
 }
+
+/// Regression: an NPC handed over whose new owner stays silent falls back to the next NPC-capable player or is removed (not kept as owner=0 vehicle).
+#[test]
+fn npc_silent_handover_removes_when_no_one_reports() {
+    use vimp_proto::{blob, ENTITY_PED};
+    let mut w = World::new(Conditions::PERFECT, 45);
+    w.core.cfg.npc_handover = true;
+    let a = w.add("Ana");
+    let b = w.add("Bea");
+    w.run(400, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(10.0));
+    });
+    w.cl[a].send_blob(blob::KIND_HELLO_NPCS, &[]);
+    w.cl[b].send_blob(blob::KIND_HELLO_NPCS, &[]);
+    w.run(400, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(10.0));
+    });
+    w.cl[a].claim(0x1002, ENTITY_PED);
+    w.run(400, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(10.0));
+    });
+    let npc = *w.cl[a].mine.get(&0x1002).unwrap();
+    w.run(300, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(10.0));
+        w.cl[a].send_move(npc, at(5.0), w.now + w.skew[a]);
+    });
+    // Ana leaves -> Bea gets handed the NPC, but Bea never sends poses for it -> after HANDOVER_MS it is cleanly removed.
+    w.core.drop_player(w.cl[a].id.unwrap(), "left");
+    w.run(3_000, |w| w.walk(b, at(10.0)));
+    assert!(w.core.vehicle_owner(npc).is_none());
+    assert!(w.core.log.iter().any(|l| l.starts_with(&format!("npc {npc}:")) && l.contains("sent no pose")), "{:?}", w.core.log);
+}
+
+/// Regression: shared traffic + parked cars expand the per-player vehicle claim quota past MAX_CLAIMS (16).
+#[test]
+fn traffic_claims_expand_vehicle_quota() {
+    use vimp_proto::{blob, ENTITY_VEHICLE};
+    let mut w = World::new(Conditions::PERFECT, 46);
+    w.core.cfg.traffic_sync = true;
+    w.core.cfg.parked_sync = true;
+    let a = w.add("Ana");
+    w.run(400, |w| w.walk(a, at(0.0)));
+    w.cl[a].send_blob(blob::KIND_HELLO_TRAFFIC, &[]);
+    w.run(400, |w| w.walk(a, at(0.0)));
+    // Claim 22 vehicles (past MAX_CLAIMS = 16).
+    for i in 1..=22u16 {
+        w.cl[a].claim(0x5000 + i, ENTITY_VEHICLE);
+    }
+    w.run(800, |w| w.walk(a, at(0.0)));
+    assert_eq!(w.cl[a].mine.len(), 22, "all 22 traffic/vehicle claims accepted");
+}

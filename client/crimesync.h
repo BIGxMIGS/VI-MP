@@ -39,9 +39,22 @@ inline void reset() {
     g.alarmSent.clear();
 }
 
+inline bool wantedOn() {
+    int ov = parseConvarBool(scripts::serverConvar("vimp_wanted_sync"));
+    return ov >= 0 ? ov != 0 : (g.active || g_cfg.wantedSync);
+}
+inline bool robberyOn() {
+    int ov = parseConvarBool(scripts::serverConvar("vimp_robbery_sync"));
+    return ov >= 0 ? ov != 0 : (g.active || g_cfg.robberySync);
+}
+inline bool alarmOn() {
+    int ov = parseConvarBool(scripts::serverConvar("vimp_alarm_sync"));
+    return ov >= 0 ? ov != 0 : (g.active || g_cfg.alarmSync);
+}
+
 inline void hello() {
     reset();
-    if (g_cfg.wantedSync || g_cfg.robberySync || g_cfg.alarmSync) sendBlob(KIND_HELLO_CRIME, {});
+    if (g_cfg.crimeSync || g_cfg.wantedSync || g_cfg.robberySync || g_cfg.alarmSync) sendBlob(KIND_HELLO_CRIME, {});
 }
 
 inline bool guardedGetWanted(Ped me, int& score) {
@@ -80,7 +93,7 @@ inline bool onBlob(uint8_t kind, const std::vector<uint8_t>& b) {
     uint8_t st = b[17];
     g.crimeStates[loc] = st;
     ++g.eventsRx;
-    if (ckind == CRIME_ALARM && g_cfg.alarmSync) {
+    if (ckind == CRIME_ALARM && alarmOn()) {
         // Apply alarm state to matching nearby remote vehicle copy if any.
         for (auto& [net, rm] : g_remotes) {
             if (rm.kind != ENTITY_VEHICLE || !rm.spawned || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) continue;
@@ -121,7 +134,8 @@ inline void reportCrime(uint8_t ckind, uint32_t locHash, float x, float y, float
 
 inline void step(Ped me, uint64_t now) {
     if (g.broken || g_myId < 0 || !me.valid()) return;
-    if (!g_cfg.wantedSync && !g_cfg.alarmSync && !g_cfg.robberySync) return;
+    bool wOn = wantedOn(), aOn = alarmOn(), rOn = robberyOn();
+    if (!wOn && !aOn && !rOn) return;
     if (now - g.sumAt >= 60000) {
         if (g.sumAt && (g.wantedTx || g.wantedRx || g.eventsTx || g.eventsRx || g.alarmsApplied))
             logf("crime: wanted tx %u rx %u, events tx %u rx %u, alarms %u", g.wantedTx, g.wantedRx, g.eventsTx, g.eventsRx, g.alarmsApplied);
@@ -129,7 +143,7 @@ inline void step(Ped me, uint64_t now) {
     }
     if (now - g.stepAt < 500) return;
     g.stepAt = now;
-    if (g_cfg.wantedSync) {
+    if (wOn) {
         int score = 0;
         if (!guardedGetWanted(me, score)) {
             g.broken = true;
@@ -150,7 +164,7 @@ inline void step(Ped me, uint64_t now) {
             ++g.wantedTx;
         }
     }
-    if (g_cfg.alarmSync && g.active) {
+    if (aOn && g.active) {
         for (auto& [loc, mv] : g_myVehicles) {
             if (!mv.net || !ENTITY::DOES_ENTITY_EXIST(mv.veh)) continue;
             bool on = false;

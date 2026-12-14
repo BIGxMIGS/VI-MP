@@ -349,7 +349,9 @@ uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
     s.gait = flags & GAIT_MASK;
     anim::MotionNode m;
     m.motion = anim::motionOf(s);
+    if (g_cfg.parachuteSync && polishsync::isChuting()) m.motion = anim::M_PARACHUTE;
     if (flags & F_DUCK) m.bits |= anim::MB_DUCK;
+    if (g_cfg.injuredWalkSync && polishsync::isInjured()) m.bits |= anim::MB_INJURED;
     if (!inVeh) {
         uint16_t net = 0;
         int8_t seat = 0;

@@ -195,6 +195,135 @@ struct Reader {
     }
 };
 
+inline size_t itemWireSize(const Item& it) {
+    switch (it.kind) {
+    case ITEM_ENTITY: return 1 + 2 + 2 + 1 + 2;
+    case ITEM_GONE: return 1 + 2;
+    case ITEM_NODE: return 1 + 2 + 1 + 2 + 1 + std::min(it.data.size(), kMaxData);
+    case ITEM_EVENT: return 1 + 2 + 4 + 1 + 1 + std::min(it.data.size(), kMaxData);
+    case ITEM_CLAIM: return 1 + 2 + 1;
+    case ITEM_BLOB: return 1 + 1 + 1 + 1 + std::min(it.data.size(), kMaxData);
+    default: return 1;
+    }
+}
+
+// N3/N4: SNAPSHOT_QUANT decoder matching proto/src/lib.rs (`decode_snapshot_quant`) and proto/src/client.rs.
+struct QuantEntry {
+    uint16_t net = 0;
+    uint32_t t = 0;
+    Pose pose;
+};
+
+struct QuantDecoder {
+    std::deque<std::pair<uint32_t, std::map<uint16_t, Pose>>> history;
+    uint32_t lastSnapTick = 0;
+    bool hasSnapTick = false;
+
+    void reset() {
+        history.clear();
+        lastSnapTick = 0;
+        hasSnapTick = false;
+    }
+
+    bool lookup(uint32_t baseTick, uint16_t net, Pose& out) const {
+        for (auto it = history.rbegin(); it != history.rend(); ++it) {
+            if (it->first == baseTick) {
+                auto f = it->second.find(net);
+                if (f != it->second.end()) {
+                    out = f->second;
+                    return true;
+                }
+                return false;
+            }
+        }
+        return false;
+    }
+
+    bool decode(const uint8_t* b, size_t n, uint32_t& tickOut, bool& hasAck, uint32_t& ackUpto, uint32_t& ackMask,
+                std::vector<QuantEntry>& out) {
+        out.clear();
+        hasAck = false;
+        ackUpto = ackMask = 0;
+        if (n < 9 || b[0] != 'V' || b[1] != 'M' || b[2] != SNAPSHOT_QUANT) return false;
+        Reader r{b + 3, n - 3};
+        tickOut = r.get<uint32_t>();
+        uint8_t count = r.get<uint8_t>();
+        uint8_t flags = r.get<uint8_t>();
+        if (flags & 1) {
+            hasAck = true;
+            ackUpto = r.get<uint32_t>();
+            ackMask = r.get<uint32_t>();
+        }
+        uint32_t baseTick = (flags & 2) ? r.get<uint32_t>() : 0;
+        if (!r.ok) return false;
+        auto readI24 = [&]() -> int32_t {
+            if (r.n < 3) {
+                r.ok = false;
+                return 0;
+            }
+            int32_t v = static_cast<int32_t>(r.p[0]) | (static_cast<int32_t>(r.p[1]) << 8) | (static_cast<int32_t>(r.p[2]) << 16);
+            if (v & 0x800000) v |= ~0xFFFFFF;
+            r.p += 3;
+            r.n -= 3;
+            return v;
+        };
+        std::map<uint16_t, Pose> snapMap;
+        if (baseTick != 0) {
+            for (auto it = history.rbegin(); it != history.rend(); ++it) {
+                if (it->first == baseTick) {
+                    snapMap = it->second;
+                    break;
+                }
+            }
+        }
+        out.reserve(count);
+        for (uint8_t i = 0; i < count && r.ok; ++i) {
+            uint16_t net = r.get<uint16_t>();
+            uint32_t t = r.get<uint32_t>();
+            uint8_t mask = r.get<uint8_t>();
+            Pose p{};
+            if (baseTick != 0) lookup(baseTick, net, p);
+            if (mask & Q_POS) {
+                p.pos[0] = static_cast<float>(readI24()) / 1000.0f;
+                p.pos[1] = static_cast<float>(readI24()) / 1000.0f;
+                p.pos[2] = static_cast<float>(readI24()) / 1000.0f;
+            } else if (mask & Q_POS_DELTA) {
+                p.pos[0] += static_cast<float>(r.get<int16_t>()) / 1000.0f;
+                p.pos[1] += static_cast<float>(r.get<int16_t>()) / 1000.0f;
+                p.pos[2] += static_cast<float>(r.get<int16_t>()) / 1000.0f;
+            }
+            if (mask & Q_HEADING) p.heading = static_cast<float>(r.get<uint16_t>()) * (360.0f / 65536.0f);
+            if (mask & Q_VEL) {
+                p.vel[0] = static_cast<float>(r.get<int16_t>()) / 100.0f;
+                p.vel[1] = static_cast<float>(r.get<int16_t>()) / 100.0f;
+                p.vel[2] = static_cast<float>(r.get<int16_t>()) / 100.0f;
+            }
+            if (mask & Q_FLAGS) p.flags = r.get<uint8_t>();
+            if (mask & Q_ROT) {
+                p.rot[0] = static_cast<float>(r.get<int16_t>()) / 100.0f;
+                p.rot[1] = static_cast<float>(r.get<int16_t>()) / 100.0f;
+            }
+            if (mask & Q_SPIN) {
+                p.hasSpin = true;
+                r.spin(p.spin);
+            }
+            if (!r.ok) return false;
+            snapMap[net] = p;
+            out.push_back(QuantEntry{net, t, p});
+        }
+        if (!r.ok) return false;
+        lastSnapTick = tickOut;
+        hasSnapTick = true;
+        if (!history.empty() && history.back().first == tickOut) {
+            for (const auto& e : out) history.back().second[e.net] = e.pose;
+        } else {
+            history.push_back({tickOut, std::move(snapMap)});
+            while (history.size() > 128) history.pop_front();
+        }
+        return true;
+    }
+};
+
 // The reliable channel (proto/src/lib.rs, RelSend and RelRecv): items numbered from 1, sent
 // again until an ACK covers them; the receiver hands them over once, in order. The wait before an item goes again
 // follows the round trip measured from acks (twice it plus 30 ms, 60 to 200 ms; adaptive=false: 200 ms): a lost
@@ -252,6 +381,56 @@ struct RelSend {
             send(w);
             ++n;
         }
+    }
+    // N1: Packs due items into REL_BATCH datagrams up to maxBytes with piggybacked ACK (ackUpto, ackMask).
+    // Returns number of batch datagrams emitted.
+    template <typename F>
+    size_t dueBatches(uint64_t now, size_t maxItems, size_t maxBytes, uint32_t ackUpto, uint32_t ackMask, F send) {
+        std::vector<std::pair<uint32_t, const Item*>> picked;
+        uint64_t wait = resendAfter();
+        uint64_t fastCool = srtt >= 0 ? static_cast<uint64_t>(std::max(25.0, std::min(150.0, srtt * 0.6))) : 40;
+        for (auto& [seq, e] : pending) {
+            if (picked.size() >= maxItems) break;
+            if (e.second) {
+                auto fi = fastDue.find(seq);
+                bool isFast = fastRetransmit && fi != fastDue.end() && now >= fi->second && (now - e.second) >= fastCool;
+                if (!isFast && now - e.second < wait) continue;
+                ++resent;
+                if (isFast) {
+                    ++fastResents;
+                    fastDue.erase(fi);
+                }
+                firstSent.erase(seq);
+            } else {
+                firstSent[seq] = now;
+            }
+            e.second = now ? now : 1;
+            picked.push_back({seq, &e.first});
+        }
+        if (picked.empty()) return 0;
+        if (maxBytes < 256) maxBytes = 256;
+        size_t sentBatches = 0;
+        size_t idx = 0;
+        while (idx < picked.size()) {
+            Writer w(REL_BATCH);
+            w.put<uint32_t>(ackUpto);
+            w.put<uint32_t>(ackMask);
+            size_t countAt = w.b.size();
+            w.put<uint8_t>(0);
+            uint8_t count = 0;
+            while (idx < picked.size() && count < 255) {
+                size_t need = 4 + itemWireSize(*picked[idx].second);
+                if (count > 0 && w.b.size() + need > maxBytes) break;
+                w.put<uint32_t>(picked[idx].first);
+                w.item(*picked[idx].second);
+                ++count;
+                ++idx;
+            }
+            w.b[countAt] = count;
+            send(w);
+            ++sentBatches;
+        }
+        return sentBatches;
     }
     void ackOne(uint32_t seq, uint64_t now) {
         fastDue.erase(seq);
@@ -325,13 +504,23 @@ struct RelRecv {
         }
         return out;
     }
-    Writer ack() const {
-        Writer w(ACK);
-        uint32_t upto = next - 1, mask = 0;
+    void ackPair(uint32_t& upto, uint32_t& mask) const {
+        upto = next - 1;
+        mask = 0;
         for (uint32_t i = 0; i < 32; ++i)
             if (early.count(upto + 2 + i)) mask |= 1u << i;
+    }
+    Writer ack() const {
+        Writer w(ACK);
+        uint32_t upto = 0, mask = 0;
+        ackPair(upto, mask);
         w.put<uint32_t>(upto);
         w.put<uint32_t>(mask);
+        return w;
+    }
+    Writer ackWithSnap(uint32_t snapTick) const {
+        Writer w = ack();
+        w.put<uint32_t>(snapTick);
         return w;
     }
 };

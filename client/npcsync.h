@@ -58,6 +58,8 @@ struct Mine {
     uint8_t sentReact = 0;       // S9: last NODE_NPC_REACT sent
     uint16_t sentVehNet = 0;     // S12: last NODE_VEHICLE sent
     int8_t sentSeat = -2;
+    uint64_t sentWeapon = 0;     // S18/S19: last NODE_WEAPON sent for armed/police NPCs
+    uint64_t lastShotAt = 0;     // S18/S19: rate-limit EVENT_SHOOT per NPC
 };
 
 struct State {
@@ -77,9 +79,10 @@ struct State {
     int reacted = 0, reactBroken = 0;
     uint64_t outfitReadAt = 0;
     int outfitsSent = 0, outfitsFailed = 0, refsSent = 0;
-    // S9/S10/S11/S12 counters
+    // S9/S10/S11/S12/S18/S19 counters
     std::map<uint16_t, uint8_t> remoteReact;
     int reactSent = 0, reactApplied = 0, handoversIn = 0, handoversOut = 0, dedupAdopted = 0, inVehSeated = 0;
+    int weaponsSent = 0, shotsSent = 0;
 } g;
 
 bool active() { return g.active && g_cfg.npcSync; }
@@ -111,7 +114,7 @@ void gone(uint16_t net) {
 void drop(std::map<uint16_t, Mine>::iterator it, bool releaseHandover = false) {
     if (it->second.net && g.shielded.erase(it->second.net) && ENTITY::DOES_ENTITY_EXIST(it->second.ref))
         ENTITY::SET_ENTITY_INVINCIBLE(it->second.ref, FALSE);
-    if (releaseHandover && it->second.net && g.handover && g_cfg.npcHandover) {
+    if (releaseHandover && it->second.net && g.handover) {
         std::vector<uint8_t> b(2);
         std::memcpy(b.data(), &it->second.net, 2);
         sendBlob(KIND_NPC_RELEASE, b);
@@ -167,8 +170,8 @@ void onReactNode(uint16_t net, const std::vector<uint8_t>& d) {
 
 // S10: KIND_OWNER for an ENTITY_PED handed to us (promote copy -> Mine) or away from us.
 bool onOwner(uint16_t net, uint16_t owner) {
-    if (!g_cfg.npcHandover || !g.handover) return false;
     if (static_cast<int>(owner) == g_myId) {
+        if (!g.handover) return false;
         auto it = g_remotes.find(net);
         if (it == g_remotes.end() || it->second.kind != ENTITY_PED || !it->second.spawned || !ENTITY::DOES_ENTITY_EXIST(it->second.ped))
             return false;
@@ -183,15 +186,28 @@ bool onOwner(uint16_t net, uint16_t owner) {
         m.model = it->second.model;
         m.modelSent = true;
         m.claimedAt = nowMs();
+        ENTITY::SET_ENTITY_INVINCIBLE(m.ref, FALSE);
         g.byPtr[ptr] = local;
-        it->second.spawned = false;
-        it->second.ped = Entity{};
+        g_remotes.erase(it);  // prevent trySpawn from creating a duplicate copy
         ++g.handoversIn;
         logf("npcs: took over person %u seamlessly (handover)", net);
         return true;
     }
     for (auto it = g.mine.begin(); it != g.mine.end(); ++it) {
         if (it->second.net == net) {
+            if (ENTITY::DOES_ENTITY_EXIST(it->second.ref)) {
+                uint64_t now = nowMs();
+                Remote& rm = g_remotes[net];
+                rm.kind = ENTITY_PED;
+                rm.owner = owner;
+                rm.ped = it->second.ref;
+                rm.spawned = true;
+                rm.model = rm.spawnedModel = it->second.model;
+                rm.haveInfo = true;
+                rm.left = false;
+                if (rm.name.empty()) rm.name = "npc";
+                rm.firstSeen = rm.lastSeen = now;
+            }
             g.byPtr.erase(it->second.ptr);
             g.mine.erase(it);
             ++g.handoversOut;
@@ -215,6 +231,13 @@ inline bool guardedReactCheck(Ped ref, uint8_t& rk) {
 inline bool guardedVehOfPed(Ped ref, Vehicle& v) {
     __try {
         v = vh::invoke<Entity>(0xE5D157829F6B52FEull, ref, FALSE);  // GET_VEHICLE_PED_IS_USING
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+inline bool guardedPedShooting(Ped ref, bool& shooting) {
+    __try {
+        shooting = vh::invoke<BOOL>(0x32F80E5ECB9E97D7ull, ref) != 0;  // IS_PED_SHOOTING
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -486,6 +509,32 @@ void step(Ped me, uint64_t now) {
                 if (vnet) ++g.inVehSeated;
             }
         }
+        // S18/S19: armed & police NPCs — sync held weapon (NODE_WEAPON) and firing (EVENT_SHOOT).
+        if (g_cfg.npcCombatSync && !dead) {
+            uint64_t w = currentWeapon(m.ref);
+            if (w != m.sentWeapon) {
+                m.sentWeapon = w;
+                std::vector<uint8_t> wd(9, 0);
+                std::memcpy(wd.data(), &w, 8);
+                node(m, NODE_WEAPON, wd);
+                ++g.weaponsSent;
+            }
+            bool shooting = false;
+            if (w && now - m.lastShotAt >= 100 && guardedPedShooting(m.ref, shooting) && shooting) {
+                m.lastShotAt = now;
+                float hr = p.heading;  // radians in this build
+                float aim[3] = {p.pos[0] - std::sin(hr) * 40.0f, p.pos[1] + std::cos(hr) * 40.0f, p.pos[2] + 0.5f};
+                Item ev;
+                ev.kind = ITEM_EVENT;
+                ev.net = m.net;
+                ev.t = sharedNow(now);
+                ev.event = EVENT_SHOOT;
+                ev.data.resize(12);
+                std::memcpy(ev.data.data(), aim, 12);
+                g_relSend.push(ev);
+                ++g.shotsSent;
+            }
+        }
         Writer w(MOVE);
         w.put<uint16_t>(m.net);
         w.put<uint32_t>(++g_seq);
@@ -538,10 +587,10 @@ void step(Ped me, uint64_t now) {
         for (auto& [id, rm] : g_remotes)
             if (rm.kind == ENTITY_PED && !rm.left) ++(rm.spawned ? copies : waiting);
         logf("npcs: we share %zu (%d claimed, %d dropped, %d died in the last %llu s; clothes sent %d, assets sent %d, unreadable "
-             "%d; react tx %d rx %d, handover in %d out %d, dedup %d, inVeh %d); %d copies of others' shown, %d waiting; copies dressed from assets %d, not %d",
+             "%d; react tx %d rx %d, handover in %d out %d, dedup %d, inVeh %d, combat w=%d s=%d); %d copies of others' shown, %d waiting; copies dressed from assets %d, not %d",
              g.mine.size(), g.claimed, g.dropped, g.deaths, (unsigned long long)((now - g.saidAt) / 1000), g.outfitsSent, g.refsSent,
              g.outfitsFailed, g.reactSent, g.reactApplied, g.handoversIn, g.handoversOut, g.dedupAdopted, g.inVehSeated,
-             copies, waiting, osync::g_refsApplied, osync::g_refsFailed);
+             g.weaponsSent, g.shotsSent, copies, waiting, osync::g_refsApplied, osync::g_refsFailed);
         g.saidAt = now;
         g.claimed = g.dropped = g.deaths = g.outfitsSent = g.outfitsFailed = g.refsSent = 0;
     }

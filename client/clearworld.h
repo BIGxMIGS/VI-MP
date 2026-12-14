@@ -208,10 +208,15 @@ bool start(Ped me, bool peds, bool cars, const char* why, float radius = kRadius
                 ++(ours.count(p) ? j.skipOwn : j.skipRemote);
                 continue;
             }
-            // Sharing people (npcsync.h): a world sweep leaves the ones we share, and the ones on foot beyond npc_radius
-            // or while we may share more (they are about to be); in a car they go with it.
+            // Sharing people (npcsync.h) / traffic (trafficsync.h): a world sweep leaves what we share, and
+            // ambient candidates while we still have room to claim them.
             bool sharing = quiet && type == 3 && npcsync::active();
             if (sharing && npcsync::shares(p)) {
+                ++j.skipOwn;
+                continue;
+            }
+            bool sharingVeh = quiet && type == 2 && trafficsync::active();
+            if (sharingVeh && trafficsync::shares(p)) {
                 ++j.skipOwn;
                 continue;
             }
@@ -233,6 +238,10 @@ bool start(Ped me, bool peds, bool cars, const char* why, float radius = kRadius
                 ++j.skipMission;
                 continue;
             }
+            if (sharingVeh && (d > trafficsync::radius() || !trafficsync::full())) {
+                ++j.skipShared;
+                continue;
+            }
             if (type == 3) {
                 if (!guardedBool(0x73934974EDACB3CBull, t.ref, player) || player) {  // IS_PED_A_PLAYER
                     ++j.skipPlayer;
@@ -243,11 +252,11 @@ bool start(Ped me, bool peds, bool cars, const char* why, float radius = kRadius
                     ++j.skipShared;
                     continue;
                 }
-                // In a car we keep (a passenger of a remote's copy, say): stays.
+                // In a car we keep (a remote's copy, or shared traffic): stays.
                 if (PED::IS_PED_IN_ANY_VEHICLE(t.ref, FALSE, FALSE, FALSE)) {
                     Entity v = vh::invoke<Entity>(0xE5D157829F6B52FEull, t.ref, FALSE);
                     uintptr_t vp = v.valid() ? resolveEntity(&v) : 0;
-                    if (vp && keep.count(vp)) {
+                    if (vp && (keep.count(vp) || trafficsync::shares(vp))) {
                         ++j.skipRemote;
                         continue;
                     }

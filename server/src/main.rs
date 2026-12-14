@@ -231,6 +231,16 @@ fn config() -> (String, Config, Opts) {
                         c.max_dgram_bytes = n.clamp(512, vimp_proto::SNAPSHOT_MAX_BYTES);
                     }
                 }
+                if let Some(v) = cfg.var("vimp_traffic_max").filter(|s| !s.trim().is_empty()) {
+                    if let Ok(n) = v.trim().parse::<usize>() {
+                        c.traffic_max = n.clamp(1, vimp_server::traffic::MAX_TRAFFIC_CLAIMS);
+                    }
+                }
+                if let Some(v) = cfg.var("vimp_parked_max").filter(|s| !s.trim().is_empty()) {
+                    if let Ok(n) = v.trim().parse::<usize>() {
+                        c.parked_max = n.clamp(1, vimp_server::traffic::MAX_TRAFFIC_CLAIMS);
+                    }
+                }
                 if let Some(d) = cfg.var("vimp_server_log").filter(|s| !s.trim().is_empty()) {
                     match d.trim().to_ascii_lowercase().as_str() {
                         "on" | "1" | "true" | "yes" => c.server_log = true,
@@ -855,6 +865,32 @@ fn main() {
         vimp_server::combat::HIT_RANGE_M,
         if cfg.pvp == vimp_server::pvp::Rule::Teams { ", /team N" } else { "" }
     ));
+    {
+        let mut enabled: Vec<&str> = Vec::new();
+        for (name, on) in [
+            ("net_batch", cfg.net_batch),
+            ("net_rto", cfg.net_rto),
+            ("net_fast_retransmit", cfg.net_fast_retransmit),
+            ("net_quant", cfg.net_quant),
+            ("net_delta", cfg.net_delta),
+            ("priority_sync", cfg.priority_sync),
+            ("congestion_control", cfg.congestion_control),
+            ("session_token", cfg.session_token),
+            ("object_sync", cfg.object_sync),
+            ("npc_handover", cfg.npc_handover),
+            ("traffic_sync", cfg.traffic_sync),
+            ("parked_sync", cfg.parked_sync),
+            ("traffic_handover", cfg.traffic_handover),
+            ("crime_sync", cfg.crime_sync),
+        ] {
+            if on {
+                enabled.push(name);
+            }
+        }
+        if !enabled.is_empty() {
+            log(&format!("sync: server.cfg enabled: {}", enabled.join(", ")));
+        }
+    }
     let start = Instant::now();
     let ms = || start.elapsed().as_millis() as u64;
     let cfg_max = cfg.max;
