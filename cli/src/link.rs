@@ -1,7 +1,8 @@
 //! `vimp://` links: a web page (the server list on vimp.app) opens VI:MP on a server with
 //! `vimp://connect/<host>:<port>`. Windows starts `vimp.exe "<link>"` (the command under
 //! HKCU\Software\Classes\vimp, put there by the installer and by every start of the window); the window opens on
-//! that server and the player presses Connect. A link never connects by itself: any page can open one.
+//! that server. A public server (masterlist) with no password, room and the same version is joined at once; any other
+//! waits for the player's Connect, as any page can open a link (launcher/app.js findLink).
 //!
 //! When a window is already open (it holds the mutex `ViMP-window`, which the installer also checks before it
 //! replaces files), the new vimp.exe leaves the server in `%LOCALAPPDATA%\ViMP\link.txt` and quits; the open

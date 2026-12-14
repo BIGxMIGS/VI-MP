@@ -22,8 +22,9 @@
 //                    { cmd: 'public', on } the page shows Servers > Public (or left it): only then does the host
 //                    fetch the masterlist (on opening the tab, every minute while open, and on Refresh) and ask
 //                    its servers; meanwhile state.servers has none of them and publicList.count is the last count
-//   vimp:// links:   window.vimp.link({ addr }) a link named that server (cli/src/link.rs): the page shows it with its
-//                    Connect button (never joins by itself) and answers { cmd: 'link_seen' }; the host repeats it until then
+//   vimp:// links:   window.vimp.link({ addr }) a link named that server (cli/src/link.rs): a public server with no
+//                    password, room and the same version is joined at once; any other is shown with its Connect button.
+//                    The page answers { cmd: 'link_seen' }; the host repeats it until then
 //                    { cmd: 'refresh' } | { cmd: 'ready' } | { cmd: 'settings', language, name, larp, game, resolution, ... }
 //                    { cmd: 'profile', name, remove } | { cmd: 'browse', what: 'larp'|'game'|'resources' }
 //   state.host: the Host server screen's server.cfg; state.hosting: the server this window runs (or null)
@@ -1062,11 +1063,16 @@
     const a = l.addr.toLowerCase();
     const s = st.servers.find((x) => [x.addr, x.id, x.manual].some((v) => (v || '').toLowerCase() === a));
     if (s) {
-      st.link = null;
       st.q = ''; $('#search').value = ''; st.filter = 'all';
       if (st.view !== 'all') showView('all');
       st.sel = s.id;
       setSource(s.public ? 'public' : s.manual ? 'added' : (s.local || s.lan) && s.from !== 'recent' ? 'local' : s.fav ? 'favorites' : 'recent');
+      // A public server (the masterlist's: vimp.app's Join) that needs nothing from the player: join at once,
+      // as its Connect button would. Its ping can come a moment after the list: wait for it (10 s at most).
+      const auto = s.public && !s.locked && !s.otherVersion && !(st.join && st.join.active);
+      if (auto && !alive(s) && Date.now() - l.at < 10000) return;
+      st.link = null;
+      if (auto && alive(s) && s.players < s.slots) return connect();
       window.vimp.notice({ kind: 'info', text: t('toast.link', { name: s.name }) });
       return;
     }
