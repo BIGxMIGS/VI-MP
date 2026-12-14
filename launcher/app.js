@@ -108,6 +108,73 @@
   // The community, in the footer: [name sent in 'open', label, address shown on hover]. The host keeps the
   // same list (LINKS in cli/src/window.rs).
   const LINKS = [['discord', 'Discord', 'discord.gg/PAAVfqVw6M'], ['fluxer', 'Fluxer', 'fluxer.gg/d1mOVKb1'], ['github', 'GitHub', 'github.com/bcortezf/VI-MP']];
+  // ---- flags: a server's region (sets region "UK") as a small flag before its name --------------------------
+  // Drawn here, 30 x 20: Windows has no flag emoji, and the launcher carries no picture files for them. Flags of
+  // plain bands are a line each; the others are drawn by hand, simplified (no coats of arms, few stars). A region
+  // with no drawing shows its two letters.
+  const FLAG_BANDS = {
+    DE: 'h:#000,#D00,#FFCE00', FR: 'v:#0055A4,#FFF,#EF4135', IT: 'v:#009246,#FFF,#CE2B37', IE: 'v:#169B62,#FFF,#FF883E',
+    BE: 'v:#000,#FAE042,#ED2939', RO: 'v:#002B7F,#FCD116,#CE1126', NL: 'h:#AE1C28,#FFF,#21468B', RU: 'h:#FFF,#0039A6,#D52B1E',
+    LU: 'h:#ED2939,#FFF,#00A1DE', HU: 'h:#CE2939,#FFF,#477050', BG: 'h:#FFF,#00966E,#D62612', LT: 'h:#FDB913,#006A44,#C1272D',
+    EE: 'h:#0072CE,#000,#FFF', AT: 'h:#ED2939,#FFF,#ED2939', PL: 'h:#FFF,#DC143C', UA: 'h:#0057B7,#FFD700', ID: 'h:#CE1126,#FFF',
+    NG: 'v:#008751,#FFF,#008751', PE: 'v:#D91023,#FFF,#D91023', CO: 'h:#FCD116,#FCD116,#003893,#CE1126',
+    ES: 'h:#AA151B,#F1BF00,#F1BF00,#AA151B', LV: 'h:#9E3039,#9E3039,#FFF,#9E3039,#9E3039', AR: 'h:#74ACDF,#FFF,#74ACDF',
+    TH: 'h:#A51931,#F4F5F8,#2D2A4A,#2D2A4A,#F4F5F8,#A51931', MX: 'v:#006847,#FFF,#CE1126', EG: 'h:#CE1126,#FFF,#000',
+  };
+  const star = (cx, cy, r, fill) => {
+    const p = [];
+    for (let i = 0; i < 10; i++) {
+      const a = (Math.PI / 5) * i - Math.PI / 2, d = i % 2 ? r * 0.4 : r;
+      p.push(`${(cx + d * Math.cos(a)).toFixed(2)},${(cy + d * Math.sin(a)).toFixed(2)}`);
+    }
+    return `<polygon points="${p.join(' ')}" fill="${fill}"/>`;
+  };
+  const bg = (c) => `<rect width="30" height="20" fill="${c}"/>`;
+  const cross = (x, y, w, c) => `<path d="M${x - w / 2} 0h${w}v20h${-w}zM0 ${y - w / 2}h30v${w}H0z" fill="${c}"/>`;
+  const FLAG_DRAWN = {
+    GB: () => `${bg('#012169')}<path d="M0 0L30 20M30 0L0 20" stroke="#FFF" stroke-width="4"/><path d="M0 0L30 20M30 0L0 20" stroke="#C8102E" stroke-width="1.6"/>${cross(15, 10, 6, '#FFF')}${cross(15, 10, 3.6, '#C8102E')}`,
+    US: () => `${bg('#B22234')}<path d="M0 1.54h30v1.54H0zM0 4.62h30v1.54H0zM0 7.7h30v1.54H0zM0 10.78h30v1.54H0zM0 13.86h30v1.54H0zM0 16.94h30v1.54H0z" fill="#FFF"/><rect width="12" height="10.78" fill="#3C3B6E"/>${[2, 6, 10].map((x) => [2, 5.4, 8.8].map((y) => `<circle cx="${x}" cy="${y}" r=".8" fill="#FFF"/>`).join('')).join('')}`,
+    CA: () => `${bg('#FFF')}<path d="M0 0h7.5v20H0zM22.5 0H30v20h-7.5z" fill="#D80621"/><path d="M15 4l1.2 2.4 1.6-.6-.5 3 2-.9-.4 1.6 1.6.5-2.9 2.4.4 1.2-2.6-.4v3h-.8v-3l-2.6.4.4-1.2-2.9-2.4 1.6-.5-.4-1.6 2 .9-.5-3 1.6.6z" fill="#D80621"/>`,
+    SE: () => `${bg('#006AA7')}${cross(11, 10, 4, '#FECC00')}`,
+    DK: () => `${bg('#C8102E')}${cross(10.5, 10, 3, '#FFF')}`,
+    FI: () => `${bg('#FFF')}${cross(10.5, 10, 5, '#003580')}`,
+    NO: () => `${bg('#BA0C2F')}${cross(11, 10, 6, '#FFF')}${cross(11, 10, 3, '#00205B')}`,
+    IS: () => `${bg('#02529C')}${cross(11, 10, 6, '#FFF')}${cross(11, 10, 3, '#DC1E35')}`,
+    CH: () => `${bg('#DA291C')}<path d="M12.5 4h5v12h-5zM9 7.5h12v5H9z" fill="#FFF"/>`,
+    JP: () => `${bg('#FFF')}<circle cx="15" cy="10" r="6" fill="#BC002D"/>`,
+    BR: () => `${bg('#009B3A')}<path d="M15 2.5L27 10 15 17.5 3 10z" fill="#FEDF00"/><circle cx="15" cy="10" r="4.2" fill="#002776"/>`,
+    TR: () => `${bg('#E30A17')}<circle cx="11" cy="10" r="5" fill="#FFF"/><circle cx="12.3" cy="10" r="4" fill="#E30A17"/>${star(17, 10, 2.4, '#FFF')}`,
+    IL: () => `${bg('#FFF')}<path d="M0 2.5h30V5H0zM0 15h30v2.5H0z" fill="#0038B8"/><path d="M15 6.2l3.3 5.7h-6.6zM15 13.8l-3.3-5.7h6.6z" fill="none" stroke="#0038B8" stroke-width=".8"/>`,
+    CN: () => `${bg('#DE2910')}${star(6, 6, 3.4, '#FFDE00')}`,
+    VN: () => `${bg('#DA251D')}${star(15, 10, 5.4, '#FF0')}`,
+    PT: () => `${bg('#F00')}<rect width="12" height="20" fill="#060"/><circle cx="12" cy="10" r="3.4" fill="#FF0"/>`,
+    GR: () => `${bg('#0D5EAF')}<path d="M0 2.22h30v2.22H0zM0 6.67h30v2.22H0zM0 11.11h30v2.22H0zM0 15.56h30v2.22H0z" fill="#FFF"/><rect width="11.1" height="11.1" fill="#0D5EAF"/><path d="M4.44 0h2.22v11.1H4.44zM0 4.44h11.1v2.22H0z" fill="#FFF"/>`,
+    CZ: () => `${bg('#FFF')}<rect y="10" width="30" height="10" fill="#D7141A"/><path d="M0 0l15 10L0 20z" fill="#11457E"/>`,
+    IN: () => `${bg('#FFF')}<rect width="30" height="6.67" fill="#F93"/><rect y="13.33" width="30" height="6.67" fill="#138808"/><circle cx="15" cy="10" r="2.6" fill="none" stroke="#000080" stroke-width=".7"/>`,
+    AE: () => `${bg('#FFF')}<rect width="30" height="6.67" fill="#00732F"/><rect y="13.33" width="30" height="6.67" fill="#000"/><rect width="7.5" height="20" fill="#F00"/>`,
+    CL: () => `${bg('#FFF')}<rect y="10" width="30" height="10" fill="#D52B1E"/><rect width="10" height="10" fill="#0039A6"/>${star(5, 5, 2.8, '#FFF')}`,
+    EU: () => `${bg('#039')}${Array.from({ length: 12 }, (_, i) => `<circle cx="${(15 + 6 * Math.sin((Math.PI / 6) * i)).toFixed(2)}" cy="${(10 - 6 * Math.cos((Math.PI / 6) * i)).toFixed(2)}" r=".9" fill="#FC0"/>`).join('')}`,
+  };
+  const flagArt = (code) => {
+    if (FLAG_DRAWN[code]) return FLAG_DRAWN[code]();
+    const b = FLAG_BANDS[code];
+    if (!b) return '';
+    const cols = b.slice(2).split(','), n = cols.length, v = b[0] === 'v';
+    return cols.map((c, i) => `<rect shape-rendering="crispEdges" ${v ? `x="${(30 / n) * i}" width="${30 / n + 0.05}" height="20"` : `y="${(20 / n) * i}" width="30" height="${20 / n + 0.05}"`} fill="${c}"/>`).join('');
+  };
+  let regionNames = null;
+  const regionName = (code) => {
+    try { regionNames = regionNames || new Intl.DisplayNames([document.documentElement.lang || 'en'], { type: 'region' }); return regionNames.of(code) || code; } catch { return code; }
+  };
+  // The flag of a server's region before its name; the same space when it names none, so the names line up.
+  const flag = (s) => {
+    const code = /^[A-Z]{2}$/.test(s.region || '') ? s.region : '';
+    if (!code) return '<span class="flag none"></span>';
+    const art = flagArt(code), name = code === 'EU' ? 'Europe' : regionName(code);
+    return art
+      ? `<svg class="flag" viewBox="0 0 30 20" role="img" aria-label="${esc(name)}"><title>${esc(name)}</title>${art}</svg>`
+      : `<span class="flag code" title="${esc(name)}">${code}</span>`;
+  };
   // A server's mode: [its name, its css class]. The three known ones are translated; any other is shown as it comes.
   const modeOf = (k) => (['rp', 'free', 'races'].includes(k) ? [t(`mode.${k}`), k] : [k || '', '']);
   // [id, filter]: the label is t('filter.<id>').
@@ -176,7 +243,7 @@
       const rm = removable(s) ? `<span class="rm" data-rm title="${esc(t(inRecent() ? 'list.rm.recent' : 'list.rm.added'))}">✕</span>` : '';
       return `<tr data-id="${esc(s.id)}" class="${s.id === st.sel ? 'sel' : ''} ${alive(s) ? '' : 'offline'}">
         <td><span class="fav ${s.fav ? 'on' : ''}" data-fav title="${esc(t(s.fav ? 'list.fav.off' : 'list.fav.on'))}">${s.fav ? '★' : '☆'}</span></td>
-        <td class="name"><b>${esc(s.name)}</b>${s.official ? `<span class="tag official" title="${esc(t('tag.official.title'))}">${esc(t('tag.official'))}</span>` : ''}${s.locked ? `<span class="lock">${esc(t('tag.locked'))}</span>` : ''}${s.otherVersion ? `<span class="tag warn" title="${th('list.otherversion', { version: s.version, mine: st.info.clientVersion || t('list.otherversion.unknown') })}">v${esc(s.version)}</span>` : ''}${s.manual && !inAdded ? `<span class="tag" title="${esc(t('tag.added.title'))}">${esc(t('tag.added'))}</span>` : ''}<small>${esc(s.sub || s.addr)}${s.version && !s.otherVersion ? ` · v${esc(s.version)}` : ''}</small></td>
+        <td class="name">${flag(s)}<b>${esc(s.name)}</b>${s.official ? `<span class="tag official" title="${esc(t('tag.official.title'))}">${esc(t('tag.official'))}</span>` : ''}${s.locked ? `<span class="lock">${esc(t('tag.locked'))}</span>` : ''}${s.otherVersion ? `<span class="tag warn" title="${th('list.otherversion', { version: s.version, mine: st.info.clientVersion || t('list.otherversion.unknown') })}">v${esc(s.version)}</span>` : ''}${s.manual && !inAdded ? `<span class="tag" title="${esc(t('tag.added.title'))}">${esc(t('tag.added'))}</span>` : ''}<small>${esc(s.sub || s.addr)}${s.version && !s.otherVersion ? ` · v${esc(s.version)}` : ''}</small></td>
         <td class="mode ${m[1]}">${esc(m[0])}</td>
         <td><div class="players"><span class="num">${alive(s) ? `${s.players}<em>/${s.slots}</em>` : '–'}</span>
           <div class="slots ${full ? 'full' : ''}"><i style="width:${alive(s) ? Math.round((100 * s.players) / Math.max(1, s.slots)) : 0}%"></i></div></div></td>

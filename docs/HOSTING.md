@@ -113,6 +113,7 @@ The settings most servers touch (all of them, with defaults, are in
 |---|---|---|
 | `sv_hostname` | `VI:MP` | The name in server lists |
 | `sv_maxclients` | `32` | Most players at once (1 to 255) |
+| `sets region` | none | Where the server is, as a two-letter country code: `sets region "UK"` (`UK` and `GB` are the same; `EU` works too). The launcher shows its flag before the name. Without it, the country of `sets locale "en-GB"` is used |
 | `sets tags` | none | Shown next to the name in the list |
 | `vimp_pvp` | `on` | `on`, `opt-in` (`/pvp`), `teams` (`/team N`) or `off` |
 | `vimp_world_mode` | `empty` | `empty`: players only; `local`: each game keeps its own people and traffic |

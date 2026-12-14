@@ -27,6 +27,9 @@
 # Only to use another masterlist (an http or https URL). Default: https://masterlist.vimp.app/heartbeat
 #set sv_masterUrl "https://masterlist.vimp.app/heartbeat"
 
+# Where the server is: a two-letter country code (UK, DE, US, BR... or EU). The server list shows its flag.
+#sets region "UK"
+
 # Extra info the server list shows next to the name: "sets" is like "set" but public.
 #sets tags "freeroam, english"
 
