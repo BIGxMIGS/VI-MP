@@ -184,6 +184,27 @@ struct HttpInfo {
     version: String,
     /// The resources it runs.
     resources: Vec<String>,
+    /// Its mode for the list, from its public convars (`sets gametype`, `sets tags`): "rp", "free", "races" or its
+    /// own word; "" when it says neither.
+    mode: String,
+}
+
+/// A server's mode from what it says of itself. A known word in `gametype`, else in `tags`, gives one of the
+/// list's three modes; another `gametype` is shown as it comes; nothing said is "".
+fn mode_of(gametype: &str, tags: &str) -> String {
+    let known = |text: &str| {
+        text.split(|c: char| !c.is_alphanumeric()).find_map(|w| match w.to_ascii_lowercase().as_str() {
+            "rp" | "roleplay" => Some("rp"),
+            "race" | "races" | "racing" => Some("races"),
+            "free" | "freeroam" => Some("free"),
+            _ => None,
+        })
+    };
+    let gametype = clean(gametype, 24);
+    match known(&gametype).or_else(|| if gametype.is_empty() { known(tags) } else { None }) {
+        Some(m) => m.to_string(),
+        None => gametype,
+    }
 }
 
 fn parse_info(body: &str) -> HttpInfo {
@@ -201,7 +222,9 @@ fn parse_info(body: &str) -> HttpInfo {
             .collect(),
         _ => Vec::new(),
     };
-    HttpInfo { version, resources }
+    let var = |k: &str| j.get("vars").and_then(|v| v.str(k)).unwrap_or("");
+    let mode = mode_of(var("gametype"), var("tags"));
+    HttpInfo { version, resources, mode }
 }
 
 /// The info.json of the servers that answered, asked in parallel, and remembered (10 minutes; 1 minute when it
@@ -487,16 +510,19 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
                 _ => String::new(),
             };
             let other_version = !version.is_empty() && version != update::current();
+            // Its own word (sets gametype / sets tags); a server that says nothing is freeroam.
+            let mode = http.map(|i| i.mode.as_str()).filter(|m| !m.is_empty()).unwrap_or("free");
             let name = match &r.label {
                 Some(l) if r.found.info.is_some() && !l.eq_ignore_ascii_case(&name) => format!("{name} ({l})"),
                 _ => name,
             };
             format!(
-                "{{\"id\":{a},\"addr\":{a},\"name\":{},\"sub\":{},\"mode\":\"free\",\"players\":{players},\"slots\":{slots},\"ping\":{ping},\
+                "{{\"id\":{a},\"addr\":{a},\"name\":{},\"sub\":{},\"mode\":{},\"players\":{players},\"slots\":{slots},\"ping\":{ping},\
                  \"fav\":{},\"manual\":{},\"recent\":{},\"public\":{},\"official\":{},\"from\":\"{}\",\"local\":{here},\"lan\":{lan},\"locked\":{locked},\
                  \"version\":{},\"otherVersion\":{other_version},\"description\":{},\"resources\":[{resources}],\"who\":[{who}]}}",
                 jstr(&name),
                 jstr(&format!("{} · {place}", r.addr)),
+                jstr(mode),
                 r.fav,
                 r.manual.as_deref().map(jstr).unwrap_or_else(|| "null".into()),
                 recent.iter().any(|x| x == &r.addr),
@@ -2537,7 +2563,17 @@ mod tests {
     #[test]
     fn server_http_documents() {
         let i = parse_info(r#"{"enhancedHostSupport":false,"resources":["vimp-trainer","",7,"he\u0001llo"],"server":"VI:MP 0.2.8-beta.6","vars":{"sv_maxClients":"32"},"version":0}"#);
-        assert_eq!(i, HttpInfo { version: "0.2.8-beta.6".into(), resources: vec!["vimp-trainer".into(), "hello".into()] });
+        assert_eq!(i, HttpInfo { version: "0.2.8-beta.6".into(), resources: vec!["vimp-trainer".into(), "hello".into()], mode: String::new() });
+        // The mode: a known word in gametype, else in tags; another gametype as it comes.
+        let mode = |vars: &str| parse_info(&format!(r#"{{"server":"VI:MP 0.3.0","vars":{{{vars}}}}}"#)).mode;
+        assert_eq!(mode(r#""tags":"roleplay, english""#), "rp");
+        assert_eq!(mode(r#""tags":"RP,en""#), "rp");
+        assert_eq!(mode(r#""tags":"english, drift""#), "");
+        assert_eq!(mode(r#""gametype":"Racing","tags":"roleplay""#), "races");
+        assert_eq!(mode(r#""gametype":"Freeroam""#), "free");
+        assert_eq!(mode(r#""gametype":"Survival","tags":"roleplay""#), "Survival");
+        assert_eq!(mode(r#""gametype":"Serious Roleplay""#), "rp");
+        assert_eq!(mode(r#""sv_maxClients":"32""#), "");
         // FXServer: its resources, no VI:MP version.
         assert_eq!(parse_info(r#"{"resources":["chat"],"server":"FXServer-master"}"#).version, "");
         assert_eq!(parse_info("not json"), HttpInfo::default());
