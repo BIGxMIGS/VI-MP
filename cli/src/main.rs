@@ -24,6 +24,7 @@ mod link;
 mod locales;
 mod masterlist;
 mod modguard;
+mod news;
 mod rescache;
 mod runtime;
 mod update;

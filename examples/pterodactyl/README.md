@@ -14,7 +14,7 @@ this repository's source on the node, following a branch or the stable or beta r
 ## Set up a node (once per Wings node, as root)
 
 ```
-git clone https://github.com/bcortezf/VI-MP.git
+git clone https://github.com/VI-MP/VI-MP.git
 docker build -t ghcr.io/bcortezf/vimp-pterodactyl:latest VI-MP/examples/pterodactyl
 bash VI-MP/examples/pterodactyl/install-autoupdate.sh
 ```

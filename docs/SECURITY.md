@@ -55,9 +55,10 @@ Every program VI:MP starts is one of these, started with ordinary user rights.
 - **Resource pages**: `vimp.asi` listens on a random port on `127.0.0.1` only, for its own `vimp nui` window
   (`client/nui.cpp`). The launcher window serves its page from inside `vimp.exe` (`http://vimp.localhost`), not from
   a port.
-- **Updates**: `https://api.github.com/repos/bcortezf/VI-MP/releases...` to ask for the latest release, then the
-  release's files from `https://github.com/bcortezf/VI-MP/releases/download/...` (GitHub redirects to its own
-  download host). The request says `VI-MP-updater/<version>` as its user agent.
+- **Updates**: `https://api.github.com/repos/VI-MP/VI-MP/releases...` to ask for the latest release, then the
+  release's files from `https://github.com/VI-MP/VI-MP/releases/download/...` (GitHub redirects to its own
+  download host). Versions made before the repo moved to the VI-MP organization ask `bcortezf/VI-MP`, which GitHub
+  redirects there. The request says `VI-MP-updater/<version>` as its user agent.
 
 #### Public server list (masterlist)
 
@@ -125,8 +126,8 @@ level meter.
 tell you) or `off`. An update:
 
 1. asks GitHub for the latest release of your channel (Stable or Beta, `docs/UPDATES.md`);
-2. refuses any download address outside `https://github.com/bcortezf/VI-MP/releases/download/`, and makes `curl.exe`
-   use HTTPS for redirects too;
+2. refuses any download address outside `https://github.com/VI-MP/VI-MP/releases/download/` (or the names the repo
+   had or was to have: `bcortezf/VI-MP`, `VI-MP/vimp`), and makes `curl.exe` use HTTPS for redirects too;
 3. downloads the zip and the release's `SHA256SUMS.txt`, works out the zip's SHA-256 itself and compares it with
    GitHub's digest of the asset and with `SHA256SUMS.txt`. If the two published values disagree, if neither exists,
    or if the file does not match, nothing is installed and the download is deleted;
@@ -215,12 +216,15 @@ Releases are built by GitHub Actions from this repository (`.github/workflows/re
    Each hash must match the first field on the line for that path in `client.sha256` (same order as in
    `SHA256SUMS.txt` for those three files).
 3. **Build provenance.** Releases made after this page was added carry a GitHub artifact attestation, which proves
-   that the release workflow of `bcortezf/VI-MP` built that exact file from a given commit. With the GitHub CLI:
+   that the release workflow of `VI-MP/VI-MP` built that exact file from a given commit. With the GitHub CLI:
 
    ```
-   gh attestation verify .\VI-MP-v0.2.5-windows-x64.zip --repo bcortezf/VI-MP
-   gh attestation verify .\vimp.exe --repo bcortezf/VI-MP
+   gh attestation verify .\VI-MP-v0.3.1-windows-x64.zip --repo VI-MP/VI-MP
+   gh attestation verify .\vimp.exe --repo VI-MP/VI-MP
    ```
+
+   Releases built before the repo moved to the VI-MP organization (0.3.0 and older) were built in
+   `bcortezf/VI-MP`: give that name to `--repo` for them.
 4. **Version resource.** Right-click `vimp.exe` > Properties > Details: product "VI:MP", the release's version,
    "GPL-3.0-or-later".
 

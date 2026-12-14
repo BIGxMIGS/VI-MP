@@ -26,6 +26,7 @@ use crate::hostcfg::{self, HostCfg};
 use crate::hub;
 use crate::ini::Ini;
 use crate::masterlist;
+use crate::news;
 use crate::rescache;
 use crate::update::{self, Release};
 use crate::{config_path, exe_dir, game_exe, host_cfg_path, jstr, now_ms, personal_dir, resolve, Ctx};
@@ -40,7 +41,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const LINKS: [(&str, &str); 3] = [
     ("discord", "https://discord.gg/PAAVfqVw6M"),
     ("fluxer", "https://fluxer.gg/d1mOVKb1"),
-    ("github", "https://github.com/bcortezf/VI-MP"),
+    ("github", "https://github.com/VI-MP/VI-MP"),
 ];
 
 fn link_url(name: &str) -> Option<&'static str> {
@@ -726,8 +727,9 @@ fn host_cfg_from(msg: &str, base: HostCfg) -> (HostCfg, Vec<String>) {
 // ---- settings and profiles ------------------------------------------------------------------------
 
 /// The keys of config.ini the Settings screen edits. The graphics ones are passed to `vimp play`.
-const SETTINGS: [&str; 13] =
-    ["language", "name", "larp", "runtime", "game", "resolution", "upscaler", "quality", "fg", "controls", "skip_intro", "auto_update", "update_channel"];
+const SETTINGS: [&str; 14] = [
+    "language", "name", "larp", "runtime", "game", "resolution", "upscaler", "quality", "fg", "controls", "skip_intro", "auto_update", "update_channel", "news",
+];
 const PLAY_OPTIONS: [(&str, &str); 5] =
     [("resolution", "--resolution"), ("upscaler", "--upscaler"), ("quality", "--quality"), ("fg", "--fg"), ("controls", "--controls")];
 
@@ -838,6 +840,9 @@ fn check_setting(key: &str, value: &str) -> Result<Option<String>, String> {
         // stable is the default: no key.
         "update_channel" if v == "stable" => Ok(None),
         "update_channel" => one_of(&["beta"]),
+        // VI:MP's news (the News tab, news.rs): on is the default: no key.
+        "news" if v == "on" => Ok(None),
+        "news" => one_of(&["off"]),
         _ => Err(format!("unknown setting {key}")),
     }
 }
@@ -1084,8 +1089,20 @@ struct Host {
     hub: Mutex<HubCatalog>,
     /// A resource is being installed or taken away: one at a time.
     hub_busy: AtomicBool,
+    /// VI:MP's news (the News tab).
+    news: Mutex<NewsFeed>,
     /// A server from a vimp:// link, until the page says it has it (`link_seen`).
     link: Mutex<Option<String>>,
+}
+
+/// What the window knows of VI:MP's news (news.rs): the last list it got, and how the last try went.
+#[derive(Default)]
+struct NewsFeed {
+    list: Vec<news::Item>,
+    /// When the last try ended (None: not tried yet).
+    at: Option<Instant>,
+    /// Why the last try failed (the list above is then the one before, if any).
+    error: Option<String>,
 }
 
 /// What the window knows of the hub's catalog: the last list it got, and how the last try went.
@@ -1502,6 +1519,22 @@ impl Host {
                 let me = self.clone();
                 std::thread::spawn(move || me.hub_list(force));
             }
+            // { force }: the page opened, opened the News tab, or asks again (Refresh).
+            "news" => {
+                let force = field(msg, "force").as_deref() == Some("true");
+                let me = self.clone();
+                std::thread::spawn(move || me.news_list(force));
+            }
+            // { id }: an item's "Read more". Its link is the one read from the feed, checked there (news::safe_link).
+            "news_open" => {
+                let Some(id) = field(msg, "id").filter(|i| news::valid_id(i)) else { return };
+                let link = self.news.lock().unwrap().list.iter().find(|i| i.id == id).and_then(|i| i.link.clone());
+                if let Some(url) = link {
+                    if !open_url(&url) {
+                        self.notice("bad", &format!("Could not open {url}"));
+                    }
+                }
+            }
             "hub_install" | "hub_remove" => {
                 let Some(name) = field(msg, "name").filter(|n| hub::valid_name(n)) else { return };
                 if self.hub_busy.swap(true, Ordering::SeqCst) {
@@ -1580,6 +1613,43 @@ impl Host {
             }
             _ => {}
         }
+    }
+
+    // ---- VI:MP's news (the News tab) ----
+
+    /// Fetches the news when `force` or when the last list is 15 minutes old, then sends the page what it shows.
+    /// `news = off` in config.ini: nothing is asked, and the page hides the tab.
+    fn news_list(&self, force: bool) {
+        let ctx = Ctx::load();
+        if ctx.get("news").as_deref() == Some("off") {
+            self.eval("window.vimp.news&&window.vimp.news({\"off\":true,\"tried\":false,\"error\":null,\"items\":[]})".into());
+            return;
+        }
+        let due = match self.news.lock().unwrap().at {
+            None => true,
+            Some(at) => force || at.elapsed() >= Duration::from_secs(900),
+        };
+        if due {
+            let got = news::fetch(&news::url(ctx.get("news_url")));
+            let mut c = self.news.lock().unwrap();
+            c.at = Some(Instant::now());
+            match got {
+                Ok(list) => {
+                    c.list = list;
+                    c.error = None;
+                }
+                Err(e) => c.error = Some(e),
+            }
+        }
+        let c = self.news.lock().unwrap();
+        let json = format!(
+            "{{\"off\":false,\"tried\":{},\"error\":{},\"items\":{}}}",
+            c.at.is_some(),
+            c.error.as_deref().map(jstr).unwrap_or_else(|| "null".into()),
+            news::json(&c.list, jstr),
+        );
+        drop(c);
+        self.eval(format!("window.vimp.news&&window.vimp.news({json})"));
     }
 
     // ---- resources.vimp.app (the Resources tab) ----
@@ -2461,6 +2531,7 @@ pub fn run(from_explorer: bool, link: Option<String>) -> Result<(), String> {
         client_hold: Mutex::new(Some(crate::client_digest::hold_client_files(&exe_dir()))),
         hub: Mutex::new(HubCatalog::default()),
         hub_busy: AtomicBool::new(false),
+        news: Mutex::new(NewsFeed::default()),
         link: Mutex::new(link),
     });
 
@@ -2644,7 +2715,7 @@ mod tests {
     fn only_listed_links_open() {
         assert_eq!(link_url("discord"), Some("https://discord.gg/PAAVfqVw6M"));
         assert_eq!(link_url("fluxer"), Some("https://fluxer.gg/d1mOVKb1"));
-        assert_eq!(link_url("github"), Some("https://github.com/bcortezf/VI-MP"));
+        assert_eq!(link_url("github"), Some("https://github.com/VI-MP/VI-MP"));
         assert_eq!(link_url("https://example.com"), None);
         assert_eq!(link_url(""), None);
         assert!(LINKS.iter().all(|(_, url)| url.starts_with("https://")));
@@ -2683,6 +2754,10 @@ mod tests {
         assert_eq!(check_setting("skip_intro", "on"), Ok(None));
         assert_eq!(check_setting("skip_intro", "off"), Ok(Some("off".into())));
         assert!(check_setting("skip_intro", "maybe").is_err());
+        // News: on by default (no key), off to stop asking.
+        assert_eq!(check_setting("news", "on"), Ok(None));
+        assert_eq!(check_setting("news", "off"), Ok(Some("off".into())));
+        assert!(check_setting("news", "sometimes").is_err());
         assert_eq!(check_setting("auto_update", "auto"), Ok(None));
         assert_eq!(check_setting("auto_update", "off"), Ok(Some("off".into())));
         assert!(check_setting("auto_update", "sometimes").is_err());

@@ -20,7 +20,7 @@ The same guide is on [vimp.app/host](https://vimp.app/host).
 ## What you need
 
 - **Windows 10 or 11, 64-bit**, with the VI:MP release (the installer or the zip from
-  [GitHub Releases](https://github.com/bcortezf/VI-MP/releases)): it has `vimp-server.exe`. The server does **not**
+  [GitHub Releases](https://github.com/VI-MP/VI-MP/releases)): it has `vimp-server.exe`. The server does **not**
   need the game: a PC or VPS without GTA VI can host. To play on the same PC you host on, you need the game as usual.
 - **Or Linux**, building `vimp-server` from source (Rust and `g++`), as the [Pterodactyl egg](#pterodactyl-and-linux)
   does. `curl` must be installed for the Public tab.
@@ -245,7 +245,7 @@ same number. Give it 1 GB of RAM and 2 GB of disk for the build.
 To build it by hand on Linux: install Rust and `g++`, then
 
 ```
-git clone https://github.com/bcortezf/VI-MP.git
+git clone https://github.com/VI-MP/VI-MP.git
 cd VI-MP
 cargo build --release --locked -p vimp-server
 ./target/release/vimp-server --cfg /path/to/server.cfg --bind 0.0.0.0:7788
