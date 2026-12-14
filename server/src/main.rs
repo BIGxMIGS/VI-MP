@@ -197,6 +197,34 @@ fn config() -> (String, Config, Opts) {
                         _ => log(&format!("server.cfg: vimp_npc_max {v} is not 1 to {}: keeping {}", vimp_server::MAX_NPC_CLAIMS, c.npc_max)),
                     }
                 }
+                for (key, slot) in [
+                    ("vimp_net_batch", &mut c.net_batch),
+                    ("vimp_net_rto", &mut c.net_rto),
+                    ("vimp_net_fast_retransmit", &mut c.net_fast_retransmit),
+                    ("vimp_net_quant", &mut c.net_quant),
+                    ("vimp_net_delta", &mut c.net_delta),
+                    ("vimp_priority_sync", &mut c.priority_sync),
+                    ("vimp_congestion_control", &mut c.congestion_control),
+                    ("vimp_session_token", &mut c.session_token),
+                ] {
+                    if let Some(d) = cfg.var(key).filter(|s| !s.trim().is_empty()) {
+                        match d.trim().to_ascii_lowercase().as_str() {
+                            "on" | "1" | "true" | "yes" => *slot = true,
+                            "off" | "0" | "false" | "no" => *slot = false,
+                            _ => log(&format!("server.cfg: {key} {d} is not on or off: keeping {}", if *slot { "on" } else { "off" })),
+                        }
+                    }
+                }
+                if let Some(v) = cfg.var("vimp_net_budget_kbps").filter(|s| !s.trim().is_empty()) {
+                    if let Ok(n) = v.trim().parse::<u32>() {
+                        c.net_budget_kbps = n;
+                    }
+                }
+                if let Some(v) = cfg.var("vimp_max_dgram_bytes").filter(|s| !s.trim().is_empty()) {
+                    if let Ok(n) = v.trim().parse::<usize>() {
+                        c.max_dgram_bytes = n.clamp(512, vimp_proto::SNAPSHOT_MAX_BYTES);
+                    }
+                }
                 if let Some(d) = cfg.var("vimp_server_log").filter(|s| !s.trim().is_empty()) {
                     match d.trim().to_ascii_lowercase().as_str() {
                         "on" | "1" | "true" | "yes" => c.server_log = true,

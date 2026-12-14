@@ -18,16 +18,48 @@ constexpr uint16_t kVersion = 2;
 enum : uint8_t {
     HELLO = 1, MOVE = 2, BYE = 3, PING = 4, PONG = 5,
     WELCOME = 10, REFUSE = 11, SNAPSHOT = 12, CONNECTING = 16, REL = 20, ACK = 21,
+    REL_BATCH = 22, TOKEN_WRAP = 23, SNAPSHOT_QUANT = 24,
+};
+enum : uint8_t { SNAP_SPIN = 1, SNAP_ACK = 2 };
+enum : uint8_t {
+    Q_POS = 1 << 0, Q_POS_DELTA = 1 << 1, Q_HEADING = 1 << 2, Q_VEL = 1 << 3,
+    Q_FLAGS = 1 << 4, Q_ROT = 1 << 5, Q_SPIN = 1 << 6,
+};
+enum : uint8_t {
+    NET_BATCH = 1 << 0, NET_QUANT = 1 << 1, NET_DELTA = 1 << 2, NET_TOKEN = 1 << 3,
 };
 enum : uint8_t { ITEM_ENTITY = 1, ITEM_GONE = 2, ITEM_NODE = 3, ITEM_EVENT = 4, ITEM_CLAIM = 5, ITEM_BLOB = 6 };
 enum : uint8_t { ENTITY_PLAYER = 1, ENTITY_VEHICLE = 2, ENTITY_PED = 3 };
 enum : uint8_t { NODE_IDENTITY = 1, NODE_APPEARANCE = 2, NODE_WEAPON = 3, NODE_VEHICLE = 4, NODE_HEALTH = 5 };
 enum : uint8_t { EVENT_JUMP = 1, EVENT_ENTER_VEHICLE = 2, EVENT_LEAVE_VEHICLE = 3, EVENT_SHOOT = 4 };
 constexpr size_t kMaxData = 200;
-// A vehicle's spin (proto/src/lib.rs, Pose::spin): after the epoch of its MOVE, and in a snapshot's tail
-// (SNAP_SPIN, u8 n, n times u8 entry index + spin), as i16 thousandths of a rad/s.
-constexpr uint8_t SNAP_SPIN = 1;
 constexpr float kSpinMax = 32.767f;
+
+// N12: wrap / unwrap a datagram with a 4-byte session token (TOKEN_WRAP).
+inline std::vector<uint8_t> wrapToken(uint32_t token, const std::vector<uint8_t>& dgram) {
+    if (dgram.size() < 3 || dgram[0] != 'V' || dgram[1] != 'M') return dgram;
+    std::vector<uint8_t> out;
+    out.reserve(dgram.size() + 5);
+    out.push_back('V');
+    out.push_back('M');
+    out.push_back(TOKEN_WRAP);
+    uint8_t raw[4];
+    std::memcpy(raw, &token, 4);
+    out.insert(out.end(), raw, raw + 4);
+    out.insert(out.end(), dgram.begin() + 2, dgram.end());
+    return out;
+}
+
+inline bool unwrapToken(const uint8_t* b, size_t n, uint32_t& token, std::vector<uint8_t>& inner) {
+    if (n < 8 || b[0] != 'V' || b[1] != 'M' || b[2] != TOKEN_WRAP) return false;
+    std::memcpy(&token, b + 3, 4);
+    inner.clear();
+    inner.reserve(n - 5);
+    inner.push_back('V');
+    inner.push_back('M');
+    inner.insert(inner.end(), b + 7, b + n);
+    return true;
+}
 
 // `a - b` for shared-clock times (wrapping u32 milliseconds).
 int32_t tdiff(uint32_t a, uint32_t b) { return static_cast<int32_t>(a - b); }
@@ -173,13 +205,23 @@ struct RelSend {
     std::map<uint32_t, std::pair<Item, uint64_t>> pending;  // seq -> item, when last sent (0: never)
     std::map<uint32_t, uint64_t> firstSent;                  // items sent only once: when (they measure the round trip)
     double srtt = -1;                                        // smoothed round trip, ms (-1: none yet)
+    double rttvar = -1;                                      // N2: RFC 6298 RTT variance
     bool adaptive = true;
+    bool rtoMode = false;                                    // N2: srtt + 4*rttvar
+    bool fastRetransmit = false;                             // N2: resend immediately on ACK mask hole
+    uint32_t fastResents = 0;
+    std::map<uint32_t, uint64_t> fastDue;
     uint64_t resendMs = 200, minResendMs = 60;
     uint32_t push(const Item& it) {
         pending[next] = {it, 0};
         return next++;
     }
     uint64_t resendAfter() const {
+        if (rtoMode && srtt >= 0) {
+            double rto = rttvar >= 0 ? srtt + 4.0 * rttvar : srtt * 2.0;
+            uint64_t w = static_cast<uint64_t>(std::lround(rto));
+            return w < 40 ? 40 : w > 500 ? 500 : w;
+        }
         if (!adaptive || srtt < 0) return resendMs;
         uint64_t w = static_cast<uint64_t>(srtt * 2.0) + 30;
         return w < minResendMs ? minResendMs : w > resendMs ? resendMs : w;
@@ -187,11 +229,18 @@ struct RelSend {
     template <typename F> void due(uint64_t now, size_t max, F send) {
         size_t n = 0;
         uint64_t wait = resendAfter();
+        uint64_t fastCool = srtt >= 0 ? static_cast<uint64_t>(std::max(25.0, std::min(150.0, srtt * 0.6))) : 40;
         for (auto& [seq, e] : pending) {
             if (n >= max) break;
-            if (e.second && now - e.second < wait) continue;
             if (e.second) {
+                auto fi = fastDue.find(seq);
+                bool isFast = fastRetransmit && fi != fastDue.end() && now >= fi->second && (now - e.second) >= fastCool;
+                if (!isFast && now - e.second < wait) continue;
                 ++resent;
+                if (isFast) {
+                    ++fastResents;
+                    fastDue.erase(fi);
+                }
                 firstSent.erase(seq);
             } else {
                 firstSent[seq] = now;
@@ -205,22 +254,39 @@ struct RelSend {
         }
     }
     void ackOne(uint32_t seq, uint64_t now) {
+        fastDue.erase(seq);
         if (!pending.erase(seq)) return;
         auto f = firstSent.find(seq);
         if (f == firstSent.end()) return;
         if (now) {
             double rtt = static_cast<double>(now - f->second);
-            srtt = srtt < 0 ? rtt : srtt * 0.875 + rtt * 0.125;
+            if (srtt < 0) {
+                srtt = rtt;
+                rttvar = rtt * 0.5;
+            } else {
+                rttvar = rttvar < 0 ? std::fabs(srtt - rtt) : rttvar * 0.75 + std::fabs(srtt - rtt) * 0.25;
+                srtt = srtt * 0.875 + rtt * 0.125;
+            }
         }
         firstSent.erase(f);
     }
     // now 0: no round trip sample (an older caller).
     void onAck(uint32_t upto, uint32_t mask, uint64_t now = 0) {
         std::vector<uint32_t> acked;
+        uint32_t highest = upto;
         for (auto it = pending.begin(); it != pending.end() && it->first <= upto; ++it) acked.push_back(it->first);
         for (uint32_t i = 0; i < 32; ++i)
-            if (mask & (1u << i)) acked.push_back(upto + 2 + i);
+            if (mask & (1u << i)) {
+                uint32_t s = upto + 2 + i;
+                acked.push_back(s);
+                highest = s;
+            }
         for (uint32_t s : acked) ackOne(s, now);
+        if (fastRetransmit && mask != 0) {
+            for (auto& [seq, e] : pending) {
+                if (e.second && static_cast<int32_t>(highest - seq) > 0) fastDue.emplace(seq, now);
+            }
+        }
     }
 };
 

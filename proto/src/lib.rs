@@ -89,6 +89,21 @@ pub const REFUSE: u8 = 11;
 pub const SNAPSHOT: u8 = 12;
 pub const REL: u8 = 20;
 pub const ACK: u8 = 21;
+/// Multiple reliable items in one datagram plus a piggybacked ACK (negotiated via `KIND_HELLO_NET` `NET_BATCH`).
+pub const REL_BATCH: u8 = 22;
+/// Session-token wrapper against IP spoofing: `VM`, `TOKEN_WRAP`, `u32 token`, then inner type + body (`NET_TOKEN`).
+pub const TOKEN_WRAP: u8 = 23;
+/// Compact quantized / delta snapshot (`NET_QUANT` / `NET_DELTA`, N3/N4).
+pub const SNAPSHOT_QUANT: u8 = 24;
+
+// Field presence bits for `SNAPSHOT_QUANT` entries.
+pub const Q_POS: u8 = 1 << 0;
+pub const Q_POS_DELTA: u8 = 1 << 1;
+pub const Q_HEADING: u8 = 1 << 2;
+pub const Q_VEL: u8 = 1 << 3;
+pub const Q_FLAGS: u8 = 1 << 4;
+pub const Q_ROT: u8 = 1 << 5;
+pub const Q_SPIN: u8 = 1 << 6;
 /// Anyone to server, no HELLO needed: what are you? (u64 asker's time). Answered with INFO_REPLY.
 pub const INFO: u8 = 6;
 pub const INFO_REPLY: u8 = 13;
@@ -207,6 +222,8 @@ pub struct Pose {
 /// A snapshot's tail, after its entries: `SNAP_SPIN`, u8 n, then n times (u8 entry index, spin). An older receiver
 /// reads its entries and stops there.
 pub const SNAP_SPIN: u8 = 1;
+/// Optional snapshot tail after entries (and after `SNAP_SPIN` if present): `SNAP_ACK`, u32 upto, u32 mask.
+pub const SNAP_ACK: u8 = 2;
 /// A spin on the wire: pitch, roll and heading rates as i16 thousandths of a radian a second.
 pub const SPIN_SIZE: usize = 6;
 /// The fastest spin the wire carries (rad/s, about 5 turns a second); faster is sent as this.
@@ -303,6 +320,8 @@ pub enum Msg {
     Refuse { reason: String },
     Snapshot { tick: u32, moved: Vec<Moved> },
     Rel { seq: u32, item: Item },
+    /// Multiple reliable items in one datagram with a piggybacked ACK (`NET_BATCH`).
+    RelBatch { ack_upto: u32, ack_mask: u32, items: Vec<(u32, Item)> },
     /// Every reliable item up to `upto` arrived; bit i of `mask`: item `upto + 2 + i` arrived too.
     Ack { upto: u32, mask: u32 },
     /// Client to server: one Opus frame for the members of `channels` (and those listening to
@@ -572,6 +591,17 @@ impl Msg {
                 w.item(item);
                 w.0
             }
+            Msg::RelBatch { ack_upto, ack_mask, items } => {
+                let mut w = W::new(REL_BATCH);
+                w.u32(*ack_upto);
+                w.u32(*ack_mask);
+                w.u8(items.len().min(255) as u8);
+                for (seq, item) in items.iter().take(255) {
+                    w.u32(*seq);
+                    w.item(item);
+                }
+                w.0
+            }
             Msg::Ack { upto, mask } => {
                 let mut w = W::new(ACK);
                 w.u32(*upto);
@@ -663,6 +693,16 @@ impl Msg {
                 Msg::Snapshot { tick, moved }
             }
             REL => Msg::Rel { seq: r.u32()?, item: r.item()? },
+            REL_BATCH => {
+                let ack_upto = r.u32()?;
+                let ack_mask = r.u32()?;
+                let n = r.u8()? as usize;
+                let mut items = Vec::with_capacity(n);
+                for _ in 0..n {
+                    items.push((r.u32()?, r.item()?));
+                }
+                Msg::RelBatch { ack_upto, ack_mask, items }
+            }
             ACK => Msg::Ack { upto: r.u32()?, mask: r.u32()? },
             VOICE => {
                 let (seq, flags, range) = (r.u16()?, r.u8()?, r.f32()?);
@@ -697,6 +737,329 @@ impl Msg {
             return None;
         }
         Some(u16::from_le_bytes([b[AT], b[AT + 1]]))
+    }
+
+    /// Encodes a SNAPSHOT with an optional piggybacked ACK tail (`SNAP_ACK`) for `NET_BATCH` peers.
+    pub fn snapshot_with_ack(tick: u32, moved: &[Moved], ack: Option<(u32, u32)>) -> Vec<u8> {
+        let mut b = Msg::Snapshot { tick, moved: moved.to_vec() }.encode();
+        if let Some((upto, mask)) = ack {
+            b.push(SNAP_ACK);
+            b.extend_from_slice(&upto.to_le_bytes());
+            b.extend_from_slice(&mask.to_le_bytes());
+        }
+        b
+    }
+
+    /// Reads a piggybacked ACK tail (`SNAP_ACK`) from a SNAPSHOT datagram, if present.
+    pub fn snapshot_ack(b: &[u8]) -> Option<(u32, u32)> {
+        if b.len() < 8 || b[..2] != MAGIC || b[2] != SNAPSHOT {
+            return None;
+        }
+        let n = b[7] as usize;
+        let mut at = 8 + n * (2 + 4 + Pose::SIZE);
+        if at > b.len() {
+            return None;
+        }
+        if b.get(at) == Some(&SNAP_SPIN) {
+            let spins = *b.get(at + 1)? as usize;
+            at += 2 + spins * (1 + SPIN_SIZE);
+        }
+        if b.get(at) == Some(&SNAP_ACK) && b.len() >= at + 9 {
+            let upto = u32::from_le_bytes(b[at + 1..at + 5].try_into().ok()?);
+            let mask = u32::from_le_bytes(b[at + 5..at + 9].try_into().ok()?);
+            return Some((upto, mask));
+        }
+        None
+    }
+
+    /// Wraps an encoded VI:MP datagram with a 4-byte per-session token (`TOKEN_WRAP`, N12).
+    pub fn wrap_token(token: u32, dgram: &[u8]) -> Vec<u8> {
+        if dgram.len() < 3 || dgram[..2] != MAGIC {
+            return dgram.to_vec();
+        }
+        let mut out = Vec::with_capacity(dgram.len() + 5);
+        out.extend_from_slice(&MAGIC);
+        out.push(TOKEN_WRAP);
+        out.extend_from_slice(&token.to_le_bytes());
+        out.extend_from_slice(&dgram[2..]);
+        out
+    }
+
+    /// Unwraps a `TOKEN_WRAP` datagram into `(token, inner_dgram)`.
+    pub fn unwrap_token(dgram: &[u8]) -> Option<(u32, Vec<u8>)> {
+        if dgram.len() < 8 || dgram[..2] != MAGIC || dgram[2] != TOKEN_WRAP {
+            return None;
+        }
+        let token = u32::from_le_bytes(dgram[3..7].try_into().ok()?);
+        let mut inner = Vec::with_capacity(dgram.len() - 5);
+        inner.extend_from_slice(&MAGIC);
+        inner.extend_from_slice(&dgram[7..]);
+        Some((token, inner))
+    }
+
+    /// Encodes a `SNAPSHOT_QUANT` datagram (N3 quantized pose ~18 bytes, or N4 delta against `baselines` at `base_tick`),
+    /// with optional piggybacked ACK (`upto`, `mask`). Returns encoded datagrams.
+    pub fn encode_snapshot_quant(
+        tick: u32,
+        moved: &[Moved],
+        baselines: Option<(u32, &std::collections::HashMap<u16, Pose>)>,
+        ack: Option<(u32, u32)>,
+        max_bytes: usize,
+    ) -> Vec<Vec<u8>> {
+        fn put_i24(w: &mut Vec<u8>, v: i32) {
+            let c = v.clamp(-8_388_607, 8_388_607);
+            let b = c.to_le_bytes();
+            w.extend_from_slice(&b[..3]);
+        }
+        fn q_ang(deg: f32) -> u16 {
+            let d = if deg.is_finite() { deg.rem_euclid(360.0) } else { 0.0 };
+            ((d / 360.0) * 65536.0).round() as u32 as u16
+        }
+        fn q_rot(deg: f32) -> i16 {
+            if deg.is_finite() {
+                (deg.clamp(-180.0, 180.0) * 100.0).round() as i16
+            } else {
+                0
+            }
+        }
+        fn q_vel(v: f32) -> i16 {
+            if v.is_finite() {
+                (v.clamp(-327.67, 327.67) * 100.0).round() as i16
+            } else {
+                0
+            }
+        }
+        fn encode_entry(m: &Moved, base: Option<&Pose>) -> Vec<u8> {
+            let p = &m.pose;
+            let mut mask = 0u8;
+            let mut body = Vec::with_capacity(28);
+            match base {
+                Some(b) => {
+                    let dx = p.pos[0] - b.pos[0];
+                    let dy = p.pos[1] - b.pos[1];
+                    let dz = p.pos[2] - b.pos[2];
+                    if dx.abs() >= 0.002 || dy.abs() >= 0.002 || dz.abs() >= 0.002 {
+                        if dx.abs() < 30.0 && dy.abs() < 30.0 && dz.abs() < 30.0 {
+                            mask |= Q_POS_DELTA;
+                            for d in [dx, dy, dz] {
+                                body.extend_from_slice(&((d * 1000.0).round() as i16).to_le_bytes());
+                            }
+                        } else {
+                            mask |= Q_POS;
+                            for v in p.pos {
+                                put_i24(&mut body, (v * 1000.0).round() as i32);
+                            }
+                        }
+                    }
+                    let dh = ((p.heading - b.heading + 540.0).rem_euclid(360.0) - 180.0).abs();
+                    if dh >= 0.05 {
+                        mask |= Q_HEADING;
+                        body.extend_from_slice(&q_ang(p.heading).to_le_bytes());
+                    }
+                    if (p.vel[0] - b.vel[0]).abs() >= 0.02
+                        || (p.vel[1] - b.vel[1]).abs() >= 0.02
+                        || (p.vel[2] - b.vel[2]).abs() >= 0.02
+                    {
+                        mask |= Q_VEL;
+                        for v in p.vel {
+                            body.extend_from_slice(&q_vel(v).to_le_bytes());
+                        }
+                    }
+                    if p.flags != b.flags {
+                        mask |= Q_FLAGS;
+                        body.push(p.flags);
+                    }
+                    if (p.rot[0] - b.rot[0]).abs() >= 0.05 || (p.rot[1] - b.rot[1]).abs() >= 0.05 {
+                        mask |= Q_ROT;
+                        body.extend_from_slice(&q_rot(p.rot[0]).to_le_bytes());
+                        body.extend_from_slice(&q_rot(p.rot[1]).to_le_bytes());
+                    }
+                    if p.spin != b.spin {
+                        if let Some(s) = &p.spin {
+                            mask |= Q_SPIN;
+                            for &v in s {
+                                body.extend_from_slice(&spin_q(v).to_le_bytes());
+                            }
+                        }
+                    }
+                }
+                None => {
+                    mask |= Q_POS | Q_HEADING | Q_VEL | Q_FLAGS;
+                    for v in p.pos {
+                        put_i24(&mut body, (v * 1000.0).round() as i32);
+                    }
+                    body.extend_from_slice(&q_ang(p.heading).to_le_bytes());
+                    for v in p.vel {
+                        body.extend_from_slice(&q_vel(v).to_le_bytes());
+                    }
+                    body.push(p.flags);
+                    if p.rot[0].abs() >= 0.05 || p.rot[1].abs() >= 0.05 {
+                        mask |= Q_ROT;
+                        body.extend_from_slice(&q_rot(p.rot[0]).to_le_bytes());
+                        body.extend_from_slice(&q_rot(p.rot[1]).to_le_bytes());
+                    }
+                    if let Some(s) = &p.spin {
+                        mask |= Q_SPIN;
+                        for &v in s {
+                            body.extend_from_slice(&spin_q(v).to_le_bytes());
+                        }
+                    }
+                }
+            }
+            let mut out = Vec::with_capacity(7 + body.len());
+            out.extend_from_slice(&m.net.to_le_bytes());
+            out.extend_from_slice(&m.t.to_le_bytes());
+            out.push(mask);
+            out.extend_from_slice(&body);
+            out
+        }
+
+        let max_bytes = max_bytes.max(128);
+        let mut out = Vec::new();
+        let mut ack_rem = ack;
+        let base_tick = baselines.map(|(bt, _)| bt).unwrap_or(0);
+        let base_map = baselines.map(|(_, m)| m);
+        if moved.is_empty() {
+            let mut d = vec![MAGIC[0], MAGIC[1], SNAPSHOT_QUANT];
+            d.extend_from_slice(&tick.to_le_bytes());
+            d.push(0); // count
+            let mut flags = 0u8;
+            if ack_rem.is_some() {
+                flags |= 1;
+            }
+            if base_tick != 0 {
+                flags |= 2;
+            }
+            d.push(flags);
+            if let Some((u, m)) = ack_rem.take() {
+                d.extend_from_slice(&u.to_le_bytes());
+                d.extend_from_slice(&m.to_le_bytes());
+            }
+            if base_tick != 0 {
+                d.extend_from_slice(&base_tick.to_le_bytes());
+            }
+            out.push(d);
+            return out;
+        }
+        let mut idx = 0;
+        while idx < moved.len() {
+            let a = ack_rem.take();
+            let mut d = vec![MAGIC[0], MAGIC[1], SNAPSHOT_QUANT];
+            d.extend_from_slice(&tick.to_le_bytes());
+            let count_at = d.len();
+            d.push(0); // count placeholder
+            let mut flags = 0u8;
+            if a.is_some() {
+                flags |= 1;
+            }
+            if base_tick != 0 {
+                flags |= 2;
+            }
+            d.push(flags);
+            if let Some((u, m)) = a {
+                d.extend_from_slice(&u.to_le_bytes());
+                d.extend_from_slice(&m.to_le_bytes());
+            }
+            if base_tick != 0 {
+                d.extend_from_slice(&base_tick.to_le_bytes());
+            }
+            let mut count = 0u8;
+            while idx < moved.len() && count < 255 {
+                let m = &moved[idx];
+                let entry = encode_entry(m, base_map.and_then(|b| b.get(&m.net)));
+                if count > 0 && d.len() + entry.len() > max_bytes {
+                    break;
+                }
+                d.extend_from_slice(&entry);
+                count += 1;
+                idx += 1;
+            }
+            d[count_at] = count;
+            out.push(d);
+        }
+        out
+    }
+
+    /// Decodes a `SNAPSHOT_QUANT` datagram using `base_lookup` for the packet's `base_tick`.
+    /// Returns `(tick, ack, moved)`.
+    pub fn decode_snapshot_quant(
+        b: &[u8],
+        base_lookup: impl Fn(u32, u16) -> Option<Pose>,
+    ) -> Option<(u32, Option<(u32, u32)>, Vec<Moved>)> {
+        if b.len() < 9 || b[..2] != MAGIC || b[2] != SNAPSHOT_QUANT {
+            return None;
+        }
+        let mut r = R(&b[3..]);
+        let tick = r.u32()?;
+        let count = r.u8()? as usize;
+        let flags = r.u8()?;
+        let ack = if (flags & 1) != 0 { Some((r.u32()?, r.u32()?)) } else { None };
+        let base_tick = if (flags & 2) != 0 { r.u32()? } else { 0 };
+        let read_i24 = |r: &mut R| -> Option<i32> {
+            let b = r.take(3)?;
+            let mut v = (b[0] as i32) | ((b[1] as i32) << 8) | ((b[2] as i32) << 16);
+            if (v & 0x80_0000) != 0 {
+                v |= !0xFF_FFFF;
+            }
+            Some(v)
+        };
+        let mut moved = Vec::with_capacity(count);
+        for _ in 0..count {
+            let net = r.u16()?;
+            let t = r.u32()?;
+            let mask = r.u8()?;
+            let mut p = if base_tick != 0 { base_lookup(base_tick, net).unwrap_or_default() } else { Pose::default() };
+            if (mask & Q_POS) != 0 {
+                p.pos = [
+                    read_i24(&mut r)? as f32 / 1000.0,
+                    read_i24(&mut r)? as f32 / 1000.0,
+                    read_i24(&mut r)? as f32 / 1000.0,
+                ];
+            } else if (mask & Q_POS_DELTA) != 0 {
+                p.pos[0] += (r.u16()? as i16) as f32 / 1000.0;
+                p.pos[1] += (r.u16()? as i16) as f32 / 1000.0;
+                p.pos[2] += (r.u16()? as i16) as f32 / 1000.0;
+            }
+            if (mask & Q_HEADING) != 0 {
+                p.heading = (r.u16()? as f32) * (360.0 / 65536.0);
+            }
+            if (mask & Q_VEL) != 0 {
+                p.vel = [
+                    (r.u16()? as i16) as f32 / 100.0,
+                    (r.u16()? as i16) as f32 / 100.0,
+                    (r.u16()? as i16) as f32 / 100.0,
+                ];
+            }
+            if (mask & Q_FLAGS) != 0 {
+                p.flags = r.u8()?;
+            }
+            if (mask & Q_ROT) != 0 {
+                p.rot = [(r.u16()? as i16) as f32 / 100.0, (r.u16()? as i16) as f32 / 100.0];
+            }
+            if (mask & Q_SPIN) != 0 {
+                p.spin = Some(r.spin()?);
+            }
+            moved.push(Moved { net, t, pose: p });
+        }
+        Some((tick, ack, moved))
+    }
+
+    /// Encodes an ACK with an optional confirmed `snap_tick` (for N4 delta pose baseline confirmation).
+    pub fn ack_with_snap(upto: u32, mask: u32, snap_tick: Option<u32>) -> Vec<u8> {
+        let mut b = Msg::Ack { upto, mask }.encode();
+        if let Some(st) = snap_tick {
+            b.extend_from_slice(&st.to_le_bytes());
+        }
+        b
+    }
+
+    /// Reads the optional `snap_tick` appended to an `ACK` datagram.
+    pub fn ack_snap_tick(b: &[u8]) -> Option<u32> {
+        if b.len() >= 15 && b[..2] == MAGIC && b[2] == ACK {
+            Some(u32::from_le_bytes(b[11..15].try_into().ok()?))
+        } else {
+            None
+        }
     }
 
     /// The protocol version a HELLO asks for, even from a client too old to decode (v1 HELLO
@@ -1064,10 +1427,24 @@ pub fn read_melee(d: &[u8]) -> Option<(u8, u16, u64, [f32; 3])> {
 
 // ---- the reliable channel -------------------------------------------------------------------------
 
+impl Item {
+    /// Encoded byte length of this item on the wire.
+    pub fn wire_size(&self) -> usize {
+        match self {
+            Item::Entity { .. } => 1 + 2 + 2 + 1 + 2,
+            Item::Gone { .. } => 1 + 2,
+            Item::Node { data, .. } => 1 + 2 + 1 + 2 + 1 + data.len().min(MAX_DATA),
+            Item::Event { data, .. } => 1 + 2 + 4 + 1 + 1 + data.len().min(MAX_DATA),
+            Item::Claim { .. } => 1 + 2 + 1,
+            Item::Blob { data, .. } => 1 + 1 + 1 + 1 + data.len().min(MAX_DATA),
+        }
+    }
+}
+
 /// The sending half of a reliable channel: items numbered from 1, sent again until an ACK covers them:
 /// after `resend_ms`, or with `adaptive` (the default) after twice the measured round trip plus 30 ms, between
-/// `min_resend_ms` and `resend_ms`. The channel hands items over in order, so a lost one holds back every item
-/// after it until it is sent again: on a 40 ms round trip that wait was 200 ms, now 110.
+/// `min_resend_ms` and `resend_ms`. With `rto_mode` (N2), uses Jacobson/Karels SRTT + 4*RTTVAR (RFC 6298),
+/// and with `fast_retransmit` (N2) resends immediately when an ACK mask reports a hole.
 #[derive(Debug)]
 pub struct RelSend {
     next: u32,
@@ -1075,12 +1452,26 @@ pub struct RelSend {
     pub resend_ms: u64,
     pub min_resend_ms: u64,
     pub adaptive: bool,
+    /// N2: RFC 6298 Jacobson/Karels RTO (`srtt + 4 * rttvar`, clamped 40..500 ms).
+    pub rto_mode: bool,
+    /// N2: immediately retransmit an unacked item when a higher sequence number is acked in the mask.
+    pub fast_retransmit: bool,
     /// How many items went out more than once (for the stats and the tests).
     pub resent: u64,
+    /// How many resends were triggered by ACK-gap fast retransmit.
+    pub fast_resents: u64,
+    /// Total reliable transmissions (initial + resends), used with `loss_ema` for N10 congestion control.
+    pub sent_total: u64,
+    /// Smoothed loss ratio (0.0..1.0) estimated from retransmissions vs sends.
+    pub loss_ema: f64,
     /// When each item still pending went out, if only once (an ack of a resent item says nothing of the round trip).
     first_sent: BTreeMap<u32, u64>,
+    /// Items flagged for fast retransmit because a higher seq was acked while they remain pending.
+    fast_due: BTreeMap<u32, u64>,
     /// The smoothed round trip (ms) measured from acks, once there is one.
     pub srtt: Option<f64>,
+    /// Round-trip variance (ms) for RFC 6298 RTO.
+    pub rttvar: Option<f64>,
     last_now: u64,
 }
 
@@ -1092,9 +1483,16 @@ impl Default for RelSend {
             resend_ms: 200,
             min_resend_ms: 60,
             adaptive: true,
+            rto_mode: false,
+            fast_retransmit: false,
             resent: 0,
+            fast_resents: 0,
+            sent_total: 0,
+            loss_ema: 0.0,
             first_sent: BTreeMap::new(),
+            fast_due: BTreeMap::new(),
             srtt: None,
+            rttvar: None,
             last_now: 0,
         }
     }
@@ -1110,34 +1508,86 @@ impl RelSend {
 
     /// How long an item waits for its ack before it goes again.
     pub fn resend_after(&self) -> u64 {
+        if self.rto_mode {
+            return match (self.srtt, self.rttvar) {
+                (Some(s), Some(v)) => ((s + 4.0 * v).round() as u64).clamp(40, 500),
+                (Some(s), None) => ((s * 2.0).round() as u64).clamp(40, 500),
+                _ => self.resend_ms,
+            };
+        }
         match self.srtt {
             Some(r) if self.adaptive => ((r * 2.0) as u64 + 30).clamp(self.min_resend_ms, self.resend_ms.max(self.min_resend_ms)),
             _ => self.resend_ms,
         }
     }
 
-    /// The messages to send now: new items, and old ones not acked within `resend_after`.
-    /// At most `max` (a burst limit), oldest first.
-    pub fn due(&mut self, now_ms: u64, max: usize) -> Vec<Msg> {
+    /// Collects due `(seq, Item)` pairs (initial sends, fast retransmits, and RTO timeouts), up to `max`.
+    fn collect_due(&mut self, now_ms: u64, max: usize) -> Vec<(u32, Item)> {
         self.last_now = self.last_now.max(now_ms);
         let wait = self.resend_after();
+        let fast_cool = self.srtt.map_or(40, |s| (s * 0.6).round().clamp(25.0, 150.0) as u64);
         let mut out = Vec::new();
         for (&seq, (item, sent)) in self.pending.iter_mut() {
             if out.len() >= max {
                 break;
             }
             match sent {
-                Some(t) if now_ms.saturating_sub(*t) < wait => continue,
-                Some(_) => {
+                Some(t) => {
+                    let is_fast = self.fast_retransmit
+                        && self.fast_due.get(&seq).is_some_and(|&marked| now_ms >= marked)
+                        && now_ms.saturating_sub(*t) >= fast_cool;
+                    if !is_fast && now_ms.saturating_sub(*t) < wait {
+                        continue;
+                    }
                     self.resent += 1;
+                    if is_fast {
+                        self.fast_resents += 1;
+                        self.fast_due.remove(&seq);
+                    }
                     self.first_sent.remove(&seq);
+                    self.loss_ema = self.loss_ema * 0.9 + 0.1;
                 }
                 None => {
                     self.first_sent.insert(seq, now_ms);
+                    self.loss_ema *= 0.95;
                 }
             }
+            self.sent_total += 1;
             *sent = Some(now_ms);
-            out.push(Msg::Rel { seq, item: item.clone() });
+            out.push((seq, item.clone()));
+        }
+        out
+    }
+
+    /// The messages to send now: new items, and old ones not acked within `resend_after`.
+    /// At most `max` (a burst limit), oldest first.
+    pub fn due(&mut self, now_ms: u64, max: usize) -> Vec<Msg> {
+        self.collect_due(now_ms, max).into_iter().map(|(seq, item)| Msg::Rel { seq, item }).collect()
+    }
+
+    /// N1: Packs due reliable items into `Msg::RelBatch` datagrams up to `max_bytes` each, piggybacking
+    /// `(ack_upto, ack_mask)` on every batch.
+    pub fn due_batches(&mut self, now_ms: u64, max_items: usize, max_bytes: usize, ack_upto: u32, ack_mask: u32) -> Vec<Msg> {
+        let items = self.collect_due(now_ms, max_items);
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let max_bytes = max_bytes.max(256);
+        let mut out = Vec::new();
+        let mut cur: Vec<(u32, Item)> = Vec::new();
+        // header: VM (2) + type (1) + ack_upto (4) + ack_mask (4) + count (1) = 12 bytes
+        let mut size = 12usize;
+        for (seq, item) in items {
+            let need = 4 + item.wire_size();
+            if !cur.is_empty() && (size + need > max_bytes || cur.len() >= 255) {
+                out.push(Msg::RelBatch { ack_upto, ack_mask, items: std::mem::take(&mut cur) });
+                size = 12;
+            }
+            size += need;
+            cur.push((seq, item));
+        }
+        if !cur.is_empty() {
+            out.push(Msg::RelBatch { ack_upto, ack_mask, items: cur });
         }
         out
     }
@@ -1152,25 +1602,49 @@ impl RelSend {
     pub fn on_ack_at(&mut self, upto: u32, mask: u32, now: u64) {
         self.last_now = self.last_now.max(now);
         let mut acked: Vec<u32> = self.pending.range(..=upto).map(|(&s, _)| s).collect();
+        let mut highest_acked = upto;
         for i in 0..32 {
             if mask & (1 << i) != 0 {
-                acked.push(upto.wrapping_add(2 + i));
+                let s = upto.wrapping_add(2 + i);
+                acked.push(s);
+                highest_acked = s;
             }
         }
         for s in acked {
+            self.fast_due.remove(&s);
             if self.pending.remove(&s).is_some() {
                 if let Some(t) = self.first_sent.remove(&s) {
                     let rtt = now.saturating_sub(t) as f64;
-                    self.srtt = Some(match self.srtt {
-                        Some(r) => r * 0.875 + rtt * 0.125,
-                        None => rtt,
-                    });
+                    match (self.srtt, self.rttvar) {
+                        (Some(sr), Some(rv)) => {
+                            let err = (sr - rtt).abs();
+                            self.rttvar = Some(rv * 0.75 + err * 0.25);
+                            self.srtt = Some(sr * 0.875 + rtt * 0.125);
+                        }
+                        (Some(sr), None) => {
+                            self.rttvar = Some((sr - rtt).abs());
+                            self.srtt = Some(sr * 0.875 + rtt * 0.125);
+                        }
+                        _ => {
+                            self.srtt = Some(rtt);
+                            self.rttvar = Some(rtt * 0.5);
+                        }
+                    }
                 }
             }
         }
         // Wrapped sequence numbers below `upto` (the range above misses them): as before, everything up to it.
         self.pending.retain(|&s, _| s.wrapping_sub(upto) as i32 > 0);
         self.first_sent.retain(|s, _| self.pending.contains_key(s));
+        self.fast_due.retain(|s, _| self.pending.contains_key(s));
+        // N2: if a higher sequence number was acked while earlier items remain pending, mark the holes for fast resend.
+        if self.fast_retransmit && mask != 0 {
+            for (&s, (_, sent)) in &self.pending {
+                if sent.is_some() && highest_acked.wrapping_sub(s) as i32 > 0 {
+                    self.fast_due.entry(s).or_insert(now);
+                }
+            }
+        }
     }
 
     pub fn unacked(&self) -> usize {
@@ -1213,7 +1687,7 @@ impl RelRecv {
         out
     }
 
-    pub fn ack(&self) -> Msg {
+    pub fn ack_pair(&self) -> (u32, u32) {
         let upto = self.next.wrapping_sub(1);
         let mut mask = 0u32;
         for i in 0..32 {
@@ -1221,7 +1695,21 @@ impl RelRecv {
                 mask |= 1 << i;
             }
         }
+        (upto, mask)
+    }
+
+    pub fn ack(&self) -> Msg {
+        let (upto, mask) = self.ack_pair();
         Msg::Ack { upto, mask }
+    }
+
+    /// Clears the pending ACK flag when an ACK was piggybacked on another datagram (N1).
+    pub fn clear_ack_due(&mut self) {
+        self.ack_due = false;
+    }
+
+    pub fn is_ack_due(&self) -> bool {
+        self.ack_due
     }
 
     /// An ACK, if anything arrived since the last one.
@@ -1552,5 +2040,107 @@ mod tests {
         assert_eq!(read_melee(&e), Some((1, 3, 0xA271_9263, [1.5, 0.0, -2.0])));
         assert_eq!(read_melee(&[0, 0, 0]), Some((0, 0, 0, [0.0; 3])));
         assert_eq!(read_melee(&[1]), None);
+    }
+
+    #[test]
+    fn n1_rel_batch_and_piggyback_ack_round_trip() {
+        let mut s = RelSend::default();
+        for i in 1..=12u16 {
+            s.push(Item::Node { net: i, node: NODE_OUTFIT, version: 1, data: vec![0xAB; 180] });
+        }
+        let batches = s.due_batches(100, 32, SNAPSHOT_MAX_BYTES, 7, 0b101);
+        assert!(batches.len() >= 2 && batches.len() <= 4, "packed into {} batches", batches.len());
+        let mut total = 0;
+        for m in &batches {
+            let b = m.encode();
+            assert!(b.len() <= SNAPSHOT_MAX_BYTES, "{} bytes", b.len());
+            assert_eq!(Msg::decode(&b), Some(m.clone()));
+            if let Msg::RelBatch { ack_upto, ack_mask, items } = m {
+                assert_eq!((*ack_upto, *ack_mask), (7, 0b101));
+                total += items.len();
+            }
+        }
+        assert_eq!(total, 12);
+        // SNAPSHOT with piggybacked ACK tail (with and without spin tail).
+        let snap_plain = Msg::snapshot_with_ack(5, &[Moved { net: 1, t: 10, pose: pose(1.0) }], Some((11, 0b11)));
+        assert_eq!(Msg::snapshot_ack(&snap_plain), Some((11, 0b11)));
+        assert!(matches!(Msg::decode(&snap_plain), Some(Msg::Snapshot { tick: 5, .. })));
+        let spun = Pose { spin: Some([0.1, 0.2, 0.3]), ..pose(2.0) };
+        let snap_spin = Msg::snapshot_with_ack(6, &[Moved { net: 2, t: 20, pose: spun }], Some((42, 0xF)));
+        assert_eq!(Msg::snapshot_ack(&snap_spin), Some((42, 0xF)));
+        assert!(matches!(Msg::decode(&snap_spin), Some(Msg::Snapshot { tick: 6, .. })));
+    }
+
+    #[test]
+    fn n2_rto_and_fast_retransmit_on_ack_gap() {
+        let mut s = RelSend { rto_mode: true, fast_retransmit: true, ..RelSend::default() };
+        s.push(Item::Gone { net: 1 });
+        s.push(Item::Gone { net: 2 });
+        assert_eq!(s.due(100, 16).len(), 2);
+        // Seq 2 arrives at t=140 while seq 1 is missing (hole in mask).
+        s.on_ack_at(0, 1, 140);
+        // Fast retransmit triggers immediately (40 ms since initial send >= fast_cool 25 ms), well before RTO.
+        let fast = s.due(140, 16);
+        assert_eq!(fast, vec![Msg::Rel { seq: 1, item: Item::Gone { net: 1 } }]);
+        assert_eq!(s.fast_resents, 1);
+        // Cooldown prevents spamming another fast retransmit right away.
+        assert!(s.due(150, 16).is_empty());
+        // Measure RTT with variance: RTO follows SRTT + 4*RTTVAR.
+        for k in 0..10u64 {
+            let seq = s.push(Item::Gone { net: 3 });
+            let t0 = 500 + k * 200;
+            assert!(!s.due(t0, 16).is_empty());
+            let rtt = if k % 2 == 0 { 40 } else { 80 };
+            s.on_ack_at(seq, 0, t0 + rtt);
+        }
+        let rto = s.resend_after();
+        assert!((80..=250).contains(&rto), "rto={rto}");
+    }
+
+    #[test]
+    fn n12_session_token_wrap_round_trip() {
+        let raw = Msg::Ping { t: 999 }.encode();
+        let wrapped = Msg::wrap_token(0xDEAD_BEEF, &raw);
+        assert_eq!(wrapped.len(), raw.len() + 5);
+        assert_eq!(Msg::unwrap_token(&wrapped), Some((0xDEAD_BEEF, raw)));
+        assert_eq!(Msg::unwrap_token(b"VM\x04"), None);
+    }
+
+    #[test]
+    fn n3_n4_quantized_and_delta_snapshot_round_trip() {
+        let p0 = Pose { pos: [1234.567, -4321.123, 18.25], heading: 123.45, vel: [12.34, -5.67, 0.25], flags: 5, rot: [0.0, 0.0], spin: None };
+        let m0 = Moved { net: 7, t: 1000, pose: p0 };
+        // N3: full quantized pose (~25 bytes entry = 18-byte pose + 7-byte header, vs 43 bytes full).
+        let chunks = Msg::encode_snapshot_quant(1, &[m0], None, Some((9, 0b10)), SNAPSHOT_MAX_BYTES);
+        assert_eq!(chunks.len(), 1);
+        assert!(chunks[0].len() < 45, "quantized snapshot should be compact, got {}", chunks[0].len());
+        let (tick, ack, dec) = Msg::decode_snapshot_quant(&chunks[0], |_, _| None).unwrap();
+        assert_eq!(tick, 1);
+        assert_eq!(ack, Some((9, 0b10)));
+        assert_eq!(dec.len(), 1);
+        for k in 0..3 {
+            assert!((dec[0].pose.pos[k] - p0.pos[k]).abs() <= 0.002);
+            assert!((dec[0].pose.vel[k] - p0.vel[k]).abs() <= 0.02);
+        }
+        assert!((dec[0].pose.heading - p0.heading).abs() <= 0.02);
+        assert_eq!(dec[0].pose.flags, p0.flags);
+
+        // N4: stationary delta (0 field bytes -> 7-byte entry!).
+        let mut tx_base = std::collections::HashMap::new();
+        tx_base.insert(7, dec[0].pose);
+        let d_still = Msg::encode_snapshot_quant(2, &[Moved { net: 7, t: 1050, pose: p0 }], Some((1, &tx_base)), None, SNAPSHOT_MAX_BYTES);
+        assert_eq!(d_still[0].len(), 13 + 7, "stationary delta entry is 7 bytes (+4 base_tick)");
+        let (_, _, dec_still) = Msg::decode_snapshot_quant(&d_still[0], |bt, net| (bt == 1).then(|| tx_base.get(&net).copied()).flatten()).unwrap();
+        for k in 0..3 {
+            assert!((dec_still[0].pose.pos[k] - p0.pos[k]).abs() <= 0.002);
+        }
+
+        // N4: small move delta (6-byte pos delta instead of 9-byte abs).
+        let mut p1 = p0;
+        p1.pos[0] += 1.5;
+        let d_move = Msg::encode_snapshot_quant(3, &[Moved { net: 7, t: 1100, pose: p1 }], Some((1, &tx_base)), None, SNAPSHOT_MAX_BYTES);
+        assert!(d_move[0].len() < chunks[0].len());
+        let (_, _, dec_move) = Msg::decode_snapshot_quant(&d_move[0], |bt, net| (bt == 1).then(|| tx_base.get(&net).copied()).flatten()).unwrap();
+        assert!((dec_move[0].pose.pos[0] - p1.pos[0]).abs() <= 0.003);
     }
 }

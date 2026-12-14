@@ -127,6 +127,31 @@ pub const KIND_PARK: u8 = 38;
 pub const KIND_HELLO_WORLD: u8 = 39;
 /// Server to client: the world's clock and weather (see `world`).
 pub const KIND_WORLD: u8 = 40;
+/// Both ways, after WELCOME: network transport capabilities (`NET_*` bitmask) and optional session token (u32,
+/// server -> client when `NET_TOKEN` is set). Older peers ignore it and stay on single-item REL / plain datagrams.
+pub const KIND_HELLO_NET: u8 = 41;
+
+/// `KIND_HELLO_NET` capability bits.
+pub const NET_BATCH: u8 = 1 << 0;
+pub const NET_QUANT: u8 = 1 << 1;
+pub const NET_DELTA: u8 = 1 << 2;
+pub const NET_TOKEN: u8 = 1 << 3;
+
+/// Encodes a `KIND_HELLO_NET` body: `u8 flags`, plus optional `u32 token` when `token != 0`.
+pub fn hello_net(flags: u8, token: u32) -> Vec<u8> {
+    let mut v = vec![flags];
+    if token != 0 {
+        v.extend_from_slice(&token.to_le_bytes());
+    }
+    v
+}
+
+/// Decodes a `KIND_HELLO_NET` body into `(flags, token)`.
+pub fn read_hello_net(b: &[u8]) -> Option<(u8, u32)> {
+    let flags = *b.first()?;
+    let token = b.get(1..5).map_or(0, |t| u32::from_le_bytes([t[0], t[1], t[2], t[3]]));
+    Some((flags, token))
+}
 
 /// The flags byte a server puts in its KIND_HELLO_VEHICLES answer (an older one sends it empty, an older client
 /// does not read it). Bit 0: it takes KIND_PARK.

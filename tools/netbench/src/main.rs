@@ -18,7 +18,8 @@ use std::net::SocketAddr;
 use std::time::Instant;
 
 use net::{Link, Profile, PROFILES};
-use play::{Playback, Stats};
+use play::{PlayCfg, Playback, Stats};
+use vimp_proto::blob;
 use vimp_proto::client::Client;
 use vimp_proto::sim::Rng;
 use vimp_proto::{appearance, rec, Pose, EVENT_JUMP, NODE_APPEARANCE, NODE_HEALTH, NODE_IDENTITY, NODE_OUTFIT, NODE_WEAPON};
@@ -34,13 +35,63 @@ struct Opts {
     seed: u64,
     /// None: adaptive (client/jitter.h); Some(ms): fixed.
     delay: Option<u32>,
+    delay_min: f32,
+    delay_max: f32,
+    delay_pct: f64,
+    delay_margin: f32,
     tick: u16,
     instant: bool,
     csv: bool,
+    // Phase 0 options (N1..N12)
+    net_batch: bool,
+    rto: bool,
+    fast_retransmit: bool,
+    quant: bool,
+    delta: bool,
+    priority: bool,
+    budget_kbps: u32,
+    congestion: bool,
+    hermite: bool,
+    extrap_ms: u32,
+    blend_back_ms: f32,
+    max_dgram: usize,
+    session_token: bool,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Opts {
+            profiles: PROFILES.to_vec(),
+            players: 8,
+            secs: 60,
+            seed: 1,
+            delay: None,
+            delay_min: 120.0,
+            delay_max: 400.0,
+            delay_pct: 0.9,
+            delay_margin: 10.0,
+            tick: 20,
+            instant: true,
+            csv: false,
+            net_batch: false,
+            rto: false,
+            fast_retransmit: false,
+            quant: false,
+            delta: false,
+            priority: false,
+            budget_kbps: 0,
+            congestion: false,
+            hermite: false,
+            extrap_ms: 250,
+            blend_back_ms: 0.0,
+            max_dgram: vimp_proto::SNAPSHOT_MAX_BYTES,
+            session_token: false,
+        }
+    }
 }
 
 fn parse_args() -> Result<Opts, String> {
-    let mut o = Opts { profiles: PROFILES.to_vec(), players: 8, secs: 60, seed: 1, delay: None, tick: 20, instant: true, csv: false };
+    let mut o = Opts::default();
     let mut a = std::env::args().skip(1);
     while let Some(k) = a.next() {
         let mut v = || a.next().ok_or(format!("{k} needs a value"));
@@ -56,9 +107,39 @@ fn parse_args() -> Result<Opts, String> {
                 let d = v()?;
                 o.delay = if d == "adaptive" { None } else { Some(d.parse().map_err(|_| "--delay adaptive|<ms>")?) };
             }
+            "--delay-min" => o.delay_min = v()?.parse().map_err(|_| "--delay-min MS")?,
+            "--delay-max" => o.delay_max = v()?.parse().map_err(|_| "--delay-max MS")?,
+            "--delay-pct" => o.delay_pct = v()?.parse().map_err(|_| "--delay-pct 0..1")?,
+            "--delay-margin" => o.delay_margin = v()?.parse().map_err(|_| "--delay-margin MS")?,
             "--tick" => o.tick = v()?.parse().map_err(|_| "--tick HZ")?,
             "--relay" => o.instant = v()? == "instant",
             "--csv" => o.csv = true,
+            "--net-batch" => o.net_batch = true,
+            "--rto" => o.rto = true,
+            "--fast-retransmit" => o.fast_retransmit = true,
+            "--pose" => match v()?.as_str() {
+                "full" => {
+                    o.quant = false;
+                    o.delta = false;
+                }
+                "quant" => {
+                    o.quant = true;
+                    o.delta = false;
+                }
+                "delta" => {
+                    o.quant = true;
+                    o.delta = true;
+                }
+                _ => return Err("--pose full|quant|delta".into()),
+            },
+            "--priority" => o.priority = true,
+            "--budget-kbps" => o.budget_kbps = v()?.parse().map_err(|_| "--budget-kbps N")?,
+            "--congestion" => o.congestion = true,
+            "--hermite" => o.hermite = true,
+            "--extrap-ms" => o.extrap_ms = v()?.parse().map_err(|_| "--extrap-ms MS")?,
+            "--blend-back-ms" => o.blend_back_ms = v()?.parse().map_err(|_| "--blend-back-ms MS")?,
+            "--max-dgram" => o.max_dgram = v()?.parse().map_err(|_| "--max-dgram BYTES")?,
+            "--session-token" => o.session_token = true,
             "-h" | "--help" => return Err(String::new()),
             _ => return Err(format!("unknown {k}")),
         }
@@ -155,14 +236,32 @@ impl Run {
             }
         }
         let rec_len = rows.last().map(|r| r.0).unwrap_or(1).max(1);
-        let cfg = Config { tick_hz: opts.tick, relay_instant: opts.instant, max: opts.players.max(2) + 1, ..Config::default() };
+        let cfg = Config {
+            tick_hz: opts.tick,
+            relay_instant: opts.instant,
+            max: opts.players.max(2) + 1,
+            net_batch: opts.net_batch,
+            net_rto: opts.rto,
+            net_fast_retransmit: opts.fast_retransmit,
+            net_quant: opts.quant,
+            net_delta: opts.delta,
+            priority_sync: opts.priority,
+            net_budget_kbps: opts.budget_kbps,
+            congestion_control: opts.congestion,
+            max_dgram_bytes: opts.max_dgram,
+            session_token: opts.session_token,
+            ..Config::default()
+        };
         let mut rng = Rng::new(opts.seed * 7919 + 1);
         let mut pl = Vec::new();
         for i in 0..opts.players + 1 {
             let ang = rng.f() * std::f64::consts::TAU;
             let r = 5.0 + rng.f() * 60.0;
+            let mut cl = Client::new(&format!("P{i}"));
+            cl.set_rto(opts.rto, opts.fast_retransmit);
+            cl.max_dgram = opts.max_dgram;
             pl.push(Player {
-                cl: Client::new(&format!("P{i}")),
+                cl,
                 up: Link::new(prof, true, opts.seed * 1000 + i as u64 * 2 + 1),
                 down: Link::new(prof, false, opts.seed * 1000 + i as u64 * 2 + 2),
                 t_off: (rng.next_u64() % rec_len),
@@ -307,6 +406,22 @@ impl Run {
                 self.pl[i].joined_at = Some(now);
                 self.by_id.insert(id, i);
                 let c = &mut self.pl[i].cl;
+                let mut net_flags = 0u8;
+                if self.opts.net_batch {
+                    net_flags |= blob::NET_BATCH;
+                }
+                if self.opts.quant || self.opts.delta {
+                    net_flags |= blob::NET_QUANT;
+                }
+                if self.opts.delta {
+                    net_flags |= blob::NET_DELTA;
+                }
+                if self.opts.session_token {
+                    net_flags |= blob::NET_TOKEN;
+                }
+                if net_flags != 0 {
+                    c.hello_net(net_flags);
+                }
                 c.set_node(id, NODE_APPEARANCE, appearance(0xFBF1_DAE4_1545_B75D, i as u64));
                 for part in 0..3u8 {
                     c.set_node(id, NODE_OUTFIT + part, outfit_part(part, i as u32 * 31 + part as u32));
@@ -347,7 +462,17 @@ impl Run {
                 self.stats.event_ms.push((now - sent) as f32);
             }
         }
-        let delay = self.opts.delay;
+        let play_cfg = PlayCfg {
+            fixed: self.opts.delay,
+            min_ms: self.opts.delay_min,
+            max_ms: self.opts.delay_max,
+            margin_ms: self.opts.delay_margin,
+            pct: self.opts.delay_pct,
+            blend_back_ms: self.opts.blend_back_ms,
+            ..PlayCfg::default()
+        };
+        let hermite = self.opts.hermite;
+        let extrap_ms = self.opts.extrap_ms;
         let measuring = self.measuring;
         let mut views = std::mem::take(&mut self.pl[i].views);
         // A remote that left (out of range) starts over when it comes back, as its copy does in the game.
@@ -358,8 +483,11 @@ impl Run {
             if who == i {
                 continue;
             }
-            let view = views.entry(net).or_insert_with(|| Playback::new(delay, now));
-            let Some((pose, delay_ms, past_newest)) = view.frame(&self.pl[i].cl.remotes[&net].timeline, st, now) else { continue };
+            let view = views.entry(net).or_insert_with(|| Playback::new(play_cfg, now));
+            let rm = self.pl[i].cl.remotes.get_mut(&net).unwrap();
+            rm.timeline.hermite = hermite;
+            rm.timeline.max_extrapolate_ms = extrap_ms;
+            let Some((pose, delay_ms, past_newest)) = view.frame(&rm.timeline, st, now) else { continue };
             // Its first 500 ms are the copy being made (counted apart: `appear`), not the network's steady state.
             if !measuring || now < view.born + 500 {
                 continue;
@@ -581,7 +709,29 @@ mod tests {
     use super::*;
 
     fn opts(players: usize, secs: u64) -> Opts {
-        Opts { profiles: Vec::new(), players, secs, seed: 1, delay: None, tick: 20, instant: true, csv: false }
+        Opts { profiles: Vec::new(), players, secs, ..Opts::default() }
+    }
+
+    #[test]
+    fn phase0_combined_options_improve_bad_network() {
+        let mut base = opts(6, 8);
+        base.seed = 2;
+        let r_base = run(&base, net::profile("bad").unwrap());
+
+        let mut opt = opts(6, 8);
+        opt.seed = 2;
+        opt.net_batch = true;
+        opt.rto = true;
+        opt.fast_retransmit = true;
+        opt.quant = true;
+        opt.hermite = true;
+        opt.blend_back_ms = 120.0;
+        opt.delay_max = 650.0;
+        opt.session_token = true;
+        let r_opt = run(&opt, net::profile("bad").unwrap());
+
+        assert!(r_opt.down_kbps < r_base.down_kbps, "quant+batch should cut down_kbps: {} vs {}", r_opt.down_kbps, r_base.down_kbps);
+        assert!(r_opt.join_ms <= r_base.join_ms + 300.0, "join {} vs {}", r_opt.join_ms, r_base.join_ms);
     }
 
     #[test]
