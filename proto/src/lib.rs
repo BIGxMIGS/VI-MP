@@ -181,6 +181,15 @@ pub const NODE_AIRCRAFT: u8 = 18;
 pub const NODE_VEH_DAMAGE: u8 = 19;
 /// S28: Ped held prop & hair/overlay: u32 prop_model, u16 bone, u8 flags, u32 hair_hash.
 pub const NODE_PED_PROPS: u8 = 20;
+/// On a player, from its owner: every weapon it carries (client/gear.h): u8 format (1), u8 n (0..48), u16 0, then n x
+/// u32 item hash. The server passes it on as any node.
+pub const NODE_LOADOUT: u8 = 21;
+/// On a player, from its owner: what it does with a gadget in hand (client/gear.h): u32 the item, u8 flags (bit 0
+/// flashlight lit), u32 item interaction state. The server passes it on as any node.
+pub const NODE_GADGET: u8 = 22;
+/// On a player, from its owner: pointing (client/gear.h): u8 1 / 0, then while pointing f32 x, y, z. The server passes
+/// it on as any node.
+pub const NODE_POINT: u8 = 23;
 
 // Event kinds (things that happen at a moment).
 pub const EVENT_JUMP: u8 = 1;
