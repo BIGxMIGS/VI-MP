@@ -476,23 +476,27 @@ pub fn read_park(b: &[u8]) -> Option<u16> {
     Some(u16::from_le_bytes(b.get(0..2)?.try_into().ok()?))
 }
 
-/// KIND_WORLD: u8 hour (0..23), u8 minute, u8 second, u8 flags (bit 0: the clock stands still), u16 the real
-/// milliseconds a game minute lasts (the game's own: 2000), u32 the weather (joaat of its name, as SET_WEATHER_TYPE
-/// takes it; 0: leave the weather alone). Longer data is read as far as it is known.
+/// KIND_WORLD: u8 hour (0..23), u8 minute, u8 second, u8 flags (bit 0: the clock stands still; bit 1: no clock,
+/// each game keeps its own), u16 the real milliseconds a game minute lasts (the game's own: 2000; real time: 60000),
+/// u32 the weather (joaat of its id, as SET_WEATHER_TYPE takes it; 0: each game keeps its own), u16 the seconds a
+/// change of weather takes (0: at once). Longer data is read as far as it is known; shorter (10 bytes) has no blend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct World {
     pub hour: u8,
     pub minute: u8,
     pub second: u8,
     pub frozen: bool,
+    pub no_clock: bool,
     pub ms_per_minute: u16,
     pub weather: u32,
+    pub blend_s: u16,
 }
 
 pub fn world(w: &World) -> Vec<u8> {
-    let mut v = vec![w.hour, w.minute, w.second, w.frozen as u8];
+    let mut v = vec![w.hour, w.minute, w.second, w.frozen as u8 | (w.no_clock as u8) << 1];
     v.extend_from_slice(&w.ms_per_minute.to_le_bytes());
     v.extend_from_slice(&w.weather.to_le_bytes());
+    v.extend_from_slice(&w.blend_s.to_le_bytes());
     v
 }
 
@@ -505,8 +509,10 @@ pub fn read_world(b: &[u8]) -> Option<World> {
         minute: b[1],
         second: b[2],
         frozen: b[3] & 1 != 0,
+        no_clock: b[3] & 2 != 0,
         ms_per_minute: u16::from_le_bytes([b[4], b[5]]),
         weather: u32::from_le_bytes(b[6..10].try_into().ok()?),
+        blend_s: b.get(10..12).map_or(0, |x| u16::from_le_bytes([x[0], x[1]])),
     })
 }
 

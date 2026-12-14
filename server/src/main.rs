@@ -36,7 +36,7 @@ fn usage() -> ! {
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
-         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_pvp_commands, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_death_messages, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage and vimp_resources); resources come from
+         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_pvp_commands, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_death_messages, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage, vimp_vehicle_keep, vimp_world, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to).
@@ -186,21 +186,10 @@ fn config() -> (String, Config, Opts) {
                         _ => log(&format!("server.cfg: vimp_world {d} is not on or off: keeping {}", if c.world { "on" } else { "off" })),
                     }
                 }
-                if let Some(v) = cfg.var("vimp_time").filter(|s| !s.trim().is_empty()) {
-                    match vimp_server::world::Clock::parse_time(&v) {
-                        Some(t) => c.world_time = t,
-                        None => log(&format!("server.cfg: vimp_time {v} is not HH:MM: keeping {:02}:{:02}", c.world_time.0, c.world_time.1)),
+                for name in vimp_server::world::CONVARS {
+                    if let Some(v) = cfg.var(name).filter(|s| !s.trim().is_empty()) {
+                        c.world_settings.push((name.to_string(), v.trim().to_string()));
                     }
-                }
-                if let Some(v) = cfg.var("vimp_time_scale").filter(|s| !s.trim().is_empty()) {
-                    match v.trim().parse::<u16>() {
-                        Ok(ms) => c.world_ms_per_minute = ms,
-                        _ => log(&format!("server.cfg: vimp_time_scale {v} is not the real ms a game minute lasts (2000 the game's own, 0 stands still): keeping {}", c.world_ms_per_minute)),
-                    }
-                }
-                if let Some(v) = cfg.var("vimp_weather") {
-                    let v = v.trim();
-                    c.world_weather = if v.eq_ignore_ascii_case("none") { String::new() } else { v.to_string() };
                 }
                 if let Some(v) = cfg.var("vimp_npc_max").filter(|s| !s.trim().is_empty()) {
                     match v.trim().parse::<usize>() {
@@ -445,6 +434,9 @@ fn handle_out(s: &mut Scripts, core: &mut Core) {
                 },
                 Out::RateLimit { name, value } => {
                     core.limits.set_convar(&name, &value);
+                }
+                Out::World { name, value } => {
+                    core.world_convar(&name, &value);
                 }
                 Out::Drop { id, reason } => {
                     let shown = if reason.trim().is_empty() { "Kicked by the server." } else { reason.trim() };

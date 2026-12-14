@@ -23,10 +23,24 @@ struct Seen {
     uint64_t t;
     float p[3];
     bool theirs;
+    bool counted = false;  // theirs, and seen here once (g_skipped)
 };
 std::vector<Seen> g_seen;
 int g_broken = 0;  // a native failed (guarded): off until the next start
 uint64_t g_told = 0, g_shown = 0, g_saidAt = 0;
+uint64_t g_sumAt = 0, g_sumTold = 0, g_sumShown = 0, g_sumSkipped = 0;  // the minute's line
+uint64_t g_skipped = 0;  // seen here but made for someone else's (not told)
+
+void summary(uint64_t now) {
+    if (now - g_sumAt < 60000) return;
+    if (g_sumAt && (g_told != g_sumTold || g_shown != g_sumShown || g_skipped != g_sumSkipped))
+        logf("explosions: last minute: %llu told, %llu shown, %llu of others' seen here and not told", (unsigned long long)(g_told - g_sumTold),
+             (unsigned long long)(g_shown - g_sumShown), (unsigned long long)(g_skipped - g_sumSkipped));
+    g_sumAt = now;
+    g_sumTold = g_told;
+    g_sumShown = g_shown;
+    g_sumSkipped = g_skipped;
+}
 
 float dist2(const float a[3], const float b[3]) {
     float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
@@ -112,6 +126,7 @@ void broken(const char* what) {
 // Every frame.
 void step(Ped me, uint64_t now) {
     if (!g_cfg.explosionSync || g_broken || g_myId < 0 || !me.valid()) return;
+    summary(now);
     forget(now);
     Vector3 c = ENTITY::GET_ENTITY_COORDS(me, FALSE);
     bool any = false;
@@ -128,6 +143,10 @@ void step(Ped me, uint64_t now) {
             if (dist2(s.p, p) < (s.theirs ? kTheirsM * kTheirsM : kSameM * kSameM)) same = &s;
         if (same) {
             if (!same->theirs) same->t = now;  // the same one, still going
+            else if (!same->counted) {
+                same->counted = true;
+                ++g_skipped;
+            }
             continue;
         }
         g_seen.push_back({now, {p[0], p[1], p[2]}, false});

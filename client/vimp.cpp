@@ -301,11 +301,12 @@ struct Settings {
     int mapLift = 200;                       // map_lift: how far the badge and the chat go up meanwhile (0: as before)
     bool mapLiftVehicle = true;              // map_lift_vehicle=0: not lifted in a vehicle (the minimap is up there)
     int passengerKey = 'G';                  // passenger_key: into the nearest car's free passenger seat (none: off)
-    bool carPark = true;                     // car_park=0: a car of ours left behind goes from the others' games, as before
-    bool explosionSync = true;               // explosion_sync=0: explosions are neither told nor shown, as before (boom.h)
+    // Off by default until each is tried in game (docs/SYNC-V2.md, world pass 1); then on in the next beta.
+    bool carPark = false;                    // car_park=1: a car of ours left behind stays in the others' games (kept by the server)
+    bool explosionSync = false;              // explosion_sync=1: explosions told and shown between games (boom.h)
     float explosionDamage = 0.0f;            // explosion_damage: how much another game's explosion harms here (0: none)
-    bool vehWreck = true;                    // veh_wreck=0: a car that blew up stays whole in the others' games, as before
-    bool worldSync = true;                   // world_sync=0: the server's clock and weather are not taken (worldsync.h)
+    bool vehWreck = false;                   // veh_wreck=1: a car that blew up in its driver's game blows up in ours
+    bool worldSync = false;                  // world_sync=1: the server's clock and weather (worldsync.h)
     int passengerSeats = 1;                  // passenger_seats=model (1): no more people than the model's seats; max (0): as beta.3
     bool passengerStay = true;               // passenger_stay=0: the game may move a passenger to an empty driver's seat, as beta.3
     int passengerFlag = 184;                 // passenger_flag: the ped flag set while riding by G (0: none)
@@ -767,11 +768,11 @@ void loadSettings() {
     g_cfg.meleeBlame = iniString("melee_blame", "1") != "0";
     g_cfg.meleeReact = iniString("melee_react", "1") == "0" ? 0 : 1;
     g_cfg.weaponDropSync = iniString("weapon_drop_sync", "1") != "0";
-    g_cfg.carPark = iniString("car_park", "1") != "0";
-    g_cfg.explosionSync = iniString("explosion_sync", "1") != "0";
+    g_cfg.carPark = iniString("car_park", "0") == "1";
+    g_cfg.explosionSync = iniString("explosion_sync", "0") == "1";
     g_cfg.explosionDamage = std::max(0.0f, std::min(1.0f, static_cast<float>(std::atof(iniString("explosion_damage", "0").c_str()))));
-    g_cfg.vehWreck = iniString("veh_wreck", "1") != "0";
-    g_cfg.worldSync = iniString("world_sync", "1") != "0";
+    g_cfg.vehWreck = iniString("veh_wreck", "0") == "1";
+    g_cfg.worldSync = iniString("world_sync", "0") == "1";
     g_cfg.logUpload = iniString("log_upload", "1") != "0";
     g_cfg.crashLog = iniString("crash_log", "1") != "0";
     g_cfg.hangLogMs = std::max(0, std::min(600000, std::atoi(iniString("hang_log_ms", "5000").c_str())));

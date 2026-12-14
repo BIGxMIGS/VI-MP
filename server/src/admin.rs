@@ -14,20 +14,23 @@ pub fn run(core: &mut Core, words: &[String], by: &str) -> Vec<String> {
         // vimp_world: the clock and weather every game shows.
         Some("worldtime") => {
             let Some((h, m)) = args.first().and_then(|a| crate::world::Clock::parse_time(a)) else {
-                let (h, m, _) = core.clock.time(core.now());
-                return vec![format!("usage: worldtime HH:MM (it is {h:02}:{m:02})")];
+                let now = match core.clock.time(core.now()) {
+                    Some((h, m, _)) => format!("it is {h:02}:{m:02}"),
+                    None => "no clock now".into(),
+                };
+                return vec![format!("usage: worldtime HH:MM ({now}); vimp_time real or off in server.cfg or SetConvar")];
             };
             core.set_world_time(h, m);
             vec![format!("the time is {h:02}:{m:02} in every game")]
         }
         Some("worldweather") => {
             let Some(w) = args.first() else {
-                let now = if core.clock.weather_name.is_empty() { "each game's own".into() } else { core.clock.weather_name.clone() };
-                return vec![format!("usage: worldweather <id, such as am_sunny or am_rain> | none (now: {now})")];
+                return vec![format!("usage: worldweather <id, such as am_sunny or am_rain> | none | auto (now: {})", core.clock.describe())];
             };
-            let w = if w.eq_ignore_ascii_case("none") { "" } else { w.as_str() };
-            core.set_world_weather(w);
-            vec![if w.is_empty() { "each game keeps its own weather".into() } else { format!("the weather is {w} in every game") }]
+            match core.set_world_weather(w) {
+                Ok(()) => vec![core.clock.describe()],
+                Err(e) => vec![e],
+            }
         }
         Some("worldscale") => {
             let Some(ms) = args.first().and_then(|a| a.parse::<u16>().ok()) else {

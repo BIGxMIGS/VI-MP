@@ -2902,6 +2902,7 @@ fn an_explosion_reaches_the_others_once() {
 fn games_are_told_the_servers_clock_and_weather() {
     use vimp_proto::blob;
     let mut w = World::new(Conditions::PERFECT, 32);
+    w.core.cfg.world = true; // off by default until it is tried in game
     let a = w.add("Ana");
     w.run(500, |w| w.walk(a, at(0.0)));
     w.cl[a].send_blob(blob::KIND_HELLO_WORLD, &[]);
@@ -2914,8 +2915,28 @@ fn games_are_told_the_servers_clock_and_weather() {
     assert_eq!((first[0].hour, first[0].ms_per_minute), (12, 2000));
     assert_eq!(first[0].weather, vimp_server::script::joaat("am_sunny"));
     w.core.set_world_time(21, 30);
-    w.core.set_world_weather("am_rain");
+    w.core.set_world_weather("am_rain").unwrap();
     w.run(500, |w| w.walk(a, at(0.0)));
     let last = *worlds(&w).last().unwrap();
     assert_eq!((last.hour, last.minute, last.weather), (21, 30, vimp_server::script::joaat("am_rain")));
+    // SetConvar while it runs: a list that changes every minute, in order; a 5 s blend; then no clock.
+    let told = worlds(&w).len();
+    assert!(w.core.world_convar("vimp_weather_cycle", "1"));
+    assert!(w.core.world_convar("vimp_weather_blend", "5"));
+    assert!(w.core.world_convar("vimp_weather", "am_clouds, am_fog"));
+    assert!(!w.core.world_convar("vimp_pvp", "off"), "not a world convar");
+    w.run(61_000, |w| w.walk(a, at(0.0)));
+    let seen: Vec<u32> = worlds(&w)[told..].iter().map(|x| x.weather).collect();
+    assert!(seen.contains(&vimp_server::script::joaat("am_clouds")) && seen.last() == Some(&vimp_server::script::joaat("am_fog")), "{seen:?}");
+    assert_eq!(worlds(&w).last().unwrap().blend_s, 5);
+    assert!(w.core.world_convar("vimp_time", "off"));
+    w.run(500, |w| w.walk(a, at(0.0)));
+    assert!(worlds(&w).last().unwrap().no_clock);
+    // vimp_world off (the default): a game that asks is told nothing.
+    let mut w2 = World::new(Conditions::PERFECT, 33);
+    let b = w2.add("Bea");
+    w2.run(500, |w| w.walk(b, at(0.0)));
+    w2.cl[b].send_blob(blob::KIND_HELLO_WORLD, &[]);
+    w2.run(1000, |w| w.walk(b, at(0.0)));
+    assert!(!w2.cl[b].blobs.iter().any(|(k, _)| *k == blob::KIND_WORLD));
 }

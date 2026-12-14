@@ -132,10 +132,10 @@ VEHSTATE flags: bit 0 burnout, bit 1 headlights on, bit 2 high beams, bit 3 sire
 right indicators (reserved), bit 6 the sender could read the lights, bit 7 paint items follow (u32 PAINT1 item, u32 PAINT2 item).
 Without bit 6 bits 1 and 2 say nothing and a copy's lights are left alone. A copy compares them with its own reading and sets what differs (`veh_lights`).
 After all of that (11 bytes, or 19 with paint) one more byte may follow, flags2, sent only when it is not 0 (an
-older reader stops before it): bit 0 the vehicle blew up (IS_ENTITY_DEAD in its driver's game, `veh_wreck`). Its
+older reader stops before it): bit 0 the vehicle blew up (IS_ENTITY_DEAD in its driver's game, `veh_wreck`, off by default until tried in game). Its
 copies are blown up too (EXPLODE_VEHICLE; quietly for a copy made of a wreck) and then left as they are.
 
-Explosions (0.3.0, `explosion_sync`): EVENT 7 EXPLOSION on the player's own entity, data f32 x, y, z, i32 the game's
+Explosions (0.3.0, `explosion_sync`, off by default until tried in game): EVENT 7 EXPLOSION on the player's own entity, data f32 x, y, z, i32 the game's
 explosion type (-1 not known), u8 flags (bit 0 one of the sender's vehicles was there). A game asks each frame
 whether an explosion is within 250 m (IS_EXPLOSION_IN_SPHERE), finds where by halving boxes (IS_EXPLOSION_IN_AREA)
 down to 2 m, asks its type there, and tells it once (the same spot again within 1.5 s is the same one; one it made
@@ -145,14 +145,19 @@ before (two games that both had it). A receiver shows it at once with ADD_EXPLOS
 `explosion_damage` (0 by default: fire, sound and shake; hits between players already go as HIT/HURT). An older
 server passes the event on as any other; an older client ignores it.
 
-The world's clock and weather (0.3.0): a server with `vimp_world` on (the default) keeps a time of day
-(`vimp_time`, 12:00 by default) running at `vimp_time_scale` real ms a game minute (2000, the game's own; 0 stands
-still) and a weather (`vimp_weather`, an id such as am_sunny; "none": each game keeps its own), and the console
-commands worldtime HH:MM, worldweather <id|none> and worldscale <ms> change them. A client that sends HELLO_WORLD
-(39) is sent WORLD (40) at once, every 30 s and on each change; once a second it sets its clock when it is 2 minutes
-or more off (or stands still) and says the weather again (`world_sync`). A resource that sets the time or weather
-itself (vimp-timeweather, a trainer: SetClockTime, PauseClock, SetWeatherType and the like) wins: while one did in
-the last 10 s the client sets nothing.
+The world's clock and weather (0.3.0; off by default until tried in game: the server's `vimp_world`, the client's
+`world_sync`). The clock (`vimp_time`) is a time of day that runs at `vimp_time_scale` real ms a game minute (2000,
+the game's own; 0 stands still), the real time (`real`: the server's UTC clock plus `vimp_time_utc_offset` hours; sent
+as 60000 ms a minute), or none (`off`, flags bit 1). The weather (`vimp_weather`) is one id, a list that changes
+every `vimp_weather_cycle` minutes ("am_sunny:30, am_clouds:10, am_rain": id and weight; in order, or at random by
+weight and never the same twice with `vimp_weather_random`), or none. Every one of them may change while the server
+runs (SetConvar), and the console commands worldtime HH:MM, worldweather <id|none|auto> (a hand pick stops the
+cycle; auto starts it again) and worldscale <ms> change them too (not `time` and `weather`: vimp-timeweather
+registers those). A client that sends HELLO_WORLD (39) is sent WORLD (40) at once, every 30 s and on each change.
+Once a second it sets its clock when it is 2 minutes or more off (or stands still) and says the weather again; a new
+weather comes in over `vimp_weather_blend` seconds (SET_CURR_WEATHER_STATE each frame; 0, or a 10-byte WORLD from an
+earlier server: at once). A resource that sets the time or weather itself (vimp-timeweather, a trainer:
+SetClockTime, PauseClock, SetWeatherType and the like) wins: while one did in the last 10 s the client sets nothing.
 
 Vehicles: the player who drives a vehicle of its own game CLAIMs it, sends its APPEARANCE (model) and
 its MOVE while it keeps it (near it), and GONE when it leaves it behind. A passenger of someone
@@ -186,7 +191,7 @@ blob, takes part; an older client or server ignores the blob and everything stay
   old entity (the wheel, when the server keeps it; it is the same car: same model, within 25 m) and claims
   one anew only if that entity does not come back within 4 s (an older server) or is refused. If someone
   else drives it by then, it is theirs: the car in our game becomes their copy and we get out of it.
-- Parked cars (0.3.0, `car_park=1`): a car of ours left 30 s behind (150 m away) used to be let go with GONE, so
+- Parked cars (0.3.0, `car_park=1`; off by default until tried in game): a car of ours left 30 s behind (150 m away) used to be let go with GONE, so
   it went from every other game while it stayed in ours. To a server that says it takes PARK, the client sends
   PARK (38) instead: the server hands it to the nearest other player within 150 m, else keeps it (owner 0, reason
   5) where it stands, so it stays in everyone's game and anyone can take its wheel. Our car becomes a copy
@@ -238,7 +243,7 @@ u16 length and UTF-8. A blob over 4 MB is dropped. Kinds:
 | 37 | RESMON | u8 status (0 ok, 1 denied: no `command.resmon`, 2 no scripts), u16 count, then per resource: string name, f32 ms of the last second, f32 its longest call (ms), u32 KiB of its Lua | server, the answer to RESMON_ASK. |
 | 38 | PARK | u16 vehicle | client, to a server whose HELLO_VEHICLES answer has bit 0: I leave this vehicle of mine behind (below) |
 | 39 | HELLO_WORLD | (none) | client: I take the server's clock and weather; a server with `vimp_world` on answers with WORLD |
-| 40 | WORLD | u8 hour, u8 minute, u8 second, u8 flags (bit 0 the clock stands still), u16 real ms a game minute lasts, u32 weather (joaat of its id; 0 each game keeps its own) | server: on HELLO_WORLD, every 30 s and on each change (below) |
+| 40 | WORLD | u8 hour, u8 minute, u8 second, u8 flags (bit 0 the clock stands still, bit 1 no clock: each game keeps its own), u16 real ms a game minute lasts (60000: real time), u32 weather (joaat of its id; 0 each game keeps its own), u16 seconds a change of weather takes | server: on HELLO_WORLD, every 30 s and on each change (below) |
 
 Chat: the server cleans each line (control characters and new lines become spaces, runs of spaces fold, at most
 150 characters), lets a player send at most 5 lines in 5 s (past that it answers that player alone with a server

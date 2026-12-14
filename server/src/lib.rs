@@ -160,14 +160,11 @@ pub struct Config {
     /// vimp_vehicle_keep (minutes): how long a vehicle no one drives stays in everyone's game, kept by the server
     /// (left parked with KIND_PARK, or its owner left). 0: until the server stops (MAX_KEPT at most).
     pub vehicle_keep_ms: u64,
-    /// vimp_world (on by default): the server's clock and weather go to every game that takes them
-    /// (KIND_HELLO_WORLD), so all show the same time and sky. Off: each game keeps its own, as before.
+    /// vimp_world (off by default until it is tried in game): the server's clock and weather go to every game that
+    /// takes them (KIND_HELLO_WORLD), so all show the same time and sky. Off: each game keeps its own, as before.
     pub world: bool,
-    /// vimp_time, vimp_time_scale, vimp_weather: the time of day at the start, the real ms a game minute lasts
-    /// (0: it stands still) and the weather's id ("": each game keeps its own weather).
-    pub world_time: (u8, u8),
-    pub world_ms_per_minute: u16,
-    pub world_weather: String,
+    /// server.cfg's world convars (`world::CONVARS`: vimp_time, vimp_weather, ...), in order, applied at the start.
+    pub world_settings: Vec<(String, String)>,
     /// vimp_death_messages: a chat line to everyone when a player dies: who killed them (the last player whose hit
     /// reached them, within KILL_CREDIT_MS) or that they died. Off: no line.
     pub death_messages: bool,
@@ -220,10 +217,8 @@ impl Default for Config {
             npc_max: DEFAULT_NPC_CLAIMS,
             npc_damage: true,
             vehicle_keep_ms: DEFAULT_VEHICLE_KEEP_MS,
-            world: true,
-            world_time: (12, 0),
-            world_ms_per_minute: world::DEFAULT_MS_PER_MINUTE,
-            world_weather: "am_sunny".into(),
+            world: false,
+            world_settings: Vec::new(),
         }
     }
 }
@@ -590,8 +585,10 @@ pub struct Core {
     /// vimp_world: the clock and weather every game is told, and when they were last told.
     pub clock: world::Clock,
     world_told_at: u64,
-    /// The explosions players' games reported (`world`).
+    /// The explosions players' games reported (`world`), and the counts last logged.
     pub explosions: world::Explosions,
+    explosions_logged: (u64, u64, u64),
+    explosions_log_at: u64,
 }
 
 /// vimp_client_logs: the most of a player's log taken in one second (its game sends ~4 KB a second at most).
@@ -663,18 +660,43 @@ impl Core {
             clock: world::Clock::default(),
             world_told_at: 0,
             explosions: world::Explosions::default(),
+            explosions_logged: (0, 0, 0),
+            explosions_log_at: 0,
         }
         .with_world()
     }
 
-    /// The clock and weather of `cfg` (vimp_time, vimp_time_scale, vimp_weather).
+    /// The clock and weather of `cfg` (its world convars).
     fn with_world(mut self) -> Core {
-        let (h, m) = self.cfg.world_time;
-        self.clock.set_scale(0, self.cfg.world_ms_per_minute);
-        self.clock.set_time(0, h, m);
-        let w = self.cfg.world_weather.clone();
-        self.clock.set_weather(&w);
+        for (name, value) in self.cfg.world_settings.clone() {
+            if let Err(e) = self.clock.convar(0, &name, &value) {
+                self.log.push(format!("server.cfg: {e}: keeping what it was"));
+            }
+        }
+        if self.cfg.world {
+            let time = match self.clock.time(0) {
+                None => "no clock".to_string(),
+                Some(_) if self.clock.mode == world::TimeMode::Real => "the real time".to_string(),
+                Some((h, m, _)) => format!("{h:02}:{m:02}"),
+            };
+            self.log.push(format!("world: on: {time}, {}", self.clock.describe()));
+        }
         self
+    }
+
+    /// A world convar (`world::CONVARS`) changed while the server runs (SetConvar): applied and told to the games.
+    /// False: not a world convar.
+    pub fn world_convar(&mut self, name: &str, value: &str) -> bool {
+        if !world::CONVARS.contains(&name) {
+            return false;
+        }
+        let now = self.now;
+        match self.clock.convar(now, name, value) {
+            Ok(said) => self.log.push(format!("world: {name} {value}: {said}")),
+            Err(e) => self.log.push(format!("world: {e}: keeping what it was")),
+        }
+        self.tell_world();
+        true
     }
 
     /// The time of the datagram or tick being handled (the server's clock, ms).
@@ -689,11 +711,13 @@ impl Core {
         self.tell_world();
     }
 
-    /// Sets the weather now ("": each game keeps its own) and tells every game that takes it.
-    pub fn set_world_weather(&mut self, name: &str) {
-        self.clock.set_weather(name);
-        self.log.push(if name.trim().is_empty() { "world: each game keeps its own weather".into() } else { format!("world: the weather is {}", self.clock.weather_name) });
+    /// Picks the weather now (console `worldweather`: an id, none, or auto for the list's cycle) and tells every game.
+    pub fn set_world_weather(&mut self, name: &str) -> Result<(), String> {
+        let now = self.now;
+        self.clock.pick_weather(now, name)?;
+        self.log.push(format!("world: {}", self.clock.describe()));
         self.tell_world();
+        Ok(())
     }
 
     /// Sets how many real ms a game minute lasts (0: the clock stands still) and tells every game.
@@ -718,6 +742,7 @@ impl Core {
     /// Tells the date: the unix time, in seconds, at which the clock passed to on_datagram and step was 0.
     pub fn set_unix_time(&mut self, at_zero: u64) {
         self.unix_at_zero = at_zero;
+        self.clock.set_unix(at_zero.saturating_mul(1000));
     }
 
     pub fn unix_time(&self) -> u64 {
@@ -2542,8 +2567,18 @@ impl Core {
         self.combat_log(now);
         self.drops_step(now);
         self.sync_log(now);
+        if self.cfg.world && self.clock.step(now) {
+            self.log.push(format!("world: the weather changes to {}", self.clock.weather_name));
+            self.tell_world();
+        }
         if self.cfg.world && now.saturating_sub(self.world_told_at) >= world::WORLD_EVERY_MS {
             self.tell_world();
+        }
+        let e = (self.explosions.told, self.explosions.same, self.explosions.refused);
+        if now.saturating_sub(self.explosions_log_at) >= 60_000 && e != self.explosions_logged {
+            self.explosions_log_at = now;
+            self.explosions_logged = e;
+            self.log.push(format!("explosions: {} told, {} the same one from another game, {} refused (so far)", e.0, e.1, e.2));
         }
 
         let (rin, rout) = (self.cfg.range_in * self.cfg.range_in, self.cfg.range_out * self.cfg.range_out);

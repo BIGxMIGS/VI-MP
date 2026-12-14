@@ -47,6 +47,8 @@ pub enum Out {
     Connect { id: u16, verdict: Connect },
     /// SetConvar of a `rateLimiter_...` one.
     RateLimit { name: String, value: String },
+    /// SetConvar of one of the world's (`world::CONVARS`: vimp_time, vimp_weather, ...).
+    World { name: String, value: String },
     /// TempBanPlayer.
     TempBan { id: u16, reason: String, by: String },
     /// MumbleSetPlayerMuted: the player's voice reaches no one (or does again).
@@ -584,6 +586,9 @@ impl Runtime {
                     h.convars.insert(name.clone(), (value.clone(), rep));
                     if name.starts_with("rateLimiter_") {
                         h.out.push(Out::RateLimit { name: name.clone(), value: value.clone() });
+                    }
+                    if crate::world::CONVARS.contains(&name.as_str()) {
+                        h.out.push(Out::World { name: name.clone(), value: value.clone() });
                     }
                     if rep {
                         h.out.push(Out::Convar { name: name.clone(), value });
