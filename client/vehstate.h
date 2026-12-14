@@ -24,15 +24,19 @@ enum : int { kDoorsOpen = 0, kDoorsBroken = 1, kTyres = 2, kWindows = 3, kBody =
 // indicators are reserved: neither sent nor applied yet.
 constexpr uint8_t kBurnout = 1, kLights = 2, kHighBeams = 4, kSiren = 8, kIndicatorLeft = 16, kIndicatorRight = 32,
                   kLightsKnown = 64, kPaintKnown = 128;
+// flags2: one more byte after everything above (11 or 19 bytes), sent only when not 0; an older reader stops before
+// it. kWrecked: the vehicle blew up (IS_ENTITY_DEAD in its driver's game); its copies are blown up too.
+constexpr uint8_t kWrecked = 1;
 
 struct State {
     uint8_t parts[kParts] = {0, 0, 0, 0, 250, 250};  // an undamaged vehicle with everything shut
     uint8_t flags = 0;
     uint32_t preset = 0;  // variant, paint and fitted parts in one hash (0: not known)
     uint32_t paintPri = 0, paintSec = 0;              // mod item hashes for PAINT1/PAINT2 (Kerosene vehcustom); 0 unknown
+    uint8_t flags2 = 0;                               // kWrecked
     bool operator==(const State& o) const {
         return std::memcmp(parts, o.parts, sizeof parts) == 0 && flags == o.flags && preset == o.preset &&
-               paintPri == o.paintPri && paintSec == o.paintSec;
+               paintPri == o.paintPri && paintSec == o.paintSec && flags2 == o.flags2;
     }
     bool operator!=(const State& o) const { return !(*this == o); }
 };
@@ -48,6 +52,7 @@ inline std::vector<uint8_t> data(const State& s) {
         for (int i = 0; i < 4; ++i) d.push_back(static_cast<uint8_t>(s.paintPri >> (8 * i)));
         for (int i = 0; i < 4; ++i) d.push_back(static_cast<uint8_t>(s.paintSec >> (8 * i)));
     }
+    if (s.flags2) d.push_back(s.flags2);
     return d;
 }
 
@@ -63,18 +68,22 @@ inline bool read(const std::vector<uint8_t>& d, State& s) {
         for (int i = 0; i < 4; ++i) s.paintPri |= static_cast<uint32_t>(d[kParts + 5 + i]) << (8 * i);
         for (int i = 0; i < 4; ++i) s.paintSec |= static_cast<uint32_t>(d[kParts + 9 + i]) << (8 * i);
     }
+    const size_t at2 = (s.flags & kPaintKnown) ? kSizePaint : kSize;
+    s.flags2 = d.size() > at2 ? d[at2] : 0;
     return true;
 }
 
-// Nothing broken, nothing open, nothing burning out.
-inline bool intact(const State& s) { return std::memcmp(s.parts, State{}.parts, kParts) == 0 && !(s.flags & kBurnout); }
+// Nothing broken, nothing open, nothing burning out, not blown up.
+inline bool intact(const State& s) {
+    return std::memcmp(s.parts, State{}.parts, kParts) == 0 && !(s.flags & kBurnout) && !(s.flags2 & kWrecked);
+}
 
 // Worth sending: health wobbles by a point or two, so a change under 8 (of 250) of it alone is not.
 inline bool differs(const State& a, const State& b) {
     auto far8 = [](uint8_t x, uint8_t y) { return x > y ? x - y >= 8 : y - x >= 8; };
     return std::memcmp(a.parts, b.parts, kBody) != 0 || far8(a.parts[kBody], b.parts[kBody]) ||
            far8(a.parts[kEngine], b.parts[kEngine]) || a.flags != b.flags || a.preset != b.preset || a.paintPri != b.paintPri ||
-           a.paintSec != b.paintSec;
+           a.paintSec != b.paintSec || a.flags2 != b.flags2;
 }
 
 // A copy that has `have` cannot get to `want` part by part: something broken there is whole again here (a repair),

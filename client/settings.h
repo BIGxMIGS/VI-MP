@@ -213,6 +213,10 @@ void debugRows(std::vector<Opt>& o) {
         m.page = 1;
         o.push_back(m);
     }
+    o.push_back(dtoggle("world_sync", P, "Server's clock and weather", "The time and weather the server says, the same for everyone.",
+                        &g_cfg.worldSync, [] { if (g_cfg.worldSync) wsync::hello(); }));
+    o.push_back(dtoggle("explosion_sync", P, "Explosions", "Explosions in your game are shown in the others' games, and theirs in yours.",
+                        &g_cfg.explosionSync));
     o.push_back(dtoggle("adaptive_delay", P, "Adaptive delay", "Each player shown as far behind as their poses need.", &g_cfg.adaptiveDelay));
 
     const char* C = "Combat";
@@ -246,6 +250,8 @@ void debugRows(std::vector<Opt>& o) {
 
     const char* V = "Vehicles";
     o.push_back(keyRow("passenger_key", V, "Passenger key", "Gets you into the nearest car's free passenger seat.", &g_cfg.passengerKey));
+    o.push_back(dtoggle("veh_wreck", V, "Wrecks", "A car that blows up in its driver's game blows up in yours.", &g_cfg.vehWreck));
+    o.push_back(dtoggle("car_park", V, "Parked cars stay", "A car you leave behind stays in everyone's game.", &g_cfg.carPark));
     o.push_back(dtoggle("veh_siren", V, "Sirens", "Send the siren and fit police parts on copies.", &g_cfg.vehSiren));
     o.push_back(dtoggle("veh_parts", V, "Vehicle damage", "Doors, tyres, windows, body and engine health.", &g_cfg.vehParts));
     o.push_back(dtoggle("veh_burnout", V, "Burnouts", "Burnouts shown on copies.", &g_cfg.vehBurnout));

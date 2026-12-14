@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <atomic>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -900,7 +901,19 @@ char resultMarker(lua_State* L, int from) {
 // spare and no heap after it) or a Citizen.PointerValue* marker. A plain number is a value, cut to its
 // low 32 bits, so that it cannot name the game's memory above 4 GB as an address; one that names
 // memory the process has below 4 GB is not handed over at all (the native gets 0).
+// Natives that set the clock or weather: a script calling one owns the world for a while (worldTouchedAgoMs).
+std::atomic<uint64_t> g_worldTouchedAt{0};
+bool setsWorld(const char* name) {
+    static const char* const kPrefixes[] = {"SetClock", "PauseClock", "AddToClockTime", "AdvanceClockTime", "SetWeather",
+                                            "SetOverrideWeather", "ClearOverrideWeather", "ClearWeatherTypePersist",
+                                            "SetMillisecondsPerGameMinute"};
+    for (const char* p : kPrefixes)
+        if (std::strncmp(name, p, std::strlen(p)) == 0) return true;
+    return false;
+}
+
 int callTyped(lua_State* L, const NativeDef* d, int first) {
+    if (setsWorld(d->name)) g_worldTouchedAt.store(GetTickCount64(), std::memory_order_relaxed);
     // Nothing here raises a Lua error before the results: it would jump over `strs`.
     struct Slot {
         alignas(16) uint8_t bytes[32];
@@ -2218,6 +2231,11 @@ JoinProgress joinProgress() {
     j.current = g_currentFile;
     j.log.assign(g_joinLog.begin(), g_joinLog.end());
     return j;
+}
+
+uint64_t worldTouchedAgoMs() {
+    uint64_t at = g_worldTouchedAt.load(std::memory_order_relaxed);
+    return at ? GetTickCount64() - at : UINT64_MAX;
 }
 
 bool joinBusy() {

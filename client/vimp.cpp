@@ -301,6 +301,12 @@ struct Settings {
     int mapLift = 200;                       // map_lift: how far the badge and the chat go up meanwhile (0: as before)
     bool mapLiftVehicle = true;              // map_lift_vehicle=0: not lifted in a vehicle (the minimap is up there)
     int passengerKey = 'G';                  // passenger_key: into the nearest car's free passenger seat (none: off)
+    // Off by default until each is tried in game (docs/SYNC-V2.md, world pass 1); then on in the next beta.
+    bool carPark = false;                    // car_park=1: a car of ours left behind stays in the others' games (kept by the server)
+    bool explosionSync = false;              // explosion_sync=1: explosions told and shown between games (boom.h)
+    float explosionDamage = 0.0f;            // explosion_damage: how much another game's explosion harms here (0: none)
+    bool vehWreck = false;                   // veh_wreck=1: a car that blew up in its driver's game blows up in ours
+    bool worldSync = false;                  // world_sync=1: the server's clock and weather (worldsync.h)
     int passengerSeats = 1;                  // passenger_seats=model (1): no more people than the model's seats; max (0): as beta.3
     bool passengerStay = true;               // passenger_stay=0: the game may move a passenger to an empty driver's seat, as beta.3
     int passengerFlag = 184;                 // passenger_flag: the ped flag set while riding by G (0: none)
@@ -762,6 +768,11 @@ void loadSettings() {
     g_cfg.meleeBlame = iniString("melee_blame", "1") != "0";
     g_cfg.meleeReact = iniString("melee_react", "1") == "0" ? 0 : 1;
     g_cfg.weaponDropSync = iniString("weapon_drop_sync", "1") != "0";
+    g_cfg.carPark = iniString("car_park", "0") == "1";
+    g_cfg.explosionSync = iniString("explosion_sync", "0") == "1";
+    g_cfg.explosionDamage = std::max(0.0f, std::min(1.0f, static_cast<float>(std::atof(iniString("explosion_damage", "0").c_str()))));
+    g_cfg.vehWreck = iniString("veh_wreck", "0") == "1";
+    g_cfg.worldSync = iniString("world_sync", "0") == "1";
     g_cfg.logUpload = iniString("log_upload", "1") != "0";
     g_cfg.crashLog = iniString("crash_log", "1") != "0";
     g_cfg.hangLogMs = std::max(0, std::min(600000, std::atoi(iniString("hang_log_ms", "5000").c_str())));
@@ -1163,6 +1174,7 @@ struct MyVehicle {
     bool handed = false;  // the server handed it to us (it was someone else's copy)
     float prevAng[3] = {0, 0, 0};  // pitch, roll, heading at prevT: its spin is measured from them
     bool haveAng = false;
+    uint64_t parkAsked = 0;  // when we told the server we leave it parked (KIND_PARK); 0: not yet
 };
 std::map<uint16_t, MyVehicle> g_myVehicles;  // by our own number for it (the CLAIM's local)
 // The mirror's copy of our vehicle `local`.
@@ -1565,6 +1577,7 @@ void rosterReset();
 // and report (its MOVEs carry the epoch); when it hands one of ours to someone else, our car becomes a copy moved by
 // the network. Before getting into a vehicle of the network we ask for the seat; a refusal stops us getting in.
 bool g_srvVehicles = false;  // the server answered HELLO_VEHICLES
+bool g_srvParks = false;     // ... and said it takes KIND_PARK (a car we leave behind stays, kept by it)
 struct VehInfo {
     uint16_t owner = 0, epoch = 0;   // owner 0: the server keeps it, still
     std::map<int8_t, uint16_t> seats;  // seat -> player
@@ -1669,6 +1682,7 @@ const char* ownerReason(uint8_t r) {
     case 2: return "its driver got out: the nearest";
     case 3: return "its owner left";
     case 4: return "the last one sent no pose of it";
+    case 5: return "its owner left it parked";
     default: return "as it is";
     }
 }
@@ -1832,11 +1846,22 @@ void onSeat(uint16_t net, int8_t seat, uint16_t player, uint8_t result, uint64_t
 
 uint16_t rd16(const std::vector<uint8_t>& b, size_t at) { return static_cast<uint16_t>(b[at] | b[at + 1] << 8); }
 
+// Explosions (boom.h) and the server's clock and weather (worldsync.h), defined further down.
+namespace boom { void play(uint16_t from, const std::vector<uint8_t>& d, uint64_t now); }
+namespace wsync {
+bool onBlob(uint8_t kind, const std::vector<uint8_t>& b, uint64_t now);
+void hello();
+void reset();
+}  // namespace wsync
+
 // KIND_HELLO_VEHICLES (10), KIND_OWNER (11), KIND_SEAT (13); false: not one of these.
 bool vehicleBlob(uint8_t kind, const std::vector<uint8_t>& b, uint64_t now) {
     if (kind == 10) {
-        if (!g_srvVehicles) logf("owner: the server hands vehicles over and checks seats");
+        bool parks = !b.empty() && (b[0] & 1);  // VEHICLES_PARK; an older server sends nothing
+        if (!g_srvVehicles)
+            logf("owner: the server hands vehicles over and checks seats%s", parks ? ", and keeps cars we leave parked" : "");
         g_srvVehicles = true;
+        g_srvParks = parks;
         return true;
     }
     if (kind == 11) {
@@ -2177,11 +2202,17 @@ void onItem(const Item& it, uint64_t now) {
             }
             else if (npcsync::onBlob(it.blobKind, body)) {
             }
+            else if (wsync::onBlob(it.blobKind, body, now)) {
+            }
             else if (g_cfg.scripts) scripts::onBlob(it.blobKind, body);  // scripts=0: none of their blobs
         }
         break;
     }
     case ITEM_EVENT: {
+        if (it.event == 7) {  // EVENT_EXPLOSION: shown at once, with or without a copy of whoever told it
+            boom::play(it.net, it.data, now);
+            break;
+        }
         auto f = g_remotes.find(it.net);
         if (f == g_remotes.end()) break;
         f->second.events.push_back({it.t, it.event, it.data});
@@ -2376,12 +2407,15 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             ui::rosterReset();                   // until this server sends its list:
             sendBlob(roster::KIND_HELLO_PLAYERS, {});  // every player, for the player list
             g_srvVehicles = false;               // until this server answers:
+            g_srvParks = false;
             g_vehInfo.clear();
             sendBlob(10, {});                    // KIND_HELLO_VEHICLES: we take vehicles handed over
             csync::hello();                      // KIND_HELLO_COMBAT: we report hits and take hurts
             drops::hello();                      // KIND_HELLO_DROPS: weapons on the ground
             logsend::hello();                    // KIND_HELLO_LOGS: we can send our log
             npcsync::hello();                    // KIND_HELLO_NPCS: we share the people near us
+            wsync::reset();
+            wsync::hello();                      // KIND_HELLO_WORLD: the server's clock and weather
             carry::hello();
             if (!g_clock.have) {
                 g_clock.offset = static_cast<int64_t>(serverMs) - static_cast<int64_t>(now);
@@ -3903,6 +3937,8 @@ void pushEvent(uint8_t event, const std::vector<uint8_t>& data, uint64_t now);
 namespace {
 
 #include "pendingguard.h"
+#include "boom.h"
+#include "worldsync.h"
 #include "vehsync.h"
 #include "weaponsync.h"
 #include "outfitsync.h"
@@ -5530,6 +5566,20 @@ void sendStage2(Ped me, uint64_t now) {
         Vector3 at = exists ? ENTITY::GET_ENTITY_COORDS(mv.veh, FALSE) : Vector3{};
         float ddx = at.x - mine.x, ddy = at.y - mine.y;
         if (exists && ddx * ddx + ddy * ddy < 150.f * 150.f) mv.lastNear = now;
+        if (exists && now - mv.lastNear > 30000 && connected && mv.net && g_srvParks && g_cfg.carPark) {
+            // Left behind, still in our game: the server keeps it where it stands for everyone (or the nearest
+            // player drives it). Its OWNER makes our car a copy (onOwner). No answer in 5 s: released as before.
+            if (!mv.parkAsked) {
+                mv.parkAsked = now;
+                logf("our vehicle %u (entity %u): left behind, parked: the server keeps it for everyone", local, mv.net);
+                sendBlob(38, {static_cast<uint8_t>(mv.net & 0xFF), static_cast<uint8_t>(mv.net >> 8)});  // KIND_PARK
+            }
+            if (now - mv.parkAsked < 5000) {
+                ++it;
+                continue;
+            }
+            logf("our vehicle %u: the server did not take it parked in 5 s", local);
+        }
         if (!exists || now - mv.lastNear > 30000) {
             logf("our vehicle %u: %s, released", local, exists ? "left behind" : "gone");
             if (connected && mv.net) {
@@ -7001,6 +7051,8 @@ void tickBody() {
     pblips::step(now);
     newcars::step(now);
     vsync::step(me, now);
+    boom::step(me, now);
+    wsync::step(now);
     osync::step(me, now);
     csync::step(me, now);
     drops::step(me, now);

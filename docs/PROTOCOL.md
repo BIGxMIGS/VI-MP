@@ -131,6 +131,33 @@ is read back and the copy is dressed again while items are missing and each pass
 VEHSTATE flags: bit 0 burnout, bit 1 headlights on, bit 2 high beams, bit 3 siren (`veh_siren`), bits 4 and 5 left and
 right indicators (reserved), bit 6 the sender could read the lights, bit 7 paint items follow (u32 PAINT1 item, u32 PAINT2 item).
 Without bit 6 bits 1 and 2 say nothing and a copy's lights are left alone. A copy compares them with its own reading and sets what differs (`veh_lights`).
+After all of that (11 bytes, or 19 with paint) one more byte may follow, flags2, sent only when it is not 0 (an
+older reader stops before it): bit 0 the vehicle blew up (IS_ENTITY_DEAD in its driver's game, `veh_wreck`, off by default until tried in game). Its
+copies are blown up too (EXPLODE_VEHICLE; quietly for a copy made of a wreck) and then left as they are.
+
+Explosions (0.3.0, `explosion_sync`, off by default until tried in game): EVENT 7 EXPLOSION on the player's own entity, data f32 x, y, z, i32 the game's
+explosion type (-1 not known), u8 flags (bit 0 one of the sender's vehicles was there). A game asks each frame
+whether an explosion is within 250 m (IS_EXPLOSION_IN_SPHERE), finds where by halving boxes (IS_EXPLOSION_IN_AREA)
+down to 2 m, asks its type there, and tells it once (the same spot again within 1.5 s is the same one; one it made
+itself for someone else's, or a copy it blew up, is not told). The server takes it from the entity's owner only,
+within 400 m of the sender, at most 8 a second (burst 16), and drops one within 4 m of one it told less than 1.5 s
+before (two games that both had it). A receiver shows it at once with ADD_EXPLOSION, with its damage scaled by
+`explosion_damage` (0 by default: fire, sound and shake; hits between players already go as HIT/HURT). An older
+server passes the event on as any other; an older client ignores it.
+
+The world's clock and weather (0.3.0; off by default until tried in game: the server's `vimp_world`, the client's
+`world_sync`). The clock (`vimp_time`) is a time of day that runs at `vimp_time_scale` real ms a game minute (2000,
+the game's own; 0 stands still), the real time (`real`: the server's UTC clock plus `vimp_time_utc_offset` hours; sent
+as 60000 ms a minute), or none (`off`, flags bit 1). The weather (`vimp_weather`) is one id, a list that changes
+every `vimp_weather_cycle` minutes ("am_sunny:30, am_clouds:10, am_rain": id and weight; in order, or at random by
+weight and never the same twice with `vimp_weather_random`), or none. Every one of them may change while the server
+runs (SetConvar), and the console commands worldtime HH:MM, worldweather <id|none|auto> (a hand pick stops the
+cycle; auto starts it again) and worldscale <ms> change them too (not `time` and `weather`: vimp-timeweather
+registers those). A client that sends HELLO_WORLD (39) is sent WORLD (40) at once, every 30 s and on each change.
+Once a second it sets its clock when it is 2 minutes or more off (or stands still) and says the weather again; a new
+weather comes in over `vimp_weather_blend` seconds (SET_CURR_WEATHER_STATE each frame; 0, or a 10-byte WORLD from an
+earlier server: at once). A resource that sets the time or weather itself (vimp-timeweather, a trainer:
+SetClockTime, PauseClock, SetWeatherType and the like) wins: while one did in the last 10 s the client sets nothing.
 
 Vehicles: the player who drives a vehicle of its own game CLAIMs it, sends its APPEARANCE (model) and
 its MOVE while it keeps it (near it), and GONE when it leaves it behind. A passenger of someone
@@ -145,7 +172,7 @@ blob, takes part; an older client or server ignores the blob and everything stay
   handed none.
 - Each hand-over raises the vehicle's epoch and is told with blob OWNER (11): u16 vehicle, u16 owner (0:
   the server), u16 epoch, u8 reason (1 new driver, 2 nearest after the driver got out, 3 owner left,
-  4 the last owner sent no pose; 0 the state as it is, when the vehicle comes into range). A client that
+  4 the last owner sent no pose, 5 its owner left it parked; 0 the state as it is, when the vehicle comes into range). A client that
   takes part puts the epoch after the pose of its vehicle MOVEs (u16; an older server does not read it),
   then the vehicle's spin (6 bytes, above; a server that does not know it does not read past the epoch),
   and the server drops a MOVE with another epoch. A new owner that sends no pose of it within 2 s loses
@@ -164,6 +191,14 @@ blob, takes part; an older client or server ignores the blob and everything stay
   old entity (the wheel, when the server keeps it; it is the same car: same model, within 25 m) and claims
   one anew only if that entity does not come back within 4 s (an older server) or is refused. If someone
   else drives it by then, it is theirs: the car in our game becomes their copy and we get out of it.
+- Parked cars (0.3.0, `car_park=1`; off by default until tried in game): a car of ours left 30 s behind (150 m away) used to be let go with GONE, so
+  it went from every other game while it stayed in ours. To a server that says it takes PARK, the client sends
+  PARK (38) instead: the server hands it to the nearest other player within 150 m, else keeps it (owner 0, reason
+  5) where it stands, so it stays in everyone's game and anyone can take its wheel. Our car becomes a copy
+  (as for any hand-over). A PARK while someone sits at the wheel, or of a vehicle not the sender's, is ignored;
+  no OWNER within 5 s and the client sends GONE as before. A vehicle the server keeps goes after
+  `vimp_vehicle_keep` minutes (30 by default; 0 until the server stops; before 0.3.0: 5 minutes), and the server
+  keeps 256 at most (past that the one kept longest goes).
 
 Blobs (`proto/src/blob.rs`) carry what does not fit in one item: resource files and script events.
 The lane is in order, so the receiver appends pieces until one has `more` 0. Strings inside a blob are a
@@ -178,7 +213,7 @@ u16 length and UTF-8. A blob over 4 MB is dropped. Kinds:
 | 5 | STOP | resource name, the whole body (no length) | server: stop it and forget its files. A restart is STOP, the new FILEs, START |
 | 8 | CHAT | client: the line (UTF-8). Server: u16 sender's player id (0: the server), string name, string line | both ways: text chat (below) |
 | 9 | HELLO_CHAT | (none) | client: I show chat. Until then the server sends this client no CHAT |
-| 10 | HELLO_VEHICLES | (none) | both ways: I take part in vehicles handed over (below) |
+| 10 | HELLO_VEHICLES | client: (none). Server: (none), or (0.3.0) u8 flags, bit 0 it takes PARK | both ways: I take part in vehicles handed over (below) |
 | 11 | OWNER | u16 vehicle, u16 owner, u16 epoch, u8 reason | server |
 | 12 | SEAT_REQUEST | u16 vehicle, i8 seat, u8 take (0 leave, 1 take, 2 jack) | client |
 | 13 | SEAT | u16 vehicle, i8 seat, u16 player, u8 result | server |
@@ -206,6 +241,9 @@ u16 length and UTF-8. A blob over 4 MB is dropped. Kinds:
 | 35 | FILE_KEY | 32 bytes | server, to a client that sent HELLO_CACHE, before its first FILE_REF: the key the files are sealed with for the cache and `/vimp/file/` (ChaCha20, proto/src/seal.rs; kept in resources.key beside server.cfg). FILE_REF hashes are those of the sealed files; the client opens them in memory, and seals a FILE it asked for before keeping it. |
 | 36 | RESMON_ASK | empty | client, from the F8 console's `resmon` once a second while it shows: what do your resources use? An older server ignores it. |
 | 37 | RESMON | u8 status (0 ok, 1 denied: no `command.resmon`, 2 no scripts), u16 count, then per resource: string name, f32 ms of the last second, f32 its longest call (ms), u32 KiB of its Lua | server, the answer to RESMON_ASK. |
+| 38 | PARK | u16 vehicle | client, to a server whose HELLO_VEHICLES answer has bit 0: I leave this vehicle of mine behind (below) |
+| 39 | HELLO_WORLD | (none) | client: I take the server's clock and weather; a server with `vimp_world` on answers with WORLD |
+| 40 | WORLD | u8 hour, u8 minute, u8 second, u8 flags (bit 0 the clock stands still, bit 1 no clock: each game keeps its own), u16 real ms a game minute lasts (60000: real time), u32 weather (joaat of its id; 0 each game keeps its own), u16 seconds a change of weather takes | server: on HELLO_WORLD, every 30 s and on each change (below) |
 
 Chat: the server cleans each line (control characters and new lines become spaces, runs of spaces fold, at most
 150 characters), lets a player send at most 5 lines in 5 s (past that it answers that player alone with a server

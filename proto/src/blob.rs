@@ -118,6 +118,19 @@ pub const KIND_FILE_WANT: u8 = 34;
 /// Server to client, before its first KIND_FILE_REF: the 32-byte key the cached files are sealed with (`seal`). The
 /// hashes of KIND_FILE_REF are then those of the sealed files; a file sent whole is sealed by the client to be kept.
 pub const KIND_FILE_KEY: u8 = 35;
+/// Client to server, to a server whose KIND_HELLO_VEHICLES answer has VEHICLES_PARK: "I leave this vehicle of mine
+/// behind" (see `park`). The server hands it to the nearest player who can take it, else keeps it (owner 0) where it
+/// stands, so it stays in everyone's game; an older client sends GONE and it went from the others' games.
+pub const KIND_PARK: u8 = 38;
+/// Client to server, after WELCOME: "I take the server's clock and weather" (body: nothing). A server with
+/// vimp_world on answers with a KIND_WORLD at once and again every WORLD_EVERY_MS and on each change.
+pub const KIND_HELLO_WORLD: u8 = 39;
+/// Server to client: the world's clock and weather (see `world`).
+pub const KIND_WORLD: u8 = 40;
+
+/// The flags byte a server puts in its KIND_HELLO_VEHICLES answer (an older one sends it empty, an older client
+/// does not read it). Bit 0: it takes KIND_PARK.
+pub const VEHICLES_PARK: u8 = 1;
 
 /// Client to server (body: nothing): "what do your resources use?" (the F8 console's `resmon`). The server answers with
 /// one KIND_RESMON. Only a player the access lists allow `command.resmon` gets the numbers; the others get
@@ -249,6 +262,8 @@ pub const OWNER_NEAREST: u8 = 2;
 pub const OWNER_LEFT: u8 = 3;
 /// The player it was handed to sent no pose of it within `vimp_server::HANDOVER_MS`.
 pub const OWNER_SILENT: u8 = 4;
+/// Its owner left it behind (KIND_PARK) and no one near could take it: the server keeps it where it stands.
+pub const OWNER_PARKED: u8 = 5;
 
 /// KIND_SEAT results: the seat's state (to everyone who sees the vehicle), or a refusal (to the asker).
 pub const SEAT_OK: u8 = 0;
@@ -450,6 +465,55 @@ pub fn owner(net: u16, owner: u16, epoch: u16, reason: u8) -> Vec<u8> {
 pub fn read_owner(b: &[u8]) -> Option<(u16, u16, u16, u8)> {
     let u = |i: usize| -> Option<u16> { Some(u16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?)) };
     Some((u(0)?, u(2)?, u(4)?, *b.get(6)?))
+}
+
+/// KIND_PARK: u16 the vehicle's net id.
+pub fn park(net: u16) -> Vec<u8> {
+    net.to_le_bytes().to_vec()
+}
+
+pub fn read_park(b: &[u8]) -> Option<u16> {
+    Some(u16::from_le_bytes(b.get(0..2)?.try_into().ok()?))
+}
+
+/// KIND_WORLD: u8 hour (0..23), u8 minute, u8 second, u8 flags (bit 0: the clock stands still; bit 1: no clock,
+/// each game keeps its own), u16 the real milliseconds a game minute lasts (the game's own: 2000; real time: 60000),
+/// u32 the weather (joaat of its id, as SET_WEATHER_TYPE takes it; 0: each game keeps its own), u16 the seconds a
+/// change of weather takes (0: at once). Longer data is read as far as it is known; shorter (10 bytes) has no blend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct World {
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub frozen: bool,
+    pub no_clock: bool,
+    pub ms_per_minute: u16,
+    pub weather: u32,
+    pub blend_s: u16,
+}
+
+pub fn world(w: &World) -> Vec<u8> {
+    let mut v = vec![w.hour, w.minute, w.second, w.frozen as u8 | (w.no_clock as u8) << 1];
+    v.extend_from_slice(&w.ms_per_minute.to_le_bytes());
+    v.extend_from_slice(&w.weather.to_le_bytes());
+    v.extend_from_slice(&w.blend_s.to_le_bytes());
+    v
+}
+
+pub fn read_world(b: &[u8]) -> Option<World> {
+    if b.len() < 10 || b[0] > 23 || b[1] > 59 || b[2] > 59 {
+        return None;
+    }
+    Some(World {
+        hour: b[0],
+        minute: b[1],
+        second: b[2],
+        frozen: b[3] & 1 != 0,
+        no_clock: b[3] & 2 != 0,
+        ms_per_minute: u16::from_le_bytes([b[4], b[5]]),
+        weather: u32::from_le_bytes(b[6..10].try_into().ok()?),
+        blend_s: b.get(10..12).map_or(0, |x| u16::from_le_bytes([x[0], x[1]])),
+    })
 }
 
 /// KIND_SEAT_REQUEST: u16 vehicle net, i8 seat (-1 the driver), u8 1 take / 0 leave.

@@ -24,6 +24,7 @@ pub mod ratelimit;
 pub mod resources;
 pub mod script;
 pub mod sync;
+pub mod world;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
@@ -92,8 +93,13 @@ pub const SEAT_HOLD_MS: u64 = 10_000;
 /// After a jack, how long the player pulled out may still name that seat in its VEHICLE node (its game takes a
 /// moment to get its ped out) without taking it back.
 pub const JACK_HOLD_MS: u64 = 6_000;
-/// A vehicle the server keeps (its owner left, no one near could take it) goes after this long.
+/// A vehicle the server keeps (its owner left, no one near could take it) goes after this long, unless
+/// vimp_vehicle_keep says otherwise (`Config::vehicle_keep_ms`).
 pub const KEPT_MS: u64 = 300_000;
+/// vimp_vehicle_keep's default: vehicles left parked stay in everyone's game this long (30 minutes).
+pub const DEFAULT_VEHICLE_KEEP_MS: u64 = 30 * 60_000;
+/// The most vehicles the server keeps at once: past it the one kept longest goes.
+pub const MAX_KEPT: usize = 256;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -151,6 +157,14 @@ pub struct Config {
     /// vimp_npc_damage (on by default): a player's hits on the copy of someone's shared person go to its owner,
     /// whose game hurts the person (and its health and death come back to everyone). Off: copies stay invincible.
     pub npc_damage: bool,
+    /// vimp_vehicle_keep (minutes): how long a vehicle no one drives stays in everyone's game, kept by the server
+    /// (left parked with KIND_PARK, or its owner left). 0: until the server stops (MAX_KEPT at most).
+    pub vehicle_keep_ms: u64,
+    /// vimp_world (off by default until it is tried in game): the server's clock and weather go to every game that
+    /// takes them (KIND_HELLO_WORLD), so all show the same time and sky. Off: each game keeps its own, as before.
+    pub world: bool,
+    /// server.cfg's world convars (`world::CONVARS`: vimp_time, vimp_weather, ...), in order, applied at the start.
+    pub world_settings: Vec<(String, String)>,
     /// vimp_death_messages: a chat line to everyone when a player dies: who killed them (the last player whose hit
     /// reached them, within KILL_CREDIT_MS) or that they died. Off: no line.
     pub death_messages: bool,
@@ -202,6 +216,9 @@ impl Default for Config {
             npc_sync: true,
             npc_max: DEFAULT_NPC_CLAIMS,
             npc_damage: true,
+            vehicle_keep_ms: DEFAULT_VEHICLE_KEEP_MS,
+            world: false,
+            world_settings: Vec::new(),
         }
     }
 }
@@ -281,6 +298,10 @@ struct Player {
     hits: combat::Bucket,
     /// It said it drops and picks up weapons (HELLO_DROPS): it is sent KIND_DROPPED and KIND_PICKED.
     drops: bool,
+    /// It said it takes the server's clock and weather (HELLO_WORLD): it is sent KIND_WORLD.
+    world: bool,
+    /// Its EXPLOSION events, rate limited (`world`).
+    explosions: combat::Bucket,
     /// It said it shares the game's own people (HELLO_NPCS) and was answered: it may claim ENTITY_PED entities.
     npcs: bool,
     /// Routing bucket (FiveM: SetPlayerRoutingBucket); only entities in the same bucket are visible.
@@ -499,6 +520,7 @@ fn owner_reason(r: u8) -> &'static str {
         blob::OWNER_NEAREST => "its driver got out: the nearest",
         blob::OWNER_LEFT => "its owner left",
         blob::OWNER_SILENT => "the last one sent no pose of it",
+        blob::OWNER_PARKED => "its owner left it parked",
         _ => "as it is",
     }
 }
@@ -560,6 +582,13 @@ pub struct Core {
     drops_log_at: u64,
     /// vimp_client_logs: text for the players' log files (path under client_logs_dir, bytes), for the caller to append.
     client_log_out: Vec<(String, Vec<u8>)>,
+    /// vimp_world: the clock and weather every game is told, and when they were last told.
+    pub clock: world::Clock,
+    world_told_at: u64,
+    /// The explosions players' games reported (`world`), and the counts last logged.
+    pub explosions: world::Explosions,
+    explosions_logged: (u64, u64, u64),
+    explosions_log_at: u64,
 }
 
 /// vimp_client_logs: the most of a player's log taken in one second (its game sends ~4 KB a second at most).
@@ -628,12 +657,92 @@ impl Core {
             drops_logged: Default::default(),
             drops_log_at: 0,
             client_log_out: Vec::new(),
+            clock: world::Clock::default(),
+            world_told_at: 0,
+            explosions: world::Explosions::default(),
+            explosions_logged: (0, 0, 0),
+            explosions_log_at: 0,
+        }
+        .with_world()
+    }
+
+    /// The clock and weather of `cfg` (its world convars).
+    fn with_world(mut self) -> Core {
+        for (name, value) in self.cfg.world_settings.clone() {
+            if let Err(e) = self.clock.convar(0, &name, &value) {
+                self.log.push(format!("server.cfg: {e}: keeping what it was"));
+            }
+        }
+        if self.cfg.world {
+            let time = match self.clock.time(0) {
+                None => "no clock".to_string(),
+                Some(_) if self.clock.mode == world::TimeMode::Real => "the real time".to_string(),
+                Some((h, m, _)) => format!("{h:02}:{m:02}"),
+            };
+            self.log.push(format!("world: on: {time}, {}", self.clock.describe()));
+        }
+        self
+    }
+
+    /// A world convar (`world::CONVARS`) changed while the server runs (SetConvar): applied and told to the games.
+    /// False: not a world convar.
+    pub fn world_convar(&mut self, name: &str, value: &str) -> bool {
+        if !world::CONVARS.contains(&name) {
+            return false;
+        }
+        let now = self.now;
+        match self.clock.convar(now, name, value) {
+            Ok(said) => self.log.push(format!("world: {name} {value}: {said}")),
+            Err(e) => self.log.push(format!("world: {e}: keeping what it was")),
+        }
+        self.tell_world();
+        true
+    }
+
+    /// The time of the datagram or tick being handled (the server's clock, ms).
+    pub fn now(&self) -> u64 {
+        self.now
+    }
+
+    /// Sets the time of day now (console `worldtime`) and tells every game that takes it.
+    pub fn set_world_time(&mut self, hour: u8, minute: u8) {
+        self.clock.set_time(self.now, hour, minute);
+        self.log.push(format!("world: the time is {hour:02}:{minute:02}"));
+        self.tell_world();
+    }
+
+    /// Picks the weather now (console `worldweather`: an id, none, or auto for the list's cycle) and tells every game.
+    pub fn set_world_weather(&mut self, name: &str) -> Result<(), String> {
+        let now = self.now;
+        self.clock.pick_weather(now, name)?;
+        self.log.push(format!("world: {}", self.clock.describe()));
+        self.tell_world();
+        Ok(())
+    }
+
+    /// Sets how many real ms a game minute lasts (0: the clock stands still) and tells every game.
+    pub fn set_world_scale(&mut self, ms_per_minute: u16) {
+        self.clock.set_scale(self.now, ms_per_minute);
+        self.log.push(if ms_per_minute == 0 { "world: the clock stands still".into() } else { format!("world: a game minute lasts {ms_per_minute} ms") });
+        self.tell_world();
+    }
+
+    fn tell_world(&mut self) {
+        if !self.cfg.world {
+            return;
+        }
+        self.world_told_at = self.now;
+        let body = blob::world(&self.clock.message(self.now));
+        let to: Vec<u16> = self.players.iter().filter(|(_, p)| p.world).map(|(&i, _)| i).collect();
+        for i in to {
+            self.blob_to(i, blob::KIND_WORLD, &body);
         }
     }
 
     /// Tells the date: the unix time, in seconds, at which the clock passed to on_datagram and step was 0.
     pub fn set_unix_time(&mut self, at_zero: u64) {
         self.unix_at_zero = at_zero;
+        self.clock.set_unix(at_zero.saturating_mul(1000));
     }
 
     pub fn unix_time(&self) -> u64 {
@@ -1387,6 +1496,8 @@ impl Core {
                 shots: combat::Bucket::new(combat::SHOT_BURST),
                 hits: combat::Bucket::new(combat::HIT_BURST),
                 drops: false,
+                world: false,
+                explosions: combat::Bucket::new(world::EXPLOSION_BURST),
                 npcs: false,
                 bucket: entities::DEFAULT_BUCKET,
                 dead: false,
@@ -1469,6 +1580,15 @@ impl Core {
                             if taken { self.players.iter().filter(|(_, p)| p.sees.contains(&net)).map(|(k, _)| *k).collect() } else { Vec::new() };
                         self.sync.shot(id, taken, seers.into_iter());
                         if !taken {
+                            return;
+                        }
+                    }
+                    if event == vimp_proto::EVENT_EXPLOSION {
+                        let from = self.player_pos(id);
+                        let now = self.now;
+                        let fair = self.players.get_mut(&id).is_some_and(|p| p.explosions.take(now, world::EXPLOSION_RATE, world::EXPLOSION_BURST));
+                        let Some((at, _, _)) = vimp_proto::read_explosion(&data) else { return };
+                        if net != id || !fair || !self.explosions.take(now, at, from) {
                             return;
                         }
                     }
@@ -1560,12 +1680,22 @@ impl Core {
                     }
                     blob::KIND_HELLO_VEHICLES if !p.vehicles => {
                         p.vehicles = true;
-                        self.blob_to(id, blob::KIND_HELLO_VEHICLES, &[]);
+                        self.blob_to(id, blob::KIND_HELLO_VEHICLES, &[blob::VEHICLES_PARK]);
                         // What it sees now, as it is (it learns of the others as they come into range).
                         let seen: Vec<u16> = self.players[&id].sees.iter().copied().collect();
                         for net in seen {
                             self.vehicle_state_to(id, net);
                         }
+                    }
+                    blob::KIND_PARK if p.vehicles => {
+                        if let Some(net) = blob::read_park(&body) {
+                            self.on_park(id, net);
+                        }
+                    }
+                    blob::KIND_HELLO_WORLD if !p.world && self.cfg.world => {
+                        p.world = true;
+                        let body = blob::world(&self.clock.message(self.now));
+                        self.blob_to(id, blob::KIND_WORLD, &body);
                     }
                     blob::KIND_SEAT_REQUEST if p.vehicles => {
                         if let Some((net, seat, mode)) = blob::read_seat_request_mode(&body) {
@@ -2275,6 +2405,20 @@ impl Core {
         }
     }
 
+    /// `id` leaves its vehicle `net` behind (KIND_PARK): the nearest other player who can take it drives it from now,
+    /// else the server keeps it where it stands, for everyone (vimp_vehicle_keep). Not while someone drives it.
+    fn on_park(&mut self, id: u16, net: u16) {
+        let Some(e) = self.entities.get(&net) else { return };
+        if e.kind != ENTITY_VEHICLE || e.owner != id || e.seats.contains_key(&-1) {
+            return;
+        }
+        let Some((_, pose)) = e.pose else { return };
+        match self.nearest_capable(pose.pos, &[id]) {
+            Some(to) => self.hand_over(net, to, blob::OWNER_NEAREST),
+            None => self.hand_over(net, 0, blob::OWNER_PARKED),
+        }
+    }
+
     /// A player asks for (or leaves) a seat: refused if the vehicle is unknown, the player is beyond
     /// SEAT_REACH of it, or someone else holds the seat; else it is theirs (told to all who see the vehicle),
     /// and the driver's seat of a vehicle with no driver makes them its owner.
@@ -2389,14 +2533,20 @@ impl Core {
         for (net, s) in stale {
             self.seat_news(net, s, 0);
         }
-        let old: Vec<u16> = self
-            .entities
-            .iter()
-            .filter(|(_, e)| e.owner == 0 && e.kept_since.is_some_and(|t| now.saturating_sub(t) > KEPT_MS))
-            .map(|(&n, _)| n)
-            .collect();
-        for net in old {
-            self.log.push(format!("vehicle {net}: kept {} s with no one taking it: removed", KEPT_MS / 1000));
+        let keep = self.cfg.vehicle_keep_ms;
+        let mut kept: Vec<(u64, u16)> =
+            self.entities.iter().filter(|(_, e)| e.owner == 0).filter_map(|(&n, e)| e.kept_since.map(|t| (t, n))).collect();
+        kept.sort_unstable();
+        let over = kept.len().saturating_sub(MAX_KEPT);
+        for (i, &(since, net)) in kept.iter().enumerate() {
+            let held = now.saturating_sub(since);
+            if i < over {
+                self.log.push(format!("vehicle {net}: the server keeps {MAX_KEPT} vehicles at most: the one kept longest removed"));
+            } else if keep > 0 && held > keep {
+                self.log.push(format!("vehicle {net}: kept {} s with no one taking it: removed", keep / 1000));
+            } else {
+                continue;
+            }
             self.remove_entity(net);
         }
     }
@@ -2417,6 +2567,19 @@ impl Core {
         self.combat_log(now);
         self.drops_step(now);
         self.sync_log(now);
+        if self.cfg.world && self.clock.step(now) {
+            self.log.push(format!("world: the weather changes to {}", self.clock.weather_name));
+            self.tell_world();
+        }
+        if self.cfg.world && now.saturating_sub(self.world_told_at) >= world::WORLD_EVERY_MS {
+            self.tell_world();
+        }
+        let e = (self.explosions.told, self.explosions.same, self.explosions.refused);
+        if now.saturating_sub(self.explosions_log_at) >= 60_000 && e != self.explosions_logged {
+            self.explosions_log_at = now;
+            self.explosions_logged = e;
+            self.log.push(format!("explosions: {} told, {} the same one from another game, {} refused (so far)", e.0, e.1, e.2));
+        }
 
         let (rin, rout) = (self.cfg.range_in * self.cfg.range_in, self.cfg.range_out * self.cfg.range_out);
         let ids: Vec<u16> = self.players.keys().copied().collect();

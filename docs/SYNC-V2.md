@@ -123,3 +123,18 @@ MetaPed category per item; see [`docs/KEROSENE-SYNC.md`](KEROSENE-SYNC.md).
 
 **Later:** handing a car to a new driver; giving the weapon for real (find the native); emotes (`EVENT_SCENARIO`,
 [`docs/EMOTES-SYNC.md`](EMOTES-SYNC.md)); a pass on driving the ped, measured with the mirror.
+
+**World pass 1 (0.3.0, tests without the game; needs checking in game):** what one player sees, the others see.
+Every part is off by default (client and server) until it is tried in game, then on in the next beta (the sync plan's
+rule); each logs a line a minute with its counters.
+- Parked cars stay: a car left behind is given to the server (blob PARK) instead of going from the others' games; it
+  stays where it stands for `vimp_vehicle_keep` minutes (`car_park`; `cargo test`: `a_car_left_parked_stays_in_everyones_game`).
+- Explosions: each game finds the explosions near it and tells them once (EVENT_EXPLOSION); the others show them
+  (`explosion_sync`; `an_explosion_reaches_the_others_once`). Part of the plan's S30 (projectiles in flight: not yet).
+- Wrecks: a car that blew up says so in VEHSTATE (flags2); its copies blow up too (`veh_wreck`; wire_test).
+- The clock and weather from the server, the plan's S2 and S3 (`vimp_world`, `world_sync`; world.rs tests and
+  `games_are_told_the_servers_clock_and_weather`): a running, real or no clock, one weather or a weighted list that
+  cycles in order or at random, a blend between weathers, and every convar live through SetConvar.
+- Not yet: horn, indicators and the siren itself (the plan's S6). This build's native table has no
+  START_VEHICLE_HORN, IS_HORN_ACTIVE, SET_VEHICLE_SIREN or GET_VEHICLE_INDICATOR_LIGHTS, so a copy cannot be made to
+  sound or blink with a known native; that needs reverse engineering first. The engine (SET_VEHICLE_ENGINE_ON) can.
