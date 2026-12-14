@@ -434,3 +434,49 @@ not shown to anyone, and needs ACE `command.<name>` unless the command is not re
   and measured.
 - `wire_test.exe`: the C++ side (`client/wire.h`) against a running server, with datagrams dropped
   both ways.
+
+## Protocol Extensions (Sync Plan Phases 0–5, backwards-compatible)
+
+All extensions below are negotiated via capability blobs or added as new node/event/blob kinds and optional trailing fields so 0.2.x and 0.3.0 peers continue working unchanged.
+
+### New Message Types (negotiated via `KIND_HELLO_NET`, blob 41)
+
+| Type | Name | Body | Capability bit |
+|---|---|---|---|
+| 22 | `REL_BATCH` | `u32 ack_upto`, `u32 ack_mask`, `u8 count`, `count × (u32 seq, item)` | `NET_BATCH` (bit 0) |
+| 23 | `TOKEN_WRAP` | `u32 session_token`, then inner message type byte + body | `NET_TOKEN` (bit 3) |
+| 24 | `SNAPSHOT_QUANT` | `u32 seq`, `u8 count`, `u8 flags` (bit 0: `u32 ack_upto, u32 ack_mask`; bit 1: `u32 base_seq`), then `count × (u16 net, u32 t, u8 mask, quantized/delta fields)` | `NET_QUANT` (bit 1) / `NET_DELTA` (bit 2) |
+
+Optional `SNAPSHOT` tail `SNAP_ACK` (`u8 2`, `u32 upto`, `u32 mask`) rides after `SNAP_SPIN` (if any) when `NET_BATCH` is negotiated. `ACK` may carry an optional trailing `u32 snap_seq` when `NET_DELTA` is negotiated.
+
+### New Blobs (41–48)
+
+| Kind | Name | Body | Direction |
+|---|---|---|---|
+| 41 | `HELLO_NET` | `u8 flags` (`NET_BATCH`, `NET_QUANT`, `NET_DELTA`, `NET_TOKEN`), optional `u32 token` (server -> client) | both ways |
+| 42 | `HELLO_OBJECTS` | empty | both ways (`vimp_object_sync`, S4) |
+| 43 | `OBJ_STATE` | `u32 model`, `f32 x, y, z`, `u8 state` (`OBJ_BROKEN`, `OBJ_LOOTED`, `OBJ_FRAG`), `u8 frag_idx`, `u16 flags` | both ways (S4) |
+| 44 | `NPC_RELEASE` | `u16 net` | client -> server (`vimp_npc_handover`, S10) |
+| 45 | `HELLO_TRAFFIC` | client: empty; server: `u8 max_traffic`, `u8 max_parked`, `u8 flags` (bit 0 handover, bit 1 parked) | both ways (`vimp_traffic_sync` / `vimp_parked_sync`, S13–S16) |
+| 46 | `TRAFFIC_RELEASE` | `u16 net` | client -> server (`vimp_traffic_handover`, S16) |
+| 47 | `HELLO_CRIME` | empty | both ways (`vimp_crime_sync`, S17–S21) |
+| 48 | `CRIME_EVENT` | `u8 kind` (1..6 robbery/register/safe/alarm), `u32 loc_hash`, `f32 x, y, z`, `u8 state`, `u16 actor_net` | both ways (S17–S21) |
+
+`HELLO_NPCS` (27) server flags byte adds bit 1 (`NPCS_HANDOVER = 2`) when `vimp_npc_handover` is enabled.
+
+### New Nodes (14–20) and Events (8–9)
+
+| Node | Name | Data | Feature |
+|---|---|---|---|
+| 14 | `ACTIVITY` | `u8 kind` (0 none, 1 scenario, 2 phone, 3 converse), `u32 scenario_hash`, `u16 target_net`, `u8 flags` | S5 (`ped_activity_sync`) |
+| 15 | `NPC_REACT` | `u8 reaction` (0..5 flinch/knockdown/hands_up/flee/cower), `u16 actor_net`, `u32 t` | S9 (`npc_reactions`) |
+| 16 | `TRAFFIC` | `u8 kind` (0 player, 1 driven, 2 parked), `u16 driver_npc_net` | S13–S16 (`traffic_sync`, `parked_sync`) |
+| 17 | `WANTED` | `u8 stars`, `u32 score`, `f32 x, y, z`, `u8 flags` | S17 (`wanted_sync`) |
+| 18 | `AIRCRAFT` | `u8 rotor_pct`, `u8 gear_state`, `u8 flags` | S26 (`veh_aircraft`) |
+| 19 | `VEH_DAMAGE` | `u32 detached_mask`, `u8 deform_count`, `deform_count × (i8 x, y, z, u8 mag)` | S27 (`veh_damage_sync`) |
+| 20 | `PED_PROPS` | `u32 prop_model`, `u16 bone`, `u8 flags`, `u32 hair_hash` | S28 (`ped_props_sync`) |
+
+- `VEHSTATE` (`flags2` trailing byte) adds bits 1 `kHorn`, 2 `kEngineOn`, 3 `kSirenAudio`, 4 `kDoorsLocked`, 5 `kRadioKnown` (followed by `u32 radioStation`).
+- `MOTION` adds state 12 (`MOTION_PARACHUTE`, S31) and bit 2 (`MB_INJURED`, S29).
+- `EVENT_RELOAD` (8): `u64 weapon_hash` (S22).
+- `EVENT_PROJECTILE` (9): `u32 weapon_hash`, `f32 x, y, z`, `f32 vx, vy, vz` (S30).

@@ -586,3 +586,44 @@ dev=0
 ;autotest=1
 ; Beside the first remote player; logs sync stats (mirror lines) — for two-player aim/movement tests.
 ;observe=1
+
+; ---- Sync plan features (Phases 1-6: all OFF by default until tested in game; see docs/SYNC-TEST-CHECKLIST.md) ----
+; Phase 1: world objects, pedestrian activities, vehicle polish (horn, indicators, engine, radio, locks).
+object_sync=0
+ped_activity_sync=0
+veh_horn=0
+veh_indicators=0
+veh_engine=0
+veh_radio=0
+veh_locks=0
+; Phase 2: NPC reactions, seamless handover, ambient ped deduplication, NPCs inside vehicles.
+npc_reactions=0
+npc_handover=0
+npc_dedup=0
+npc_in_vehicles=0
+; Phase 3: shared driven traffic and ambient parked cars (quotas and handover).
+traffic_sync=0
+parked_sync=0
+traffic_handover=0
+traffic_max=12
+parked_max=16
+traffic_radius=150
+; Phase 4: wanted level, armed/police NPCs, store robberies, registers, safes and alarms.
+wanted_sync=0
+npc_combat_sync=0
+robbery_sync=0
+alarm_sync=0
+; Phase 5: reload, drive-by, bikes/boats/aircraft, deformation, props, injured walk, projectiles, parachutes.
+reload_sync=0
+driveby_sync=0
+veh_bikes=0
+veh_boats=0
+veh_aircraft=0
+veh_damage_sync=0
+ped_props_sync=0
+injured_walk_sync=0
+projectile_sync=0
+parachute_sync=0
+; Phase 6: F4 test scoreboard (logs live per-subsystem counters on key press).
+sync_scoreboard=0
+scoreboard_key=F4

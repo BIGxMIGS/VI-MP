@@ -34,6 +34,9 @@
 namespace npcsync {
 
 constexpr uint8_t KIND_HELLO_NPCS = 27;
+constexpr uint8_t KIND_NPC_RELEASE = 44;
+constexpr uint8_t NODE_NPC_REACT = 15;
+constexpr uint8_t REACT_NONE = 0, REACT_FLINCH = 1, REACT_KNOCKDOWN = 2, REACT_HANDS_UP = 3, REACT_FLEE = 4, REACT_COWER = 5;
 constexpr uint16_t kLocalBase = 0x1000;  // our people's CLAIM numbers: apart from our vehicles' (1..250)
 
 struct Mine {
@@ -52,10 +55,13 @@ struct Mine {
     std::vector<uint8_t> refsSent;  // the outfit asset references last sent (NODE_OUTFIT_REF; empty: none)
     uint64_t outfitAt = 0;       // when to read its clothes next
     int outfitFails = 0;
+    uint8_t sentReact = 0;       // S9: last NODE_NPC_REACT sent
+    uint16_t sentVehNet = 0;     // S12: last NODE_VEHICLE sent
+    int8_t sentSeat = -2;
 };
 
 struct State {
-    bool asked = false, active = false, damage = false;  // damage: the server passes hits on people (NPCS_DAMAGE)
+    bool asked = false, active = false, damage = false, handover = false;  // damage: NPCS_DAMAGE, handover: NPCS_HANDOVER
     int max = 0;                      // the most we share: the server's limit and npc_max
     std::map<uint16_t, Mine> mine;    // by CLAIM number
     std::unordered_map<uintptr_t, uint16_t> byPtr;
@@ -71,6 +77,9 @@ struct State {
     int reacted = 0, reactBroken = 0;
     uint64_t outfitReadAt = 0;
     int outfitsSent = 0, outfitsFailed = 0, refsSent = 0;
+    // S9/S10/S11/S12 counters
+    std::map<uint16_t, uint8_t> remoteReact;
+    int reactSent = 0, reactApplied = 0, handoversIn = 0, handoversOut = 0, dedupAdopted = 0, inVehSeated = 0;
 } g;
 
 bool active() { return g.active && g_cfg.npcSync; }
@@ -99,10 +108,17 @@ void gone(uint16_t net) {
     g_relSend.push(it);
 }
 
-void drop(std::map<uint16_t, Mine>::iterator it) {
+void drop(std::map<uint16_t, Mine>::iterator it, bool releaseHandover = false) {
     if (it->second.net && g.shielded.erase(it->second.net) && ENTITY::DOES_ENTITY_EXIST(it->second.ref))
         ENTITY::SET_ENTITY_INVINCIBLE(it->second.ref, FALSE);
-    gone(it->second.net);
+    if (releaseHandover && it->second.net && g.handover && g_cfg.npcHandover) {
+        std::vector<uint8_t> b(2);
+        std::memcpy(b.data(), &it->second.net, 2);
+        sendBlob(KIND_NPC_RELEASE, b);
+        ++g.handoversOut;
+    } else {
+        gone(it->second.net);
+    }
     g.byPtr.erase(it->second.ptr);
     g.mine.erase(it);
     ++g.dropped;
@@ -114,10 +130,117 @@ void hello() {
     g.mine.clear();
     g.byPtr.clear();
     g.notOurs.clear();
+    g.remoteReact.clear();
     g.active = false;
     g.damage = false;
+    g.handover = false;
     g.asked = g_cfg.npcSync;
     if (g.asked) sendBlob(KIND_HELLO_NPCS, {});
+}
+
+// S9: incoming NODE_NPC_REACT for a remote NPC copy.
+void onReactNode(uint16_t net, const std::vector<uint8_t>& d) {
+    if (!g_cfg.npcReactions || d.size() < 7) return;
+    uint8_t reactKind = d[0];
+    if (g.remoteReact[net] == reactKind) return;
+    g.remoteReact[net] = reactKind;
+    auto it = g_remotes.find(net);
+    if (it == g_remotes.end() || it->second.kind != ENTITY_PED || !it->second.spawned || !ENTITY::DOES_ENTITY_EXIST(it->second.ped)) return;
+    Ped p = it->second.ped;
+    __try {
+        if (reactKind == REACT_FLEE) {
+            Vector3 at = ENTITY::GET_ENTITY_COORDS(p, FALSE);
+            vh::invoke<void>(0x40B49B1BA7BD7DB7ull, p, at, 0, 5000);  // TASK_FLEE_COORD
+            ++g.reactApplied;
+        } else if (reactKind == REACT_COWER) {
+            vh::invoke<void>(0x716F71EAC14E0161ull, p, 4000, Entity{}, 0);  // TASK_COWER
+            ++g.reactApplied;
+        } else if (reactKind == REACT_HANDS_UP) {
+            vh::invoke<void>(0x865806EF0D154CE6ull, p, 4000, Entity{}, -1, 0);  // TASK_HANDS_UP
+            ++g.reactApplied;
+        } else if (reactKind == REACT_KNOCKDOWN) {
+            vh::invoke<void>(0xA95AB1D54ED7C88Full, p, TRUE);  // SET_PED_CAN_RAGDOLL
+            ++g.reactApplied;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+// S10: KIND_OWNER for an ENTITY_PED handed to us (promote copy -> Mine) or away from us.
+bool onOwner(uint16_t net, uint16_t owner) {
+    if (!g_cfg.npcHandover || !g.handover) return false;
+    if (static_cast<int>(owner) == g_myId) {
+        auto it = g_remotes.find(net);
+        if (it == g_remotes.end() || it->second.kind != ENTITY_PED || !it->second.spawned || !ENTITY::DOES_ENTITY_EXIST(it->second.ped))
+            return false;
+        uintptr_t ptr = resolveEntity(&it->second.ped);
+        if (!ptr || g.byPtr.count(ptr)) return true;
+        uint16_t local = static_cast<uint16_t>(kLocalBase + g.nextLocal);
+        g.nextLocal = static_cast<uint16_t>((g.nextLocal + 1) % 0xE000);
+        Mine& m = g.mine[local];
+        m.ref = it->second.ped;
+        m.ptr = ptr;
+        m.net = net;
+        m.model = it->second.model;
+        m.modelSent = true;
+        m.claimedAt = nowMs();
+        g.byPtr[ptr] = local;
+        it->second.spawned = false;
+        it->second.ped = Entity{};
+        ++g.handoversIn;
+        logf("npcs: took over person %u seamlessly (handover)", net);
+        return true;
+    }
+    for (auto it = g.mine.begin(); it != g.mine.end(); ++it) {
+        if (it->second.net == net) {
+            g.byPtr.erase(it->second.ptr);
+            g.mine.erase(it);
+            ++g.handoversOut;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool guardedMission(Entity e, bool& mission, bool& player);
+
+inline bool guardedReactCheck(Ped ref, uint8_t& rk) {
+    __try {
+        if (vh::invoke<BOOL>(0xA7E3A4AAB81B1688ull, ref)) rk = REACT_KNOCKDOWN;       // IS_PED_RAGDOLL
+        else if (vh::invoke<BOOL>(0xC7E07B7D44331FF4ull, ref)) rk = REACT_FLEE;       // IS_PED_FLEEING
+        else rk = REACT_NONE;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+inline bool guardedVehOfPed(Ped ref, Vehicle& v) {
+    __try {
+        v = vh::invoke<Entity>(0xE5D157829F6B52FEull, ref, FALSE);  // GET_VEHICLE_PED_IS_USING
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// S11: Before spawning a new NPC copy, look for an unshared ambient ped of the same model within 2.5 m to adopt.
+bool adoptAmbient(const Remote& rm, Ped& out) {
+    if (!g_cfg.npcDedup || rm.kind != ENTITY_PED || !rm.model || population::g.posAt < 0 || rm.samples.empty()) return false;
+    const Pose& p = rm.samples.back().second;
+    const float r2 = 2.5f * 2.5f;
+    for (uintptr_t ptr : poolEntries(3, 4096)) {
+        if (g.byPtr.count(ptr)) continue;
+        float x = 0, y = 0, z = 0;
+        if (!population::entityPos(ptr, x, y, z)) continue;
+        float d2 = (x - p.pos[0]) * (x - p.pos[0]) + (y - p.pos[1]) * (y - p.pos[1]) + (z - p.pos[2]) * (z - p.pos[2]);
+        if (d2 > r2) continue;
+        Entity ref;
+        if (!clearworld::refOf(ptr, ref) || !ENTITY::DOES_ENTITY_EXIST(ref)) continue;
+        if (modelOf(ref) != rm.model) continue;
+        bool mission = false, player = false;
+        if (!guardedMission(ref, mission, player) || mission || player || ENTITY::IS_ENTITY_DEAD(ref)) continue;
+        ENTITY::SET_ENTITY_AS_MISSION_ENTITY(ref, TRUE, TRUE);
+        out = ref;
+        ++g.dedupAdopted;
+        return true;
+    }
+    return false;
 }
 
 void onHurt(const std::vector<uint8_t>& b);
@@ -132,6 +255,7 @@ bool onBlob(uint8_t kind, const std::vector<uint8_t>& b) {
     g.max = std::max(0, std::min(server, g_cfg.npcMax));
     g.active = g.asked && g.max > 0;
     g.damage = b.size() >= 2 && (b[1] & 1);
+    g.handover = b.size() >= 2 && (b[1] & 2);
     logf("npcs: hits on people %s", !g.damage ? "are not passed by this server: copies stay invincible"
                                     : g_cfg.npcDamage ? "go to their owner (copies can be hurt)" : "off here (npc_damage=0)");
     for (auto& [id, rm] : g_remotes) csync::tame(id, rm);
@@ -175,11 +299,11 @@ void scan(Ped me, uint64_t now) {
         bool same = resolveEntity(&m.ref) == m.ptr && ENTITY::DOES_ENTITY_EXIST(m.ref);
         bool inReach = same && population::entityPos(m.ptr, x, y, z) &&
                     (x - at.x) * (x - at.x) + (y - at.y) * (y - at.y) + (z - at.z) * (z - at.z) <= out2;
-        bool inCar = same && PED::IS_PED_IN_ANY_VEHICLE(m.ref, FALSE, FALSE, FALSE);
+        bool inCar = same && !g_cfg.npcInVehicles && PED::IS_PED_IN_ANY_VEHICLE(m.ref, FALSE, FALSE, FALSE);
         // A CLAIM the server never answered (past its limit, say): its place is freed.
         bool unanswered = !m.net && now - m.claimedAt > 10000;
         if (unanswered && g.unanswered++ < 3) logf("npcs: a person's CLAIM got no answer in 10 s: dropped");
-        if (!same || !inReach || inCar || unanswered) drop(it++);
+        if (!same || !inReach || inCar || unanswered) drop(it++, same && !inReach && !unanswered);
         else ++it;
     }
     if (full()) return;
@@ -207,7 +331,8 @@ void scan(Ped me, uint64_t now) {
         Entity ref;
         if (!clearworld::refOf(p, ref)) continue;
         bool mission = false, player = false;
-        if (!guardedMission(ref, mission, player) || mission || player || PED::IS_PED_IN_ANY_VEHICLE(ref, FALSE, FALSE, FALSE) ||
+        if (!guardedMission(ref, mission, player) || mission || player ||
+            (!g_cfg.npcInVehicles && PED::IS_PED_IN_ANY_VEHICLE(ref, FALSE, FALSE, FALSE)) ||
             ENTITY::IS_ENTITY_DEAD(ref)) {
             g.notOurs[p] = now + 5000;
             continue;
@@ -326,6 +451,41 @@ void step(Ped me, uint64_t now) {
         std::memcpy(m.prev, p.pos, sizeof m.prev);
         m.prevT = now;
         p.flags = stateFlags(m.ref);
+        // S9: detect NPC reaction state (knockdown / fleeing) and send NODE_NPC_REACT when changed.
+        if (g_cfg.npcReactions) {
+            uint8_t rk = REACT_NONE;
+            guardedReactCheck(m.ref, rk);
+            if (rk != m.sentReact) {
+                m.sentReact = rk;
+                std::vector<uint8_t> rd(7, 0);
+                rd[0] = rk;
+                uint32_t ts = sharedNow(now);
+                std::memcpy(rd.data() + 3, &ts, 4);
+                node(m, NODE_NPC_REACT, rd);
+                ++g.reactSent;
+            }
+        }
+        // S12: if NPC is inside a shared vehicle, send NODE_VEHICLE.
+        if (g_cfg.npcInVehicles) {
+            uint16_t vnet = 0;
+            int8_t seat = -1;
+            if (PED::IS_PED_IN_ANY_VEHICLE(m.ref, FALSE, FALSE, FALSE)) {
+                Vehicle v;
+                if (guardedVehOfPed(m.ref, v)) {
+                    for (auto& [loc, mv] : g_myVehicles)
+                        if (mv.net && mv.veh == v) { vnet = mv.net; break; }
+                }
+            }
+            if (vnet != m.sentVehNet || seat != m.sentSeat) {
+                m.sentVehNet = vnet;
+                m.sentSeat = seat;
+                std::vector<uint8_t> vd(3);
+                std::memcpy(vd.data(), &vnet, 2);
+                vd[2] = static_cast<uint8_t>(seat);
+                node(m, NODE_VEHICLE, vd);
+                if (vnet) ++g.inVehSeated;
+            }
+        }
         Writer w(MOVE);
         w.put<uint16_t>(m.net);
         w.put<uint32_t>(++g_seq);
@@ -378,9 +538,10 @@ void step(Ped me, uint64_t now) {
         for (auto& [id, rm] : g_remotes)
             if (rm.kind == ENTITY_PED && !rm.left) ++(rm.spawned ? copies : waiting);
         logf("npcs: we share %zu (%d claimed, %d dropped, %d died in the last %llu s; clothes sent %d, assets sent %d, unreadable "
-             "%d); %d copies of others' shown, %d waiting; copies dressed from assets %d, not %d",
+             "%d; react tx %d rx %d, handover in %d out %d, dedup %d, inVeh %d); %d copies of others' shown, %d waiting; copies dressed from assets %d, not %d",
              g.mine.size(), g.claimed, g.dropped, g.deaths, (unsigned long long)((now - g.saidAt) / 1000), g.outfitsSent, g.refsSent,
-             g.outfitsFailed, copies, waiting, osync::g_refsApplied, osync::g_refsFailed);
+             g.outfitsFailed, g.reactSent, g.reactApplied, g.handoversIn, g.handoversOut, g.dedupAdopted, g.inVehSeated,
+             copies, waiting, osync::g_refsApplied, osync::g_refsFailed);
         g.saidAt = now;
         g.claimed = g.dropped = g.deaths = g.outfitsSent = g.outfitsFailed = g.refsSent = 0;
     }

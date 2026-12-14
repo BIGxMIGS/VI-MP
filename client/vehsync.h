@@ -74,6 +74,9 @@ struct Copy {
     Entity seats[4] = {};
     bool seatsRead = false, weIn = false;
     bool wrecked = false;  // blown up here because its driver's blew up (veh_wreck)
+    bool horn = false, engineOn = false, sirenAudio = false, locked = false;
+    uint8_t indicators = 0;
+    uint32_t radio = 0;
 };
 std::map<uint16_t, Copy> g_copies;
 std::map<uint16_t, uint16_t> g_playerCar;  // remote player -> the vehicle its VEHICLE node last named (0: none)
@@ -376,6 +379,96 @@ bool blowUp(Vehicle v, bool quiet) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 bool g_wreckBroken = false;
+bool g_polishBroken = false;
+uint64_t g_polishLogAt = 0;
+uint32_t g_polishApplied = 0, g_polishErrors = 0;
+
+// S6/S7/S8 guarded native helpers (hashes verified against ViceHook sdk/inc/natives.h).
+bool readPolish(Vehicle v, Ped me, vehstate::State& st) {
+    if (g_polishBroken) return false;
+    __try {
+        if (g_cfg.vehSiren) {
+            if (vh::invoke<BOOL>(0x2BD8340A7E0612F6ull, v)) st.flags |= vehstate::kSiren;        // IS_VEHICLE_SIREN_ON
+            if (vh::invoke<BOOL>(0xC32047AEEAF9E21Bull, v)) st.flags2 |= vehstate::kSirenAudio;  // IS_VEHICLE_SIREN_AUDIO_ON
+        }
+        if (g_cfg.vehEngine) {
+            if (vh::invoke<float>(0xBC4DDF7E6F240053ull, v) > 0.05f && PED::IS_PED_IN_VEHICLE(me, v, FALSE, FALSE, FALSE))
+                st.flags2 |= vehstate::kEngineOn;
+        }
+        if (g_cfg.vehLocks) {
+            int lockSt = vh::invoke<int>(0xB0DB962C379802EBull, v);  // GET_VEHICLE_DOOR_LOCK_STATUS
+            if (lockSt >= 2) st.flags2 |= vehstate::kDoorsLocked;
+        }
+        if (g_cfg.vehRadio && PED::IS_PED_IN_VEHICLE(me, v, FALSE, FALSE, FALSE)) {
+            int idx = vh::invoke<int>(0x3F95236C1750883Bull);  // GET_PLAYER_RADIO_STATION_INDEX
+            if (idx >= 0 && idx < 255) {
+                st.radioStation = static_cast<uint32_t>(idx + 1);
+                st.flags2 |= vehstate::kRadioKnown;
+            }
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_polishBroken = true;
+        ++g_polishErrors;
+        logf("veh polish: off: readPolish failed (guarded)");
+        return false;
+    }
+}
+
+void applyPolish(Copy& c, const vehstate::State& st, uint64_t now) {
+    if (g_polishBroken || now - c.since < 1500) return;
+    __try {
+        if (g_cfg.vehHorn) {
+            bool want = (st.flags2 & vehstate::kHorn) != 0;
+            if (want != c.horn) {
+                vh::invoke<void>(0xF7A6B2F189297C3Eull, c.v, want ? TRUE : FALSE);  // SET_HORN_ENABLED
+                c.horn = want;
+                ++g_polishApplied;
+            }
+        }
+        if (g_cfg.vehIndicators) {
+            uint8_t want = st.flags & (vehstate::kIndicatorLeft | vehstate::kIndicatorRight);
+            if (want != c.indicators) {
+                vh::invoke<void>(0x1561A233A564614Aull, c.v, (want & vehstate::kIndicatorLeft) ? TRUE : FALSE,
+                                 (want & vehstate::kIndicatorRight) ? TRUE : FALSE);  // SET_VEHICLE_INDICATOR_LIGHTS
+                c.indicators = want;
+                ++g_polishApplied;
+            }
+        }
+        if (g_cfg.vehEngine) {
+            bool want = (st.flags2 & vehstate::kEngineOn) != 0;
+            if (want != c.engineOn) {
+                vh::invoke<void>(0x3465D18749B305EBull, c.v, want ? TRUE : FALSE, TRUE, FALSE);  // SET_VEHICLE_ENGINE_ON
+                c.engineOn = want;
+                ++g_polishApplied;
+            }
+        }
+        if (g_cfg.vehSiren) {
+            bool wantAud = (st.flags2 & vehstate::kSirenAudio) != 0;
+            if (wantAud != c.sirenAudio) {
+                vh::invoke<void>(0x4691430DE010F97Cull, c.v, wantAud ? TRUE : FALSE);  // SET_SIREN_WITH_NO_DRIVER
+                c.sirenAudio = wantAud;
+                ++g_polishApplied;
+            }
+        }
+        if (g_cfg.vehLocks) {
+            bool wantLock = (st.flags2 & vehstate::kDoorsLocked) != 0;
+            if (wantLock != c.locked) {
+                vh::invoke<void>(0xF8A2AA2669087595ull, c.v, wantLock ? 2 : 1);  // SET_VEHICLE_DOORS_LOCKED
+                c.locked = wantLock;
+                ++g_polishApplied;
+            }
+        }
+        if (g_cfg.vehRadio && (st.flags2 & vehstate::kRadioKnown) && st.radioStation != c.radio) {
+            c.radio = st.radioStation;
+            ++g_polishApplied;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_polishBroken = true;
+        ++g_polishErrors;
+        logf("veh polish: off: applyPolish failed (guarded)");
+    }
+}
 
 // We joined again: other entities.
 void reset() {
@@ -442,8 +535,10 @@ void ours(Ped me, uint64_t now) {
         }
         if (g_cfg.vehSiren) st.flags = static_cast<uint8_t>(st.flags | vehstate::kSiren);
         st.flags2 = 0;
+        st.radioStation = 0;
         bool dead = false;
         if (g_cfg.vehWreck && !g_wreckBroken && isWreck(mv.veh, dead) && dead) st.flags2 |= vehstate::kWrecked;
+        readPolish(mv.veh, me, st);
         if (!(k.read == mv.veh)) {
             k.read = mv.veh;
             logf("veh state: ours (vehicle %u) first reading: %s, preset 0x%08X", mv.net, partsText(st).c_str(), st.preset);
@@ -657,6 +752,12 @@ void copies(Ped me, uint64_t now) {
         if (c.wrecked) continue;  // a wreck is left as it is
         repairAndBreak(net, c, k->second.st, now);
         lightUp(net, c, k->second.st.flags, now);
+        applyPolish(c, k->second.st, now);
+    }
+    if (now - g_polishLogAt >= 60000) {
+        if (g_polishLogAt && (g_polishApplied || g_polishErrors))
+            logf("veh polish: applied %u, err %u", g_polishApplied, g_polishErrors);
+        g_polishLogAt = now;
     }
 }
 

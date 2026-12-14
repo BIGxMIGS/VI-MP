@@ -313,6 +313,40 @@ struct Settings {
     std::string personalDir;                 // personal_dir (VIMP_PERSONAL_DIR, set by the launcher): where they are
     bool personalPages = true;               // personal_pages=0: none of our own pages shown (themes still apply)
     std::string theme;                       // theme: a theme's name, none, or empty: the one installed last
+    // Phase 1-6 sync plan flags (all OFF by default until tested in game).
+    bool objectSync = false;                 // S4: object_sync=1
+    bool pedActivitySync = false;            // S5: ped_activity_sync=1
+    bool vehHorn = false;                    // S6: veh_horn=1
+    bool vehIndicators = false;              // S6: veh_indicators=1
+    bool vehEngine = false;                  // S6: veh_engine=1
+    bool vehRadio = false;                   // S7: veh_radio=1
+    bool vehLocks = false;                   // S8: veh_locks=1
+    bool npcReactions = false;               // S9: npc_reactions=1
+    bool npcHandover = false;                // S10: npc_handover=1
+    bool npcDedup = false;                   // S11: npc_dedup=1
+    bool npcInVehicles = false;              // S12: npc_in_vehicles=1
+    bool trafficSync = false;                // S13: traffic_sync=1
+    bool parkedSync = false;                 // S14/S15: parked_sync=1
+    bool trafficHandover = false;            // S16: traffic_handover=1
+    int trafficMax = 12;                     // S13: traffic_max
+    int parkedMax = 16;                      // S14: parked_max
+    float trafficRadius = 150.0f;            // S13: traffic_radius
+    bool wantedSync = false;                 // S17: wanted_sync=1
+    bool npcCombatSync = false;              // S18/S19: npc_combat_sync=1
+    bool robberySync = false;                // S20/S21: robbery_sync=1
+    bool alarmSync = false;                  // S21: alarm_sync=1
+    bool reloadSync = false;                 // S22: reload_sync=1
+    bool drivebySync = false;                // S23: driveby_sync=1
+    bool vehBikes = false;                   // S24: veh_bikes=1
+    bool vehBoats = false;                   // S25: veh_boats=1
+    bool vehAircraft = false;                // S26: veh_aircraft=1
+    bool vehDamageSync = false;              // S27: veh_damage_sync=1
+    bool pedPropsSync = false;               // S28: ped_props_sync=1
+    bool injuredWalkSync = false;            // S29: injured_walk_sync=1
+    bool projectileSync = false;             // S30: projectile_sync=1
+    bool parachuteSync = false;              // S31: parachute_sync=1
+    bool syncScoreboard = false;             // S34: sync_scoreboard=1 (F4 test diagnostics)
+    int scoreboardKey = VK_F4;               // S34: scoreboard_key=F4
 } g_cfg;
 // The game's phone (phone.h): disable_phone=1 keeps phone_key from the game (T: larp's dpad_up) and disables
 // control action phone_action (-1: not known yet); disable_phone=2 also puts the phone away when it comes out.
@@ -772,6 +806,40 @@ void loadSettings() {
     g_cfg.explosionDamage = std::max(0.0f, std::min(1.0f, static_cast<float>(std::atof(iniString("explosion_damage", "0").c_str()))));
     g_cfg.vehWreck = iniString("veh_wreck", "1") != "0";
     g_cfg.worldSync = iniString("world_sync", "1") != "0";
+    // Phase 1-6 sync plan switches (all off by default until tested in game).
+    g_cfg.objectSync = iniString("object_sync", "0") == "1";
+    g_cfg.pedActivitySync = iniString("ped_activity_sync", "0") == "1";
+    g_cfg.vehHorn = iniString("veh_horn", "0") == "1";
+    g_cfg.vehIndicators = iniString("veh_indicators", "0") == "1";
+    g_cfg.vehEngine = iniString("veh_engine", "0") == "1";
+    g_cfg.vehRadio = iniString("veh_radio", "0") == "1";
+    g_cfg.vehLocks = iniString("veh_locks", "0") == "1";
+    g_cfg.npcReactions = iniString("npc_reactions", "0") == "1";
+    g_cfg.npcHandover = iniString("npc_handover", "0") == "1";
+    g_cfg.npcDedup = iniString("npc_dedup", "0") == "1";
+    g_cfg.npcInVehicles = iniString("npc_in_vehicles", "0") == "1";
+    g_cfg.trafficSync = iniString("traffic_sync", "0") == "1";
+    g_cfg.parkedSync = iniString("parked_sync", "0") == "1";
+    g_cfg.trafficHandover = iniString("traffic_handover", "0") == "1";
+    g_cfg.trafficMax = std::max(1, std::min(48, std::atoi(iniString("traffic_max", "12").c_str())));
+    g_cfg.parkedMax = std::max(1, std::min(48, std::atoi(iniString("parked_max", "16").c_str())));
+    g_cfg.trafficRadius = std::max(40.0f, std::min(300.0f, static_cast<float>(std::atof(iniString("traffic_radius", "150").c_str()))));
+    g_cfg.wantedSync = iniString("wanted_sync", "0") == "1";
+    g_cfg.npcCombatSync = iniString("npc_combat_sync", "0") == "1";
+    g_cfg.robberySync = iniString("robbery_sync", "0") == "1";
+    g_cfg.alarmSync = iniString("alarm_sync", "0") == "1";
+    g_cfg.reloadSync = iniString("reload_sync", "0") == "1";
+    g_cfg.drivebySync = iniString("driveby_sync", "0") == "1";
+    g_cfg.vehBikes = iniString("veh_bikes", "0") == "1";
+    g_cfg.vehBoats = iniString("veh_boats", "0") == "1";
+    g_cfg.vehAircraft = iniString("veh_aircraft", "0") == "1";
+    g_cfg.vehDamageSync = iniString("veh_damage_sync", "0") == "1";
+    g_cfg.pedPropsSync = iniString("ped_props_sync", "0") == "1";
+    g_cfg.injuredWalkSync = iniString("injured_walk_sync", "0") == "1";
+    g_cfg.projectileSync = iniString("projectile_sync", "0") == "1";
+    g_cfg.parachuteSync = iniString("parachute_sync", "0") == "1";
+    g_cfg.syncScoreboard = iniString("sync_scoreboard", "0") == "1";
+    g_cfg.scoreboardKey = keyByName(iniString("scoreboard_key", "F4"));
     g_cfg.logUpload = iniString("log_upload", "1") != "0";
     g_cfg.crashLog = iniString("crash_log", "1") != "0";
     g_cfg.hangLogMs = std::max(0, std::min(600000, std::atoi(iniString("hang_log_ms", "5000").c_str())));
@@ -1852,6 +1920,39 @@ bool onBlob(uint8_t kind, const std::vector<uint8_t>& b, uint64_t now);
 void hello();
 void reset();
 }  // namespace wsync
+namespace objsync {
+void hello();
+void reset();
+bool onBlob(uint8_t kind, const std::vector<uint8_t>& b);
+}  // namespace objsync
+namespace pedactivity {
+void reset();
+void forget(uint16_t net);
+void onNode(uint16_t net, const std::vector<uint8_t>& d);
+}  // namespace pedactivity
+namespace trafficsync {
+void hello();
+void reset();
+bool onBlob(uint8_t kind, const std::vector<uint8_t>& b);
+bool onEntity(uint16_t net, uint16_t local);
+bool onOwner(uint16_t net, uint16_t owner);
+}  // namespace trafficsync
+namespace crimesync {
+void hello();
+void reset();
+bool onBlob(uint8_t kind, const std::vector<uint8_t>& b);
+void onWantedNode(uint16_t net, const std::vector<uint8_t>& d);
+}  // namespace crimesync
+namespace polishsync {
+void reset();
+void forget(uint16_t net);
+void onEvent(uint16_t net, uint8_t ev, const std::vector<uint8_t>& d);
+void onNode(uint16_t net, uint8_t node, const std::vector<uint8_t>& d);
+}  // namespace polishsync
+namespace npcsync {
+void onReactNode(uint16_t net, const std::vector<uint8_t>& d);
+bool onOwner(uint16_t net, uint16_t owner);
+}  // namespace npcsync
 
 // KIND_HELLO_VEHICLES (10), KIND_OWNER (11), KIND_SEAT (13); false: not one of these.
 bool vehicleBlob(uint8_t kind, const std::vector<uint8_t>& b, uint64_t now) {
@@ -2099,6 +2200,7 @@ void onItem(const Item& it, uint64_t now) {
         g_controlsVersion.erase(it.net);  // its nodes follow
         if (it.owner == g_myId && it.local) {
             if (npcsync::onEntity(it.net, it.local)) break;  // one of the people we share
+            if (trafficsync::onEntity(it.net, it.local)) break;  // S13/S14: shared traffic/parked car
             auto mv = g_myVehicles.find(it.local);
             if (mv != g_myVehicles.end()) {
                 mv->second.net = it.net;
@@ -2156,6 +2258,22 @@ void onItem(const Item& it, uint64_t now) {
             carry::onNode(it.net, it.data);
             break;
         }
+        if (it.node == 14) {  // NODE_ACTIVITY (S5)
+            pedactivity::onNode(it.net, it.data);
+            break;
+        }
+        if (it.node == 15) {  // NODE_NPC_REACT (S9)
+            npcsync::onReactNode(it.net, it.data);
+            break;
+        }
+        if (it.node == 17) {  // NODE_WANTED (S17)
+            crimesync::onWantedNode(it.net, it.data);
+            break;
+        }
+        if (it.node == 18 || it.node == 19 || it.node == 20) {  // S26/S27/S28
+            polishsync::onNode(it.net, it.node, it.data);
+            break;
+        }
         if (it.node == anim::NODE_CONTROLS) g_controlsVersion[it.net] = it.version;
         auto f = g_remotes.find(it.net);
         if (f == g_remotes.end()) break;
@@ -2203,6 +2321,12 @@ void onItem(const Item& it, uint64_t now) {
             }
             else if (wsync::onBlob(it.blobKind, body, now)) {
             }
+            else if (objsync::onBlob(it.blobKind, body)) {
+            }
+            else if (trafficsync::onBlob(it.blobKind, body)) {
+            }
+            else if (crimesync::onBlob(it.blobKind, body)) {
+            }
             else if (g_cfg.scripts) scripts::onBlob(it.blobKind, body);  // scripts=0: none of their blobs
         }
         break;
@@ -2210,6 +2334,10 @@ void onItem(const Item& it, uint64_t now) {
     case ITEM_EVENT: {
         if (it.event == 7) {  // EVENT_EXPLOSION: shown at once, with or without a copy of whoever told it
             boom::play(it.net, it.data, now);
+            break;
+        }
+        if (it.event == 8 || it.event == 9) {  // EVENT_RELOAD (S22), EVENT_PROJECTILE (S30)
+            polishsync::onEvent(it.net, it.event, it.data);
             break;
         }
         auto f = g_remotes.find(it.net);
@@ -2415,6 +2543,11 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             npcsync::hello();                    // KIND_HELLO_NPCS: we share the people near us
             wsync::reset();
             wsync::hello();                      // KIND_HELLO_WORLD: the server's clock and weather
+            objsync::hello();                    // KIND_HELLO_OBJECTS (S4)
+            pedactivity::reset();                // S5
+            trafficsync::hello();                // KIND_HELLO_TRAFFIC (S13-S16)
+            crimesync::hello();                  // KIND_HELLO_CRIME (S17-S21)
+            polishsync::reset();                 // S22-S31
             carry::hello();
             if (!g_clock.have) {
                 g_clock.offset = static_cast<int64_t>(serverMs) - static_cast<int64_t>(now);
@@ -6694,6 +6827,11 @@ void observeStep(Ped me, uint64_t now) {
 #include "clearworld.h"
 #include "pausekeep.h"
 #include "npcsync.h"
+#include "objsync.h"
+#include "pedactivity.h"
+#include "trafficsync.h"
+#include "crimesync.h"
+#include "polishsync.h"
 #include "passenger.h"
 #include "carry.h"
 #include "actionprobe.h"
@@ -7052,6 +7190,30 @@ void tickBody() {
     vsync::step(me, now);
     boom::step(me, now);
     wsync::step(now);
+    objsync::step(me, now);
+    pedactivity::step(me, now);
+    trafficsync::step(me, now);
+    crimesync::step(me, now);
+    polishsync::step(me, now);
+    // S34: F4 test scoreboard summary (logs a compact live snapshot of all sync subsystems when pressed).
+    if (g_cfg.syncScoreboard && g_cfg.scoreboardKey) {
+        static bool f4Down = false;
+        bool down = (GetAsyncKeyState(g_cfg.scoreboardKey) & 0x8000) != 0;
+        if (down && !f4Down) {
+            int rPl = 0, rVeh = 0, rPed = 0;
+            for (auto& [rid, r] : g_remotes) {
+                if (r.left) continue;
+                if (r.kind == ENTITY_PLAYER) ++rPl;
+                else if (r.kind == ENTITY_VEHICLE) ++rVeh;
+                else if (r.kind == ENTITY_PED) ++rPed;
+            }
+            logf("scoreboard(F4): id=%d rtt=%.0fms remotes(pl=%d veh=%d ped=%d) mine(veh=%zu npc=%zu traffic=%zu) obj=%zu crime=%zu",
+                 g_myId, g_relSend.srtt >= 0 ? g_relSend.srtt : 0.0, rPl, rVeh, rPed,
+                 g_myVehicles.size(), npcsync::g.mine.size(), trafficsync::g.mine.size(),
+                 objsync::g.remote.size(), crimesync::g.crimeStates.size());
+        }
+        f4Down = down;
+    }
     osync::step(me, now);
     csync::step(me, now);
     drops::step(me, now);

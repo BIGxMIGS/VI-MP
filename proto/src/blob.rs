@@ -80,8 +80,11 @@ pub const LOG_CHUNK: usize = 1024;
 /// APPEARANCE, HEALTH) and show the others'. Server to client, the answer of a server with vimp_npc_sync on: u8 the
 /// most people one player may share at once. Without it the client keeps its people to itself, as before.
 pub const KIND_HELLO_NPCS: u8 = 27;
-/// HELLO_NPCS answer flag (its second byte): hits on shared people go to their owner (vimp_npc_damage on).
+/// HELLO_NPCS answer flag (its second byte):
+/// bit 0: hits on shared people go to their owner (vimp_npc_damage on).
+/// bit 1: server hands over NPCs when owner leaves or releases them (vimp_npc_handover on, S10).
 pub const NPCS_DAMAGE: u8 = 1;
+pub const NPCS_HANDOVER: u8 = 1 << 1;
 /// Client to server: our shot, blow or car took that much health from the copy of a shared person here. Body as
 /// KIND_HIT, with the person's entity in place of a player.
 pub const KIND_NPC_HIT: u8 = 28;
@@ -151,6 +154,118 @@ pub fn read_hello_net(b: &[u8]) -> Option<(u8, u32)> {
     let flags = *b.first()?;
     let token = b.get(1..5).map_or(0, |t| u32::from_le_bytes([t[0], t[1], t[2], t[3]]));
     Some((flags, token))
+}
+
+/// S4: Broken / looted world objects persisted for late joiners (`vimp_object_sync`).
+pub const KIND_HELLO_OBJECTS: u8 = 42;
+pub const KIND_OBJ_STATE: u8 = 43;
+/// S10: Client -> server: release an owned NPC so the server can hand it over to a nearby player instead of deleting it.
+pub const KIND_NPC_RELEASE: u8 = 44;
+
+/// Encodes / decodes `KIND_NPC_RELEASE` (`u16 net`).
+pub fn npc_release(net: u16) -> Vec<u8> {
+    net.to_le_bytes().to_vec()
+}
+
+pub fn read_npc_release(b: &[u8]) -> Option<u16> {
+    Some(u16::from_le_bytes(b.get(0..2)?.try_into().ok()?))
+}
+
+/// S13-S16: Shared traffic (driven traffic + ambient parked cars, quotas, handover).
+pub const KIND_HELLO_TRAFFIC: u8 = 45;
+pub const KIND_TRAFFIC_RELEASE: u8 = 46;
+
+/// `KIND_HELLO_TRAFFIC` flags.
+pub const TRAFFIC_HANDOVER: u8 = 1 << 0;
+pub const TRAFFIC_PARKED: u8 = 1 << 1;
+
+/// Server -> client `KIND_HELLO_TRAFFIC` body: `u8 max_traffic`, `u8 max_parked`, `u8 flags`.
+pub fn hello_traffic(max_traffic: u8, max_parked: u8, flags: u8) -> Vec<u8> {
+    vec![max_traffic, max_parked, flags]
+}
+
+pub fn read_hello_traffic(b: &[u8]) -> Option<(u8, u8, u8)> {
+    if b.len() < 3 {
+        return None;
+    }
+    Some((b[0], b[1], b[2]))
+}
+
+/// S17-S21: Police, wanted level, store robberies, registers, safes and alarms.
+pub const KIND_HELLO_CRIME: u8 = 47;
+pub const KIND_CRIME_EVENT: u8 = 48;
+
+pub const CRIME_ROBBERY_START: u8 = 1;
+pub const CRIME_ROBBERY_PROGRESS: u8 = 2;
+pub const CRIME_ROBBERY_END: u8 = 3;
+pub const CRIME_REGISTER_LOOTED: u8 = 4;
+pub const CRIME_SAFE_CRACKED: u8 = 5;
+pub const CRIME_ALARM: u8 = 6;
+
+/// Encodes `KIND_CRIME_EVENT`: `u8 kind`, `u32 loc_hash`, `f32 x, y, z`, `u8 state`, `u16 actor_net`.
+pub fn crime_event(kind: u8, loc_hash: u32, pos: [f32; 3], state: u8, actor_net: u16) -> Vec<u8> {
+    let mut v = Vec::with_capacity(20);
+    v.push(kind);
+    v.extend_from_slice(&loc_hash.to_le_bytes());
+    for c in pos {
+        v.extend_from_slice(&c.to_le_bytes());
+    }
+    v.push(state);
+    v.extend_from_slice(&actor_net.to_le_bytes());
+    v
+}
+
+pub fn read_crime_event(b: &[u8]) -> Option<(u8, u32, [f32; 3], u8, u16)> {
+    if b.len() < 20 {
+        return None;
+    }
+    let kind = b[0];
+    let loc_hash = u32::from_le_bytes(b[1..5].try_into().ok()?);
+    let x = f32::from_le_bytes(b[5..9].try_into().ok()?);
+    let y = f32::from_le_bytes(b[9..13].try_into().ok()?);
+    let z = f32::from_le_bytes(b[13..17].try_into().ok()?);
+    if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+        return None;
+    }
+    let state = b[17];
+    let actor = u16::from_le_bytes([b[18], b[19]]);
+    Some((kind, loc_hash, [x, y, z], state, actor))
+}
+
+/// `OBJ_STATE` state flags.
+pub const OBJ_BROKEN: u8 = 1 << 0;
+pub const OBJ_LOOTED: u8 = 1 << 1;
+pub const OBJ_FRAG: u8 = 1 << 2;
+
+/// Encodes `KIND_OBJ_STATE`: `u32 model`, `f32 x, y, z`, `u8 state`, `u8 frag_idx`, `u16 flags`.
+pub fn obj_state(model: u32, pos: [f32; 3], state: u8, frag_idx: u8, flags: u16) -> Vec<u8> {
+    let mut v = Vec::with_capacity(20);
+    v.extend_from_slice(&model.to_le_bytes());
+    for c in pos {
+        v.extend_from_slice(&c.to_le_bytes());
+    }
+    v.push(state);
+    v.push(frag_idx);
+    v.extend_from_slice(&flags.to_le_bytes());
+    v
+}
+
+/// Decodes `KIND_OBJ_STATE` into `(model, pos, state, frag_idx, flags)`.
+pub fn read_obj_state(b: &[u8]) -> Option<(u32, [f32; 3], u8, u8, u16)> {
+    if b.len() < 20 {
+        return None;
+    }
+    let model = u32::from_le_bytes(b[0..4].try_into().ok()?);
+    let x = f32::from_le_bytes(b[4..8].try_into().ok()?);
+    let y = f32::from_le_bytes(b[8..12].try_into().ok()?);
+    let z = f32::from_le_bytes(b[12..16].try_into().ok()?);
+    if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+        return None;
+    }
+    let state = b[16];
+    let frag_idx = b[17];
+    let flags = u16::from_le_bytes([b[18], b[19]]);
+    Some((model, [x, y, z], state, frag_idx, flags))
 }
 
 /// The flags byte a server puts in its KIND_HELLO_VEHICLES answer (an older one sends it empty, an older client

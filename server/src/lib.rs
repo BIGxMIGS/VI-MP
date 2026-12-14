@@ -10,6 +10,7 @@ pub mod ace;
 pub mod admin;
 pub mod bans;
 pub mod combat;
+pub mod crime;
 pub mod db;
 pub mod deferral;
 pub mod entities;
@@ -24,7 +25,9 @@ pub mod ratelimit;
 pub mod resources;
 pub mod script;
 pub mod sync;
+pub mod traffic;
 pub mod world;
+pub mod world_objects;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
@@ -203,6 +206,19 @@ pub struct Config {
     pub net_budget_kbps: u32,
     /// N10 (vimp_congestion_control, off by default): throttle far entity poses when client loss or RTT rises.
     pub congestion_control: bool,
+    /// S4 (vimp_object_sync, off by default): sync broken and looted world objects and keep them for late joiners.
+    pub object_sync: bool,
+    /// S10 (vimp_npc_handover, off by default): hand over shared NPCs to the nearest capable player when their
+    /// owner disconnects or releases them instead of deleting them.
+    pub npc_handover: bool,
+    /// S13–S16 (vimp_traffic_sync, vimp_parked_sync, vimp_traffic_handover, all off by default).
+    pub traffic_sync: bool,
+    pub parked_sync: bool,
+    pub traffic_handover: bool,
+    pub traffic_max: usize,
+    pub parked_max: usize,
+    /// S17–S21 (vimp_crime_sync, off by default): wanted/robbery/register/safe/alarm sync.
+    pub crime_sync: bool,
 }
 
 /// A death is put down to the last player who hurt the victim this long before it, at most.
@@ -250,6 +266,14 @@ impl Default for Config {
             priority_sync: false,
             net_budget_kbps: 0,
             congestion_control: false,
+            object_sync: false,
+            npc_handover: false,
+            traffic_sync: false,
+            parked_sync: false,
+            traffic_handover: false,
+            traffic_max: traffic::DEFAULT_TRAFFIC_MAX,
+            parked_max: traffic::DEFAULT_PARKED_MAX,
+            crime_sync: false,
         }
     }
 }
@@ -357,6 +381,12 @@ struct Player {
     quant_confirmed: HashMap<u16, Pose>,
     /// N5 / N10: per-client priority accumulator scheduler.
     prio: entities::PriorityScheduler,
+    /// S4: announced `KIND_HELLO_OBJECTS`.
+    objects: bool,
+    /// S13-S16: announced `KIND_HELLO_TRAFFIC`.
+    traffic: bool,
+    /// S17-S21: announced `KIND_HELLO_CRIME`.
+    crime: bool,
 }
 
 /// What happened, for the script runtime to take (`Core::take_script_in`).
@@ -634,6 +664,14 @@ pub struct Core {
     /// N12: datagrams dropped because their session token was missing or wrong.
     pub spoof_dropped: u64,
     token_rng: u64,
+    /// S4: broken / looted world objects persisted for late joiners.
+    pub world_objects: world_objects::WorldObjects,
+    objects_logged: (u64, u64, u64),
+    objects_log_at: u64,
+    /// S13-S16: shared traffic & parked vehicles state.
+    pub traffic: traffic::TrafficState,
+    /// S17-S21: robberies, registers, safes and alarms state.
+    pub crime: crime::CrimeState,
 }
 
 /// vimp_client_logs: the most of a player's log taken in one second (its game sends ~4 KB a second at most).
@@ -709,6 +747,11 @@ impl Core {
             explosions_log_at: 0,
             spoof_dropped: 0,
             token_rng: 0xA076_1D64_78BD_642F,
+            world_objects: world_objects::WorldObjects::default(),
+            objects_logged: (0, 0, 0),
+            objects_log_at: 0,
+            traffic: traffic::TrafficState::default(),
+            crime: crime::CrimeState::default(),
         }
         .with_world()
     }
@@ -1680,6 +1723,9 @@ impl Core {
                 quant_confirmed_tick: 0,
                 quant_confirmed: HashMap::new(),
                 prio: entities::PriorityScheduler::default(),
+                objects: false,
+                traffic: false,
+                crime: false,
             },
         );
         let key = self.pvp_key(id);
@@ -1729,6 +1775,11 @@ impl Core {
                     None
                 };
                 e.nodes.insert(node, (version, data.clone()));
+                if node == vimp_proto::NODE_TRAFFIC {
+                    if let Some((tkind, _)) = vimp_proto::read_traffic_meta(&data) {
+                        self.traffic.set_kind(net, tkind);
+                    }
+                }
                 if let Some((kind, model, was)) = model_change {
                     self.script_in.push(ScriptIn::Model { net, owner: id, kind, model, was });
                 }
@@ -1887,6 +1938,26 @@ impl Core {
                             self.blob_to(id, blob::KIND_HELLO_NET, &blob::hello_net(agreed, tok));
                         }
                     }
+                    blob::KIND_HELLO_OBJECTS if !p.objects && self.cfg.object_sync => {
+                        p.objects = true;
+                        self.blob_to(id, blob::KIND_HELLO_OBJECTS, &[]);
+                        let all: Vec<_> = self.world_objects.all().copied().collect();
+                        for rec in all {
+                            self.blob_to(id, blob::KIND_OBJ_STATE, &blob::obj_state(rec.model, rec.pos, rec.state, rec.frag_idx, rec.flags));
+                        }
+                    }
+                    blob::KIND_OBJ_STATE if p.objects && self.cfg.object_sync => {
+                        if let Some((model, pos, state, frag_idx, flags)) = blob::read_obj_state(&body) {
+                            let at = self.player_pos(id);
+                            if let Some(rec) = self.world_objects.report(id, at, model, pos, state, frag_idx, flags, self.now) {
+                                let wire = blob::obj_state(rec.model, rec.pos, rec.state, rec.frag_idx, rec.flags);
+                                let to: Vec<u16> = self.players.iter().filter(|(&i, pl)| i != id && pl.objects).map(|(&i, _)| i).collect();
+                                for i in to {
+                                    self.blob_to(i, blob::KIND_OBJ_STATE, &wire);
+                                }
+                            }
+                        }
+                    }
                     blob::KIND_SEAT_REQUEST if p.vehicles => {
                         if let Some((net, seat, mode)) = blob::read_seat_request_mode(&body) {
                             if mode == blob::SEAT_REQUEST_JACK {
@@ -1927,9 +1998,68 @@ impl Core {
                         p.npcs = true;
                         let name = p.name.clone();
                         let max = self.cfg.npc_max.min(MAX_NPC_CLAIMS) as u8;
-                        let flags = if self.cfg.npc_damage { blob::NPCS_DAMAGE } else { 0 };
+                        let mut flags = if self.cfg.npc_damage { blob::NPCS_DAMAGE } else { 0 };
+                        if self.cfg.npc_handover {
+                            flags |= blob::NPCS_HANDOVER;
+                        }
                         self.blob_to(id, blob::KIND_HELLO_NPCS, &[max, flags]);
                         self.log.push(format!("npcs: {name} (id {id}) shares the people near it (up to {max})"));
+                    }
+                    blob::KIND_NPC_RELEASE if p.npcs && self.cfg.npc_handover => {
+                        if let Some(net) = blob::read_npc_release(&body) {
+                            self.on_npc_release(id, net);
+                        }
+                    }
+                    blob::KIND_HELLO_TRAFFIC if !p.traffic && (self.cfg.traffic_sync || self.cfg.parked_sync) => {
+                        p.traffic = true;
+                        let max_t = if self.cfg.traffic_sync { self.cfg.traffic_max.min(traffic::MAX_TRAFFIC_CLAIMS) as u8 } else { 0 };
+                        let max_p = if self.cfg.parked_sync { self.cfg.parked_max.min(traffic::MAX_TRAFFIC_CLAIMS) as u8 } else { 0 };
+                        let mut flags = 0u8;
+                        if self.cfg.traffic_handover {
+                            flags |= blob::TRAFFIC_HANDOVER;
+                        }
+                        if self.cfg.parked_sync {
+                            flags |= blob::TRAFFIC_PARKED;
+                        }
+                        self.blob_to(id, blob::KIND_HELLO_TRAFFIC, &blob::hello_traffic(max_t, max_p, flags));
+                    }
+                    blob::KIND_TRAFFIC_RELEASE if p.traffic && self.cfg.traffic_handover => {
+                        if let Some(net) = blob::read_npc_release(&body) {
+                            if let Some(e) = self.entities.get(&net) {
+                                if e.kind == ENTITY_VEHICLE && e.owner == id {
+                                    let pos = e.pose.map(|p| p.1.pos);
+                                    if let Some(to) = pos.and_then(|p| self.nearest_capable(p, &[id])) {
+                                        self.traffic.handovers += 1;
+                                        self.hand_over(net, to, blob::OWNER_NEAREST);
+                                    } else {
+                                        self.remove_entity(net);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    blob::KIND_HELLO_CRIME if !p.crime && self.cfg.crime_sync => {
+                        p.crime = true;
+                        self.blob_to(id, blob::KIND_HELLO_CRIME, &[]);
+                        let all: Vec<_> = self.crime.all().copied().collect();
+                        for rec in all {
+                            self.blob_to(
+                                id,
+                                blob::KIND_CRIME_EVENT,
+                                &blob::crime_event(rec.kind, rec.loc_hash, rec.pos, rec.state, rec.actor_net),
+                            );
+                        }
+                    }
+                    blob::KIND_CRIME_EVENT if p.crime && self.cfg.crime_sync => {
+                        if let Some((ckind, loc, pos, state, _)) = blob::read_crime_event(&body) {
+                            if let Some(rec) = self.crime.on_event(ckind, loc, pos, state, id, self.now) {
+                                let wire = blob::crime_event(rec.kind, rec.loc_hash, rec.pos, rec.state, rec.actor_net);
+                                let to: Vec<u16> = self.players.iter().filter(|(&i, pl)| i != id && pl.crime).map(|(&i, _)| i).collect();
+                                for i in to {
+                                    self.blob_to(i, blob::KIND_CRIME_EVENT, &wire);
+                                }
+                            }
+                        }
                     }
                     blob::KIND_NPC_HIT if p.npcs => {
                         if let Some((npc, damage, weapon)) = blob::read_hit(&body) {
@@ -2371,6 +2501,7 @@ impl Core {
 
     fn remove_entity(&mut self, net: u16) {
         self.entities.remove(&net);
+        self.traffic.remove(net);
         for p in self.players.values_mut() {
             if p.sees.remove(&net) {
                 p.tx.push(Item::Gone { net });
@@ -2386,6 +2517,7 @@ impl Core {
         self.limits.forget(id);
         self.sync.forget(id);
         self.drops.forget(id);
+        self.world_objects.forget(id);
         self.log.push(format!("leave: {} (id {id}): {why}", p.name));
         if why != RECONNECTED {
             self.say(&format!("{} {}", p.name, if why == "timed out" { "lost connection" } else { "left" }));
@@ -2414,6 +2546,13 @@ impl Core {
                 Some((_, pose)) if e.kind == ENTITY_VEHICLE && anyone => {
                     let to = self.nearest_capable(pose.pos, &[]).unwrap_or(0);
                     self.hand_over(net, to, blob::OWNER_LEFT);
+                }
+                Some((_, pose)) if e.kind == ENTITY_PED && self.cfg.npc_handover => {
+                    if let Some(to) = self.nearest_npc_capable(pose.pos, &[id]) {
+                        self.hand_over_npc(net, to, blob::OWNER_LEFT);
+                    } else {
+                        self.remove_entity(net);
+                    }
                 }
                 _ => self.remove_entity(net),
             }
@@ -2450,6 +2589,64 @@ impl Core {
             }
         }
         best.map(|b| b.1)
+    }
+
+    /// S10: Nearest player within OWNER_REACH who announced HELLO_NPCS (excluding `skip`).
+    fn nearest_npc_capable(&self, pos: [f32; 3], skip: &[u16]) -> Option<u16> {
+        let mut best: Option<(f32, u16)> = None;
+        for (&id, p) in &self.players {
+            if !p.npcs || skip.contains(&id) {
+                continue;
+            }
+            let Some(at) = self.player_pos(id) else { continue };
+            let d = (at[0] - pos[0]).powi(2) + (at[1] - pos[1]).powi(2) + (at[2] - pos[2]).powi(2);
+            if d <= OWNER_REACH * OWNER_REACH && best.is_none_or(|b| d < b.0) {
+                best = Some((d, id));
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    /// S10: Hands over an ENTITY_PED to another player via KIND_OWNER, preserving its nodes.
+    fn hand_over_npc(&mut self, net: u16, to: u16, reason: u8) {
+        let now = self.now;
+        let Some(e) = self.entities.get_mut(&net) else { return };
+        if e.kind != ENTITY_PED {
+            return;
+        }
+        let from = e.owner;
+        e.owner = to;
+        e.epoch = e.epoch.wrapping_add(1);
+        e.seq_known = false;
+        e.handed_at = Some(now);
+        let epoch = e.epoch;
+        if let Some(p) = self.players.get_mut(&to) {
+            p.sees.remove(&net);
+        }
+        self.log.push(format!("npc {net}: {} -> {} (epoch {epoch}: {})", self.who(from), self.who(to), owner_reason(reason)));
+        let body = blob::owner(net, to, epoch, reason);
+        let tell: Vec<u16> = self
+            .players
+            .iter()
+            .filter(|(&i, p)| p.npcs && (p.sees.contains(&net) || i == to || i == from))
+            .map(|(&i, _)| i)
+            .collect();
+        for i in tell {
+            self.blob_to(i, blob::KIND_OWNER, &body);
+        }
+    }
+
+    fn on_npc_release(&mut self, id: u16, net: u16) {
+        let Some(e) = self.entities.get(&net) else { return };
+        if e.kind != ENTITY_PED || e.owner != id {
+            return;
+        }
+        let pos = e.pose.map(|p| p.1.pos);
+        if let Some(to) = pos.and_then(|p| self.nearest_npc_capable(p, &[id])) {
+            self.hand_over_npc(net, to, blob::OWNER_NEAREST);
+        } else {
+            self.remove_entity(net);
+        }
     }
 
     fn who(&self, id: u16) -> String {
@@ -2770,6 +2967,12 @@ impl Core {
             self.explosions_logged = e;
             self.log.push(format!("explosions: {} told, {} the same one from another game, {} refused (so far)", e.0, e.1, e.2));
         }
+        let o = (self.world_objects.accepted, self.world_objects.deduped, self.world_objects.refused);
+        if now.saturating_sub(self.objects_log_at) >= 60_000 && o != self.objects_logged {
+            self.objects_log_at = now;
+            self.objects_logged = o;
+            self.log.push(format!("objects: {} tracked ({} accepted, {} deduped, {} refused)", self.world_objects.len(), o.0, o.1, o.2));
+        }
 
         let (rin, rout) = (self.cfg.range_in * self.cfg.range_in, self.cfg.range_out * self.cfg.range_out);
         let ids: Vec<u16> = self.players.keys().copied().collect();
@@ -2804,7 +3007,7 @@ impl Core {
                 if use_prio {
                     if !relayed {
                         let speed = (pose.vel[0] * pose.vel[0] + pose.vel[1] * pose.vel[1] + pose.vel[2] * pose.vel[2]).sqrt();
-                        let parked = e.kind == ENTITY_VEHICLE && e.owner == 0;
+                        let parked = e.kind == ENTITY_VEHICLE && (e.owner == 0 || self.traffic.is_parked(net));
                         prio_cands.push((net, e.kind, dist_sq, speed, parked));
                         let mut v = Vec::with_capacity(e.fresh.len() + 1);
                         for &(ft, fpose) in &e.fresh {

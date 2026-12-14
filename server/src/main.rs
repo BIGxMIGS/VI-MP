@@ -206,6 +206,12 @@ fn config() -> (String, Config, Opts) {
                     ("vimp_priority_sync", &mut c.priority_sync),
                     ("vimp_congestion_control", &mut c.congestion_control),
                     ("vimp_session_token", &mut c.session_token),
+                    ("vimp_object_sync", &mut c.object_sync),
+                    ("vimp_npc_handover", &mut c.npc_handover),
+                    ("vimp_traffic_sync", &mut c.traffic_sync),
+                    ("vimp_parked_sync", &mut c.parked_sync),
+                    ("vimp_traffic_handover", &mut c.traffic_handover),
+                    ("vimp_crime_sync", &mut c.crime_sync),
                 ] {
                     if let Some(d) = cfg.var(key).filter(|s| !s.trim().is_empty()) {
                         match d.trim().to_ascii_lowercase().as_str() {

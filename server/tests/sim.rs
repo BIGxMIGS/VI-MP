@@ -2940,3 +2940,199 @@ fn games_are_told_the_servers_clock_and_weather() {
     w2.run(1000, |w| w.walk(b, at(0.0)));
     assert!(!w2.cl[b].blobs.iter().any(|(k, _)| *k == blob::KIND_WORLD));
 }
+
+/// Phase 0 (N1/N2/N3/N12): HELLO_NET negotiation, REL_BATCH, SNAPSHOT_QUANT and TOKEN_WRAP spoof drop.
+#[test]
+fn phase0_hello_net_batch_quant_and_session_token_spoof_protection() {
+    use vimp_proto::{blob, Msg};
+    let mut w = World::new(Conditions::PERFECT, 40);
+    w.core.cfg.net_batch = true;
+    w.core.cfg.net_rto = true;
+    w.core.cfg.net_fast_retransmit = true;
+    w.core.cfg.net_quant = true;
+    w.core.cfg.session_token = true;
+    let a = w.add("Ana");
+    let b = w.add("Bea");
+    w.cl[a].set_rto(true, true);
+    w.cl[b].set_rto(true, true);
+    w.run(400, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(10.0));
+    });
+    let caps = blob::NET_BATCH | blob::NET_QUANT | blob::NET_TOKEN;
+    w.cl[a].hello_net(caps);
+    w.cl[b].hello_net(caps);
+    w.run(1000, |w| {
+        w.walk(a, at(2.0));
+        w.walk(b, at(12.0));
+    });
+    assert_eq!(w.cl[a].net_caps, caps);
+    assert_ne!(w.cl[a].session_token, 0);
+    assert!(w.cl[b].remotes.contains_key(&w.cl[a].id.unwrap()));
+    // Inject a forged unwrapped datagram from Ana's address -> must be dropped and counted.
+    let before = w.core.spoof_dropped;
+    let fake_addr = std::net::SocketAddr::from(([127, 0, 0, 1], 10_000 + (a + 1) as u16));
+    w.core.on_datagram(fake_addr, &Msg::Ping { t: 999 }.encode(), w.now);
+    assert_eq!(w.core.spoof_dropped, before + 1);
+}
+
+/// S4: broken and looted world objects are relayed and persisted for late joiners.
+#[test]
+fn broken_world_objects_persist_for_late_joiners() {
+    use vimp_proto::blob;
+    let mut w = World::new(Conditions::PERFECT, 41);
+    w.core.cfg.object_sync = true;
+    let a = w.add("Ana");
+    w.run(400, |w| w.walk(a, at(10.0)));
+    w.cl[a].send_blob(blob::KIND_HELLO_OBJECTS, &[]);
+    w.run(300, |w| w.walk(a, at(10.0)));
+    w.cl[a].send_blob(blob::KIND_OBJ_STATE, &blob::obj_state(0xCAFE_0001, [12.0, 0.0, 0.0], blob::OBJ_BROKEN, 0, 0));
+    w.run(300, |w| w.walk(a, at(10.0)));
+    assert_eq!(w.core.world_objects.len(), 1);
+    // Late joiner Bea announces HELLO_OBJECTS and receives the broken object.
+    let b = w.add("Bea");
+    w.run(400, |w| {
+        w.walk(a, at(10.0));
+        w.walk(b, at(15.0));
+    });
+    w.cl[b].send_blob(blob::KIND_HELLO_OBJECTS, &[]);
+    w.run(400, |w| {
+        w.walk(a, at(10.0));
+        w.walk(b, at(15.0));
+    });
+    let got: Vec<_> = w.cl[b]
+        .blobs
+        .iter()
+        .filter(|(k, _)| *k == blob::KIND_OBJ_STATE)
+        .filter_map(|(_, d)| blob::read_obj_state(d))
+        .collect();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, 0xCAFE_0001);
+    assert_eq!(got[0].2, blob::OBJ_BROKEN);
+}
+
+/// S10: shared NPCs survive owner release / disconnect via KIND_OWNER handover.
+#[test]
+fn npc_handover_preserves_entity_when_owner_releases() {
+    use vimp_proto::{blob, ENTITY_PED};
+    let mut w = World::new(Conditions::PERFECT, 42);
+    w.core.cfg.npc_handover = true;
+    let a = w.add("Ana");
+    let b = w.add("Bea");
+    w.run(400, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(20.0));
+    });
+    w.cl[a].send_blob(blob::KIND_HELLO_NPCS, &[]);
+    w.cl[b].send_blob(blob::KIND_HELLO_NPCS, &[]);
+    w.run(400, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(20.0));
+    });
+    w.cl[a].claim(0x1001, ENTITY_PED);
+    w.run(400, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(20.0));
+    });
+    let npc = *w.cl[a].mine.get(&0x1001).expect("npc claimed");
+    w.run(400, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(20.0));
+        w.cl[a].send_move(npc, at(10.0), w.now + w.skew[a]);
+    });
+    // Ana releases the NPC -> Bea takes over via KIND_OWNER instead of deletion.
+    w.cl[a].send_blob(blob::KIND_NPC_RELEASE, &blob::npc_release(npc));
+    w.run(400, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(20.0));
+    });
+    let bea_id = w.cl[b].id.unwrap();
+    assert_eq!(w.cl[b].owners.get(&npc).map(|o| o.0), Some(bea_id));
+}
+
+/// S13-S21: shared traffic and crime/robbery state sync to late joiners.
+#[test]
+fn traffic_and_crime_sync_end_to_end() {
+    use vimp_proto::blob;
+    let mut w = World::new(Conditions::PERFECT, 43);
+    w.core.cfg.traffic_sync = true;
+    w.core.cfg.parked_sync = true;
+    w.core.cfg.traffic_handover = true;
+    w.core.cfg.crime_sync = true;
+    let a = w.add("Ana");
+    w.run(400, |w| w.walk(a, at(0.0)));
+    w.cl[a].send_blob(blob::KIND_HELLO_TRAFFIC, &[]);
+    w.cl[a].send_blob(blob::KIND_HELLO_CRIME, &[]);
+    w.run(400, |w| w.walk(a, at(0.0)));
+    assert!(w.cl[a].blobs.iter().any(|(k, _)| *k == blob::KIND_HELLO_TRAFFIC));
+    assert!(w.cl[a].blobs.iter().any(|(k, _)| *k == blob::KIND_HELLO_CRIME));
+    w.cl[a].send_blob(blob::KIND_CRIME_EVENT, &blob::crime_event(blob::CRIME_REGISTER_LOOTED, 0x9999, [5.0, 5.0, 0.0], 1, 0));
+    w.run(300, |w| w.walk(a, at(0.0)));
+    assert_eq!(w.core.crime.len(), 1);
+    let b = w.add("Bea");
+    w.run(400, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    w.cl[b].send_blob(blob::KIND_HELLO_CRIME, &[]);
+    w.run(400, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    assert!(w.cl[b].blobs.iter().any(|(k, _)| *k == blob::KIND_CRIME_EVENT));
+}
+
+/// S32: 1-hour simulated soak test verifying bounded server counters and queues with all new subsystems active.
+#[test]
+fn soak_one_hour_keeps_counters_bounded() {
+    use vimp_proto::blob;
+    let mut w = World::new(Conditions::PERFECT, 44);
+    w.core.cfg.net_batch = true;
+    w.core.cfg.net_rto = true;
+    w.core.cfg.net_fast_retransmit = true;
+    w.core.cfg.net_quant = true;
+    w.core.cfg.priority_sync = true;
+    w.core.cfg.object_sync = true;
+    w.core.cfg.crime_sync = true;
+    let a = w.add("Ana");
+    let b = w.add("Bea");
+    w.run(400, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(15.0));
+    });
+    w.cl[a].hello_net(blob::NET_BATCH | blob::NET_QUANT);
+    w.cl[b].hello_net(blob::NET_BATCH | blob::NET_QUANT);
+    w.cl[a].send_blob(blob::KIND_HELLO_OBJECTS, &[]);
+    w.cl[b].send_blob(blob::KIND_HELLO_OBJECTS, &[]);
+    w.cl[a].send_blob(blob::KIND_HELLO_CRIME, &[]);
+    w.cl[b].send_blob(blob::KIND_HELLO_CRIME, &[]);
+    // Advance 3600 simulated seconds in 60-second chunks (periodic heartbeats, objects, crime, poses).
+    for min in 0..60u64 {
+        w.run(1_000, |w| {
+            let x = (min as f32) * 0.5;
+            w.walk(a, at(x));
+            w.walk(b, at(x + 15.0));
+        });
+        w.cl[a].send_blob(
+            blob::KIND_OBJ_STATE,
+            &blob::obj_state(0x1000 + min as u32, [min as f32 * 0.5, 0.0, 0.0], blob::OBJ_BROKEN, 0, 0),
+        );
+        w.cl[a].send_blob(
+            blob::KIND_CRIME_EVENT,
+            &blob::crime_event(blob::CRIME_ALARM, 0x2000 + min as u32, [min as f32 * 0.5, 0.0, 0.0], (min % 2) as u8, 0),
+        );
+        // Fast-forward 59 s in 15 s hops (< TIMEOUT_MS = 20 s) with keepalive ticks so neither player times out.
+        for _ in 0..4 {
+            w.now += 14_750;
+            for i in [a, b] {
+                let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 10_000 + (i + 1) as u16));
+                w.core.on_datagram(addr, &vimp_proto::Msg::Ping { t: w.now }.encode(), w.now);
+            }
+            w.core.step(w.now);
+            let _ = w.core.take_out();
+        }
+    }
+    assert!(w.core.world_objects.len() <= vimp_server::world_objects::MAX_OBJECTS);
+    assert!(w.core.crime.len() <= vimp_server::crime::MAX_CRIME_LOCS);
+    assert_eq!(w.core.player_names().len(), 2);
+}

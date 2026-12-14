@@ -163,6 +163,20 @@ pub const NODE_CARRY: u8 = 12;
 /// On a shared person, from its owner: the outfit assets the game dressed it from (client/outfit.h `Refs`): u8 format
 /// (1), u8 n (1..6), u16 0, f32 the capture's float, then n x 12-byte references. The server passes it on as any node.
 pub const NODE_OUTFIT_REF: u8 = 13;
+/// S5: Pedestrian activity (scenario, phone, conversation): u8 kind, u32 scenario_hash, u16 target_net, u8 flags.
+pub const NODE_ACTIVITY: u8 = 14;
+/// S9: NPC reaction (flinch, knockdown, hands up, flee, cower): u8 reaction, u16 actor_net, u32 t.
+pub const NODE_NPC_REACT: u8 = 15;
+/// S13/S14: Traffic metadata on a vehicle: u8 traffic_kind (0 player, 1 driven traffic, 2 parked), u16 driver_npc_net.
+pub const NODE_TRAFFIC: u8 = 16;
+/// S17: Player wanted level: u8 stars, u32 score, f32 x, y, z, u8 flags.
+pub const NODE_WANTED: u8 = 17;
+/// S26: Aircraft state: u8 rotor_pct (0..255), u8 gear_state, u8 flags.
+pub const NODE_AIRCRAFT: u8 = 18;
+/// S27: Vehicle deformation / detached panels: u32 detached_mask, u8 deform_count, deform_count × (i8 x, i8 y, i8 z, u8 mag).
+pub const NODE_VEH_DAMAGE: u8 = 19;
+/// S28: Ped held prop & hair/overlay: u32 prop_model, u16 bone, u8 flags, u32 hair_hash.
+pub const NODE_PED_PROPS: u8 = 20;
 
 // Event kinds (things that happen at a moment).
 pub const EVENT_JUMP: u8 = 1;
@@ -176,6 +190,10 @@ pub const EVENT_SCENARIO: u8 = 6;
 /// On a player, from its owner: an explosion its game had near it (see `explosion`). The others' games show it (fire,
 /// sound, shake) where it was. An older client ignores the kind; an older server passes it on as any event.
 pub const EVENT_EXPLOSION: u8 = 7;
+/// S22: Weapon reload event: u64 weapon_hash.
+pub const EVENT_RELOAD: u8 = 8;
+/// S30: Thrown grenade / projectile event: u32 weapon_hash, f32 x, y, z, f32 vx, vy, vz.
+pub const EVENT_PROJECTILE: u8 = 9;
 
 // MOTION node: one exclusive state (the pose flags stay as they were).
 pub const MOTION_IDLE: u8 = 0;
@@ -190,9 +208,12 @@ pub const MOTION_RAGDOLL: u8 = 8;
 pub const MOTION_COVER: u8 = 9;
 pub const MOTION_VEHICLE: u8 = 10;
 pub const MOTION_DEAD: u8 = 11;
-/// MOTION bits: ducking; getting into the vehicle the node names.
+/// S31: Parachuting / skydiving motion state.
+pub const MOTION_PARACHUTE: u8 = 12;
+/// MOTION bits: ducking; getting into the vehicle the node names; S29 injured walk.
 pub const MB_DUCK: u8 = 1;
 pub const MB_ENTERING: u8 = 2;
+pub const MB_INJURED: u8 = 4;
 
 // Pose flags: bits 0-1 the gait (0 still, 1 walk, 2 run, 3 sprint), then states.
 pub const GAIT_MASK: u8 = 3;
@@ -1423,6 +1444,111 @@ pub fn read_melee(d: &[u8]) -> Option<(u8, u16, u64, [f32; 3])> {
     let weapon = d.get(3..11).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()));
     let f = |i: usize| d.get(11 + i * 4..15 + i * 4).map_or(0.0, |b| f32::from_le_bytes(b.try_into().unwrap()));
     Some((phase, target, weapon, [f(0), f(1), f(2)]))
+}
+
+/// S5: NODE_ACTIVITY data: `u8 kind` (0 none, 1 scenario, 2 phone, 3 converse), `u32 scenario_hash`, `u16 target_net`, `u8 flags`.
+pub fn activity(kind: u8, scenario_hash: u32, target_net: u16, flags: u8) -> Vec<u8> {
+    let mut v = Vec::with_capacity(8);
+    v.push(kind);
+    v.extend_from_slice(&scenario_hash.to_le_bytes());
+    v.extend_from_slice(&target_net.to_le_bytes());
+    v.push(flags);
+    v
+}
+
+pub fn read_activity(d: &[u8]) -> Option<(u8, u32, u16, u8)> {
+    if d.len() < 8 {
+        return None;
+    }
+    Some((
+        d[0],
+        u32::from_le_bytes(d[1..5].try_into().ok()?),
+        u16::from_le_bytes([d[5], d[6]]),
+        d[7],
+    ))
+}
+
+/// S9: NODE_NPC_REACT data: `u8 reaction` (0 none, 1 flinch, 2 knockdown, 3 hands_up, 4 flee, 5 cower), `u16 actor_net`, `u32 t`.
+pub fn npc_react(reaction: u8, actor_net: u16, t: u32) -> Vec<u8> {
+    let mut v = Vec::with_capacity(7);
+    v.push(reaction);
+    v.extend_from_slice(&actor_net.to_le_bytes());
+    v.extend_from_slice(&t.to_le_bytes());
+    v
+}
+
+pub fn read_npc_react(d: &[u8]) -> Option<(u8, u16, u32)> {
+    if d.len() < 7 {
+        return None;
+    }
+    Some((d[0], u16::from_le_bytes([d[1], d[2]]), u32::from_le_bytes(d[3..7].try_into().ok()?)))
+}
+
+/// S13/S14: NODE_TRAFFIC data: `u8 kind` (0 player, 1 driven traffic, 2 parked), `u16 driver_npc_net`.
+pub fn traffic_meta(kind: u8, driver_npc: u16) -> Vec<u8> {
+    let mut v = Vec::with_capacity(3);
+    v.push(kind);
+    v.extend_from_slice(&driver_npc.to_le_bytes());
+    v
+}
+
+pub fn read_traffic_meta(d: &[u8]) -> Option<(u8, u16)> {
+    if d.len() < 3 {
+        return None;
+    }
+    Some((d[0], u16::from_le_bytes([d[1], d[2]])))
+}
+
+/// S17: NODE_WANTED data: `u8 stars`, `u32 score`, `f32 x, y, z`, `u8 flags`.
+pub fn wanted(stars: u8, score: u32, last_seen: [f32; 3], flags: u8) -> Vec<u8> {
+    let mut v = Vec::with_capacity(18);
+    v.push(stars);
+    v.extend_from_slice(&score.to_le_bytes());
+    for c in last_seen {
+        v.extend_from_slice(&c.to_le_bytes());
+    }
+    v.push(flags);
+    v
+}
+
+pub fn read_wanted(d: &[u8]) -> Option<(u8, u32, [f32; 3], u8)> {
+    if d.len() < 18 {
+        return None;
+    }
+    let stars = d[0];
+    let score = u32::from_le_bytes(d[1..5].try_into().ok()?);
+    let x = f32::from_le_bytes(d[5..9].try_into().ok()?);
+    let y = f32::from_le_bytes(d[9..13].try_into().ok()?);
+    let z = f32::from_le_bytes(d[13..17].try_into().ok()?);
+    if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+        return None;
+    }
+    Some((stars, score, [x, y, z], d[17]))
+}
+
+/// S30: EVENT_PROJECTILE data: `u32 weapon_hash`, `f32 x, y, z`, `f32 vx, vy, vz`.
+pub fn projectile(weapon_hash: u32, pos: [f32; 3], vel: [f32; 3]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(28);
+    v.extend_from_slice(&weapon_hash.to_le_bytes());
+    for c in pos {
+        v.extend_from_slice(&c.to_le_bytes());
+    }
+    for c in vel {
+        v.extend_from_slice(&c.to_le_bytes());
+    }
+    v
+}
+
+pub fn read_projectile(d: &[u8]) -> Option<(u32, [f32; 3], [f32; 3])> {
+    if d.len() < 28 {
+        return None;
+    }
+    let w = u32::from_le_bytes(d[0..4].try_into().ok()?);
+    let f = |i: usize| -> Option<f32> {
+        let v = f32::from_le_bytes(d[4 + i * 4..8 + i * 4].try_into().ok()?);
+        v.is_finite().then_some(v)
+    };
+    Some((w, [f(0)?, f(1)?, f(2)?], [f(3)?, f(4)?, f(5)?]))
 }
 
 // ---- the reliable channel -------------------------------------------------------------------------

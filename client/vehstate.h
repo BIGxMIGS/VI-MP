@@ -25,18 +25,25 @@ enum : int { kDoorsOpen = 0, kDoorsBroken = 1, kTyres = 2, kWindows = 3, kBody =
 constexpr uint8_t kBurnout = 1, kLights = 2, kHighBeams = 4, kSiren = 8, kIndicatorLeft = 16, kIndicatorRight = 32,
                   kLightsKnown = 64, kPaintKnown = 128;
 // flags2: one more byte after everything above (11 or 19 bytes), sent only when not 0; an older reader stops before
-// it. kWrecked: the vehicle blew up (IS_ENTITY_DEAD in its driver's game); its copies are blown up too.
-constexpr uint8_t kWrecked = 1;
+// it.
+//   bit 0: kWrecked (vehicle blew up)
+//   bit 1: kHorn (S6: horn active)
+//   bit 2: kEngineOn (S6: engine running)
+//   bit 3: kSirenAudio (S6: siren audio active)
+//   bit 4: kDoorsLocked (S8: doors locked)
+//   bit 5: kRadioKnown (S7: 4-byte u32 radio station index/hash follows flags2)
+constexpr uint8_t kWrecked = 1, kHorn = 2, kEngineOn = 4, kSirenAudio = 8, kDoorsLocked = 16, kRadioKnown = 32;
 
 struct State {
     uint8_t parts[kParts] = {0, 0, 0, 0, 250, 250};  // an undamaged vehicle with everything shut
     uint8_t flags = 0;
     uint32_t preset = 0;  // variant, paint and fitted parts in one hash (0: not known)
     uint32_t paintPri = 0, paintSec = 0;              // mod item hashes for PAINT1/PAINT2 (Kerosene vehcustom); 0 unknown
-    uint8_t flags2 = 0;                               // kWrecked
+    uint8_t flags2 = 0;                               // kWrecked | kHorn | kEngineOn | kSirenAudio | kDoorsLocked | kRadioKnown
+    uint32_t radioStation = 0;                        // S7: station index+1 or hash (sent when flags2 & kRadioKnown)
     bool operator==(const State& o) const {
         return std::memcmp(parts, o.parts, sizeof parts) == 0 && flags == o.flags && preset == o.preset &&
-               paintPri == o.paintPri && paintSec == o.paintSec && flags2 == o.flags2;
+               paintPri == o.paintPri && paintSec == o.paintSec && flags2 == o.flags2 && radioStation == o.radioStation;
     }
     bool operator!=(const State& o) const { return !(*this == o); }
 };
@@ -52,7 +59,14 @@ inline std::vector<uint8_t> data(const State& s) {
         for (int i = 0; i < 4; ++i) d.push_back(static_cast<uint8_t>(s.paintPri >> (8 * i)));
         for (int i = 0; i < 4; ++i) d.push_back(static_cast<uint8_t>(s.paintSec >> (8 * i)));
     }
-    if (s.flags2) d.push_back(s.flags2);
+    uint8_t f2 = s.flags2;
+    if (s.radioStation) f2 = static_cast<uint8_t>(f2 | kRadioKnown);
+    if (f2) {
+        d.push_back(f2);
+        if (f2 & kRadioKnown) {
+            for (int i = 0; i < 4; ++i) d.push_back(static_cast<uint8_t>(s.radioStation >> (8 * i)));
+        }
+    }
     return d;
 }
 
@@ -70,6 +84,10 @@ inline bool read(const std::vector<uint8_t>& d, State& s) {
     }
     const size_t at2 = (s.flags & kPaintKnown) ? kSizePaint : kSize;
     s.flags2 = d.size() > at2 ? d[at2] : 0;
+    s.radioStation = 0;
+    if ((s.flags2 & kRadioKnown) && d.size() >= at2 + 5) {
+        for (int i = 0; i < 4; ++i) s.radioStation |= static_cast<uint32_t>(d[at2 + 1 + i]) << (8 * i);
+    }
     return true;
 }
 
@@ -83,7 +101,7 @@ inline bool differs(const State& a, const State& b) {
     auto far8 = [](uint8_t x, uint8_t y) { return x > y ? x - y >= 8 : y - x >= 8; };
     return std::memcmp(a.parts, b.parts, kBody) != 0 || far8(a.parts[kBody], b.parts[kBody]) ||
            far8(a.parts[kEngine], b.parts[kEngine]) || a.flags != b.flags || a.preset != b.preset || a.paintPri != b.paintPri ||
-           a.paintSec != b.paintSec || a.flags2 != b.flags2;
+           a.paintSec != b.paintSec || a.flags2 != b.flags2 || a.radioStation != b.radioStation;
 }
 
 // A copy that has `have` cannot get to `want` part by part: something broken there is whole again here (a repair),
