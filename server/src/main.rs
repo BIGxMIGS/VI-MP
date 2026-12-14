@@ -476,6 +476,19 @@ fn handle_out(s: &mut Scripts, core: &mut Core) {
     }
 }
 
+/// The console's `resmon`: one line per resource, the busiest first.
+fn resmon_lines(rows: &[blob::ResUsage]) -> Vec<String> {
+    let mut rows = rows.to_vec();
+    rows.sort_by(|a, b| b.ms_per_s.total_cmp(&a.ms_per_s));
+    let mut out = vec![format!("{:<28} {:>9} {:>9} {:>10}", "resource", "ms/s", "peak ms", "memory")];
+    for r in &rows {
+        out.push(format!("{:<28} {:>9.2} {:>9.2} {:>7} KiB", r.name, r.ms_per_s, r.peak_ms, r.mem_kb));
+    }
+    let (ms, kb): (f32, u64) = rows.iter().fold((0.0, 0), |(m, k), r| (m + r.ms_per_s, k + r.mem_kb as u64));
+    out.push(format!("{} resource(s): {ms:.2} ms of every second, {kb} KiB of Lua", rows.len()));
+    out
+}
+
 /// What players did, to the scripts.
 fn handle_in(scripts: Option<&mut Scripts>, core: &mut Core) {
     let ins = core.take_script_in();
@@ -485,6 +498,7 @@ fn handle_in(scripts: Option<&mut Scripts>, core: &mut Core) {
                 ScriptIn::ScriptsReady { id } => core.send_resources(id),
                 // With no scripts there are no access lists: no player may.
                 ScriptIn::Command { from, .. } => core.tell(from, "Access denied: this server has no admins."),
+                ScriptIn::Resmon { from } => core.send_blob(from as i32, blob::KIND_RESMON, &blob::resmon(blob::RESMON_NO_SCRIPTS, &[])),
                 ScriptIn::WeaponDamage { from, target, damage, weapon } => core.deliver_hurt(from, target, damage, weapon),
                 ScriptIn::Chat { from, name, line } => core.deliver_chat(from, &name, &line),
                 _ => {}
@@ -517,6 +531,14 @@ fn handle_in(scripts: Option<&mut Scripts>, core: &mut Core) {
             ScriptIn::State { from, bag, key, value } => rt.client_state(from, &bag, &key, value),
             ScriptIn::Command { from, line } => {
                 rt.command(&line, from);
+            }
+            ScriptIn::Resmon { from } => {
+                let body = if rt.player_may(from, "command.resmon") {
+                    blob::resmon(blob::RESMON_OK, &rt.resmon())
+                } else {
+                    blob::resmon(blob::RESMON_DENIED, &[])
+                };
+                core.send_blob(from as i32, blob::KIND_RESMON, &body);
             }
             ScriptIn::WeaponDamage { from, target, damage, weapon } => {
                 if rt.weapon_damage_event(from, target, damage, weapon) {
@@ -962,6 +984,13 @@ fn main() {
                 }
                 continue;
             };
+            // "resmon": what each resource's Lua takes (the F8 console shows the same to its admins).
+            if line.eq_ignore_ascii_case("resmon") {
+                for l in resmon_lines(&s.rt.resmon()) {
+                    log(&l);
+                }
+                continue;
+            }
             if !s.rt.command(line, 0) {
                 log(&format!("unknown command: {line}"));
             }

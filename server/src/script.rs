@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use mlua::{Function, Lua, MultiValue, Value};
 
@@ -176,6 +176,32 @@ struct Host {
     cancel: Vec<bool>,
     was_canceled: bool,
     entities: entities::ScriptEntities,
+    /// resource -> the time its Lua took (resmon), and when the second being counted began.
+    usage: HashMap<String, Usage>,
+    usage_since: Option<Instant>,
+}
+
+/// What a resource's Lua took (the F8 console's resmon, the console's `resmon`): every call into it from the server
+/// (events, threads, commands, its scripts loading) is timed. A call from one resource into another (an export) counts
+/// for the caller.
+#[derive(Default, Clone, Copy)]
+struct Usage {
+    busy: Duration,
+    peak: Duration,
+    /// The last whole second: milliseconds taken, and the longest call.
+    last_ms: f32,
+    last_peak_ms: f32,
+}
+
+/// Charges `took` to `res`.
+fn charge(host: &Arc<Mutex<Host>>, res: &str, took: Duration) {
+    let mut h = host.lock().unwrap();
+    if !h.usage.contains_key(res) {
+        h.usage.insert(res.to_string(), Usage::default());
+    }
+    let Some(u) = h.usage.get_mut(res) else { return };
+    u.busy += took;
+    u.peak = u.peak.max(took);
 }
 
 pub struct Runtime {
@@ -305,10 +331,12 @@ impl Runtime {
     /// Calls global `f` with `args` in every resource; errors go to the console.
     fn broadcast(host: &Arc<Mutex<Host>>, vms: &Arc<Mutex<Vec<Vm>>>, f: &str, args: impl Fn(&Lua) -> mlua::Result<MultiValue>) {
         for (name, lua) in Self::all_luas(vms) {
+            let t0 = Instant::now();
             let r = (|| -> mlua::Result<()> {
                 let func: Function = lua.globals().get(f)?;
                 func.call::<()>(args(&lua)?)
             })();
+            charge(host, &name, t0.elapsed());
             if let Err(e) = r {
                 host.lock().unwrap().out.push(Out::Print(format!("[{name}] error: {e}")));
             }
@@ -846,6 +874,7 @@ impl Runtime {
                 }
             };
             // A script runs as a thread, so its top level may Wait (FiveM allows it).
+            let t0 = Instant::now();
             let run = (|| -> mlua::Result<()> {
                 // Through the prelude: FiveM's `hash` literals become numbers first.
                 let loader: Function = lua.globals().get("__vimp_load")?;
@@ -855,6 +884,7 @@ impl Runtime {
                 let ct: Function = lua.globals().get("CreateThread")?;
                 ct.call::<()>(chunk)
             })();
+            charge(&self.host, &r.name, t0.elapsed());
             if let Err(e) = run {
                 self.print(format!("[{}] {f}: {e}", r.name));
             }
@@ -892,6 +922,7 @@ impl Runtime {
         };
         {
             let mut h = self.host.lock().unwrap();
+            h.usage.remove(name);
             h.commands.retain(|_, (r, _)| r != name);
             let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut h.command_aces).into_iter().partition(|(r, _, _)| r == name);
             h.command_aces = rest;
@@ -1001,10 +1032,12 @@ impl Runtime {
         }
         let Some((res, _)) = owner else { return true };
         if let Some(lua) = Self::lua_of(vms, &res) {
+            let t0 = Instant::now();
             let r = (|| -> mlua::Result<()> {
                 let f: Function = lua.globals().get("__vimp_command")?;
                 f.call::<()>((cmd.clone(), src as i64, line.to_string()))
             })();
+            charge(host, &res, t0.elapsed());
             if let Err(e) = r {
                 host.lock().unwrap().out.push(Out::Print(format!("[{res}] error: {e}")));
             }
@@ -1213,6 +1246,46 @@ impl Runtime {
     /// Wakes the threads that are due, in every resource.
     pub fn tick(&mut self) {
         Self::broadcast(&self.host, &self.vms, "__vimp_tick", |_| Ok(MultiValue::new()));
+        self.roll_usage(Instant::now());
+    }
+
+    /// Once a second: what each resource took in it becomes its resmon numbers.
+    fn roll_usage(&mut self, now: Instant) {
+        let mut h = self.host.lock().unwrap();
+        let since = *h.usage_since.get_or_insert(now);
+        let span = now.saturating_duration_since(since);
+        if span < Duration::from_secs(1) {
+            return;
+        }
+        let secs = span.as_secs_f32();
+        for u in h.usage.values_mut() {
+            u.last_ms = u.busy.as_secs_f32() * 1000.0 / secs;
+            u.last_peak_ms = u.peak.as_secs_f32() * 1000.0;
+            u.busy = Duration::ZERO;
+            u.peak = Duration::ZERO;
+        }
+        h.usage_since = Some(now);
+    }
+
+    /// Every started resource with what it took in the last second and the memory of its Lua state now, in the
+    /// order they started.
+    pub fn resmon(&self) -> Vec<vimp_proto::blob::ResUsage> {
+        let luas = Self::all_luas(&self.vms);
+        let h = self.host.lock().unwrap();
+        luas.into_iter()
+            .map(|(name, lua)| {
+                let u = h.usage.get(&name).copied().unwrap_or_default();
+                let mem_kb = (lua.used_memory() / 1024).min(u32::MAX as usize) as u32;
+                vimp_proto::blob::ResUsage { name, ms_per_s: u.last_ms, peak_ms: u.last_peak_ms, mem_kb }
+            })
+            .collect()
+    }
+
+    /// May player `id` use `object` (`command.resmon`)? The same access lists as its commands.
+    pub fn player_may(&self, id: u16, object: &str) -> bool {
+        let h = self.host.lock().unwrap();
+        let who = Self::principals(&h, id);
+        h.acl.check_any(&who, object)
     }
 
     pub fn take_out(&mut self) -> Vec<Out> {
@@ -1513,6 +1586,46 @@ mod tests {
         // As player 7; player 9 is not in the game; a command nobody registered.
         assert!(p.iter().any(|l| l.contains("car for 7: sedan")), "{p:#?}");
         assert!(p.iter().any(|l| l.contains("ran true false false")), "{p:#?}");
+    }
+
+    #[test]
+    fn resmon_counts_each_resource_and_only_admins_may_see_it() {
+        let root = tmp("resmon");
+        let busy = res(
+            &root,
+            "busy",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
+                // About 2 ms of work on every tick, and a table that holds memory.
+                ("s.lua", "keep = {} for i = 1, 20000 do keep[i] = tostring(i) end\nCreateThread(function() while true do local t = os.clock() while os.clock() - t < 0.002 do end Wait(0) end end)\n"),
+            ],
+        );
+        let idle = res(&root, "idle", &[("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"), ("s.lua", "x = 1\n")]);
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&busy).unwrap();
+        rt.start(&idle).unwrap();
+        let t0 = Instant::now();
+        rt.roll_usage(t0);
+        for _ in 0..5 {
+            rt.tick();
+        }
+        rt.roll_usage(t0 + Duration::from_secs(1));
+        let rows = rt.resmon();
+        assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["busy", "idle"]);
+        assert!(rows[0].ms_per_s >= 8.0, "{:?}", rows[0]);
+        assert!(rows[0].peak_ms >= 1.5, "{:?}", rows[0]);
+        assert!(rows[1].ms_per_s < rows[0].ms_per_s / 4.0, "{:?}", rows[1]);
+        assert!(rows[0].mem_kb > rows[1].mem_kb + 200, "{rows:?}");
+        // Access: only who has command.resmon (group.admin with `command` covers it).
+        rt.player_joined(7, "Lucía", "127.0.0.1:1", None);
+        rt.player_joined(8, "Ana", "127.0.0.1:2", None);
+        rt.command("add_ace group.admin command allow", 0);
+        rt.command("add_principal player.7 group.admin", 0);
+        assert!(rt.player_may(7, "command.resmon"));
+        assert!(!rt.player_may(8, "command.resmon"));
+        // A stopped resource leaves the list.
+        rt.stop("idle");
+        assert_eq!(rt.resmon().len(), 1);
     }
 
     #[test]

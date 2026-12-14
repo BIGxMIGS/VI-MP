@@ -119,6 +119,65 @@ pub const KIND_FILE_WANT: u8 = 34;
 /// hashes of KIND_FILE_REF are then those of the sealed files; a file sent whole is sealed by the client to be kept.
 pub const KIND_FILE_KEY: u8 = 35;
 
+/// Client to server (body: nothing): "what do your resources use?" (the F8 console's `resmon`). The server answers with
+/// one KIND_RESMON. Only a player the access lists allow `command.resmon` gets the numbers; the others get
+/// RESMON_DENIED. An older server ignores it: the console says so after a moment.
+pub const KIND_RESMON_ASK: u8 = 36;
+/// Server to client: the answer to KIND_RESMON_ASK (see `resmon`).
+pub const KIND_RESMON: u8 = 37;
+
+/// What a KIND_RESMON says.
+pub const RESMON_OK: u8 = 0;
+/// The player may not see it (no `command.resmon`).
+pub const RESMON_DENIED: u8 = 1;
+/// The server runs no scripts.
+pub const RESMON_NO_SCRIPTS: u8 = 2;
+
+/// One resource in a KIND_RESMON.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResUsage {
+    pub name: String,
+    /// Milliseconds of the server's time it took in the last second (its Lua: events, threads, commands).
+    pub ms_per_s: f32,
+    /// The longest single call into it in that second, in milliseconds.
+    pub peak_ms: f32,
+    /// What its Lua state holds now, in KiB.
+    pub mem_kb: u32,
+}
+
+/// KIND_RESMON: u8 status (RESMON_*), u16 count, then per resource: string name, f32 ms_per_s, f32 peak_ms, u32
+/// mem_kb (little endian).
+pub fn resmon(status: u8, rows: &[ResUsage]) -> Vec<u8> {
+    let n = rows.len().min(u16::MAX as usize);
+    let mut v = vec![status];
+    v.extend_from_slice(&(n as u16).to_le_bytes());
+    for r in &rows[..n] {
+        put_str(&mut v, &r.name);
+        v.extend_from_slice(&r.ms_per_s.to_le_bytes());
+        v.extend_from_slice(&r.peak_ms.to_le_bytes());
+        v.extend_from_slice(&r.mem_kb.to_le_bytes());
+    }
+    v
+}
+
+pub fn read_resmon(b: &[u8]) -> Option<(u8, Vec<ResUsage>)> {
+    let status = *b.first()?;
+    let n = u16::from_le_bytes(b.get(1..3)?.try_into().ok()?) as usize;
+    let mut rest = &b[3..];
+    let mut out = Vec::with_capacity(n.min(256));
+    for _ in 0..n {
+        let name = take_str(&mut rest)?.to_string();
+        let f = |o: usize| -> Option<[u8; 4]> { rest.get(o..o + 4)?.try_into().ok() };
+        let (a, p, m) = (f(0)?, f(4)?, f(8)?);
+        rest = &rest[12..];
+        out.push(ResUsage { name, ms_per_s: f32::from_le_bytes(a), peak_ms: f32::from_le_bytes(p), mem_kb: u32::from_le_bytes(m) });
+    }
+    if !rest.is_empty() {
+        return None;
+    }
+    Some((status, out))
+}
+
 /// KIND_FILE_REF: string resource, string path, the 32 bytes of the file's SHA-256, u32 its size.
 pub fn file_ref(resource: &str, path: &str, sha: &[u8; 32], size: u32) -> Vec<u8> {
     let mut v = Vec::with_capacity(4 + resource.len() + path.len() + 36);
@@ -723,6 +782,25 @@ mod tests {
         let (r, p, b) = read_file(&got[1].1).unwrap();
         assert_eq!((r.as_str(), p.as_str(), b.len()), ("pma-voice", "client/main.lua", 500));
         assert_eq!(read_start(&got[2].1), Some(("pma-voice".into(), vec!["shared.lua".into(), "client/main.lua".into()])));
+    }
+
+    #[test]
+    fn resmon_round_trip_and_layout() {
+        let rows = vec![
+            ResUsage { name: "chat".into(), ms_per_s: 0.5, peak_ms: 0.25, mem_kb: 312 },
+            ResUsage { name: "vimp-speedometer".into(), ms_per_s: 0.0, peak_ms: 0.0, mem_kb: 90 },
+        ];
+        let b = resmon(RESMON_OK, &rows);
+        // u8 status, u16 count, then u16 length, the name, f32, f32, u32 per resource.
+        assert_eq!(&b[..9], &[RESMON_OK, 2, 0, 4, 0, b'c', b'h', b'a', b't']);
+        assert_eq!(b.len(), 3 + (2 + 4 + 12) + (2 + 16 + 12));
+        assert_eq!(read_resmon(&b), Some((RESMON_OK, rows)));
+        assert_eq!(read_resmon(&resmon(RESMON_DENIED, &[])), Some((RESMON_DENIED, vec![])));
+        assert_eq!(read_resmon(&b[..b.len() - 1]), None, "cut short");
+        let mut long = b.clone();
+        long.push(0);
+        assert_eq!(read_resmon(&long), None, "bytes left over");
+        assert_eq!(read_resmon(&[0]), None);
     }
 
     #[test]

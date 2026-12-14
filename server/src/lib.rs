@@ -325,6 +325,8 @@ pub enum ScriptIn {
     State { from: u16, bag: String, key: String, value: Vec<u8> },
     /// A chat line that is one of the server's own commands (`admin::COMMANDS`): "/ban 3 10 rude".
     Command { from: u16, line: String },
+    /// A player's F8 console asked what the resources use (KIND_RESMON_ASK): answered with KIND_RESMON.
+    Resmon { from: u16 },
     /// A hit that passed the caps and the PvP rule, for the scripts' weaponDamageEvent (FiveM: cancelable).
     /// Delivered with `Core::deliver_hurt` unless a handler cancelled it.
     WeaponDamage { from: u16, target: u16, damage: u16, weapon: u64 },
@@ -1554,6 +1556,7 @@ impl Core {
                         self.chat_to(id, 0, "", &hi);
                     }
                     blob::KIND_CHAT => self.on_chat(id, &body),
+                    blob::KIND_RESMON_ASK => self.script_in.push(ScriptIn::Resmon { from: id }),
                     blob::KIND_HELLO_PLAYERS if !p.roster => {
                         p.roster = true;
                         let body = self.roster();
