@@ -101,7 +101,11 @@ set vimp_pvp "opt-in"
 ensure sessionmanager
 ensure spawnmanager
 ensure hardcap
+ensure chat
+ensure playerlist
+ensure playernames
 ensure playerblips
+ensure pvp
 ensure admin
 ```
 

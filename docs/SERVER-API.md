@@ -223,7 +223,7 @@ A refused query raises an error that names `vimp_db_strict`. `set vimp_db_strict
 | `playerModelChanged` | player ID | No | `(playerId, modelHex, prevModelHex)` | **VI:MP:** 64-bit hex model keys (`"0x..."`, prev is all zeros initially). |
 | `entityModelChanged` | owner ID | No | `(entityNetId, ownerId, kind, modelHex, prevModelHex)` | **VI:MP:** non-player entity model reported/changed. |
 | `playerWeaponChanged` | player ID | No | `(playerId, weaponHex)` | **VI:MP:** player's held weapon changed (`"0x0000000000000000"` = unarmed). |
-| `playerDied` | player ID | No | `(playerId, killerId)` | **VI:MP:** player died (`killerId` = credited player within 10 s, or `0`). |
+| `playerDied` | player ID | No | `(playerId, killerId, weaponHash)` | **VI:MP:** player died (`killerId` = credited player within 10 s, or `0`; `weaponHash` 0 = a vehicle). |
 | `playerRevived` | player ID | No | `(playerId)` | **VI:MP:** player respawned/revived. |
 | `weaponDropped` | player ID | No | `(dropId, playerId, weaponHex, ammo, x, y, z)` | **VI:MP:** ground weapon drop created (`x, y, z` in **meters**). |
 | `weaponPickedUp` | player ID | No | `(dropId, playerId)` | **VI:MP:** player picked up drop `dropId`. |
@@ -263,11 +263,11 @@ Commands typed in the `vimp-server` window run with `source = 0` and full permis
 
 | Command | Active when | What it does |
 |---|---|---|
-| `/passive [status]` | `vimp_pvp_commands on` (default) | Toggles passive mode (no player damage given or received). |
-| `/pvp [status]` | `vimp_pvp_commands on` (default) | Leaves passive mode / shows PvP status. |
-| `/team <1-8 \| 0>` | `vimp_pvp teams` & `vimp_pvp_commands on` | Joins team `1..8` (friendly fire off) or `0` (no team). |
+| `/passive [status]` | the `pvp` resource runs | Toggles passive mode (no player damage given or received). |
+| `/pvp [status]` | the `pvp` resource runs | Leaves passive mode / shows PvP status. |
+| `/team <1-8 \| 0>` | `vimp_pvp teams` & the `pvp` resource | Joins team `1..8` (friendly fire off) or `0` (no team). |
 
-Set `set vimp_pvp_commands off` in `server.cfg` to reclaim `/passive`, `/pvp`, and `/team` for your own resources. Any server resource registering a command with the same name as a built-in admin command (`kick`, `ban`, etc.) takes precedence.
+These three are registered by the default `pvp` resource (`VimpPvpCommand(playerId, line)`); remove it from `server.cfg` to reclaim the names for your own resources. Any server resource registering a command with the same name as a built-in admin command (`kick`, `ban`, etc.) takes precedence.
 
 ---
 
@@ -338,10 +338,9 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 | Convar | Type | Default | Values | Description |
 |---|---|---|---|---|
 | `vimp_pvp` | `set` | `on` | `on` \| `opt-in` \| `teams` \| `off` | Built-in player damage rule. |
-| `vimp_pvp_commands` | `set` | `on` | `on` \| `off` | Enable/disable built-in `/passive`, `/pvp`, `/team`. |
 | `vimp_jacking` | `set` | `on` | `on` \| `off` | Allow pulling another player out of a vehicle seat. |
 | `vimp_weapon_drops` | `set` | `on` | `on` \| `off` | Synced ground weapon drops on death/drop. |
-| `vimp_death_messages` | `set` | `on` | `on` \| `off` | Built-in chat kill/death feed lines. |
+| `vimp_features` | (automatic) | from the resources | names with commas, or `none` | Replicated by the server itself: which of `chat`, `playerlist`, `playernames`, `playerblips` are on for every client (a started resource of that name, or `provide`). Not for `server.cfg`. |
 | `vimp_builtin_ui` | `setr` | `on` | `on` \| `off` | Turn **all** built-in VI:MP HUD elements off on clients. |
 | `vimp_ui_tags` | `setr` | `on` | `on` \| `off` | Built-in overhead player name tags. |
 | `vimp_ui_players` | `setr` | `on` | `on` \| `off` | Built-in player list (F3). |
@@ -430,7 +429,9 @@ The example server ships optional resources in `resources/`. None of them are bu
 | `oxmysql` / `mysql-async` | Exposes FiveM's `MySQL.*` and `exports.oxmysql` on top of VI:MP's `VimpDbQuery` (SQLite). |
 | `hardcap` | Enforces `sv_maxclients` during `playerConnecting`. |
 | `admin` | Example ACE-restricted admin chat commands (`/players`, `/tp`, `/bring`, `/announce`). |
-| `playerblips` | Example minimap blips for nearby players (skipped if client `player_blips=1` is enabled). |
+| `chat` | The text chat for everyone while it runs; says who joins, leaves and dies (Lua). |
+| `playerlist`, `playernames`, `playerblips` | Manifest only: the client's native player list, name tags and player blips are on for everyone while each runs. |
+| `pvp` | `/passive`, `/pvp`, `/team`. |
 | `sessionmanager` | Example session state (`exports.sessionmanager:getSession()`, `GlobalState.sessionPlayers`). |
 | `spawnmanager` | FiveM-compatible `addSpawnPoint` / `spawnPlayer` / `setAutoSpawn` exports. |
 | `vimp-speedometer` | Example NUI speedometer resource for drivers. |

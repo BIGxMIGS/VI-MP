@@ -55,15 +55,14 @@ without a native that is not tested yet.
 
 ## Options (`vimp.ini` or `VIMP_*`)
 
+Chat, the player list, the name tags and the player blips have no switch here: the server's resources decide
+them for everyone (`docs/RESOURCES.md`, "The server decides").
+
 | Key | Default | What it does |
 |---|---|---|
 | `tag_range` | 150 | metres up to which tags show |
-| `players_list` | 1 | 0: no list |
 | `players_key` | F3 | key for the list (F4 to F10 belong to larp and ViceHook; F11 is the debug panel) |
-| `notices` | 1 | 0: no notices |
 | `ui_scale` | 1 | everything bigger or smaller (0.5 to 3) |
-| `tags` | 1 | 0: no tags |
-| `chat` | 1 | 0: no chat lines are shown and T does nothing |
 | `chat_key` | Enter | the key that opens the chat: Enter (the main one or the keypad's), a letter, a digit or F1 to F24 |
 | `chat_style` | new | `classic`: the chat as it was before (the keys of the entry line stay) |
 | `chat_lines` | 7 | lines shown while not typing (1 to 30) |

@@ -13,6 +13,32 @@ vimp-server --cfg server.cfg [--resources folder]
 command (`RegisterCommand`, source 0). `testdata\example` is a small working example, with the default
 resources below; the release zip's `server\` folder is made from it.
 
+## The server decides: chat, player list, name tags, blips
+
+Chat, the player list, the name tags and the player blips are drawn by the client itself (native, so they look
+like the game), but each is **on only while the server runs its resource**. `ensure chat` and every player has
+chat; leave it out (or `stop chat` while the server runs) and nobody has it. No setting on a player's side
+brings one back: `vimp.ini` only keeps the keys (`chat_key`, `players_key`) and `ui_scale`.
+
+| Resource | While it runs, every player has | It also does (Lua, yours to change) |
+|---|---|---|
+| `chat` | The text chat; the server relays chat lines. Without it only commands get through (the F8 console sends them) | Says who joins, who leaves and who dies ("Ana killed Beto", "Ana ran over Beto", "Beto died") |
+| `playerlist` | The player list (`players_key`, F3) | nothing: a manifest only |
+| `playernames` | Name tags over the other players | nothing: a manifest only |
+| `playerblips` | A blip on every other player in range (`vimp_range`, 300 m by default), minimap and map | nothing: a manifest only |
+| `pvp` | The commands `/passive`, `/pvp` and `/team` (the rule itself is `vimp_pvp`) | Registers them and hands them to the server (`VimpPvpCommand`) |
+
+How it works: the server looks at the started resources, by name or by what their fxmanifest says they
+`provide`, and tells every client in the replicated convar `vimp_features` (`chat,playerblips`, or `none`), when
+a player joins and again whenever a resource starts or stops. So a chat of your own takes the place of the
+default one by being named `chat` or saying `provide 'chat'` (the native chat window shows with it; add
+`setr vimp_ui_chat off` to hide the native one and draw yours). A resource with another name that draws its own
+tags or blips needs nothing: leave `playernames` or `playerblips` out.
+
+A server started without a `server.cfg` runs no resources and says nothing: everything is on there, as on a
+server older than 0.3.1. A client older than this change does not read `vimp_features` and keeps its own
+`vimp.ini` switches; the server still relays no chat without the `chat` resource.
+
 ## Default resources
 
 The server comes with these in `resources\`, and its example `server.cfg` ensures them. Remove an `ensure` line
@@ -20,7 +46,7 @@ to do without one.
 
 | Resource | What it does |
 |---|---|
-| `playerblips` | A minimap blip on every other player. Only for players in range (`vimp_range`, 300 m by default): further away there is no copy to put it on. The client does the same itself (`player_blips=1` in vimp.ini, the default since 0.2.7): then this adds none (it reads the client convar `vimp_client_player_blips`) |
+| `chat`, `playerlist`, `playernames`, `playerblips`, `pvp` | The optional parts of VI:MP: see "The server decides" above |
 | `hardcap` | Refuses a player while the server holds `sv_maxclients` players, also when a script lowers it while the server runs |
 | `admin` | `/players` (ids, names, distance), `/tp <id\|name>`, `/bring <id\|name>`, `/announce <text>`. Each needs ACE `command.<name>`; `players` typed in the server window also shows licenses |
 | `sessionmanager` | `exports.sessionmanager:getSession()`, `GlobalState.sessionPlayers`, `session` in the server window, and an answer to the old `hostingSession` event |
@@ -230,10 +256,11 @@ A resource that carries the chat itself (a page of its own) runs what a player t
 in VI:MP's chat, with the player's access rights. It returns true if a command of that name ran. This one is
 VI:MP's own, not FiveM's.
 
-`set vimp_pvp_commands off` in `server.cfg` takes `/passive`, `/pvp` and `/team` from the players, for servers that
-decide PvP themselves: the rule stays what `vimp_pvp` says, and those words are free for a resource to register.
+`/passive`, `/pvp` and `/team` are the `pvp` resource's: without it the players have no PvP commands, the rule stays
+what `vimp_pvp` says, and those words are free for a resource of yours. `VimpPvpCommand(playerId, '/team 2')` is
+what it calls: the server keeps the state and the cooldowns and answers in that player's chat.
 
-The commands the server answers (those three, the admin ones and every RegisterCommand) are listed in its
+The commands the server answers (the admin ones and every RegisterCommand) are listed in its
 `/info.json` as `"vimpChat":{"commands":[...]}`: VI:MP clients send them to the server, list them in `/help` and
 complete them with Tab. VI:MP gives players no teleport or car of its own: a server that wants them adds a resource
 (the default `admin` has `/tp` and `/bring` for admins).
@@ -246,7 +273,8 @@ own turns VI:MP's off for its players with replicated convars in `server.cfg`:
 ```
 setr vimp_builtin_ui off      # all of them
 setr vimp_ui_chat off         # or one by one: vimp_ui_tags, vimp_ui_players, vimp_ui_notices,
-                              #                vimp_ui_chat, vimp_ui_voice, vimp_ui_badge, vimp_ui_drops
+                              #                vimp_ui_chat, vimp_ui_voice, vimp_ui_badge, vimp_ui_drops,
+                              #                vimp_ui_blips
 ```
 
 `vimp_ui_drops` is the tag over a weapon on the ground ("E: pick up"); picking it up stays. A resource that draws
@@ -254,8 +282,8 @@ its own follows the server events `weaponDropped` (drop id, player, weapon as `"
 z), `weaponPickedUp` (drop id, player) and `weaponDropGone` (drop id: it lay too long or made room for a newer one).
 
 A part's own convar wins over `vimp_builtin_ui`, so `setr vimp_builtin_ui off` with `setr vimp_ui_badge on` keeps
-only the badge. It holds while a player is on that server, whatever their `vimp.ini` says; a player can still turn
-off more in their settings, never bring a part back. With the chat off its key does nothing and VI:MP's client
+only the badge. It holds while a player is on that server, and never brings back a part whose resource does not
+run ("The server decides" above). With the chat off its key does nothing and VI:MP's client
 commands (`/help`, `/tp`...) are not there: a chat resource carries the lines and the commands (above). The join
 screen, the connection-lost box and the settings menu always stay. Clients older than this ignore the convars.
 
@@ -272,7 +300,7 @@ but should not pay out or punish on them alone.
 | `playerModelChanged` | player, model, model before (all zeros the first time) | a player's body is said or changes |
 | `entityModelChanged` | entity, owner, kind (2 a vehicle, 3 a person), model, model before | the same for a vehicle or a shared person |
 | `entityCreated` | entity, owner, kind | a player claims a vehicle or a shared person (FiveM gives only the entity) |
-| `playerDied` | player, killer (0: nobody credited) | a player's health says they died |
+| `playerDied` | player, killer (0: nobody credited), weapon hash (0: a vehicle) | a player's health says they died |
 | `playerRevived` | player | alive again after that |
 
 Clients get `SetPlayerOutfit(items)` and `GetPlayerOutfit()` for the player's own clothes ([NUI.md](NUI.md)).
@@ -311,9 +339,8 @@ end)
 Client files, events, state bags and replicated convars travel as *blobs* (`docs/PROTOCOL.md`). The server only
 sends them to a vimp.asi that said HELLO_SCRIPTS.
 
-On the client, `GetConvar` also answers a few convars the client sets itself, all named `vimp_client_*`, for what it
-already does on its own (a server convar of the same name does not hide them): `vimp_client_player_blips` is `1`
-while `player_blips=1` in vimp.ini. An older client answers nothing (the default you pass).
+On the client, `vimp_client_player_blips` is gone (the playerblips resource has no script now): `GetConvar` gives
+the default you pass.
 
 ## Testing without the game
 

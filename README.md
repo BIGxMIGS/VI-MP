@@ -294,7 +294,11 @@ set vimp_pvp "opt-in"
 ensure sessionmanager
 ensure spawnmanager
 ensure hardcap
+ensure chat
+ensure playerlist
+ensure playernames
 ensure playerblips
+ensure pvp
 ensure admin
 ```
 
@@ -303,10 +307,8 @@ The main `vimp_*` convars (`set` in `server.cfg`; the `setr` ones are also sent 
 | Convar | Default | What it does |
 |---|---|---|
 | `vimp_pvp` | `on` | Who may hurt whom: `on`, `opt-in` (players who typed `/pvp`), `teams` (`/team N`, no friendly fire) or `off`. |
-| `vimp_pvp_commands` | `on` | Players may type `/passive`, `/pvp` and `/team`. |
 | `vimp_jacking` | `on` | A player may pull another out of a car seat; off: sent to a free seat. |
 | `vimp_weapon_drops` | `on` | Dropped weapons lie on the ground for everyone; the first to pick one up gets it. |
-| `vimp_death_messages` | `on` | A chat line when a player dies ("Ana killed Beto", "Ana ran over Beto", "Beto died"). |
 | `vimp_world_mode` | `empty` | `empty`: players only; `local`: each game keeps its own people and traffic. |
 | `vimp_npc_sync` | `on` | Share the people (NPCs) near each player, so everyone near sees the same ones. |
 | `vimp_npc_max` | `24` | The most people one player shares at once (1 to 64). |
@@ -331,7 +333,7 @@ The main `vimp_*` convars (`set` in `server.cfg`; the `setr` ones are also sent 
 | `vimp_server_log` | `off` | Keep this console in a file too, one per start (`server-logs/`). |
 
 The masterlist (`sv_master`, `sv_masterUrl`) is described in [docs/MASTERLIST.md](docs/MASTERLIST.md); resources,
-scripts and the default ones (`sessionmanager`, `spawnmanager`, `hardcap`, `playerblips`, `admin`) in
+scripts and the default ones (`sessionmanager`, `spawnmanager`, `hardcap`, `chat`, `playerlist`, `playernames`, `playerblips`, `pvp`, `admin`) in
 [docs/RESOURCES.md](docs/RESOURCES.md); resource pages (NUI) in [docs/NUI.md](docs/NUI.md); voice in
 [docs/VOICE.md](docs/VOICE.md). The console takes `start`/`stop`/`restart`/`ensure <resource>`, `refresh` and
 `say <text>`.

@@ -27,7 +27,7 @@ typed.
 | `say <text>` | a chat line; `say /kick 3` is a server command |
 | `quit` | closes the game |
 
-**Settings.** `debug`, `prompt_debug`, `tags`, `notices`, `players_list`, `fps`, `tag_range`, `ui_scale`. The name
+**Settings.** `debug`, `prompt_debug`, `fps`, `tag_range`, `ui_scale`. The name
 alone says the value, and turns an on/off one over (`debug` turns debug mode on or off). With a value it sets it:
 `tag_range 80`. A change lasts until the game closes; vimp.ini keeps the value for the next time.
 

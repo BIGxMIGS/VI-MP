@@ -238,9 +238,6 @@ Press **F8** (configurable via `console_key` in `vimp.ini`) to open the live log
 |---|---|---|
 | `debug [0\|1]` | bool | Toggles F11 debug panel, world pose markers, and debug test commands. |
 | `prompt_debug [0\|1]` | bool | Logs prompt draw state and nearby game label hashes to `vimp.log`. |
-| `tags [0\|1]` | bool | Shows/hides overhead remote player name tags. |
-| `notices [0\|1]` | bool | Shows/hides top-left corner notices. |
-| `players_list [0\|1]` | bool | Shows/hides the player list overlay. |
 | `fps [0\|1]` | bool | Shows/hides the FPS counter. |
 | `tag_range <m>` | **meters** (`10..2000`) | Max distance to render overhead name tags. |
 | `ui_scale <n>` | scale (`0.5..3.0`) | Scales VI:MP's built-in overlay UI. |
@@ -283,7 +280,7 @@ Located in `<game-layer>\mods\vimp.ini` beside `vimp.asi` (see `client/vimp.ini.
 | `theme` | *(last installed)* | name \| `none` | Active personal UI color theme. |
 | `console` / `console_key` | `1` / `F8` | bool / key | Enable/key for the F8 developer console. |
 | `menu_key` | `F2` | key | In-game VI:MP settings menu key. |
-| `players_list` / `players_key` | `1` / `F3` | bool / key | Player list toggle and key. |
+| `players_key` | `F3` | key | Player list key (the list is on while the server runs `playerlist`). |
 | `debug` / `debug_key` | `0` / `F11` | bool / key | Debug panel & test commands toggle/key. |
 | `prompt_debug` | `0` | `0` \| `1` | Log native prompt diagnostics and label hashes. |
 | `tags` / `tag_range` / `tag_height` / `tag_lead_ms` | `1` / `150` / `1.0` / `33` | bool / **m** / **m** / **ms** | Overhead name tag visibility, range, height offset, and camera lead. |
