@@ -22,6 +22,7 @@ use tao::window::{Icon, WindowBuilder};
 use wry::http::{header::CONTENT_TYPE, Request, Response};
 use wry::{WebContext, WebViewBuilder};
 
+use crate::discord;
 use crate::hostcfg::{self, HostCfg};
 use crate::hub;
 use crate::ini::Ini;
@@ -749,7 +750,7 @@ fn host_cfg_from(msg: &str, base: HostCfg) -> (HostCfg, Vec<String>) {
 
 /// The keys of config.ini the Settings screen edits. Graphics, controls and intro movies are not among them:
 /// the game takes those from the layer's own settings (its F10 menu, settings.ini...), as when the layer starts it.
-const SETTINGS: [&str; 8] = ["language", "name", "larp", "runtime", "game", "auto_update", "update_channel", "news"];
+const SETTINGS: [&str; 9] = ["language", "name", "larp", "runtime", "game", "auto_update", "update_channel", "news", "discord"];
 /// Keys older launchers wrote to config.ini (Settings > Graphics and controls). Nothing reads them now; saving
 /// the settings takes them out.
 const OLD_SETTINGS: [&str; 6] = ["resolution", "upscaler", "quality", "fg", "controls", "skip_intro"];
@@ -853,6 +854,9 @@ fn check_setting(key: &str, value: &str) -> Result<Option<String>, String> {
         // VI:MP's news (the News tab, news.rs): on is the default: no key.
         "news" if v == "on" => Ok(None),
         "news" => one_of(&["off"]),
+        // Discord's presence (discord.rs): on is the default: no key; private hides the server.
+        "discord" if v == "on" => Ok(None),
+        "discord" => one_of(&["private", "off"]),
         _ => Err(format!("unknown setting {key}")),
     }
 }
@@ -1103,6 +1107,22 @@ struct Host {
     news: Mutex<NewsFeed>,
     /// A server from a vimp:// link, until the page says it has it (`link_seen`).
     link: Mutex<Option<String>>,
+    /// The game this window started, while it runs (Discord's presence, discord.rs).
+    playing: Mutex<Option<Playing>>,
+}
+
+/// The played server as it last answered, for the presence: when, its address, players and room, its name.
+type Asked = (Instant, String, Option<(u32, u32)>, Option<String>);
+
+/// A game the window started: on which server, and since when.
+#[derive(Clone)]
+struct Playing {
+    addr: String,
+    /// The server's name as the list showed it.
+    name: Option<String>,
+    /// Unix seconds.
+    since: u64,
+    started: Instant,
 }
 
 /// What the window knows of VI:MP's news (news.rs): the last list it got, and how the last try went.
@@ -2172,6 +2192,8 @@ impl Host {
             match out {
                 Ok(o) if o.status.success() => {
                     log.push("Game process started".into());
+                    *me.playing.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(Playing { addr: addr.clone(), name: server_label.clone(), since: now_ms() / 1000, started: Instant::now() });
                     me.join_progress("Starting game", "The in-game load screen takes over from here.", 0.96, &log);
                     me.notice("ok", "The game is starting: it takes a minute or two to reach the street.");
                     me.eval("window.vimp.join&&window.vimp.join({active:false})".into());
@@ -2224,6 +2246,89 @@ impl Host {
     }
 
     /// The page's `hosting`: whether our server runs, where, since when, and the end of its log.
+    /// Keeps the player's Discord presence (discord.rs) in step with what they do, every 5 seconds. Discord not
+    /// running is no error: it is asked again every 30 seconds. Setting `discord` off closes the pipe, which
+    /// takes the presence away.
+    fn discord_loop(self: Arc<Self>) {
+        let opened = now_ms() / 1000;
+        let mut client: Option<discord::Client> = None;
+        let mut shown: Option<String> = None;
+        let mut retry_at = Instant::now();
+        // The played server's players and name, asked every 30 seconds.
+        let mut asked: Option<Asked> = None;
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            let ctx = Ctx::load();
+            let mode = discord::Mode::parse(ctx.get("discord").as_deref());
+            if mode == discord::Mode::Off {
+                client = None;
+                shown = None;
+                continue;
+            }
+            let json = discord::activity_json(&self.presence(opened, mode == discord::Mode::Private, &mut asked));
+            if client.is_some() && shown.as_deref() == Some(json.as_str()) {
+                continue;
+            }
+            if client.is_none() {
+                if Instant::now() < retry_at {
+                    continue;
+                }
+                let app = ctx.get("discord_app").filter(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit()));
+                match discord::Client::connect(app.as_deref().unwrap_or(discord::APP_ID)) {
+                    Ok(c) => client = Some(c),
+                    Err(_) => {
+                        retry_at = Instant::now() + Duration::from_secs(30);
+                        continue;
+                    }
+                }
+            }
+            match client.as_mut().map(|c| c.set(Some(&json))) {
+                Some(Ok(())) => shown = Some(json),
+                _ => {
+                    client = None;
+                    shown = None;
+                    retry_at = Instant::now() + Duration::from_secs(30);
+                }
+            }
+        }
+    }
+
+    /// What the presence says now: playing (while the game this window started runs), hosting, or the launcher.
+    fn presence(&self, opened: u64, private: bool, asked: &mut Option<Asked>) -> discord::Presence {
+        let playing = {
+            let mut g = self.playing.lock().unwrap_or_else(|e| e.into_inner());
+            // `vimp play` hands the game to its guard before it returns, so a game that runs holds the client;
+            // the first two minutes count as playing whatever the guard says.
+            if g.as_ref().is_some_and(|p| p.started.elapsed() > Duration::from_secs(120) && !crate::game_running()) {
+                *g = None;
+            }
+            g.clone()
+        };
+        if let Some(p) = playing {
+            if !private && asked.as_ref().is_none_or(|(at, addr, ..)| *addr != p.addr || at.elapsed() > Duration::from_secs(30)) {
+                let info = resolve(&p.addr).and_then(|sa| probe(&[sa], Duration::from_millis(700)).remove(&sa)).map(|(i, _)| i);
+                *asked = Some((
+                    Instant::now(),
+                    p.addr.clone(),
+                    info.as_ref().map(|i| (u32::from(i.players), u32::from(i.max))),
+                    info.map(|i| i.name).filter(|n| !n.trim().is_empty()),
+                ));
+            }
+            let (players, name) = match asked.as_ref().filter(|(_, addr, ..)| *addr == p.addr) {
+                Some((_, _, players, name)) => (*players, p.name.clone().or_else(|| name.clone())),
+                None => (None, p.name.clone()),
+            };
+            return discord::Presence::Playing { addr: p.addr, name, players, since: p.since, hide_server: private };
+        }
+        if let Some(h) = self.hosted.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            if h.exit.is_none() && matches!(h.child.try_wait(), Ok(None)) {
+                let since = (now_ms() / 1000).saturating_sub(h.started.elapsed().as_secs());
+                return discord::Presence::Hosting { name: h.name.clone(), since, hide_server: private };
+            }
+        }
+        discord::Presence::Launcher { since: opened }
+    }
+
     fn hosting_json(&self) -> String {
         let mut g = self.hosted.lock().unwrap();
         let Some(h) = g.as_mut() else { return "null".into() };
@@ -2545,6 +2650,7 @@ pub fn run(from_explorer: bool, link: Option<String>) -> Result<(), String> {
         hub_busy: AtomicBool::new(false),
         news: Mutex::new(NewsFeed::default()),
         link: Mutex::new(link),
+        playing: Mutex::new(None),
     });
 
     // vimp:// opens this copy (link.rs); Settings > Apps shows the version an update put in.
@@ -2569,6 +2675,12 @@ pub fn run(from_explorer: bool, link: Option<String>) -> Result<(), String> {
                 }
             }
         });
+    }
+
+    // Discord: VI:MP and the server being played on, on the player's profile (discord.rs).
+    {
+        let host = host.clone();
+        std::thread::spawn(move || host.discord_loop());
     }
 
     // The server list, every few seconds or when something changed.
@@ -2777,6 +2889,10 @@ mod tests {
         assert_eq!(check_setting("news", "on"), Ok(None));
         assert_eq!(check_setting("news", "off"), Ok(Some("off".into())));
         assert!(check_setting("news", "sometimes").is_err());
+        assert_eq!(check_setting("discord", "on"), Ok(None));
+        assert_eq!(check_setting("discord", "private"), Ok(Some("private".into())));
+        assert_eq!(check_setting("discord", "off"), Ok(Some("off".into())));
+        assert!(check_setting("discord", "loud").is_err());
         assert_eq!(check_setting("auto_update", "auto"), Ok(None));
         assert_eq!(check_setting("auto_update", "off"), Ok(Some("off".into())));
         assert!(check_setting("auto_update", "sometimes").is_err());

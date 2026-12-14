@@ -456,5 +456,10 @@
   "set.news": "Novedades de VI:MP",
   "set.news.hint": "La pestaña Novedades, desde vimp.app: versiones, eventos y mantenimientos. Apagado: el launcher no las pide.",
   "opt.news.on": "Mostrar",
-  "opt.news.off": "Apagado"
+  "opt.news.off": "Apagado",
+  "set.discord": "Discord",
+  "set.discord.hint": "Tu perfil de Discord muestra VI:MP mientras el launcher está abierto, y el servidor en el que juegas con un botón Unirse para tus amigos. Privado: solo VI:MP, nunca el servidor.",
+  "opt.discord.on": "Mostrar el servidor",
+  "opt.discord.private": "Privado",
+  "opt.discord.off": "Apagado"
 }

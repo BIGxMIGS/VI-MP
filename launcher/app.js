@@ -390,6 +390,7 @@
     auto_update: [['auto', t('opt.update.auto')], ['notify', t('opt.update.notify')], ['off', t('opt.update.off')]],
     update_channel: [['stable', t('opt.channel.stable')], ['beta', t('opt.channel.beta')]],
     news: [['on', t('opt.news.on')], ['off', t('opt.news.off')]],
+    discord: [['on', t('opt.discord.on')], ['private', t('opt.discord.private')], ['off', t('opt.discord.off')]],
     language: [['', t('opt.language.auto')], ...I18N.list.map((x) => [x.code, x.name])],
   });
   // In game (the client's vimp.ini; the game's F2 menu has the same rows and picks a change up while playing).
@@ -422,7 +423,7 @@
       <label class="field"><input id="s-${k}" value="${esc(v[k])}" spellcheck="false"></label>${browse ? `<div class="btn2" data-browse="${k}">${esc(t('common.browse'))}</div>` : '<span></span>'}
       ${hint ? `<div class="hint">${hint}</div>` : ''}</div>`;
     const pick = (k, label, hint) => `<div class="row"><label for="s-${k}">${label}</label>
-      <select id="s-${k}">${OPTS()[k].map(([val, l]) => `<option value="${val}" ${(v[k] || ({ auto_update: 'auto', update_channel: 'stable', news: 'on' }[k] || '')) === val ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><span></span>
+      <select id="s-${k}">${OPTS()[k].map(([val, l]) => `<option value="${val}" ${(v[k] || ({ auto_update: 'auto', update_channel: 'stable', news: 'on', discord: 'on' }[k] || '')) === val ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><span></span>
       ${hint ? `<div class="hint">${hint}</div>` : ''}</div>`;
     // set.<key> is a row's label, set.<key>.hint the line under it.
     const lh = (k) => [esc(t(`set.${k}`)), `set.${k}.hint` in I18N.en ? esc(t(`set.${k}.hint`)) : ''];
@@ -430,6 +431,7 @@
       <div class="row"><label>${esc(t('set.setup'))}</label><span class="note">${esc(t('set.setup.hint'))}</span><div class="btn2" id="s-setup">${esc(t('set.setup.run'))}</div></div>
       <h2>${esc(t('set.h.language'))}</h2>${pick('language', ...lh('language'))}
       <h2>${esc(t('set.h.profile'))}</h2>${text('name', ...lh('name'))}
+      ${pick('discord', ...lh('discord'))}
       <h2>${esc(t('set.h.game'))}</h2>${text('larp', ...lh('larp'), true)}
       ${pick('runtime', ...lh('runtime'))}
       ${text('game', ...lh('game'), true)}
@@ -478,7 +480,7 @@
 
   const saveSettings = () => {
     const m = { cmd: 'settings' };
-    ['language', 'name', 'larp', 'runtime', 'game', 'auto_update', 'update_channel', 'news'].forEach((k) => { m[k] = $(`#s-${k}`).value; });
+    ['language', 'name', 'larp', 'runtime', 'game', 'auto_update', 'update_channel', 'news', 'discord'].forEach((k) => { m[k] = $(`#s-${k}`).value; });
     document.querySelectorAll('[data-game]').forEach((el) => { m[el.id.slice(2)] = el.value; });
     send(m);
   };
