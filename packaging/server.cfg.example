@@ -138,6 +138,10 @@
 # Where the resources keep their data (server KVP, VimpDbQuery, the oxmysql resource): an SQLite file, beside this
 # file unless a full path is given; off: in memory, nothing kept past the run. Default: vimp.db.
 #set vimp_db "vimp.db"
+# A resource's SQL may not open or write other files (ATTACH, VACUUM), use PRAGMAs but to read a table's shape, read
+# other resources' KVP, or stack statements but for a schema, so a query built from a player's text cannot do more
+# than that query. 0: all allowed, for a resource that needs it. Default: 1.
+#set vimp_db_strict 1
 # The least VI:MP version a player's game may have to join: server (this server's own version), off (any), or a
 # version like 0.2.9-beta.2. Games before 0.2.9-beta.2 say no version, and count as older. Default: server.
 #set vimp_min_client_version "server"

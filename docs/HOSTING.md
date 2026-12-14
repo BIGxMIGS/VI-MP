@@ -126,6 +126,7 @@ The settings most servers touch (all of them, with defaults, are in
 | `vimp_min_client_version` | `server` | The oldest game version let in ([below](#7-versions-and-updates)) |
 | `vimp_server_log` | `off` | Keep the console in `server-logs/`, one file per start |
 | `vimp_db` | `vimp.db` | Where resources keep their data (SQLite) |
+| `vimp_db_strict` | `1` | Keeps a resource's SQL to its own tables (no other files, no stacked statements); `0` only for a resource that needs it |
 
 VI:MP itself gives players no commands to make cars or teleport, and the `empty` world has no traffic: a freeroam
 server that wants them adds a resource (`CreateVehicle`, `SetEntityCoords`), for example the trainer, `vimp-trainer`.

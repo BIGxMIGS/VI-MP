@@ -322,6 +322,11 @@ impl Runtime {
         *self.db.lock().unwrap() = db;
     }
 
+    /// vimp_db_strict (db.rs): whether a resource's SQL is kept to its tables. On unless turned off.
+    pub fn set_db_strict(&mut self, on: bool) {
+        self.db.lock().unwrap().set_strict(on);
+    }
+
     fn lua_of(vms: &Arc<Mutex<Vec<Vm>>>, res: &str) -> Option<Lua> {
         vms.lock().unwrap().iter().find(|v| v.name == res).map(|v| v.lua.clone())
     }
