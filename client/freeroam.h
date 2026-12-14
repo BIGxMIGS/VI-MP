@@ -228,8 +228,9 @@ void place(Ped me, uint64_t now) {
 // instead (game 1.0.2.1; the read site's bytes are checked first, and without them the icons are left alone): each
 // blip in use has its id ((slot << 8) | generation) and its type, the joaat of its style's name. Those of
 // blip_style_mission (and the story's timed one) get the game's own "hidden" modifier with BLIP_ADD_MODIFIER, which
-// does take their ids. A shop the story points at carries blip_modifier_mission (a pink pin): that modifier is taken
-// off and the shop shows as any other. Every 2 s, for the ones the story adds later. Shops, the safehouse and the
+// does take their ids. A shop the story points at carries blip_modifier_mission (a pink pin with the mission's
+// text, which stays when the modifier is taken off): that one shop is hidden too; the shop itself still works.
+// Every 2 s, for the ones the story adds later. The other shops, the safehouse and the
 // players' blips (blips.h) are other types and stay.
 // A mission also has a script of its own, which the game starts when the player comes near its blip, whether or
 // not the story's script runs: scanScripts() ends the ones that start next to a mission blip.
@@ -273,11 +274,8 @@ int guardedHideStoryBlips() {
                 already = already || style[k] == kModifierHidden;
             }
             if (type == kStyleMission && g.storyAt.size() < 64) g.storyAt.push_back(vh::invoke<Vector3>(0x684259FCDFE3CE68ull, static_cast<int>(id)));  // GET_BLIP_COORDS
-            if (story && !already) {
+            if ((story || marked) && !already)
                 if (vh::invoke<BOOL>(0x40E921D099D2C9B5ull, static_cast<int>(id), kModifierHidden)) ++hidden;  // BLIP_ADD_MODIFIER
-            } else if (!story && marked) {
-                if (vh::invoke<BOOL>(0xC2873E904FA62842ull, static_cast<int>(id), kModifierMission)) ++hidden;  // BLIP_REMOVE_MODIFIER
-            }
         }
         return hidden;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
@@ -300,7 +298,7 @@ void hideStoryBlips(uint64_t now) {
     }
     if (hidden) {
         g.blipHidden += hidden;
-        logf("freeroam: map icons: %d of the story's hidden or unmarked (%d so far; freeroam_blips=0 leaves them)", hidden, g.blipHidden);
+        logf("freeroam: map icons: %d of the story's hidden (%d so far; freeroam_blips=0 leaves them)", hidden, g.blipHidden);
     }
 }
 
