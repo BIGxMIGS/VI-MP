@@ -48,6 +48,8 @@ struct State {
     uint64_t blipNext = 0;
     int blipPass = 0, blipHidden = 0;
     bool blipFault = false;
+    std::vector<Vector3> storyAt;      // where the story's mission blips are: a script that starts next to one is a mission's
+    int missions = 0;
 } g;
 
 std::vector<float> floats(const std::string& s) {
@@ -97,7 +99,7 @@ void load() {
          g.wanted ? "on" : "off", g.peds, g.cars, g.kill.size(), g.killMs, g.haveLocalSpawn ? "from vimp.ini" : "from the server");
 }
 
-// INFO_REPLY (type 13): u64 t, u16 version, string name, u8 players, u8 max, u8 has spawn, [4 × f32].
+// INFO_REPLY (type 13): u64 t, u16 version, string name, u8 players, u8 max, u8 has spawn, [4 Ã— f32].
 // Called by onDatagram for every datagram of that type.
 void onInfo(const uint8_t* b, size_t n) {
     Reader r{b + 3, n - 3};
@@ -123,13 +125,32 @@ void onInfo(const uint8_t* b, size_t n) {
     }
 }
 
-void scanScripts(uint64_t now) {
+constexpr float kMissionRange = 120.0f;
+
+void scanScripts(Ped me, uint64_t now) {
     std::vector<std::pair<int, uint32_t>> now_list;
     SCRIPT::SCRIPT_THREAD_ITERATOR_RESET();
     for (int guard = 0; guard < 512; ++guard) {
         int id = SCRIPT::SCRIPT_THREAD_ITERATOR_GET_NEXT_THREAD_ID();
         if (id == 0) break;
         now_list.emplace_back(id, static_cast<uint32_t>(SCRIPT::_GET_HASH_OF_THREAD(id)));
+    }
+    // A mission's own script starts when the player comes near its blip, story script or not: one that starts within
+    // kMissionRange of a mission blip joins the scripts to end. 71BD9CF7 starts everywhere, all the time; 5B5EEFFE is ours.
+    if (g.blips && !g.storyAt.empty() && !g.threads.empty()) {
+        Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+        bool close = false;
+        for (auto& b : g.storyAt) close = close || std::hypot(b.x - at.x, b.y - at.y) < kMissionRange;
+        if (close)
+            for (auto& t : now_list) {
+                if (t.second == 0x71BD9CF7u || t.second == 0x5B5EEFFEu) continue;
+                if (std::find(g.kill.begin(), g.kill.end(), t.second) != g.kill.end()) continue;
+                bool known = false;
+                for (auto& o : g.threads) known = known || o.second == t.second;
+                if (known) continue;
+                g.kill.push_back(t.second);
+                logf("freeroam: script %08X started next to a mission's blip: ending it from now on (%d so far)", t.second, ++g.missions);
+            }
     }
     bool pass = g.killMs <= 0 || now - g.lastKillPass >= static_cast<uint64_t>(g.killMs);
     if (pass) g.lastKillPass = now;
@@ -210,6 +231,8 @@ void place(Ped me, uint64_t now) {
 // does take their ids. A shop the story points at carries blip_modifier_mission (a pink pin): that modifier is taken
 // off and the shop shows as any other. Every 2 s, for the ones the story adds later. Shops, the safehouse and the
 // players' blips (blips.h) are other types and stay.
+// A mission also has a script of its own, which the game starts when the player comes near its blip, whether or
+// not the story's script runs: scanScripts() ends the ones that start next to a mission blip.
 // The pool's address and the blip's layout are the ones viper documents (viper-layout, game.rs: BLIP_POOL, blip::ID,
 // blip::TYPE, blip::STYLES), GPL-3.0-or-later.
 constexpr uintptr_t kBlipPoolSite = 0x00C1C166, kBlipPool = 0x07BC6828;  // `mov rcx, [rip+X]`, X = the pool
@@ -249,6 +272,7 @@ int guardedHideStoryBlips() {
                 marked = marked || style[k] == kModifierMission;
                 already = already || style[k] == kModifierHidden;
             }
+            if (type == kStyleMission && g.storyAt.size() < 64) g.storyAt.push_back(vh::invoke<Vector3>(0x684259FCDFE3CE68ull, static_cast<int>(id)));  // GET_BLIP_COORDS
             if (story && !already) {
                 if (vh::invoke<BOOL>(0x40E921D099D2C9B5ull, static_cast<int>(id), kModifierHidden)) ++hidden;  // BLIP_ADD_MODIFIER
             } else if (!story && marked) {
@@ -267,6 +291,7 @@ void hideStoryBlips(uint64_t now) {
         logf("freeroam: map icons: this build of the game keeps its blips elsewhere: the story's are left on the map");
         return;
     }
+    g.storyAt.clear();
     int hidden = guardedHideStoryBlips();
     if (hidden < 0) {
         g.blipFault = true;
@@ -309,7 +334,7 @@ void step(Ped me, uint64_t now) {
     if (!g.readySince) g.readySince = now;
     if (now - g.readySince < 3000) return;
     static uint64_t lastWanted = 0;
-    scanScripts(now);
+    scanScripts(me, now);
     if (!g.wanted && now - lastWanted >= 1000) {
         lastWanted = now;
         PLAYER::SET_MAX_WANTED_LEVEL(0);
