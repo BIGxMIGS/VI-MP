@@ -726,12 +726,12 @@ fn host_cfg_from(msg: &str, base: HostCfg) -> (HostCfg, Vec<String>) {
 
 // ---- settings and profiles ------------------------------------------------------------------------
 
-/// The keys of config.ini the Settings screen edits. The graphics ones are passed to `vimp play`.
-const SETTINGS: [&str; 14] = [
-    "language", "name", "larp", "runtime", "game", "resolution", "upscaler", "quality", "fg", "controls", "skip_intro", "auto_update", "update_channel", "news",
-];
-const PLAY_OPTIONS: [(&str, &str); 5] =
-    [("resolution", "--resolution"), ("upscaler", "--upscaler"), ("quality", "--quality"), ("fg", "--fg"), ("controls", "--controls")];
+/// The keys of config.ini the Settings screen edits. Graphics, controls and intro movies are not among them:
+/// the game takes those from the layer's own settings (its F10 menu, settings.ini...), as when the layer starts it.
+const SETTINGS: [&str; 8] = ["language", "name", "larp", "runtime", "game", "auto_update", "update_channel", "news"];
+/// Keys older launchers wrote to config.ini (Settings > Graphics and controls). Nothing reads them now; saving
+/// the settings takes them out.
+const OLD_SETTINGS: [&str; 6] = ["resolution", "upscaler", "quality", "fg", "controls", "skip_intro"];
 
 fn settings_json(ctx: &Ctx) -> String {
     let mut fields: Vec<String> = SETTINGS.iter().map(|k| format!("{}:{}", jstr(k), jstr(&ctx.get(k).unwrap_or_default()))).collect();
@@ -823,17 +823,6 @@ fn check_setting(key: &str, value: &str) -> Result<Option<String>, String> {
         "runtime" => crate::Family::parse(v).map(|f| f.map(|f| f.word().to_string())),
         "game" if std::path::Path::new(v).is_file() => Ok(Some(v.to_string())),
         "game" => Err(format!("{v} is not a file")),
-        "resolution" => match v.split_once('x') {
-            Some((w, h)) if w.parse::<u32>().is_ok() && h.parse::<u32>().is_ok() => Ok(Some(v.to_string())),
-            _ => Err(format!("resolution: {v} is not WIDTHxHEIGHT")),
-        },
-        "upscaler" => one_of(&["off", "dlss", "fsr", "dittosr"]),
-        "quality" => one_of(&["native", "quality", "balanced", "performance", "ultra-performance"]),
-        "fg" => one_of(&["off", "2x", "3x", "4x"]),
-        "controls" => one_of(&["mnk", "pad"]),
-        // on (skip the startup movies) is the default: no key. `vimp play` reads it from config.ini.
-        "skip_intro" if v == "on" => Ok(None),
-        "skip_intro" => one_of(&["off"]),
         // auto is the default: no key.
         "auto_update" if v == "auto" => Ok(None),
         "auto_update" => one_of(&["notify", "off"]),
@@ -1393,6 +1382,9 @@ impl Host {
                         }
                         Err(e) => bad.push(e),
                     }
+                }
+                for k in OLD_SETTINGS {
+                    ctx.cfg.remove("vimp", k);
                 }
                 if let Some(n) = ctx.get("name") {
                     ctx.cfg.set("profiles", &n, "");
@@ -2153,7 +2145,6 @@ impl Host {
             let out = Command::new(std::env::current_exe().unwrap_or_else(|_| exe_dir().join("vimp.exe")))
                 .args(["play", &addr, "--name", &name])
                 .args(password.iter().flat_map(|p| ["--password".to_string(), p.clone()]))
-                .args(PLAY_OPTIONS.iter().filter_map(|(k, f)| ctx.get(k).map(|v| [f.to_string(), v])).flatten())
                 .stdin(Stdio::null())
                 .creation_flags(CREATE_NO_WINDOW)
                 .output();
@@ -2744,16 +2735,13 @@ mod tests {
 
     #[test]
     fn settings_are_checked() {
-        assert_eq!(check_setting("fg", "2x"), Ok(Some("2x".into())));
-        assert!(check_setting("fg", "5x").is_err());
-        assert_eq!(check_setting("resolution", " 2560x1440 "), Ok(Some("2560x1440".into())));
-        assert!(check_setting("resolution", "big").is_err());
-        assert_eq!(check_setting("upscaler", ""), Ok(None));
+        assert_eq!(check_setting("auto_update", ""), Ok(None));
         assert_eq!(check_setting("name", "  Lu[c]ia=  "), Ok(Some("Lucia".into())));
         assert!(check_setting("larp", "C:\\nowhere").is_err());
-        assert_eq!(check_setting("skip_intro", "on"), Ok(None));
-        assert_eq!(check_setting("skip_intro", "off"), Ok(Some("off".into())));
-        assert!(check_setting("skip_intro", "maybe").is_err());
+        // Graphics and intro movies are the layer's now: the Settings screen no longer takes them.
+        for k in OLD_SETTINGS {
+            assert!(check_setting(k, "off").is_err(), "{k}");
+        }
         // News: on by default (no key), off to stop asking.
         assert_eq!(check_setting("news", "on"), Ok(None));
         assert_eq!(check_setting("news", "off"), Ok(Some("off".into())));

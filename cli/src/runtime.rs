@@ -78,10 +78,9 @@ impl Family {
         }
     }
 
-    /// Whether the launcher's graphics settings (resolution, upscaler, quality, frame generation, controls) mean
-    /// something to it. larp and Darner share VIctory-NVIDIA's names; VIctory forks such as Raptor have their own
-    /// switches (pass them with `--set VICTORY_...`).
-    pub fn has_graphics(self) -> bool {
+    /// Whether it takes the folder of NVIDIA's DLSS files in `<prefix>DLSS_PATH` (larp and Darner, VIctory-NVIDIA's
+    /// names; VIctory forks such as Raptor find theirs themselves).
+    pub fn has_dlss_path(self) -> bool {
         matches!(self, Family::Larp | Family::Darner)
     }
 }
@@ -266,13 +265,6 @@ impl Runtime {
         format!("{what} · {folder}")
     }
 
-    /// A fork that keeps its graphics and controls in its own settings.ini (VODKA, set from its launcher): VI:MP
-    /// passes only what the person set in VI:MP's Settings, not its own defaults (1440p, no upscaler...). Other
-    /// forks (minixs: its launcher passes everything on the command line each time) get them all, as larp does.
-    pub fn keeps_own_graphics(&self) -> bool {
-        self.family == Family::Larp && self.variant() == "vodka"
-    }
-
     /// The layer's own name for a setting (`DATA_DIR` -> `LARP_DATA_DIR`); None when it has no such variable.
     pub fn var(&self, name: &str) -> Option<String> {
         match self.family {
@@ -369,21 +361,6 @@ impl Runtime {
         }
         (self.exe.clone(), args)
     }
-}
-
-/// The game's own switch that skips the startup logos and intro movies (what larp's `series-x.cmd` passes).
-/// The game only looks at its first argument, so it must come right after `--`.
-pub const SKIP_INTRO: &str = "-skipToIIS";
-
-/// `extra` (more arguments for the layer's `run`) with `-skipToIIS` as the game's first argument: larp hands
-/// what follows `--` to the game. Kept as it is when it is already there.
-pub fn with_skip_intro(mut extra: Vec<String>) -> Vec<String> {
-    match extra.iter().position(|a| a == "--") {
-        Some(d) if extra.get(d + 1).is_some_and(|a| a == SKIP_INTRO) => {}
-        Some(d) => extra.insert(d + 1, SKIP_INTRO.into()),
-        None => extra.extend(["--".into(), SKIP_INTRO.into()]),
-    }
-    extra
 }
 
 /// Splits a command line into words: spaces separate, double quotes group.
@@ -484,14 +461,13 @@ mod tests {
         assert_eq!(rt.root, flat);
         assert_eq!(rt.mods, flat.join("mods"));
 
-        // VODKA: vodka.exe alone in its folder, mods beside it, its own graphics.
+        // VODKA: vodka.exe alone in its folder, mods beside it.
         let vodka = tmp("vodka");
         std::fs::write(vodka.join("vodka.exe"), b"..LARP_NO_MODS..").unwrap();
         let rt = Runtime::open(&vodka, None, None, None).unwrap();
         assert_eq!(rt.family, Family::Larp);
         assert_eq!(rt.mods, vodka.join("mods"));
         assert!(!rt.loader);
-        assert!(rt.keeps_own_graphics());
         assert!(rt.label().starts_with("vodka · "));
         assert_eq!(Runtime::open(&vodka.join("vodka.exe"), None, None, None).unwrap().root, vodka);
         let _ = std::fs::remove_dir_all(&vodka);
@@ -509,7 +485,6 @@ mod tests {
         assert_eq!(rt.mods, fork.join("mods"));
         assert!(!rt.loader);
         assert_eq!(rt.variant(), "newfork");
-        assert!(!rt.keeps_own_graphics(), "only VODKA keeps its own graphics");
         assert!(Runtime::open(&fork, Some(Family::Larp), None, None).is_ok());
         assert!(Runtime::open(&fork, Some(Family::Victory), None, None).is_err());
         // Picking it by hand gives the same.
@@ -560,15 +535,6 @@ mod tests {
         assert_eq!(exe, PathBuf::from("C:\\My Layer\\x.exe"));
         assert_eq!(args, "go C:\\G\\g.exe --fast");
         assert_eq!(split_command("a \"b c\" \"\" d"), vec!["a", "b c", "", "d"]);
-    }
-
-    #[test]
-    fn skip_intro_is_the_games_first_argument() {
-        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(with_skip_intro(Vec::new()), v(&["--", "-skipToIIS"]));
-        assert_eq!(with_skip_intro(v(&["--stream-budget", "4096"])), v(&["--stream-budget", "4096", "--", "-skipToIIS"]));
-        assert_eq!(with_skip_intro(v(&["--", "-foo"])), v(&["--", "-skipToIIS", "-foo"]));
-        assert_eq!(with_skip_intro(v(&["--", "-skipToIIS"])), v(&["--", "-skipToIIS"]));
     }
 
     #[test]

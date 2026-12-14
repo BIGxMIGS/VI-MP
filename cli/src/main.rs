@@ -4,9 +4,9 @@
 //! - `vimp install` / `remove` / `status`: the client (ViceHook.dll, vimp.asi, vimp.ini) in the game layer's mods
 //!   folder. The layer is larp (or a fork of it), VIctory (Raptor...) or Darner, found in the folder config `larp`
 //!   names, or a custom command (runtime.rs).
-//! - `vimp play [server]`: installs (only for as long as the game runs: modguard.rs), then starts the layer with the graphics asked for and the server, name and
-//!   mode (freeroam by default) for the client. A launcher passes its own graphics as LARP_* variables
-//!   (they are kept) or as flags; `vimp` adds the multiplayer part.
+//! - `vimp play [server]`: installs (only for as long as the game runs: modguard.rs), then starts the layer with the server,
+//!   name and mode (freeroam by default) for the client. Graphics, controls and intro movies stay the layer's own
+//!   (its menu and settings.ini; a launcher's LARP_* variables are kept); `vimp` adds only the multiplayer part.
 //! - `vimp host` / `bots`: vimp-server and vimp-bot, beside vimp.exe.
 //! - `vimp update`: the latest release from GitHub, put beside vimp.exe (update.rs). The window checks on
 //!   opening (config `auto_update`: auto, notify or off; `update_channel`: stable or beta).
@@ -86,10 +86,7 @@ play options:
   --password P         the server's password, for a locked server
   --freeroam | --story freeroam (default): the client turns the story off and starts you where the
                        server says; story: your save as it is
-  --resolution WxH     e.g. 2560x1440 or 4k      --fps N        frame rate cap
-  --upscaler off|dlss|fsr|dittosr                --quality native|quality|balanced|performance|...
-  --fg off|2x|3x|4x    frame generation          --fg-gen dlss|fsr|mvfg|ditto
-  --controls mnk|pad   --console x|s             --data DIR --cache DIR   the layer's save and cache folders
+  --console x|s        --data DIR --cache DIR   the layer's save and cache folders
   --save               freeroam starting from your save (default in freeroam: no save game, a data
                        folder of VI:MP's own, <larp>\\vimp\\<name>\\data or, for VIctory and Darner,
                        %LOCALAPPDATA%\\ViMP\\<layer>\\<name>\\data, made once from the layer's without the
@@ -100,19 +97,12 @@ play options:
   --log FILE           the layer's output (default: <folder>\\vimp-play-<name>.log; -2, -3... if in use)
   --wait               stay until the game ends (a launcher can then stop it by stopping vimp)
   --no-install         start without copying the client (nor taking it out after)
-  --no-skip-intro      keep the game's startup logos and intro movies (default: skipped with the game's
-                       -skipToIIS, larp and its forks; `vimp config skip_intro off` keeps them every time)
   --dry-run            print what would start, start nothing
   -- ARGS              more arguments for the layer's `run` (e.g. --stream-budget 4096); a second `--`
                        starts the game's own
-Ray tracing: larp always uses the host's on NVIDIA; there is no switch.
-The graphics options are larp's and Darner's (LARP_*, DARNER_*); VIctory forks take their own with --set.
+Graphics, controls and intro movies are the layer's own: set them in its menu (larp's F10) or its
+settings.ini, as when it starts by itself. VI:MP passes none; --set passes a layer variable for one start.
 ";
-
-/// A config value that turns something off: off, 0, false or no.
-fn is_off(v: &str) -> bool {
-    matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no")
-}
 
 fn fail(msg: impl AsRef<str>) -> ExitCode {
     eprintln!("vimp: {}", msg.as_ref());
@@ -859,8 +849,12 @@ fn quote(s: &str) -> String {
     format!("\"{s}\"")
 }
 
+/// `vimp play` flags older launchers and scripts passed for graphics, controls and intro movies. The game takes
+/// those from the layer's own settings now: they are taken and left out, so an old shortcut still starts.
+const OLD_PLAY_OPTIONS: [&str; 7] = ["--resolution", "--fps", "--upscaler", "--quality", "--fg", "--fg-gen", "--controls"];
+
 fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
-    // The flags, by the layers' common names (RESOLUTION...); each becomes the layer's own variable below.
+    // The flags, by the layers' common names (DATA_DIR...); each becomes the layer's own variable below.
     let mut flags: Vec<(String, String)> = Vec::new();
     let mut put = |k: &str, v: String| flags.push((k.to_string(), v));
     let mut set: Vec<(String, String)> = Vec::new();
@@ -880,32 +874,12 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     let no_install = a.flag("--no-install");
     let keep_save = a.flag("--save");
     let fresh = a.flag("--fresh") || (freeroam && !keep_save);
-    if let Some(v) = a.opt("--resolution") {
-        put("RESOLUTION", v);
+    let mut old: Vec<&str> = OLD_PLAY_OPTIONS.iter().copied().filter(|f| a.opt(f).is_some()).collect();
+    if a.flag("--no-skip-intro") {
+        old.push("--no-skip-intro");
     }
-    if let Some(v) = a.opt("--fps") {
-        put("FRAME_RATE", v);
-    }
-    let upscaler = a.opt("--upscaler");
-    if let Some(v) = &upscaler {
-        put("UPSCALER", v.clone());
-    }
-    if let Some(v) = a.opt("--quality") {
-        put("UPSCALER_SCALE", v);
-    }
-    let fg = a.opt("--fg");
-    let fg_gen = a.opt("--fg-gen");
-    match fg.as_deref() {
-        Some("off") => put("FRAME_GENERATION", String::new()),
-        Some(v) => {
-            put("FRAME_GENERATION", v.to_string());
-            put("FRAME_GENERATOR", fg_gen.clone().unwrap_or_else(|| "dlss".into()));
-        }
-        None => {}
-    }
-    if let Some(v) = a.opt("--controls") {
-        put("PROMPTS", if v == "mnk" { "keys".into() } else { "xbox".into() });
-        put("CONTROLS", v);
+    if !old.is_empty() {
+        println!("  {}: left out, the game takes these from {}'s own settings", old.join(", "), rt.label());
     }
     if let Some(v) = a.opt("--data") {
         put("DATA_DIR", v);
@@ -929,13 +903,7 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     if let Some(p) = a.opt("--password") {
         vimp.push(("VIMP_PASSWORD".into(), p));
     }
-    // The game's own -skipToIIS (larp passes what follows `--` to the game): on unless --no-skip-intro or
-    // `vimp config skip_intro off`. Only larp and its forks are known to pass it on.
-    let skip_intro = !a.flag("--no-skip-intro") && ctx.get("skip_intro").is_none_or(|v| !is_off(&v));
-    let mut extra = a.rest_after_dashes();
-    if skip_intro && rt.family == Family::Larp {
-        extra = runtime::with_skip_intro(extra);
-    }
+    let extra = a.rest_after_dashes();
     let server = server_address(ctx, a.next());
     a.done();
 
@@ -949,17 +917,9 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     // no variable for is said and left out.
     let mut env: BTreeMap<String, String> = BTreeMap::new();
     let inherited = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    // VI:MP's graphics defaults, except for a fork that keeps its own (VODKA's settings.ini).
-    let mut defaults: Vec<(&str, String)> = if rt.keeps_own_graphics() {
-        Vec::new()
-    } else {
-        vec![
-            ("RESOLUTION", "2560x1440".into()),
-            ("UPSCALER", "off".into()),
-            ("CONTROLS", "mnk".into()),
-            ("PROMPTS", "keys".into()),
-        ]
-    };
+    // Only where the layer keeps its data: graphics, controls and the rest are its own settings (its F10 menu,
+    // settings.ini), never a default of VI:MP's.
+    let mut defaults: Vec<(&str, String)> = Vec::new();
     if let Some(d) = rt.default_data() {
         defaults.insert(0, ("DATA_DIR", d.display().to_string()));
     }
@@ -1012,24 +972,17 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     }
     let get = |k: &str, env: &BTreeMap<String, String>| env.get(k).cloned().or_else(|| inherited(k)).unwrap_or_default();
     let var = |k: &str| rt.var(k).unwrap_or_default();
-    if rt.family.has_graphics() {
-        let bin = rt.exe.parent().map(Path::to_path_buf).unwrap_or_default();
-        let wants_dlss = get(&var("UPSCALER"), &env) == "dlss"
-            || (!get(&var("FRAME_GENERATION"), &env).is_empty() && get(&var("FRAME_GENERATOR"), &env) == "dlss");
-        if get(&var("DLSS_PATH"), &env).is_empty() {
-            let own = bin.join("dlss");
-            if own.is_dir() && std::fs::read_dir(&own).map(|mut d| d.next().is_some()).unwrap_or(false) {
-                env.insert(var("DLSS_PATH"), own.display().to_string());
-            } else if let Some(sl) = std::env::var("VIMP_STREAMLINE").ok().filter(|p| wants_dlss && Path::new(p).is_dir()) {
-                env.insert(var("DLSS_PATH"), sl);
-            }
+    // Where the layer's own files are, as its own launcher says (larp's .bat files): its DLSS folder and its key
+    // bindings. Whether DLSS or the keyboard are used stays its settings' choice.
+    if rt.family.has_dlss_path() && get(&var("DLSS_PATH"), &env).is_empty() {
+        let own = rt.exe.parent().map(|b| b.join("dlss")).unwrap_or_default();
+        if own.is_dir() && std::fs::read_dir(&own).map(|mut d| d.next().is_some()).unwrap_or(false) {
+            env.insert(var("DLSS_PATH"), own.display().to_string());
+        } else if let Some(sl) = std::env::var("VIMP_STREAMLINE").ok().filter(|p| Path::new(p).is_dir()) {
+            env.insert(var("DLSS_PATH"), sl);
         }
     }
-    if rt.family == Family::Larp
-        && get("LARP_CONTROLS", &env) == "mnk"
-        && get("LARP_CONTROLS_INI", &env).is_empty()
-        && rt.root.join("controls.ini").is_file()
-    {
+    if rt.family == Family::Larp && get("LARP_CONTROLS_INI", &env).is_empty() && rt.root.join("controls.ini").is_file() {
         env.insert("LARP_CONTROLS_INI".into(), rt.root.join("controls.ini").display().to_string());
     }
     env.insert("VIMP_SERVER".into(), server.clone());
@@ -1282,6 +1235,13 @@ fn fresh_data(from: &Path, to: &Path) -> Result<(), String> {
         if n > 0 {
             println!("  cleared {n} autosave(s) from {}", to.display());
         }
+        // The layer's settings are the ones that count: what was changed in its menu since, comes over.
+        if from.is_dir() {
+            let n = copy_settings(from, to).map_err(|e| format!("cannot copy the settings from {}: {e}", from.display()))?;
+            if n > 0 {
+                println!("  took {n} settings file(s) from {}", from.display());
+            }
+        }
         return Ok(());
     }
     if !from.is_dir() {
@@ -1307,6 +1267,30 @@ fn fresh_data(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::write(&mark, from.display().to_string()).map_err(|e| e.to_string())?;
     println!("  made {} (no save game) from {}", to.display(), from.display());
     Ok(())
+}
+
+/// Copies the layer's settings files (settings.ini, wherever they are under `from`: larp keeps one per title) over
+/// VI:MP's copy of its data folder when they differ, so the game plays with the layer's current settings (its F10
+/// menu, its own launcher). Returns how many it copied.
+fn copy_settings(from: &Path, to: &Path) -> std::io::Result<usize> {
+    let mut n = 0;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let name = e.file_name().to_string_lossy().to_string();
+        if e.file_type()?.is_dir() {
+            if !(name.starts_with("SARC") || name.eq_ignore_ascii_case("temp")) {
+                n += copy_settings(&e.path(), &to.join(&name))?;
+            }
+        } else if name.eq_ignore_ascii_case("settings.ini") {
+            let new = std::fs::read(e.path())?;
+            if std::fs::read(to.join(&name)).ok().as_deref() != Some(new.as_slice()) {
+                std::fs::create_dir_all(to)?;
+                std::fs::write(to.join(&name), new)?;
+                n += 1;
+            }
+        }
+    }
+    Ok(n)
 }
 
 /// Removes the save slots (SARC*) and lock files (*.inuse) under `dir`, VI:MP's own data folder; returns how
@@ -1997,6 +1981,16 @@ mod tests {
         assert!(!to.join("data.inuse").exists());
         assert!(slots(&to).join("Player~bb").is_file());
         assert!(to.join("settings.ini").is_file());
+        // The layer's settings changed (its F10 menu): the next start takes them; its other files stay VI:MP's.
+        std::fs::create_dir_all(from.join("ID")).unwrap();
+        std::fs::write(from.join("ID").join("settings.ini"), "resolution = 1080p").unwrap();
+        std::fs::write(from.join("settings.ini"), "s2").unwrap();
+        std::fs::write(slots(&from).join("Player~bb"), "profile2").unwrap();
+        fresh_data(&from, &to).unwrap();
+        assert_eq!(std::fs::read_to_string(to.join("ID").join("settings.ini")).unwrap(), "resolution = 1080p");
+        assert_eq!(std::fs::read_to_string(to.join("settings.ini")).unwrap(), "s2");
+        assert_eq!(std::fs::read_to_string(slots(&to).join("Player~bb")).unwrap(), "profile");
+        assert_eq!(copy_settings(&from, &to).unwrap(), 0);
         // larp's own data keeps its saves.
         assert!(slots(&from).join("SARC0001~aa").is_dir());
         assert_eq!(clear_saves(&to).unwrap(), 0);

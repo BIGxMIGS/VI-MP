@@ -218,12 +218,13 @@ vimp config larp C:\larp
 vimp config name YourName
 vimp servers add Home 192.168.1.10
 vimp servers                       (name, players and ping of each)
-vimp play Home --resolution 2560x1440 --fg off
+vimp play Home
 vimp play 203.0.113.10:7788 --password P
 ```
 
-`vimp play` copies the client into `<larp>\mods` when it changed, then starts larp with those graphics and the
-server, your name and freeroam. The client is there only while that game runs: when it closes, a small
+`vimp play` copies the client into `<larp>\mods` when it changed, then starts larp with the
+server, your name and freeroam. Graphics, controls and intro movies are larp's own (its F10 menu and
+settings.ini): VI:MP does not set them. The client is there only while that game runs: when it closes, a small
 `vimp mods-guard` takes `ViceHook.dll` and `vimp.asi` out again (and puts back another mod's `ViceHook.dll` it set
 aside), so larp or VODKA opened on their own start without VI:MP. `vimp.ini`, your in-game settings, stays.
 Freeroam ends the prologue and puts you at the server's spawn point. `--save` starts freeroam from your save,
