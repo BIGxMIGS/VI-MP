@@ -113,7 +113,7 @@
   // same list (LINKS in cli/src/window.rs).
   const LINKS = [['discord', 'Discord', 'discord.gg/PAAVfqVw6M'], ['fluxer', 'Fluxer', 'fluxer.gg/d1mOVKb1'], ['github', 'GitHub', 'github.com/VI-MP/VI-MP']];
   // A server's icon (load_server_icon in its server.cfg), first in its row: `s.icon` is the address the host gives
-  // the picture at, once it has it (cli/src/window.rs). The same space without one, so the flags and names line up.
+  // the picture at, once it has it (cli/src/window.rs). The same space without one, so the names line up.
   const icon = (s) => (s.icon ? `<span class="sicon" style="background-image:url('${esc(s.icon)}')"></span>` : '<span class="sicon none"></span>');
   // An icon for the design sample (the page opened in a browser, with no host): two letters on a colour.
   const sampleIcon = (colour, text) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="${colour}"/><text x="48" y="62" font-family="Arial" font-weight="700" font-size="40" text-anchor="middle" fill="#fff">${text}</text></svg>`);
@@ -182,10 +182,11 @@
       return regionNames.of(code) || code;
     } catch { return code; }
   };
-  // The flag of a server's region before its name; the same space when it names none, so the names line up.
+  // The flag of a server's region, in a column of its own between the players and the ping (the only picture
+  // before a name is the server's icon); nothing when it names none.
   const flag = (s) => {
     const code = /^[A-Z]{2}$/.test(s.region || '') ? s.region : '';
-    if (!code) return '<span class="flag none"></span>';
+    if (!code) return '';
     const art = flagArt(code), name = regionName(code);
     return art
       ? `<svg class="flag" viewBox="0 0 30 20" role="img" aria-label="${esc(name)}"><title>${esc(name)}</title>${art}</svg>`
@@ -259,10 +260,11 @@
       const rm = removable(s) ? `<span class="rm" data-rm title="${esc(t(inRecent() ? 'list.rm.recent' : 'list.rm.added'))}">✕</span>` : '';
       return `<tr data-id="${esc(s.id)}" class="${s.id === st.sel ? 'sel' : ''} ${alive(s) ? '' : 'offline'}">
         <td><span class="fav ${s.fav ? 'on' : ''}" data-fav title="${esc(t(s.fav ? 'list.fav.off' : 'list.fav.on'))}">${s.fav ? '★' : '☆'}</span></td>
-        <td class="name">${icon(s)}<span class="ntext"><span class="nline">${flag(s)}<b title="${esc(s.name)}">${esc(s.name)}</b>${s.official ? `<span class="tag official" title="${esc(t('tag.official.title'))}">${esc(t('tag.official'))}</span>` : ''}${s.locked ? `<span class="lock">${esc(t('tag.locked'))}</span>` : ''}${s.otherVersion ? `<span class="tag warn" title="${th('list.otherversion', { version: s.version, mine: st.info.clientVersion || t('list.otherversion.unknown') })}">v${esc(s.version)}</span>` : ''}${s.manual && !inAdded ? `<span class="tag" title="${esc(t('tag.added.title'))}">${esc(t('tag.added'))}</span>` : ''}</span><small>${esc(s.sub || s.addr)}${s.version && !s.otherVersion ? ` · v${esc(s.version)}` : ''}</small></span></td>
+        <td class="name">${icon(s)}<span class="ntext"><span class="nline"><b title="${esc(s.name)}">${esc(s.name)}</b>${s.official ? `<span class="tag official" title="${esc(t('tag.official.title'))}">${esc(t('tag.official'))}</span>` : ''}${s.locked ? `<span class="lock">${esc(t('tag.locked'))}</span>` : ''}${s.otherVersion ? `<span class="tag warn" title="${th('list.otherversion', { version: s.version, mine: st.info.clientVersion || t('list.otherversion.unknown') })}">v${esc(s.version)}</span>` : ''}${s.manual && !inAdded ? `<span class="tag" title="${esc(t('tag.added.title'))}">${esc(t('tag.added'))}</span>` : ''}</span><small>${esc(s.sub || s.addr)}${s.version && !s.otherVersion ? ` · v${esc(s.version)}` : ''}</small></span></td>
         <td class="mode ${m[1]}">${esc(m[0])}</td>
         <td><div class="players"><span class="num">${alive(s) ? `${s.players}<em>/${s.slots}</em>` : '–'}</span>
           <div class="slots ${full ? 'full' : ''}"><i style="width:${alive(s) ? Math.round((100 * s.players) / Math.max(1, s.slots)) : 0}%"></i></div></div></td>
+        <td class="reg">${flag(s)}</td>
         <td class="r"><span class="ping ${pingClass(s.ping)}">${alive(s) ? `${s.ping}<small>${esc(t('unit.ms'))}</small>` : '–'}</span></td>
         <td class="x">${rm}</td></tr>`;
     }).join('');

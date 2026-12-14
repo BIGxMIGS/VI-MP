@@ -76,17 +76,18 @@ tbody tr.offline td:not(.x) { opacity: .45; }
    rows keep one height and the columns their places down to the smallest window (1100 px). */
 td.name { width: 99%; max-width: 0; padding-right: 20px; }
 /* The name's column takes what is left: the others keep the room they had. */
-tbody td.mode, thead th:nth-child(3) { white-space: nowrap; padding-right: 28px; }
+tbody td.mode, thead th:nth-child(3) { white-space: nowrap; padding-right: 20px; }
 tbody td:first-child { padding-right: 10px; }
-.players { min-width: 140px; }
-td.r .ping { display: inline-block; min-width: 84px; }
+.players { min-width: 128px; }
+td.r .ping { display: inline-block; min-width: 72px; }
 .nline { display: flex; align-items: center; min-width: 0; }
 .nline b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.nline .flag, .nline .tag, .nline .lock { flex: none; }
-.nline .flag { vertical-align: 0; }
+.nline .tag, .nline .lock { flex: none; }
+/* The region's flag: its own column, between the players and the ping. */
+th.reg, td.reg { text-align: center; padding: 0 0 0 14px; white-space: nowrap; }
+td.reg .flag { margin-right: 0; vertical-align: middle; }
 .name small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .flag { display: inline-block; width: 24px; height: 16px; margin-right: 10px; vertical-align: -2px; border-radius: 2px; overflow: hidden; box-shadow: 0 0 0 1px rgba(255, 255, 255, .12); }
-.flag.none { box-shadow: none; }
 .flag.code { font: 700 10px/16px var(--display); text-align: center; letter-spacing: .04em; color: var(--mist); background: var(--night-2); }
 .name small { display: block; }
 .name small { color: var(--mist); font-size: 12px; }
