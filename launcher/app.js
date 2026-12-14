@@ -162,15 +162,22 @@
     const cols = b.slice(2).split(','), n = cols.length, v = b[0] === 'v';
     return cols.map((c, i) => `<rect shape-rendering="crispEdges" ${v ? `x="${(30 / n) * i}" width="${30 / n + 0.05}" height="20"` : `y="${(20 / n) * i}" width="30" height="${20 / n + 0.05}"`} fill="${c}"/>`).join('');
   };
-  let regionNames = null;
+  // A region's name in the launcher's language: the browser's own for countries; EU, which it does not name, from
+  // the locale file (region.EU).
+  let regionNames = null, regionLang = '';
   const regionName = (code) => {
-    try { regionNames = regionNames || new Intl.DisplayNames([document.documentElement.lang || 'en'], { type: 'region' }); return regionNames.of(code) || code; } catch { return code; }
+    if (code === 'EU') return t('region.EU');
+    const lang = document.documentElement.lang || 'en';
+    try {
+      if (!regionNames || regionLang !== lang) { regionNames = new Intl.DisplayNames([lang], { type: 'region' }); regionLang = lang; }
+      return regionNames.of(code) || code;
+    } catch { return code; }
   };
   // The flag of a server's region before its name; the same space when it names none, so the names line up.
   const flag = (s) => {
     const code = /^[A-Z]{2}$/.test(s.region || '') ? s.region : '';
     if (!code) return '<span class="flag none"></span>';
-    const art = flagArt(code), name = code === 'EU' ? 'Europe' : regionName(code);
+    const art = flagArt(code), name = regionName(code);
     return art
       ? `<svg class="flag" viewBox="0 0 30 20" role="img" aria-label="${esc(name)}"><title>${esc(name)}</title>${art}</svg>`
       : `<span class="flag code" title="${esc(name)}">${code}</span>`;

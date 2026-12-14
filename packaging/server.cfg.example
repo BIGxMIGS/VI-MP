@@ -32,6 +32,9 @@
 
 # Extra info the server list shows next to the name: "sets" is like "set" but public.
 #sets tags "freeroam, english"
+# The launcher lists a server as Roleplay, Racing or Freeroam from those tags ("roleplay" or "rp", "racing",
+# "freeroam"); for another mode, say it yourself:
+#sets gametype "Survival"
 
 # ---------------------------------------------------------------- Gameplay
 # World on each client: empty (default, players only + empty map sphere) or local (the game's own NPCs/traffic).
