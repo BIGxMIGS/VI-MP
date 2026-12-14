@@ -225,8 +225,8 @@ vimp play 203.0.113.10:7788 --password P
 ```
 
 `vimp play` copies the client into `<larp>\mods` when it changed, then starts larp with the
-server, your name and freeroam. Graphics, controls and intro movies are larp's own (its F10 menu and
-settings.ini): VI:MP does not set them. The client is there only while that game runs: when it closes, a small
+server, your name and freeroam. Graphics and controls are larp's own (its F10 menu and settings.ini): VI:MP does
+not set them. Intro movies are always skipped (the game's own `-skipToIIS`). The client is there only while that game runs: when it closes, a small
 `vimp mods-guard` takes `ViceHook.dll` and `vimp.asi` out again (and puts back another mod's `ViceHook.dll` it set
 aside), so larp or VODKA opened on their own start without VI:MP. `vimp.ini`, your in-game settings, stays.
 Freeroam ends the prologue and puts you at the server's spawn point. `--save` starts freeroam from your save,

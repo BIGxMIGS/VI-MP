@@ -33,7 +33,10 @@ All three programs start the game the same way: `<program> run <game> --console 
 
 ## What differs
 
-- **Graphics, controls and intro movies**: the layer's own. VI:MP sets none of them: the game plays with what the
+- **Intro movies**: always skipped. For larp and its forks (VODKA, minixs...) `vimp play` passes the game's own
+  `-skipToIIS` as its first argument (after `--`, which those layers hand to the game), with no option to turn it
+  off. A game build that does not know the switch plays them; other layers get nothing.
+- **Graphics and controls**: the layer's own. VI:MP sets none of them: the game plays with what the
   layer's menu (larp's F10) and its settings.ini say, as when it starts by itself. In freeroam without a save game,
   every start takes the layer's settings.ini files over VI:MP's copy of its data folder. VI:MP only points the layer
   at its own files, as its own launcher does: `<prefix>DLSS_PATH` (its `bin\dlss`) and, for larp, `LARP_CONTROLS_INI`

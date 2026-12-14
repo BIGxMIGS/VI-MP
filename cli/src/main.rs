@@ -5,8 +5,9 @@
 //!   folder. The layer is larp (or a fork of it), VIctory (Raptor...) or Darner, found in the folder config `larp`
 //!   names, or a custom command (runtime.rs).
 //! - `vimp play [server]`: installs (only for as long as the game runs: modguard.rs), then starts the layer with the server,
-//!   name and mode (freeroam by default) for the client. Graphics, controls and intro movies stay the layer's own
-//!   (its menu and settings.ini; a launcher's LARP_* variables are kept); `vimp` adds only the multiplayer part.
+//!   name and mode (freeroam by default) for the client. Graphics and controls stay the layer's own (its menu and
+//!   settings.ini; a launcher's LARP_* variables are kept); intro movies are always skipped (-skipToIIS); `vimp` adds
+//!   only the multiplayer part.
 //! - `vimp host` / `bots`: vimp-server and vimp-bot, beside vimp.exe.
 //! - `vimp update`: the latest release from GitHub, put beside vimp.exe (update.rs). The window checks on
 //!   opening (config `auto_update`: auto, notify or off; `update_channel`: stable or beta).
@@ -106,9 +107,11 @@ play options:
   --dry-run            print what would start, start nothing
   -- ARGS              more arguments for the layer's `run` (e.g. --stream-budget 4096); a second `--`
                        starts the game's own
-Graphics, controls and intro movies are the layer's own: set them in its menu (larp's F10) or its
-settings.ini, as when it starts by itself. VI:MP passes none of its own; what VODKA's launcher hands the
-game at each start (output resolution, console) is passed as it would. --set passes a layer variable.
+Graphics and controls are the layer's own: set them in its menu (larp's F10) or its settings.ini, as when
+it starts by itself. VI:MP passes none of its own; what VODKA's launcher hands the game at each start
+(output resolution, console) is passed as it would. --set passes a layer variable. Intro movies are always
+skipped: larp and its forks get the game's own -skipToIIS as its first argument (a game that ignores it
+plays them).
 ";
 
 fn fail(msg: impl AsRef<str>) -> ExitCode {
@@ -895,12 +898,12 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     let fresh = a.flag("--fresh") || (freeroam && !keep_save);
     let new_game = a.flag("--new-game");
     let mut base_save = false;
-    let mut old: Vec<&str> = OLD_PLAY_OPTIONS.iter().copied().filter(|f| a.opt(f).is_some()).collect();
-    if a.flag("--no-skip-intro") {
-        old.push("--no-skip-intro");
-    }
+    let old: Vec<&str> = OLD_PLAY_OPTIONS.iter().copied().filter(|f| a.opt(f).is_some()).collect();
     if !old.is_empty() {
         println!("  {}: left out, the game takes these from {}'s own settings", old.join(", "), rt.label());
+    }
+    if a.flag("--no-skip-intro") {
+        println!("  --no-skip-intro: left out, intro movies are always skipped");
     }
     if let Some(v) = a.opt("--data") {
         put("DATA_DIR", v);
@@ -925,7 +928,13 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         vimp.push(("VIMP_PASSWORD".into(), p));
     }
     let known_server = a.flag("--known-server");
-    let extra = a.rest_after_dashes();
+    // The game's own -skipToIIS, always: VI:MP players go straight to the multiplayer, never through the logos and
+    // intro movies. larp and its forks (VODKA too) hand what follows `--` to the game; a game build that does not
+    // know the switch just plays them. No option turns it off (--no-skip-intro is an old flag, taken and left out).
+    let mut extra = a.rest_after_dashes();
+    if rt.family == Family::Larp {
+        extra = runtime::with_skip_intro(extra);
+    }
     let server = server_address(ctx, a.next());
     a.done();
 
