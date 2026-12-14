@@ -14,7 +14,7 @@ use vimp_proto::blob;
 use vimp_server::manager::{self, Manager};
 use vimp_server::script::{Out, Runtime};
 use vimp_server::bans::Bans;
-use vimp_server::{admin, entities, ClientResource, Config, Core, ScriptIn};
+use vimp_server::{admin, entities, features, ClientResource, Config, Core, ScriptIn};
 
 /// The resources' server side: the Lua runtime, and what starts and stops resources in it.
 struct Scripts {
@@ -36,7 +36,7 @@ fn usage() -> ! {
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
-         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_pvp_commands, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_death_messages, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage, vimp_vehicle_keep, vimp_world, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys and vimp_resources); resources come from
+         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage, vimp_vehicle_keep, vimp_world, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to).
@@ -123,20 +123,6 @@ fn config() -> (String, Config, Opts) {
                         "instant" => c.relay_instant = true,
                         "tick" => c.relay_instant = false,
                         _ => log(&format!("server.cfg: vimp_relay {r} is not instant or tick: keeping {}", if c.relay_instant { "instant" } else { "tick" })),
-                    }
-                }
-                if let Some(d) = cfg.var("vimp_death_messages").filter(|s| !s.trim().is_empty()) {
-                    match d.trim().to_ascii_lowercase().as_str() {
-                        "on" | "1" | "true" => c.death_messages = true,
-                        "off" | "0" | "false" => c.death_messages = false,
-                        _ => log(&format!("server.cfg: vimp_death_messages {d} is not on or off: keeping {}", if c.death_messages { "on" } else { "off" })),
-                    }
-                }
-                if let Some(d) = cfg.var("vimp_pvp_commands").filter(|s| !s.trim().is_empty()) {
-                    match d.trim().to_ascii_lowercase().as_str() {
-                        "on" | "1" | "true" | "yes" => c.pvp_commands = true,
-                        "off" | "0" | "false" | "no" => c.pvp_commands = false,
-                        _ => log(&format!("server.cfg: vimp_pvp_commands {d} is not on or off: keeping {}", if c.pvp_commands { "on" } else { "off" })),
                     }
                 }
                 if let Some(b) = cfg.var("vimp_relay_batch_ms").filter(|s| !s.trim().is_empty()) {
@@ -470,7 +456,21 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>)
         handle_out(&mut s, core);
     }
     s.mgr = Manager::new(root, started);
+    sync_features(&mut s, core, true);
     Some(s)
+}
+
+/// The optional parts (chat, player list, name tags, player blips) follow the started resources: the core is
+/// told, and the players in the replicated convar vimp_features (features.rs). `first`: also when nothing changed.
+fn sync_features(s: &mut Scripts, core: &mut Core, first: bool) {
+    let f = s.mgr.features();
+    if !core.set_features(f) && !first {
+        return;
+    }
+    let value = f.convar();
+    log(&format!("features: {value} (chat, playerlist, playernames, playerblips: on while a resource of that name runs)"));
+    s.rt.set_replicated(features::CONVAR, &value);
+    core.send_blob(-1, blob::KIND_CONVAR, &blob::convar(features::CONVAR, &value));
 }
 
 /// What scripts asked for: to the console, to clients; resources to start or stop.
@@ -518,6 +518,7 @@ fn handle_out(s: &mut Scripts, core: &mut Core) {
                     }
                 }
                 Out::VoiceMuted { id, muted } => core.set_voice_muted(id, muted),
+                Out::Pvp { id, line } => core.pvp_command(id, &line),
                 Out::PlayerBucket { id, bucket } => {
                     if !core.set_player_routing_bucket(id, bucket) {
                         log(&format!("SetPlayerRoutingBucket: no player {id}"));
@@ -539,6 +540,7 @@ fn handle_out(s: &mut Scripts, core: &mut Core) {
                 log(&l);
             }
         }
+        sync_features(s, core, false);
     }
     log("resource commands keep asking for more: the rest is dropped");
     for o in s.rt.take_out() {
@@ -630,7 +632,7 @@ fn handle_in(scripts: Option<&mut Scripts>, core: &mut Core) {
             ScriptIn::PlayerWeapon { id, weapon } => rt.player_weapon(id, weapon),
             ScriptIn::Model { net, owner, kind, model, was } => rt.entity_model(net, owner, kind, model, was),
             ScriptIn::EntityCreated { net, owner, kind } => rt.entity_created(net, owner, kind),
-            ScriptIn::Life { id, dead, killer } => rt.player_life(id, dead, killer),
+            ScriptIn::Life { id, dead, killer, weapon } => rt.player_life(id, dead, killer, weapon),
         }
         handle_out(s, core);
     }
@@ -1131,6 +1133,7 @@ fn main() {
             }
             if !lines.is_empty() {
                 handle_out(s, &mut core);
+                sync_features(s, &mut core, false);
             }
         }
         if now >= next_tick {

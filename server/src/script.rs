@@ -53,6 +53,8 @@ pub enum Out {
     TempBan { id: u16, reason: String, by: String },
     /// MumbleSetPlayerMuted: the player's voice reaches no one (or does again).
     VoiceMuted { id: u16, muted: bool },
+    /// VimpPvpCommand: `/passive`, `/pvp` or `/team N` typed by player `id` (the pvp resource).
+    Pvp { id: u16, line: String },
     /// SetPlayerRoutingBucket.
     PlayerBucket { id: u16, bucket: i32 },
     /// SetEntityRoutingBucket (network id).
@@ -642,6 +644,14 @@ impl Runtime {
         )?;
         let h = host.clone();
         t.set(
+            "pvp_command",
+            lua.create_function(move |_, (id, line): (u16, String)| {
+                h.lock().unwrap().out.push(Out::Pvp { id, line });
+                Ok(())
+            })?,
+        )?;
+        let h = host.clone();
+        t.set(
             "voice_mute",
             lua.create_function(move |_, (id, muted): (u16, bool)| {
                 h.lock().unwrap().out.push(Out::VoiceMuted { id, muted });
@@ -956,6 +966,12 @@ impl Runtime {
         true
     }
 
+    /// A replicated convar the server itself sets (vimp_features): players who join later get it with the rest.
+    /// The caller tells the players who are here.
+    pub fn set_replicated(&mut self, name: &str, value: &str) {
+        self.host.lock().unwrap().convars.insert(name.to_string(), (value.to_string(), true));
+    }
+
     /// A convar's value.
     pub fn convar(&self, name: &str) -> Option<String> {
         self.host.lock().unwrap().convars.get(name).map(|c| c.0.clone())
@@ -1209,10 +1225,17 @@ impl Runtime {
         }
     }
 
-    /// playerDied (the player, then the player the kill is credited to, or 0) and playerRevived (the player), as
+    /// playerDied (the player, the player the kill is credited to or 0, then the weapon's hash, 0 for a vehicle) and playerRevived (the player), as
     /// the player's game says it. `source` is the player.
-    pub fn player_life(&mut self, id: u16, dead: bool, killer: Option<u16>) {
-        let args = if dead { luaval_two_u16(id, killer.unwrap_or(0)) } else { let mut a = vec![0x91, 0xcd]; a.extend_from_slice(&id.to_be_bytes()); a };
+    pub fn player_life(&mut self, id: u16, dead: bool, killer: Option<u16>, weapon: u64) {
+        let args = if dead {
+            // [id, killer, weapon]: the weapon's hash, 0 when a vehicle did it.
+            let mut a = luaval_two_u16(id, killer.unwrap_or(0));
+            a[0] = 0x93;
+            a.push(0xcf);
+            a.extend_from_slice(&weapon.to_be_bytes());
+            a
+        } else { let mut a = vec![0x91, 0xcd]; a.extend_from_slice(&id.to_be_bytes()); a };
         Self::dispatch(&self.host, &self.vms, if dead { "playerDied" } else { "playerRevived" }, &args, Some(id), false, None);
     }
 

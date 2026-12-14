@@ -14,6 +14,7 @@ pub mod crime;
 pub mod db;
 pub mod deferral;
 pub mod entities;
+pub mod features;
 pub mod drops;
 pub mod http;
 pub mod ident;
@@ -169,13 +170,6 @@ pub struct Config {
     pub world: bool,
     /// server.cfg's world convars (`world::CONVARS`: vimp_time, vimp_weather, ...), in order, applied at the start.
     pub world_settings: Vec<(String, String)>,
-    /// vimp_death_messages: a chat line to everyone when a player dies: who killed them (the last player whose hit
-    /// reached them, within KILL_CREDIT_MS) or that they died. Off: no line.
-    pub death_messages: bool,
-    /// vimp_pvp_commands: players may type /passive, /pvp and /team. Off: those lines are not the server's (a
-    /// resource may register commands of those names, or they go out as chat), and the rule (vimp_pvp) stays as the
-    /// server set it. For servers that decide PvP themselves.
-    pub pvp_commands: bool,
     /// vimp_recv_batch: datagrams read in one pass of the server's loop, those already waiting after the first
     /// (default 64). The loop read one a pass, and did its other work (scripts, the info page, the master list,
     /// client logs to disk) between each: with 7 players it got 1000-1500 a second (12-13 test), each waiting for
@@ -250,8 +244,6 @@ impl Default for Config {
             server_log_total_mb: 500,
             relay_instant: true,
             relay_batch_ms: 10,
-            death_messages: true,
-            pvp_commands: true,
             recv_batch: 64,
             min_client: None,
             server_keys: true,
@@ -366,7 +358,7 @@ struct Player {
     npcs: bool,
     /// Routing bucket (FiveM: SetPlayerRoutingBucket); only entities in the same bucket are visible.
     bucket: i32,
-    /// Dead, as its HEALTH node last said (`death_messages`).
+    /// Dead, as its HEALTH node last said.
     dead: bool,
     /// vimp_client_logs: the file its log goes to (relative to client_logs_dir), once it offered it and was asked.
     log_file: Option<String>,
@@ -438,7 +430,7 @@ pub enum ScriptIn {
     EntityCreated { net: u16, owner: u16, kind: u8 },
     /// A player's HEALTH node said they died (`killer`: who the kill is credited to, if anyone) or that they
     /// are alive again, for the scripts' playerDied and playerRevived.
-    Life { id: u16, dead: bool, killer: Option<u16> },
+    Life { id: u16, dead: bool, killer: Option<u16>, weapon: u64 },
 }
 
 /// One file each client gets: (resource, path, bytes). The bytes are shared with the HTTP file index (`FileIndex`).
@@ -649,6 +641,8 @@ pub struct Core {
     pub script_damage: bool,
     /// Scripts run: a chat line goes to them first (ScriptIn::Chat) and is sent to the players by the caller.
     pub script_chat: bool,
+    /// The optional parts on (features.rs): all of them until main.rs says what the resources give.
+    features: features::Features,
     /// The commands the server scripts registered (lower case): a chat line "/name ..." of one of
     /// these is run, not shown.
     script_commands: HashSet<String>,
@@ -743,6 +737,7 @@ impl Core {
             combat: combat::CombatStats::default(),
             script_damage: false,
             script_chat: false,
+            features: features::Features::ALL,
             script_commands: HashSet::new(),
             combat_logged: Default::default(),
             combat_log_at: 0,
@@ -1793,7 +1788,6 @@ impl Core {
         );
         let key = self.pvp_key(id);
         self.pvp.join(&key, now);
-        self.say(&format!("{name} joined"));
         self.roster_news();
         self.script_in.push(ScriptIn::Joined { id, name, old });
         self.by_addr.insert(from, id);
@@ -2405,7 +2399,7 @@ impl Core {
         self.blob_to(target, blob::KIND_HURT, &blob::hurt(from, damage.min(combat::DAMAGE_CAP), weapon));
     }
 
-    /// A player's HEALTH node: when it says they died, the chat line (`death_messages`) and the console's.
+    /// A player's HEALTH node: when it says they died, the scripts' playerDied and the console's line.
     fn on_health_node(&mut self, id: u16, dead: bool) {
         let now = self.now;
         let Some(p) = self.players.get_mut(&id) else { return };
@@ -2413,7 +2407,7 @@ impl Core {
         if !dead {
             if was {
                 p.last_hurt = None;  // alive again: an old hit kills no one
-                self.script_in.push(ScriptIn::Life { id, dead: false, killer: None });
+                self.script_in.push(ScriptIn::Life { id, dead: false, killer: None, weapon: 0 });
             }
             return;
         }
@@ -2422,16 +2416,14 @@ impl Core {
         }
         let victim = p.name.clone();
         let by = p.last_hurt.take().filter(|&(k, at, _)| k != id && now.saturating_sub(at) <= KILL_CREDIT_MS);
-        self.script_in.push(ScriptIn::Life { id, dead: true, killer: by.map(|(k, _, _)| k) });
+        self.script_in.push(ScriptIn::Life { id, dead: true, killer: by.map(|(k, _, _)| k), weapon: by.map_or(0, |(_, _, w)| w) });
         let line = match by.and_then(|(k, _, w)| self.players.get(&k).map(|kp| (kp.name.clone(), w))) {
             Some((killer, 0)) => format!("{killer} ran over {victim}"),
             Some((killer, _)) => format!("{killer} killed {victim}"),
             None => format!("{victim} died"),
         };
+        // The chat line is the chat resource's (playerDied).
         self.log.push(format!("death: {line}"));
-        if self.cfg.death_messages {
-            self.say(&line);
-        }
     }
 
     /// A hit a weaponDamageEvent handler cancelled.
@@ -2482,26 +2474,15 @@ impl Core {
         p.said.push_back(now);
         let name = p.name.clone();
         self.log.push(format!("chat: {name}: {line}"));
-        // "/passive", "/pvp", "/team 2": the server's PvP commands, answered here.
-        let key = self.pvp_key(id);
-        let pvp = if self.cfg.pvp_commands { self.pvp.command(&key, &name, &line, now) } else { None };
-        if let Some(r) = pvp {
-            self.log.push(format!("pvp: {name}: {line} -> {}", r.to_sender));
-            self.chat_to(id, 0, "", &r.to_sender);
-            if let Some(o) = r.to_others {
-                let to: Vec<u16> = self.players.iter().filter(|(&i, p)| i != id && p.chat).map(|(&i, _)| i).collect();
-                for i in to {
-                    self.chat_to(i, 0, "", &o);
-                }
-            }
-            return;
-        }
         // "/kick 3", "/ban ..", "/players": a command of the server's or of a resource, not a line
         // for the others.
         let word = line.strip_prefix('/').and_then(|l| l.split_whitespace().next()).map(str::to_ascii_lowercase);
         if word.is_some_and(|w| admin::COMMANDS.contains(&w.as_str()) || self.script_commands.contains(&w)) {
             self.script_in.push(ScriptIn::Command { from: id, line });
             return;
+        }
+        if !self.features.chat {
+            return;  // no chat resource: only commands get through (the client's console sends them)
         }
         if self.script_chat {
             self.script_in.push(ScriptIn::Chat { from: id, name, line });
@@ -2513,6 +2494,9 @@ impl Core {
     /// A player's chat line to every player that shows chat (the sender too). The caller ran the scripts'
     /// chatMessage first when scripts run (ScriptIn::Chat).
     pub fn deliver_chat(&mut self, id: u16, name: &str, line: &str) {
+        if !self.features.chat {
+            return;
+        }
         let body = blob::chat(id, name, line);
         let to: Vec<u16> = self.players.iter().filter(|(_, p)| p.chat).map(|(&i, _)| i).collect();
         for i in to {
@@ -2520,13 +2504,37 @@ impl Core {
         }
     }
 
-    /// The chat commands this server answers, for info.json ("vimpChat"): the PvP ones (vimp_pvp_commands), the
+    /// The optional parts the started resources turn on (features.rs). True if that changed.
+    pub fn set_features(&mut self, f: features::Features) -> bool {
+        std::mem::replace(&mut self.features, f) != f
+    }
+
+    pub fn features(&self) -> features::Features {
+        self.features
+    }
+
+    /// `/passive`, `/pvp` or `/team N` from player `id` (the pvp resource's commands, VimpPvpCommand): the answer
+    /// goes to their chat, and a line to the others when their state changed.
+    pub fn pvp_command(&mut self, id: u16, line: &str) {
+        let Some(name) = self.players.get(&id).map(|p| p.name.clone()) else { return };
+        let key = self.pvp_key(id);
+        let now = self.now;
+        let line = if line.starts_with('/') { line.to_string() } else { format!("/{line}") };
+        let Some(r) = self.pvp.command(&key, &name, &line, now) else { return };
+        self.log.push(format!("pvp: {name}: {line} -> {}", r.to_sender));
+        self.chat_to(id, 0, "", &r.to_sender);
+        if let Some(o) = r.to_others {
+            let to: Vec<u16> = self.players.iter().filter(|(&i, p)| i != id && p.chat).map(|(&i, _)| i).collect();
+            for i in to {
+                self.chat_to(i, 0, "", &o);
+            }
+        }
+    }
+
+    /// The chat commands this server answers, for info.json ("vimpChat"): the
     /// admin ones and the resources' (RegisterCommand). A client sends these to the server and runs its own others.
     pub fn chat_commands(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        if self.cfg.pvp_commands {
-            out.extend(["passive", "pvp", "team"].map(String::from));
-        }
         out.extend(admin::COMMANDS.iter().map(|c| c.to_string()));
         let mut scripts: Vec<String> = self.script_commands.iter().filter(|c| !out.contains(c)).cloned().collect();
         scripts.sort();
@@ -2542,6 +2550,9 @@ impl Core {
 
     /// A line from the server itself (joins, leaves, the console) to every player that shows chat.
     pub fn say(&mut self, line: &str) {
+        if !self.features.chat {
+            return;
+        }
         let Some(line) = blob::clean_chat(line.as_bytes()) else { return };
         let body = blob::chat(0, "", &line);
         let to: Vec<u16> = self.players.iter().filter(|(_, p)| p.chat).map(|(&i, _)| i).collect();
@@ -2599,9 +2610,6 @@ impl Core {
         self.drops.forget(id);
         self.world_objects.forget(id);
         self.log.push(format!("leave: {} (id {id}): {why}", p.name));
-        if why != RECONNECTED {
-            self.say(&format!("{} {}", p.name, if why == "timed out" { "lost connection" } else { "left" }));
-        }
         self.roster_news();
         self.script_in.push(ScriptIn::Dropped { id, reason: why.to_string() });
         // Its seats go free.
