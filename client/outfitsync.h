@@ -650,6 +650,21 @@ void work(uint16_t id, Remote& rm, Copy& c, uint64_t now) {
                 c.ownRead = true;
             }
         }
+        // A later pass that would put on only what the copy wears already is not applied: it strips the copy
+        // (outfit.h, nothingToAdd). The figures of the pass before stay for the summary line.
+        if (c.job.pass > 0) {
+            outfit::List put, worn;
+            int left = 0;
+            choose(rm.ped, *l, put, left);
+            if (wears(rm.ped, worn) && outfit::nothingToAdd(put, worn)) {
+                if (g_rate.ok(now, "outfit:"))
+                    logf("outfit: player %u (%s): pass %d not applied: the copy wears all %zu items it would put on (%d more have no slot): it "
+                         "stays as pass %d left it",
+                         id, rm.name.c_str(), c.job.pass + 1, put.size(), left, c.job.pass);
+                c.job.keep();
+                break;
+            }
+        }
         c.refused = 0;
         c.refusedHashes.clear();
         c.left = 0;

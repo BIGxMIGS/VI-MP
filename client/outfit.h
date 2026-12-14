@@ -250,6 +250,12 @@ inline int missingStrict(const List& want, const List& worn) {
     return n;
 }
 
+// A later pass has nothing to add when the copy already wears every item it would put on. Such a pass is not
+// applied: the game takes clothes off the copy with it (12-15, three players on people's models: after pass 1 the
+// copies wore 20 of 31, 23 of 38 and 17 of 26 items; pass 2 was built from exactly those worn items, the items still
+// missing having no slot by then, and left 9, 8 and 8 on: every copy stood undressed).
+inline bool nothingToAdd(const List& put, const List& worn) { return !put.empty() && missing(put, worn) == 0; }
+
 // Dressing one copy. The game side asks next(), does that, and tells the result.
 enum Do : uint8_t {
     NOTHING,  // wait
@@ -351,6 +357,12 @@ struct Dress {
             return;
         }
         if (last <= 0 && pass > 0) succeeded = true;
+        phase = FINISHED;
+    }
+    // BUILD of a later pass that has nothing to add (nothingToAdd): the copy stays as the pass before left it. Nothing
+    // is held then.
+    void keep() {
+        again = false;
         phase = FINISHED;
     }
     // After DONE: whether every item was put on (or, if it could not be read, the outfit was applied).
