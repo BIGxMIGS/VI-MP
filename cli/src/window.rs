@@ -103,6 +103,16 @@ fn page_file(path: &str) -> Option<Cow<'static, [u8]>> {
 
 fn serve(req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     let path = req.uri().path().to_string();
+    // A server's icon, from what the launcher keeps of it (`icon_url` writes these addresses).
+    if path == "/server-icon" {
+        let found = icon_from_query(req.uri().query().unwrap_or(""));
+        return match found {
+            // The address names the picture's version: the page may keep it.
+            Some(png) => Response::builder().header(CONTENT_TYPE, "image/png").header("Cache-Control", "max-age=86400").body(Cow::Owned(png.to_vec())),
+            None => Response::builder().status(404).body(Cow::Borrowed(&b"not found"[..])),
+        }
+        .unwrap();
+    }
     match page_file(&path) {
         // no-store: a newer vimp.exe must not get the page files an older one left in WebView2's cache.
         Some(body) => Response::builder().header(CONTENT_TYPE, mime(&path)).header("Cache-Control", "no-store").body(body),
@@ -160,16 +170,118 @@ fn probe(known: &[SocketAddr], wait: Duration) -> BTreeMap<SocketAddr, (ServerIn
 /// `GET path` of a server's HTTP info (over TCP, on the same port as the game), 400 ms per step at most:
 /// the body of a 200 answer, or None.
 fn http_get(a: &SocketAddr, path: &str) -> Option<String> {
+    http_get_bytes(a, path, 64 * 1024).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// `GET path` as `http_get`, the body as it came: at most `max` bytes of answer (head and body) are read, and an
+/// answer that says it is longer than what came (Content-Length) is None, never a part of a file.
+fn http_get_bytes(a: &SocketAddr, path: &str, max: usize) -> Option<Vec<u8>> {
     use std::io::{Read, Write};
     let mut s = std::net::TcpStream::connect_timeout(a, Duration::from_millis(400)).ok()?;
     s.set_read_timeout(Some(Duration::from_millis(400))).ok()?;
     s.set_write_timeout(Some(Duration::from_millis(400))).ok()?;
     s.write_all(format!("GET {path} HTTP/1.0\r\nHost: vimp\r\nConnection: close\r\n\r\n").as_bytes()).ok()?;
     let mut buf = Vec::new();
-    let _ = s.take(64 * 1024).read_to_end(&mut buf);
-    let text = String::from_utf8_lossy(&buf);
-    let (head, body) = text.split_once("\r\n\r\n")?;
-    (head.split_whitespace().nth(1) == Some("200")).then(|| body.to_string())
+    let _ = s.take(max as u64).read_to_end(&mut buf);
+    http_body(&buf)
+}
+
+/// The body of a 200 answer, whole: None for another status, and when Content-Length says more than there is.
+fn http_body(answer: &[u8]) -> Option<Vec<u8>> {
+    let at = answer.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = String::from_utf8_lossy(&answer[..at]);
+    let body = &answer[at + 4..];
+    if head.split_whitespace().nth(1) != Some("200") {
+        return None;
+    }
+    let said = head.lines().skip(1).find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok()).flatten()
+    });
+    match said {
+        Some(n) if n > body.len() => None,
+        Some(n) => Some(body[..n].to_vec()),
+        None => Some(body.to_vec()),
+    }
+}
+
+// ---- servers' icons -----------------------------------------------------------------------------
+// A server says which picture it has (info.json's "iconVersion") and gives it at /icon.png. The launcher asks
+// for the picture once, and again only when the version changes; the page shows it from here (`serve`).
+
+/// The largest icon taken, and its sides in pixels (square): the server's own limits (server/src/http.rs).
+const ICON_MAX_BYTES: usize = 64 * 1024;
+const ICON_SIDES: std::ops::RangeInclusive<u32> = 16..=256;
+/// The most icons kept (the oldest list's go when a new one would pass it).
+const ICONS_KEPT: usize = 512;
+
+/// Whether these bytes are a server icon: a PNG, square, with sides in ICON_SIDES, no larger than ICON_MAX_BYTES.
+fn icon_ok(png: &[u8]) -> bool {
+    if png.len() > ICON_MAX_BYTES || png.len() < 24 || png[..8] != [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] || &png[12..16] != b"IHDR" {
+        return false;
+    }
+    let side = |at: usize| u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]);
+    side(16) == side(20) && ICON_SIDES.contains(&side(16))
+}
+
+/// A version as a server may say it: 1 to 32 letters and digits (VI:MP's are 12 hex digits), else "".
+fn icon_version(said: &str) -> String {
+    if (1..=32).contains(&said.len()) && said.bytes().all(|c| c.is_ascii_alphanumeric()) {
+        said.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Each server's icon: the version asked for, and the picture (None: it gave none, or one that is refused).
+type Icons = std::collections::HashMap<SocketAddr, (String, Option<Arc<Vec<u8>>>)>;
+
+fn icons() -> &'static Mutex<Icons> {
+    static ICONS: std::sync::OnceLock<Mutex<Icons>> = std::sync::OnceLock::new();
+    ICONS.get_or_init(Default::default)
+}
+
+/// What to keep for a server after asking for its icon: `got` is the answer of /icon.png (None: no answer).
+/// No answer keeps nothing, so it is asked again with the next info.json; a picture that is refused is kept as
+/// none, and not asked for again until the version changes.
+fn icon_kept(version: &str, got: Option<Vec<u8>>) -> Option<(String, Option<Arc<Vec<u8>>>)> {
+    let png = got?;
+    Some((version.to_string(), icon_ok(&png).then(|| Arc::new(png))))
+}
+
+/// Asks a server for its icon if `version` is not the one kept. Called with each new info.json.
+fn fetch_icon(a: &SocketAddr, version: &str) {
+    let lock = || icons().lock().unwrap_or_else(|e| e.into_inner());
+    if version.is_empty() {
+        lock().remove(a);
+        return;
+    }
+    if lock().get(a).is_some_and(|(v, _)| v == version) {
+        return;
+    }
+    // A head and the largest icon: more than that is not an icon.
+    let Some(kept) = icon_kept(version, http_get_bytes(a, "/icon.png", ICON_MAX_BYTES + 2048)) else { return };
+    let mut c = lock();
+    if c.len() >= ICONS_KEPT && !c.contains_key(a) {
+        c.clear();
+    }
+    c.insert(*a, kept);
+}
+
+/// The address the page shows a server's icon from, when the launcher has it: `/server-icon?a=<address>&v=<version>`.
+fn icon_url(a: &SocketAddr) -> Option<String> {
+    let c = icons().lock().unwrap_or_else(|e| e.into_inner());
+    let (version, png) = c.get(a)?;
+    png.as_ref().map(|_| format!("/server-icon?a={a}&v={version}"))
+}
+
+/// The picture a `/server-icon` address names: the one kept for that server, if it is still that version.
+fn icon_from_query(query: &str) -> Option<Arc<Vec<u8>>> {
+    let part = |k: &str| query.split('&').find_map(|p| p.strip_prefix(k)?.strip_prefix('='));
+    let a: SocketAddr = part("a")?.parse().ok()?;
+    let c = icons().lock().unwrap_or_else(|e| e.into_inner());
+    let (version, png) = c.get(&a)?;
+    (part("v") == Some(version.as_str())).then(|| png.clone()).flatten()
 }
 
 /// A server's text for the page: no control characters, `max` characters at most, trimmed.
@@ -190,6 +302,8 @@ struct HttpInfo {
     /// Its mode for the list, from its public convars (`sets gametype`, `sets tags`): "rp", "free", "races" or its
     /// own word; "" when it says neither.
     mode: String,
+    /// Which icon it has (`"iconVersion"`; the picture is at /icon.png), "" when it has none.
+    icon_version: String,
 }
 
 /// A region as a server wrote it, as an ISO 3166-1 alpha-2 code in capitals: "gb", "UK" (the usual word for GB)
@@ -247,7 +361,8 @@ fn parse_info(body: &str) -> HttpInfo {
         _ => String::new(),
     };
     let mode = mode_of(var("gametype"), var("tags"));
-    HttpInfo { version, resources, region, mode }
+    let icon_version = j.str("iconVersion").map(icon_version).unwrap_or_default();
+    HttpInfo { version, resources, region, mode, icon_version }
 }
 
 /// The info.json of the servers that answered, asked in parallel, and remembered (10 minutes; 1 minute when it
@@ -264,7 +379,18 @@ fn server_infos(addrs: &[SocketAddr]) -> BTreeMap<SocketAddr, HttpInfo> {
     };
     let asked: Vec<(SocketAddr, HttpInfo)> = std::thread::scope(|sc| {
         let hs: Vec<_> =
-            todo.iter().map(|a| sc.spawn(move || (*a, http_get(a, "/info.json").map(|b| parse_info(&b)).unwrap_or_default()))).collect();
+            todo.iter()
+                .map(|a| {
+                    sc.spawn(move || {
+                        let info = http_get(a, "/info.json").map(|b| parse_info(&b));
+                        // Its icon, with the same answer: only asked for when it is not the one kept.
+                        if let Some(i) = &info {
+                            fetch_icon(a, &i.icon_version);
+                        }
+                        (*a, info.unwrap_or_default())
+                    })
+                })
+                .collect();
         hs.into_iter().filter_map(|h| h.join().ok()).collect()
     });
     let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -534,6 +660,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
             };
             let other_version = !version.is_empty() && version != update::current();
             let region = http.map(|i| i.region.as_str()).unwrap_or("");
+            let icon = sa.and_then(|s| icon_url(&s)).map(|u| jstr(&u)).unwrap_or_else(|| "null".into());
             // Its own word (sets gametype / sets tags); a server that says nothing is freeroam.
             let mode = http.map(|i| i.mode.as_str()).filter(|m| !m.is_empty()).unwrap_or("free");
             let name = match &r.label {
@@ -543,7 +670,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
             format!(
                 "{{\"id\":{a},\"addr\":{a},\"name\":{},\"sub\":{},\"mode\":{},\"players\":{players},\"slots\":{slots},\"ping\":{ping},\
                  \"fav\":{},\"manual\":{},\"recent\":{},\"public\":{},\"official\":{},\"from\":\"{}\",\"local\":{here},\"lan\":{lan},\"locked\":{locked},\
-                 \"version\":{},\"otherVersion\":{other_version},\"description\":{},\"region\":\"{region}\",\"resources\":[{resources}],\"who\":[{who}]}}",
+                 \"version\":{},\"otherVersion\":{other_version},\"description\":{},\"region\":\"{region}\",\"icon\":{icon},\"resources\":[{resources}],\"who\":[{who}]}}",
                 jstr(&name),
                 jstr(&format!("{} · {place}", r.addr)),
                 jstr(mode),
@@ -2585,9 +2712,67 @@ mod tests {
     }
 
     #[test]
+    fn server_icons() {
+        // A PNG's first 24 bytes are all the check reads.
+        let png = |w: u32, h: u32, len: usize| {
+            let mut b = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+            b.extend(w.to_be_bytes());
+            b.extend(h.to_be_bytes());
+            b.resize(len.max(24), 0);
+            b
+        };
+        assert!(icon_ok(&png(96, 96, 24)) && icon_ok(&png(16, 16, 24)) && icon_ok(&png(256, 256, ICON_MAX_BYTES)));
+        assert!(!icon_ok(&png(96, 64, 24)) && !icon_ok(&png(8, 8, 24)) && !icon_ok(&png(512, 512, 24)));
+        assert!(!icon_ok(&png(96, 96, ICON_MAX_BYTES + 1)) && !icon_ok(b"GIF89a..................") && !icon_ok(b""));
+
+        // An answer: its body whole, or nothing. A file cut short by the read limit is never taken for the file.
+        let answer = |status: &str, len: usize, body: &[u8]| [format!("HTTP/1.1 {status}\r\nContent-Type: image/png\r\nContent-Length: {len}\r\n\r\n").as_bytes(), body].concat();
+        assert_eq!(http_body(&answer("200 OK", 3, b"abc")), Some(b"abc".to_vec()));
+        assert_eq!(http_body(&answer("200 OK", 9, b"abc")), None);
+        assert_eq!(http_body(&answer("404 Not Found", 3, b"abc")), None);
+        assert_eq!(http_body(b"HTTP/1.0 200 OK\r\n\r\n\x89PNG\r\n\x1a\n"), Some(b"\x89PNG\r\n\x1a\n".to_vec()));
+        assert_eq!(http_body(b"junk"), None);
+        // The largest icon passes the read limit of its own request, and no longer rides in info.json: a server
+        // with the largest icon keeps its version, resources and mode in the list.
+        let big = png(256, 256, ICON_MAX_BYTES);
+        assert!(http_body(&answer("200 OK", big.len(), &big)).is_some_and(|b| icon_ok(&b)));
+        assert!(answer("200 OK", big.len(), &big).len() <= ICON_MAX_BYTES + 2048);
+
+        // What is kept: the picture; none for one that is refused (not asked again); nothing when it did not answer.
+        assert_eq!(icon_kept("v1", Some(png(96, 96, 24))), Some(("v1".to_string(), Some(Arc::new(png(96, 96, 24))))));
+        assert_eq!(icon_kept("v1", Some(b"<html>".to_vec())), Some(("v1".to_string(), None)));
+        assert_eq!(icon_kept("v1", None), None);
+
+        // The page's address for it, and the picture that address gives: only the version that is kept.
+        let a: SocketAddr = "203.0.113.7:30120".parse().unwrap();
+        let none: SocketAddr = "203.0.113.8:30120".parse().unwrap();
+        icons().lock().unwrap().insert(a, icon_kept("ab12cd34ef56", Some(png(96, 96, 24))).unwrap());
+        icons().lock().unwrap().insert(none, icon_kept("ffff", Some(b"not a png".to_vec())).unwrap());
+        assert_eq!(icon_url(&a).as_deref(), Some("/server-icon?a=203.0.113.7:30120&v=ab12cd34ef56"));
+        assert_eq!(icon_url(&none), None);
+        assert_eq!(icon_url(&"203.0.113.9:30120".parse().unwrap()), None);
+        assert_eq!(icon_from_query("a=203.0.113.7:30120&v=ab12cd34ef56").as_deref(), Some(&png(96, 96, 24)));
+        assert_eq!(icon_from_query("a=203.0.113.7:30120&v=000000000000"), None);
+        assert_eq!(icon_from_query("a=203.0.113.8:30120&v=ffff"), None);
+        assert_eq!(icon_from_query("a=nonsense&v=ab12cd34ef56"), None);
+        assert_eq!(icon_from_query(""), None);
+        // A server that drops its icon: the picture goes.
+        fetch_icon(&a, "");
+        assert_eq!(icon_url(&a), None);
+    }
+
+    #[test]
     fn server_http_documents() {
         let i = parse_info(r#"{"enhancedHostSupport":false,"resources":["vimp-trainer","",7,"he\u0001llo"],"server":"VI:MP 0.2.8-beta.6","vars":{"sv_maxClients":"32"},"version":0}"#);
-        assert_eq!(i, HttpInfo { version: "0.2.8-beta.6".into(), resources: vec!["vimp-trainer".into(), "hello".into()], region: String::new(), mode: String::new() });
+        assert_eq!(i, HttpInfo { version: "0.2.8-beta.6".into(), resources: vec!["vimp-trainer".into(), "hello".into()], region: String::new(), mode: String::new(), icon_version: String::new() });
+        // The icon: which one it is, when it says so in a word that can go in an address.
+        let icon = |doc: &str| parse_info(doc).icon_version;
+        assert_eq!(icon(r#"{"server":"VI:MP 0.3.1","iconVersion":"ab12cd34ef56"}"#), "ab12cd34ef56");
+        assert_eq!(icon(r#"{"server":"VI:MP 0.3.1","iconVersion":"a&b=c"}"#), "");
+        assert_eq!(icon(r#"{"server":"VI:MP 0.3.1","iconVersion":""}"#), "");
+        assert_eq!(icon(&format!(r#"{{"server":"VI:MP 0.3.1","iconVersion":"{}"}}"#, "a".repeat(33))), "");
+        // FXServer's is a number, and its picture is not at /icon.png: none.
+        assert_eq!(icon(r#"{"server":"FXServer-master","iconVersion":-1183294841,"icon":"iVBORw0KGgo="}"#), "");
         // The region: a two-letter code, UK for GB, or a locale's country.
         let region = |vars: &str| parse_info(&format!(r#"{{"server":"VI:MP 0.3.0","vars":{{{vars}}}}}"#)).region;
         assert_eq!(region(r#""region":"UK""#), "GB");

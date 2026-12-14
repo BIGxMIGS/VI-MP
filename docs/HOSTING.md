@@ -113,6 +113,7 @@ The settings most servers touch (all of them, with defaults, are in
 |---|---|---|
 | `sv_hostname` | `VI:MP` | The name in server lists |
 | `sv_maxclients` | `32` | Most players at once (1 to 255) |
+| `load_server_icon` | none | The picture server lists show before the name: `load_server_icon icon.png`, a file beside the cfg. A square PNG, 16 to 256 pixels a side (96x96 is the usual), 64 KiB at most; another file is refused with a line in the log. The server gives it at `/icon.png`, and info.json says which one it is (`iconVersion`) |
 | `sets region` | none | Where the server is, as a two-letter country code: `sets region "UK"` (`UK` and `GB` are the same; `EU` works too). The launcher shows its flag before the name. Without it, the country of `sets locale "en-GB"` is used |
 | `sets tags` | none | Shown next to the name in the list. `roleplay` (or `rp`), `racing` or `freeroam` among them sets the mode the launcher shows and filters by |
 | `sets gametype` | none | The mode the launcher shows, when it is not one of those three: shown as written (for example `Survival`). A server that says neither is listed as freeroam |

@@ -6,6 +6,9 @@
 //! `/vimp/file/<sha256>`, one of them: the launcher downloads them into its cache before the game starts. On a
 //! server with a password (sv_password) both need it, in an `X-VIMP-Password` header: 401 without it.
 //!
+//! `/icon.png`: the picture `load_server_icon` names, for the server lists. info.json says only which one it is
+//! (`"iconVersion"`, the start of its SHA-256), so a list asks for the picture once and again only when that changes.
+//!
 //! Std only and polled from the server's one thread, never waiting on a connection: a request is answered
 //! and closed as soon as it has all come. A file goes out on a thread of its own (a few at once), so a slow
 //! download never holds the game's tick.
@@ -35,6 +38,57 @@ pub struct Info {
     pub files: Arc<FileIndex>,
     /// sv_password: the client files are given only to a request that says it (`X-VIMP-Password`).
     pub password: Option<String>,
+    /// `load_server_icon`: the picture at `/icon.png`, and info.json's "iconVersion".
+    pub icon: Option<Arc<Icon>>,
+}
+
+/// A server's icon: a PNG that passed `check_icon`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Icon {
+    pub png: Arc<Vec<u8>>,
+    /// The first 12 hex digits of the file's SHA-256: another file, another version.
+    pub version: String,
+}
+
+/// The largest icon file taken.
+pub const ICON_MAX_BYTES: usize = 64 * 1024;
+/// An icon's sides, in pixels: square, as FXServer asks (96 there), from 16 to 256.
+pub const ICON_SIDES: std::ops::RangeInclusive<u32> = 16..=256;
+
+/// Why these bytes are not a server icon, if they are not: it must be a PNG, square, with sides in `ICON_SIDES`
+/// and no larger than `ICON_MAX_BYTES`. The launcher makes the same checks on what it is sent.
+pub fn check_icon(png: &[u8]) -> Result<(), String> {
+    if png.len() > ICON_MAX_BYTES {
+        return Err(format!("{} bytes: the most is {ICON_MAX_BYTES}", png.len()));
+    }
+    // The signature, then the first chunk: its length (13), "IHDR", width and height.
+    if png.len() < 24 || png[..8] != [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] || &png[12..16] != b"IHDR" {
+        return Err("not a PNG image".into());
+    }
+    let side = |at: usize| u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]);
+    let (w, h) = (side(16), side(20));
+    if w != h || !ICON_SIDES.contains(&w) {
+        return Err(format!("{w}x{h}: it must be square, {} to {} pixels a side (96x96 is the usual)", ICON_SIDES.start(), ICON_SIDES.end()));
+    }
+    Ok(())
+}
+
+impl Icon {
+    /// An icon from a file's bytes, or why not.
+    pub fn new(png: Vec<u8>) -> Result<Icon, String> {
+        check_icon(&png)?;
+        let version = sha256::hex(&sha256::sha256(&png))[..12].to_string();
+        Ok(Icon { png: Arc::new(png), version })
+    }
+
+    /// Reads the file `load_server_icon` names.
+    pub fn load(path: &std::path::Path) -> Result<Icon, String> {
+        let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+        if len > ICON_MAX_BYTES as u64 {
+            return Err(format!("{len} bytes: the most is {ICON_MAX_BYTES}"));
+        }
+        Icon::new(std::fs::read(path).map_err(|e| e.to_string())?)
+    }
 }
 
 /// The value of header `name` in a request (its first line skipped), trimmed.
@@ -82,9 +136,12 @@ impl Info {
                     vars.push(format!("\"sv_maxClients\":{}", esc(&self.max.to_string())));
                 }
                 let cmds: Vec<String> = self.chat_commands.iter().map(|c| esc(c)).collect();
+                // Which picture /icon.png is, not the picture: info.json is asked often and stays small. (FXServer
+                // also puts the picture here, in base64; nothing of VI:MP's reads it, so it is left out.)
+                let icon = self.icon.as_ref().map(|i| format!("\"iconVersion\":\"{}\",", i.version)).unwrap_or_default();
                 // FXServer's fields, then VI:MP's chat: the clients' /help lists these commands and sends them here.
                 Some(format!(
-                    "{{\"enhancedHostSupport\":false,\"resources\":[{}],\"server\":{},\"vars\":{{{}}},\"version\":0,\"vimpChat\":{{\"commands\":[{}]}}}}",
+                    "{{\"enhancedHostSupport\":false,{icon}\"resources\":[{}],\"server\":{},\"vars\":{{{}}},\"version\":0,\"vimpChat\":{{\"commands\":[{}]}}}}",
                     res.join(","),
                     esc(&format!("VI:MP {}", self.version)),
                     vars.join(","),
@@ -269,7 +326,11 @@ fn answer(p: Pending, info_now: &mut Option<Info>, info: &impl Fn() -> Info) {
     if method == "GET" {
         if let Some(hex) = bare.strip_prefix("/vimp/file/") {
             let file = sha256::from_hex(hex).and_then(|h| info_now.get_or_insert_with(info).files.by_hash.get(&h).cloned());
-            return send_file(s, file);
+            return send_file(s, file, "application/octet-stream");
+        }
+        // The icon is as public as info.json: a list shows a locked server's too.
+        if bare == "/icon.png" {
+            return send_file(s, info_now.get_or_insert_with(info).icon.as_ref().map(|i| i.png.clone()), "image/png");
         }
     }
     let body = if method == "GET" { info_now.get_or_insert_with(info).respond(&path) } else { None };
@@ -290,7 +351,7 @@ fn answer(p: Pending, info_now: &mut Option<Info>, info: &impl Fn() -> Info) {
 }
 
 /// Sends one client file (404 if there is no such file, 503 when MAX_SENDING are going out), on a thread of its own.
-fn send_file(mut s: TcpStream, file: Option<Arc<Vec<u8>>>) {
+fn send_file(mut s: TcpStream, file: Option<Arc<Vec<u8>>>, kind: &'static str) {
     let head = |status: &str, len: usize, kind: &str| {
         format!(
             "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {len}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
@@ -310,7 +371,7 @@ fn send_file(mut s: TcpStream, file: Option<Arc<Vec<u8>>>) {
     }
     let spawned = std::thread::Builder::new().name("http-file".into()).spawn(move || {
         let _ = s.set_write_timeout(Some(FILE_WRITE_WAIT));
-        if s.write_all(head("200 OK", bytes.len(), "application/octet-stream").as_bytes()).is_ok() {
+        if s.write_all(head("200 OK", bytes.len(), kind).as_bytes()).is_ok() {
             let _ = s.write_all(&bytes);
         }
         SENDING.fetch_sub(1, Ordering::SeqCst);
@@ -392,6 +453,63 @@ mod tests {
         );
         assert!(get(format!("/vimp/file/{}", "0".repeat(64))).starts_with("HTTP/1.1 404"));
         assert!(get("/vimp/file/nothex".into()).starts_with("HTTP/1.1 404"));
+    }
+
+    #[test]
+    fn server_icon() {
+        // A PNG's first 24 bytes are all the check reads.
+        let png = |w: u32, h: u32| {
+            let mut b = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+            b.extend(w.to_be_bytes());
+            b.extend(h.to_be_bytes());
+            b
+        };
+        assert_eq!(check_icon(&png(96, 96)), Ok(()));
+        assert_eq!(check_icon(&png(16, 16)).and(check_icon(&png(256, 256))), Ok(()));
+        assert!(check_icon(&png(96, 64)).unwrap_err().contains("square"));
+        assert!(check_icon(&png(8, 8)).is_err() && check_icon(&png(512, 512)).is_err());
+        assert_eq!(check_icon(b"GIF89a.................."), Err("not a PNG image".into()));
+        let mut big = png(96, 96);
+        big.resize(ICON_MAX_BYTES + 1, 0);
+        assert!(check_icon(&big).is_err() && Icon::new(big).is_err());
+
+        // The version is the picture's: the same file the same one, another file another.
+        let icon = Arc::new(Icon::new(png(96, 96)).unwrap());
+        assert_eq!(icon.version, sha256::hex(&sha256::sha256(&png(96, 96)))[..12]);
+        assert_ne!(icon.version, Icon::new(png(64, 64)).unwrap().version);
+
+        // info.json says which picture, and stays small; without an icon it says nothing of one.
+        let with = Info { version: "0.3.0".into(), max: 8, icon: Some(icon.clone()), ..Default::default() };
+        let info = with.respond("/info.json").unwrap();
+        assert!(info.starts_with(&format!(r#"{{"enhancedHostSupport":false,"iconVersion":"{}","resources":[]"#, icon.version)), "{info}");
+        assert!(info.len() < 300, "{info}");
+        assert!(!Info::default().respond("/info.json").unwrap().contains("icon"));
+
+        // /icon.png: the file as it is, also on a server with a password; 404 on a server with no icon.
+        let get = |info: Info| {
+            let mut h = Http::bind("127.0.0.1:0").unwrap();
+            let addr = h.listener.local_addr().unwrap();
+            let t = std::thread::spawn(move || {
+                let mut s = TcpStream::connect(addr).unwrap();
+                s.write_all(b"GET /icon.png HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+                let mut out = Vec::new();
+                s.read_to_end(&mut out).unwrap();
+                out
+            });
+            for _ in 0..400 {
+                h.poll(|| info.clone());
+                if t.is_finished() {
+                    return t.join().unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("no answer");
+        };
+        let ok = get(Info { icon: Some(icon.clone()), password: Some("secreto".into()), ..Default::default() });
+        let head = String::from_utf8_lossy(&ok[..ok.len() - icon.png.len()]).to_string();
+        assert!(head.starts_with("HTTP/1.1 200 OK") && head.contains("Content-Type: image/png") && head.ends_with("\r\n\r\n"), "{head}");
+        assert!(ok.ends_with(&icon.png));
+        assert!(get(Info::default()).starts_with(b"HTTP/1.1 404"));
     }
 
     #[test]
