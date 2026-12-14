@@ -42,6 +42,7 @@ struct State {
     uint64_t lastIntruderStart = 0, lastIntruderRan = 0;  // the last one: when it started, how long it ran
     bool release = false;              // a story script was ended: give the player back (cameras, tasks)
     bool released = false;             // done once: the story starts its script again every second or so
+    bool cams = false;                 // a story script was ended: its cameras off (every time; a save's script comes back with its opening shot)
     // the story's map icons
     bool blips = true;                 // freeroam_blips=0: leave them
     uint64_t blipNext = 0;
@@ -145,6 +146,7 @@ void scanScripts(uint64_t now) {
             if (g.killed % 100 == 0) logf("freeroam: ended script %08X (thread %d), %d times so far", h, id, g.killed + 1);
             ++g.killed;
             if (!g.released) g.release = true;
+            g.cams = true;
         }
     }
     // The list without the scripts we end over and over: they would flood the log.
@@ -204,15 +206,19 @@ void place(Ped me, uint64_t now) {
 // are not script blips: DOES_BLIP_EXIST says no to every one of them, so no native lists them. The pool is read
 // instead (game 1.0.2.1; the read site's bytes are checked first, and without them the icons are left alone): each
 // blip in use has its id ((slot << 8) | generation) and its type, the joaat of its style's name. Those of
-// blip_style_mission get the game's own "hidden" modifier with BLIP_ADD_MODIFIER, which does take their ids. Every
-// 2 s, for the ones the story adds later. Shops, the safehouse and the players' blips (blips.h) are other types.
+// blip_style_mission (and the story's timed one) get the game's own "hidden" modifier with BLIP_ADD_MODIFIER, which
+// does take their ids. A shop the story points at carries blip_modifier_mission (a pink pin): that modifier is taken
+// off and the shop shows as any other. Every 2 s, for the ones the story adds later. Shops, the safehouse and the
+// players' blips (blips.h) are other types and stay.
 // The pool's address and the blip's layout are the ones viper documents (viper-layout, game.rs: BLIP_POOL, blip::ID,
 // blip::TYPE, blip::STYLES), GPL-3.0-or-later.
 constexpr uintptr_t kBlipPoolSite = 0x00C1C166, kBlipPool = 0x07BC6828;  // `mov rcx, [rip+X]`, X = the pool
 constexpr uint8_t kBlipPoolSiteBytes[] = {0x48, 0x8B, 0x0D, 0xBB, 0xA6, 0xFA, 0x06};
 constexpr uint32_t kBlipSize = 336, kBlipType = 136, kBlipStyleCount = 68, kBlipStyles = 72, kBlipId = 320, kBlipRemoving = 330;
 constexpr Hash kStyleMission = 0x63B83205;  // joaat "blip_style_mission"
-constexpr Hash kModifierHidden = 0xB946AEF0;  // joaat "blip_modifier_hidden"
+constexpr Hash kStyleTimed = 0x50A12A3A;    // name not known: the story's grey icon with a clock
+constexpr Hash kModifierMission = 0x847B687A;  // joaat "blip_modifier_mission": on other styles the story uses
+constexpr Hash kModifierHidden = 0xB946AEF0;   // joaat "blip_modifier_hidden"
 
 // 1: the pool is where this build has it. 0: another build, nothing is read.
 int guardedBlipPoolKnown() {
@@ -222,7 +228,7 @@ int guardedBlipPoolKnown() {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
 
-// Hides the story's blips that are not hidden yet; how many it hid, -1 on a fault or a pool that does not look right.
+// Hides the story's blips that are not hidden yet; how many it changed, -1 on a fault or a pool that does not look right.
 int guardedHideStoryBlips() {
     int hidden = 0;
     __try {
@@ -234,13 +240,20 @@ int guardedHideStoryBlips() {
         for (uint32_t i = 0; i < capacity; ++i) {
             uintptr_t b = storage + static_cast<uintptr_t>(i) * size;
             uint32_t id = *reinterpret_cast<uint32_t*>(b + kBlipId);
-            if (!id || *reinterpret_cast<uint32_t*>(b + kBlipType) != kStyleMission || *reinterpret_cast<uint8_t*>(b + kBlipRemoving)) continue;
+            if (!id || *reinterpret_cast<uint8_t*>(b + kBlipRemoving)) continue;
+            uint32_t type = *reinterpret_cast<uint32_t*>(b + kBlipType);
             uint32_t styles = *reinterpret_cast<uint32_t*>(b + kBlipStyleCount);
             const uint32_t* style = *reinterpret_cast<const uint32_t**>(b + kBlipStyles);
-            bool already = false;
-            for (uint32_t k = 0; style && k < styles && k < 16; ++k) already = already || style[k] == kModifierHidden;
-            if (already) continue;
-            if (vh::invoke<BOOL>(0x40E921D099D2C9B5ull, static_cast<int>(id), kModifierHidden)) ++hidden;  // BLIP_ADD_MODIFIER
+            bool story = type == kStyleMission || type == kStyleTimed, marked = false, already = false;
+            for (uint32_t k = 0; style && k < styles && k < 16; ++k) {
+                marked = marked || style[k] == kModifierMission;
+                already = already || style[k] == kModifierHidden;
+            }
+            if (story && !already) {
+                if (vh::invoke<BOOL>(0x40E921D099D2C9B5ull, static_cast<int>(id), kModifierHidden)) ++hidden;  // BLIP_ADD_MODIFIER
+            } else if (!story && marked) {
+                if (vh::invoke<BOOL>(0xC2873E904FA62842ull, static_cast<int>(id), kModifierMission)) ++hidden;  // BLIP_REMOVE_MODIFIER
+            }
         }
         return hidden;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
@@ -262,7 +275,7 @@ void hideStoryBlips(uint64_t now) {
     }
     if (hidden) {
         g.blipHidden += hidden;
-        logf("freeroam: map icons: %d of the story's hidden (%d so far; freeroam_blips=0 leaves them)", hidden, g.blipHidden);
+        logf("freeroam: map icons: %d of the story's hidden or unmarked (%d so far; freeroam_blips=0 leaves them)", hidden, g.blipHidden);
     }
 }
 
@@ -312,6 +325,10 @@ void step(Ped me, uint64_t now) {
         logf("freeroam: script cameras off, player tasks cleared");
         g.placed = false;
         g.tries = 0;
+    }
+    if (g.cams) {
+        g.cams = false;
+        CAM::RENDER_SCRIPT_CAMS(FALSE, FALSE, 0, TRUE, FALSE, 0);
     }
     if (!g.placed && (g.haveLocalSpawn || g.serverSpawn)) place(me, now);
     hideStoryBlips(now);
