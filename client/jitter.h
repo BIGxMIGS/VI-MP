@@ -153,7 +153,8 @@ struct ClockSlew {
 };
 
 // How often a sender really sends (ms), from the times on its last poses (its clock, oldest first): the median gap
-// of the last ~20, gaps of 500 ms or more (a pause) left out, 20..100. Too few poses: 50 (20 Hz, the default rate).
+// of the last ~20, gaps of 500 ms or more (a pause) left out, 5..100 (vimp_pose_hz goes up to 128, 7.8 ms; 20 was the
+// floor up to 60 Hz and drew a 128 Hz sender 12 ms further back than it is). Too few poses: 50 (20 Hz, the default).
 // On a server with vimp_pose_hz 30 a player on an older client still sends every 50 ms; using our own 33 ms for it
 // drew it 17 ms too close to its newest pose.
 inline int senderInterval(const uint32_t* times, size_t n) {
@@ -166,7 +167,7 @@ inline int senderInterval(const uint32_t* times, size_t n) {
     }
     if (m < 4) return 50;
     std::nth_element(gaps, gaps + m / 2, gaps + m);
-    return std::max(20, std::min(gaps[m / 2], 100));
+    return std::max(5, std::min(gaps[m / 2], 100));
 }
 
 }  // namespace jitter

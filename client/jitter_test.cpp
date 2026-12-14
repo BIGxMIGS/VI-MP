@@ -202,6 +202,12 @@ void intervalTests() {
     CHECK(jitter::senderInterval(t.data(), t.size()) == 33 || jitter::senderInterval(t.data(), t.size()) == 34);  // 30 Hz
     CHECK(jitter::senderInterval(t.data(), 3) == 50);            // too few: the default
     t.clear();
+    for (uint32_t i = 0; i < 30; ++i) t.push_back(1000 + (i * 1000) / 128);  // 128 Hz: 7 and 8 ms
+    CHECK(jitter::senderInterval(t.data(), t.size()) == 8);
+    t.clear();
+    for (uint32_t i = 0; i < 30; ++i) t.push_back(1000 + i * 2);  // faster than any vimp_pose_hz: the floor
+    CHECK(jitter::senderInterval(t.data(), t.size()) == 5);
+    t.clear();
     for (uint32_t i = 0; i < 20; ++i) t.push_back(5000 + i * 50 + (i >= 10 ? 2000 : 0));  // a 2 s pause in the middle
     CHECK(jitter::senderInterval(t.data(), t.size()) == 50);     // the pause is not a rate
     t.clear();

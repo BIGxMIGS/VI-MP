@@ -204,7 +204,8 @@ fn tick_rate_and_range_stay_within_limits_and_welcome_says_the_rate() {
     let mut c = Config::default();
     assert_eq!((c.tick_hz, c.range_in, c.range_out), (20, 300.0, 350.0));
     assert_eq!(c.set_tick_hz(5), vimp_proto::MIN_TICK_HZ);
-    assert_eq!(c.set_tick_hz(120), vimp_proto::MAX_TICK_HZ);
+    assert_eq!(c.set_tick_hz(200), vimp_proto::MAX_TICK_HZ);
+    assert_eq!(c.set_tick_hz(128), 128);
     assert_eq!(c.set_range(20.0), vimp_proto::MIN_RANGE);
     assert_eq!(c.set_range(600.0), 600.0);
     assert_eq!(c.range_out, 650.0);

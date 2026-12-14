@@ -31,12 +31,16 @@ pub const MAGIC: [u8; 2] = *b"VM";
 pub const VERSION: u16 = 2;
 pub const DEFAULT_PORT: u16 = 7788;
 /// The server's tick rate: snapshots of poses per second. WELCOME tells the client; the client sends its
-/// own pose 20 times a second whatever this is, so above 20 a snapshot often repeats the last one.
+/// own pose vimp_pose_hz times a second (20 by default) whatever this is, so above that a snapshot often repeats the
+/// last one.
 pub const DEFAULT_TICK_HZ: u16 = 20;
 /// Below 10 Hz the gap between snapshots (100 ms) nears the client's interpolation delay (delay_ms, 120).
 pub const MIN_TICK_HZ: u16 = 10;
-/// 60: for servers that want the poses each player's frames give (vimp_tick_hz with vimp_pose_hz); 30 until 0.2.8.
-pub const MAX_TICK_HZ: u16 = 60;
+/// 128: for servers that want to try high rates (vimp_tick_hz with vimp_pose_hz); 30 until 0.2.8, 60 until 0.3.1.
+pub const MAX_TICK_HZ: u16 = 128;
+/// The most poses a second a client sends (`setr vimp_pose_hz`, client/vimp.cpp reads it, 10 to this). Never more
+/// than one a frame: a game at 60 fps sends 60 even when the server asks 128. Clients before 0.3.1 stop at 60.
+pub const MAX_POSE_HZ: u16 = 128;
 
 /// Orders two VI:MP versions such as "0.2.8", "0.2.9-beta.1", "0.2.9-beta.10": by major, minor and patch, then a
 /// release above its betas, then the betas by number. None: one of them is not such a version.

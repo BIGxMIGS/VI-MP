@@ -359,7 +359,8 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 
 | Convar | Default | Units / values | Description |
 |---|---|---|---|
-| `vimp_tick_hz` | `20` | **Hz** (`5..60`) | Server snapshot tick rate. |
+| `vimp_tick_hz` | `20` | **Hz** (`10..128`) | Server snapshot tick rate. |
+| `vimp_pose_hz` (`setr`) | `20` | **Hz** (`10..128`) | Poses a second each client sends; at most one a frame, clients before 0.3.1 stop at 60. |
 | `vimp_relay` | `instant` | `instant` \| `tick` | Relay player poses immediately (`instant`) or on snapshot ticks. |
 | `vimp_relay_batch_ms` | `10` | **ms** (`0..50`) | Relay coalescing window (`0` = no batching). |
 | `vimp_recv_batch` | `64` | datagrams (`1..1024`) | Max UDP datagrams drained per server loop pass. |

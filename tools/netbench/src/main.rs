@@ -8,7 +8,7 @@
 //! the same seeded runs.
 //!
 //!   vimp-netbench [--profile lan|good|normal|bad|awful|all] [--players N] [--secs S] [--seed K]
-//!                 [--delay adaptive|<ms>] [--tick HZ] [--relay instant|tick] [--csv]
+//!                 [--delay adaptive|<ms>] [--tick HZ] [--pose-hz HZ] [--fps LO-HI] [--relay instant|tick] [--csv]
 
 mod net;
 mod play;
@@ -40,6 +40,10 @@ struct Opts {
     delay_pct: f64,
     delay_margin: f32,
     tick: u16,
+    /// setr vimp_pose_hz: poses a second each client sends (never more than one a frame).
+    pose_hz: u16,
+    /// The games' frame rates, lowest and highest (each client gets one in between).
+    fps: (f64, f64),
     instant: bool,
     csv: bool,
     // Phase 0 options (N1..N12)
@@ -71,6 +75,8 @@ impl Default for Opts {
             delay_pct: 0.9,
             delay_margin: 10.0,
             tick: 20,
+            pose_hz: 20,
+            fps: (45.0, 90.0),
             instant: true,
             csv: false,
             net_batch: false,
@@ -112,6 +118,12 @@ fn parse_args() -> Result<Opts, String> {
             "--delay-pct" => o.delay_pct = v()?.parse().map_err(|_| "--delay-pct 0..1")?,
             "--delay-margin" => o.delay_margin = v()?.parse().map_err(|_| "--delay-margin MS")?,
             "--tick" => o.tick = v()?.parse().map_err(|_| "--tick HZ")?,
+            "--pose-hz" => o.pose_hz = v()?.parse().map_err(|_| "--pose-hz HZ")?,
+            "--fps" => {
+                let f = v()?;
+                let (lo, hi) = f.split_once('-').unwrap_or((&f, &f));
+                o.fps = (lo.parse().map_err(|_| "--fps LO-HI")?, hi.parse().map_err(|_| "--fps LO-HI")?);
+            }
             "--relay" => o.instant = v()? == "instant",
             "--csv" => o.csv = true,
             "--net-batch" => o.net_batch = true,
@@ -200,7 +212,8 @@ struct Player {
     /// Its game's frames: the next one, and when it last sent a pose.
     next_frame: u64,
     frame_ms: f64,
-    last_send: u64,
+    /// When its next pose goes (ms), as client/vimp.cpp's g_nextPose: every 1000 / pose_hz on average.
+    next_pose: f64,
     skew: u64,
     shooter: bool,
     joined_at: Option<u64>,
@@ -267,9 +280,9 @@ impl Run {
                 t_off: (rng.next_u64() % rec_len),
                 shift: [(ang.cos() * r) as f32, (ang.sin() * r) as f32, 0.0],
                 next_frame: rng.next_u64() % 17,
-                // 45 to 90 fps, as games run.
-                frame_ms: 1000.0 / (45.0 + rng.f() * 45.0),
-                last_send: 0,
+                // 45 to 90 fps by default, as games run.
+                frame_ms: 1000.0 / (opts.fps.0 + rng.f() * (opts.fps.1 - opts.fps.0)),
+                next_pose: 0.0,
                 skew: 1_000_000 * (i as u64 + 1) + 37,
                 shooter: i % 4 == 0,
                 joined_at: None,
@@ -374,8 +387,9 @@ impl Run {
             }
         }
         self.core.poll(now);
-        let tick_ms = (1000 / self.opts.tick.max(1) as u64).max(1);
-        if now.is_multiple_of(tick_ms) {
+        // The tick on the exact rate (128 Hz: 7 or 8 ms), as the server's loop does it in microseconds.
+        let hz = self.opts.tick.max(1) as u64;
+        if now == 0 || now * hz / 1000 != (now - 1) * hz / 1000 {
             self.core.step(now);
         }
         let out = self.core.take_out();
@@ -397,7 +411,7 @@ impl Run {
         self.now += 1;
     }
 
-    /// One game frame of player `i`: send its pose when 50 ms have passed, shots, node changes; draw the others.
+    /// One game frame of player `i`: send its pose when due (pose_hz), shots, node changes; draw the others.
     fn frame(&mut self, i: usize) {
         let now = self.now;
         let l = now + self.pl[i].skew;
@@ -429,8 +443,10 @@ impl Run {
                 c.set_node(id, NODE_WEAPON, vec![0; 9]);
                 c.set_node(id, NODE_HEALTH, vec![200, 0, 0]);
             }
-            if now.saturating_sub(self.pl[i].last_send) >= 50 {
-                self.pl[i].last_send = now;
+            if now as f64 >= self.pl[i].next_pose {
+                // As vimp.asi: on average every `every` ms whatever the frame rate, at most one a frame.
+                let every = 1000.0 / self.opts.pose_hz.clamp(10, vimp_proto::MAX_POSE_HZ) as f64;
+                self.pl[i].next_pose = (self.pl[i].next_pose + every).max(now as f64 + every / 2.0);
                 let p = self.truth(i, now);
                 self.pl[i].cl.send_move(id, p, l);
                 if self.pl[i].shooter && self.rng.chance(0.15) {
@@ -650,7 +666,7 @@ fn main() {
             }
             eprintln!(
                 "vimp-netbench [--profile lan|good|normal|bad|awful|all] [--players N] [--secs S] [--seed K] \
-                 [--delay adaptive|<ms>] [--tick HZ] [--relay instant|tick] [--csv]"
+                 [--delay adaptive|<ms>] [--tick HZ] [--pose-hz HZ] [--fps LO-HI] [--relay instant|tick] [--csv]"
             );
             std::process::exit(2);
         }

@@ -313,10 +313,10 @@ The main `vimp_*` convars (`set` in `server.cfg`; the `setr` ones are also sent 
 | `vimp_npc_damage` | `on` | Hits on a shared person go to its owner; off: copies cannot be hurt. |
 | `vimp_spawn` | the game's start | Where freeroam players start: `x,y,z` or `x,y,z,heading`. |
 | `vimp_range` | `300` | Metres within which players see each other (50 to 1000). |
-| `vimp_tick_hz` | `20` | Snapshots a second the server sends (10 to 30). |
+| `vimp_tick_hz` | `20` | Snapshots a second the server sends (10 to 128). With `vimp_relay instant` poses do not wait for it. |
 | `vimp_relay` | `instant` | Poses and events go on as they come (`instant`) or with the next snapshot (`tick`). |
 | `vimp_relay_batch_ms` | `10` | With `instant`: poses within this many ms go on together (0 to 50). |
-| `vimp_pose_hz` (`setr`) | `20` | How often clients send their pose (10 to 30). |
+| `vimp_pose_hz` (`setr`) | `20` | Poses a second each client sends (10 to 128). The server decides, its players follow; never more than one a frame (a game at 60 fps sends 60), and clients before 0.3.1 stop at 60. Above 60, lower `vimp_delay_ms` too, or the copies are drawn as late as before. |
 | `vimp_delay_ms` (`setr`) | the client's `delay_ms` | The least interpolation delay on this server (30 to 400 ms). |
 | `vimp_builtin_ui` (`setr`) | `on` | `off`: VI:MP's own name tags, player list, notices, chat, voice chip and badge are not drawn for this server's players. Each has its own: `vimp_ui_tags`, `vimp_ui_players`, `vimp_ui_notices`, `vimp_ui_chat`, `vimp_ui_voice`, `vimp_ui_badge`. |
 | `vimp_personal` (`setr`) | `on` | `0`: the players' own pages from resources.vimp.app are not shown on this server (their themes still are). See docs/RESOURCES.md. |

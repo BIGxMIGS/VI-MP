@@ -120,7 +120,8 @@ The settings most servers touch (all of them, with defaults, are in
 | `vimp_world_mode` | `empty` | `empty`: players only; `local`: each game keeps its own people and traffic |
 | `vimp_spawn` | the game's start | Where players start: `x,y,z[,heading]` |
 | `vimp_range` | `300` | Metres within which players see each other (50 to 1000) |
-| `vimp_tick_hz` | `20` | Snapshots a second (10 to 60) |
+| `vimp_tick_hz` | `20` | Snapshots a second (10 to 128) |
+| `setr vimp_pose_hz` | `20` | Poses a second each player's game sends (10 to 128); the players follow the server. At most one a frame, and games before 0.3.1 stop at 60. More costs upload and download for everyone: see the README |
 | `vimp_min_client_version` | `server` | The oldest game version let in ([below](#7-versions-and-updates)) |
 | `vimp_server_log` | `off` | Keep the console in `server-logs/`, one file per start |
 | `vimp_db` | `vimp.db` | Where resources keep their data (SQLite) |

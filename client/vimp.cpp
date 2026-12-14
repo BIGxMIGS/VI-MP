@@ -1346,16 +1346,18 @@ std::string g_refused;
 std::string g_connecting;  // what the server's scripts show while they decide about us (CONNECTING)
 std::map<uint16_t, Remote> g_remotes;
 uint64_t g_lastHello = 0, g_lastPose = 0, g_lastPong = 0;
-uint64_t g_nextPose = 0;  // when our next pose goes: every g_poseMs on average, whatever the frame rate
+double g_nextPose = 0;  // when our next pose goes: every g_poseEvery ms on average, whatever the frame rate
 // The server may set both with replicated convars (setr in its server.cfg), so its players need not touch vimp.ini:
-//   vimp_pose_hz  10..60 : how often we send our pose (default 20, 50 ms). 30: 33 ms, the copies 17 ms fresher; 60: one
-//                          a frame at 60 fps (never more than one a frame: a player at 10 fps sends 10). Up to 30 before.
+//   vimp_pose_hz  10..128: how often we send our pose (default 20, 50 ms). 30: 33 ms, the copies 17 ms fresher; 60: one
+//                          a frame at 60 fps; 128: one every 7.8 ms (never more than one a frame: a player at 60 fps
+//                          sends 60 whatever the server asks, at 10 fps 10). Up to 30 until 0.2.8, up to 60 until 0.3.1.
 //   vimp_delay_ms 30..400: the least interpolation delay (delay_ms), in place of vimp.ini's while on that server.
 //   vimp_trim_max_m 0..0.05: trim_max_m (follow.h), in place of vimp.ini's.
 //   vimp_catchup_rate 0.5..5: catchup_rate, in place of vimp.ini's. 12-12 ghost test (a bot repeating a player 2 m aside,
 //                 straight runs): at 1.5 a running copy stayed 2.1-2.5 m behind, at 3 0.3-0.4 m; slid in both.
 // Read once a second (applyServerSync); back to 50 ms and vimp.ini's delay when the server sets none.
-int g_poseMs = 50;
+int g_poseMs = 50;          // that interval rounded, for the delay (jitter.h)
+double g_poseEvery = 50.0;  // and exact: 128 Hz is 7.8125 ms, not 8 (125 Hz)
 int g_iniDelayMs = -1;    // vimp.ini's delay_ms, kept while a server's vimp_delay_ms is in force
 float g_iniCatchup = -1;  // vimp.ini's catchup_rate, kept while a server's vimp_catchup_rate is in force
 float g_iniTrim = -1;     // vimp.ini's trim_max_m, kept while a server's vimp_trim_max_m is in force
@@ -1389,8 +1391,12 @@ struct OwnShots { uint32_t sent = 0, sentNew = 0, capped = 0; } g_ownShots;  // 
 int32_t g_sentHealth = INT32_MIN;  // health | dead << 16
 uint64_t g_lastHealthSent = 0, g_lastShotSent = 0;
 uint8_t g_lastLocalFlags = 0;
-float g_prevPos[3] = {0, 0, 0};
-uint64_t g_prevPosT = 0;
+// Our last poses sent (time, position), newest last: the velocity is taken over at least VEL_SPAN_MS, not only since
+// the last pose. At 128 Hz a pose is 7.8 ms after the last; 1 ms of rounding on the clock was 13 % of the speed.
+struct SentAt { uint64_t t; float pos[3]; };
+constexpr uint64_t VEL_SPAN_MS = 30;
+SentAt g_sentPos[16];
+size_t g_sentPosN = 0;
 
 // Milliseconds on GetTickCount64's scale, from the performance counter. GetTickCount64 moves in steps of 15.6 ms:
 // our poses were stamped up to 15 ms off, their velocity (metres over those steps) was up to 30 % off at 20 Hz, a
@@ -1584,11 +1590,13 @@ void applyServerSync(uint64_t now) {
     if (now < g_syncReadAt) return;
     g_syncReadAt = now + 1000;
     applyServerUi();
-    int hz = convarInt("vimp_pose_hz", 10, 60);
-    int poseMs = hz > 0 ? (1000 + hz / 2) / hz : 50;
-    if (poseMs != g_poseMs) {
-        logf("sync: poses every %d ms (%s)", poseMs, hz > 0 ? "server's vimp_pose_hz" : "default");
-        g_poseMs = poseMs;
+    int hz = convarInt("vimp_pose_hz", 10, 128);
+    double every = hz > 0 ? 1000.0 / hz : 50.0;
+    if (every != g_poseEvery) {
+        logf("sync: poses %d a second, every %.1f ms (%s; at most one a frame)", hz > 0 ? hz : 20, every,
+             hz > 0 ? "server's vimp_pose_hz" : "default");
+        g_poseEvery = every;
+        g_poseMs = std::max(1, static_cast<int>(every + 0.5));
     }
     int d = convarInt("vimp_delay_ms", 30, 400);
     if (d > 0) {
@@ -7386,22 +7394,36 @@ void tickBody() {
     g_step = "our pose";
     applyServerSync(now);
     if (me.valid() && now >= g_nextPose) {
-        // 20 Hz on average (g_poseMs 50): at 60 fps every third frame; at 45 fps 44 then 66 ms, not 66 every time (15 Hz).
-        g_nextPose = std::max(g_nextPose + static_cast<uint64_t>(g_poseMs), now + static_cast<uint64_t>(g_poseMs / 2));
+        // 20 Hz on average (g_poseEvery 50): at 60 fps every third frame; at 45 fps 44 then 66 ms, not 66 every time (15
+        // Hz). Above the frame rate: one a frame (the next is already due).
+        g_nextPose = std::max(g_nextPose + g_poseEvery, static_cast<double>(now) + g_poseEvery / 2);
         Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
         Pose p;
         p.pos[0] = at.x;
         p.pos[1] = at.y;
         p.pos[2] = at.z;
         p.heading = ENTITY::GET_ENTITY_HEADING(me);
-        if (g_prevPosT && now > g_prevPosT) {
-            float dt = static_cast<float>(now - g_prevPosT) / 1000.0f;
-            for (int k = 0; k < 3; ++k) p.vel[k] = (p.pos[k] - g_prevPos[k]) / dt;
+        // From the newest pose sent at least VEL_SPAN_MS ago (at 20 Hz the last one, 50 ms, as before), else the oldest.
+        const SentAt* from = nullptr;
+        for (size_t i = g_sentPosN; i-- > 0;) {
+            if (g_sentPos[i].t >= now) continue;
+            from = &g_sentPos[i];
+            if (now - g_sentPos[i].t >= VEL_SPAN_MS) break;
+        }
+        if (from && now - from->t > 1000) from = nullptr;  // a pause: no speed from that far back
+        if (from) {
+            float dt = static_cast<float>(now - from->t) / 1000.0f;
+            for (int k = 0; k < 3; ++k) p.vel[k] = (p.pos[k] - from->pos[k]) / dt;
             float s2 = p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1];
             if (s2 > 100.0f * 100.0f) p.vel[0] = p.vel[1] = p.vel[2] = 0;  // a teleport, not a speed
         }
-        std::memcpy(g_prevPos, p.pos, sizeof g_prevPos);
-        g_prevPosT = now;
+        if (g_sentPosN == sizeof g_sentPos / sizeof g_sentPos[0]) {
+            std::memmove(g_sentPos, g_sentPos + 1, sizeof g_sentPos - sizeof g_sentPos[0]);
+            g_sentPosN--;
+        }
+        g_sentPos[g_sentPosN].t = now;
+        std::memcpy(g_sentPos[g_sentPosN].pos, p.pos, sizeof p.pos);
+        g_sentPosN++;
         p.flags = duckWatch(me, stateFlags(me), now);
         // The jump: IS_PED_JUMPING or rising fast on foot (jump_vz); the motion node goes from here too.
         bool jumped = false;
