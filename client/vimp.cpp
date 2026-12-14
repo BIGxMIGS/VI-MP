@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "natives.h"
+#include "trace.h"
 #include "wire.h"
 #include "follow.h"
 #include "interp.h"
@@ -497,6 +498,8 @@ void logf(const char* fmt, ...) {
     vsnprintf(line, sizeof line, fmt, a);
     va_end(a);
     g_conLog.push(line);
+    trace::onLogLine(line);
+    if (trace::skipsLegacyLog()) return;
     if (!g_log) g_log = _fsopen((g_dir + g_logName).c_str(), "w", _SH_DENYNO);
     if (g_log) {
         SYSTEMTIME t;
@@ -1076,6 +1079,34 @@ void loadSettings() {
                           "0"
 #endif
                           ) == "1";
+    {
+        const bool traceDefault = g_cfg.dev;
+        const bool traceOn = iniString("trace", traceDefault ? "1" : "0") == "1";
+        trace::Options to;
+        to.enabled = traceOn;
+        const std::string traceBase = logBase(g_logName);
+        std::string tf = iniString("trace_file", "");
+        to.file = g_dir + (tf.empty() ? traceBase + ".trace.jsonl" : tf);
+        to.legacyLog = iniString("trace_legacy_log", "1") != "0";
+        const std::string lvl = iniString("trace_level", "info");
+        if (lvl == "error")
+            to.minLevel = trace::Level::Error;
+        else if (lvl == "warn")
+            to.minLevel = trace::Level::Warn;
+        else if (lvl == "debug")
+            to.minLevel = trace::Level::Debug;
+        else
+            to.minLevel = trace::Level::Info;
+        int snapHz = std::atoi(iniString("trace_snapshot_hz", g_cfg.debug ? "2" : "0").c_str());
+        if (snapHz < 0) snapHz = g_cfg.debug ? 2 : 0;
+        to.snapshotHz = snapHz;
+        to.csvCompat = iniString("trace_csv", g_cfg.vista ? "1" : "0") == "1";
+        trace::configure(to, traceBase);
+        trace::setServerClock(logServerTime);
+        if (traceOn)
+            logf("trace: %s (legacy_log %d, level %s, snapshot_hz %d, csv %d)", to.file.c_str(), (int)to.legacyLog,
+                 lvl.c_str(), snapHz, (int)to.csvCompat);
+    }
     if (!g_cfg.dev) {
         std::string off;
         auto drop = [&](bool& on, const char* what) { if (on) { off += std::string(" ") + what; on = false; } };
@@ -2968,6 +2999,11 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             if (!g_clock.have) {
                 g_clock.offset = static_cast<int64_t>(serverMs) - static_cast<int64_t>(now);
                 g_clock.have = true;
+                char clockData[160];
+                std::snprintf(clockData, sizeof clockData,
+                              "{\"offset_ms\":%lld,\"server_ms\":%u,\"rtt_ms\":%d}", static_cast<long long>(g_clock.offset),
+                              serverMs, g_clock.rttMs);
+                trace::emit(trace::Level::Info, "net", "clock.sync", "server clock synced", clockData);
             }
             g_sentModel = 0;  // tell this server our model
             g_sentVeh = -1;
@@ -3439,15 +3475,31 @@ void probe(Ped me, uint64_t now) {
 // ---- recording (hito 2) --------------------------------------------------------------------------
 FILE* g_rec = nullptr;
 void recordPose(uint64_t now, const Pose& p, uint64_t model) {
+    if (!g_cfg.record && !trace::enabled()) return;
+    if (trace::enabled()) {
+        uint32_t srv = 0;
+        const bool haveSrv = logServerTime(srv);
+        char data[384];
+        std::snprintf(data, sizeof data,
+                      "{\"t_wall_ms\":%llu,\"t_srv_ms\":%u,\"have_srv\":%s,\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"heading\":%.2f,"
+                      "\"vx\":%.3f,\"vy\":%.3f,\"vz\":%.3f,\"flags\":%u,\"model\":\"0x%016llX\"}",
+                      (unsigned long long)now, haveSrv ? srv : 0u, haveSrv ? "true" : "false", p.pos[0], p.pos[1], p.pos[2],
+                      p.heading, p.vel[0], p.vel[1], p.vel[2], p.flags, (unsigned long long)model);
+        trace::samplePose(now, srv, haveSrv, data);
+    }
     if (!g_cfg.record) return;
     if (!g_rec) {
         std::string safe;
         for (char c : g_cfg.name) safe += (isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') ? c : '_';
-        g_rec = _fsopen((g_dir + "vimp-rec-" + safe + ".csv").c_str(), "w", _SH_DENYNO);
-        if (!g_rec) return;
-        fprintf(g_rec, "t_ms,x,y,z,heading,vx,vy,vz,flags,model\n");
-        logf("record: writing vimp-rec-%s.csv", safe.c_str());
+        const bool csv = trace::csvCompat();
+        if (csv) {
+            g_rec = _fsopen((g_dir + "vimp-rec-" + safe + ".csv").c_str(), "w", _SH_DENYNO);
+            if (!g_rec) return;
+            fprintf(g_rec, "t_ms,x,y,z,heading,vx,vy,vz,flags,model\n");
+        }
+        logf("record: %s vimp-rec-%s.csv", csv ? "writing" : "samples in trace only (trace_csv=1 for csv)", safe.c_str());
     }
+    if (!g_rec) return;
     fprintf(g_rec, "%llu,%.3f,%.3f,%.3f,%.2f,%.3f,%.3f,%.3f,%u,0x%016llX\n", (unsigned long long)now, p.pos[0],
             p.pos[1], p.pos[2], p.heading, p.vel[0], p.vel[1], p.vel[2], p.flags, (unsigned long long)model);
     static uint64_t lastFlush = 0;
@@ -5046,6 +5098,54 @@ bool worldToScreen(Vector3 w, float& sx, float& sy) {
 
 // ---- debug panel (debug_key, F11) --------------------------------------------------------------------------
 bool g_debugShown = true;
+
+void traceSyncSnapshot(Ped me, uint64_t now) {
+    if (!trace::snapshotDue(now)) return;
+    trace::markSnapshot(now);
+    uint32_t srv = 0;
+    const bool haveSrv = logServerTime(srv);
+    char data[12288];
+    int n = std::snprintf(data, sizeof data,
+                          "{\"my_id\":%d,\"name\":\"", g_myId);
+    if (n < 0 || n >= static_cast<int>(sizeof data)) return;
+    for (char c : g_cfg.name) {
+        if (n + 2 >= static_cast<int>(sizeof data)) break;
+        if (c == '"' || c == '\\') data[n++] = '\\';
+        data[n++] = c;
+    }
+    n += std::snprintf(data + n, sizeof data - static_cast<size_t>(n),
+                       "\",\"server\":\"%s\",\"ping_ms\":%d,\"clock_synced\":%s,\"t_srv_ms\":%u,\"rtt_ms\":%d,"
+                       "\"reliable_pending\":%zu,\"reliable_recv\":%u,\"last_from_server_ms\":%llu,"
+                       "\"weapon\":%llu,\"health\":%d,\"my_vehicles\":%zu,\"remotes\":[",
+                       g_cfg.server.c_str(), g_clock.rttMs, g_clock.have ? "true" : "false", haveSrv ? srv : 0u, g_clock.rttMs,
+                       g_relSend.pending.size(), g_relRecv.next - 1,
+                       g_lastFromServer ? (unsigned long long)(now - g_lastFromServer) : 0ull,
+                       (unsigned long long)(g_sentWeapon & ~(1ull << 63)), g_sentHealth == INT32_MIN ? -1 : static_cast<int16_t>(g_sentHealth & 0xFFFF),
+                       g_myVehicles.size());
+    int count = 0;
+    for (auto& [id, rm] : g_remotes) {
+        if (rm.kind == ENTITY_PED) continue;
+        if (count++) data[n++] = ',';
+        Pose p;
+        const bool have = poseAt(rm, renderTime(rm, now), p);
+        const int32_t age =
+            rm.samples.empty() ? -1 : tdiff(rm.localClock ? static_cast<uint32_t>(now) : sharedNow(now), rm.samples.back().first);
+        n += std::snprintf(data + n, sizeof data - static_cast<size_t>(n),
+                           "{\"id\":%u,\"kind\":%u,\"spawned\":%s,\"name\":\"%s\",\"last_err\":%.2f,\"poses\":%zu,\"pose_age_ms\":%d,"
+                           "\"model\":\"0x%llX\",\"veh_net\":%u,\"seat\":%d}",
+                           id, static_cast<unsigned>(rm.kind), rm.spawned ? "true" : "false", rm.name.c_str(), rm.lastErr,
+                           rm.samples.size(), age, (unsigned long long)rm.model, rm.vehNet, rm.seat);
+        if (n >= static_cast<int>(sizeof data) - 64) break;
+        (void)have;
+        (void)me;
+    }
+    if (n < static_cast<int>(sizeof data) - 4) {
+        data[n++] = ']';
+        data[n++] = '}';
+        data[n] = 0;
+        trace::emit(trace::Level::Debug, "sync", "sync.snapshot", "network and remote sync snapshot", data);
+    }
+}
 
 void line(float& y, const char* text, uint32_t rgba = 0xFFFFFFE6u) {
     drawText(text, 0.012f, y, 0.017f, rgba, 0);
@@ -6813,25 +6913,23 @@ void topCamStep(Ped me, uint64_t now) {
     if (!g_cfg.vista || g_at.part < 0) return;
     static FILE* track = nullptr;
     static uint64_t lastRow = 0;
-    static int lastPart = -2;
-    if (!track) {
+    if (now - lastRow < 100) return;
+    lastRow = now;
+    const bool csvSidecar = trace::csvCompat() || !trace::enabled();
+    if (!track && csvSidecar) {
         std::string name = g_logName;
         size_t dot = name.rfind('.');
         name = (dot == std::string::npos ? name : name.substr(0, dot)) + "-pista.csv";
         track = _fsopen((g_dir + name).c_str(), "w", _SH_DENYNO);
         if (track) std::fprintf(track, "t_ms,part,me_x,me_y,copy_x,copy_y,want_x,want_y,cam_x,cam_y,cam_h\n");
     }
-    if (!track || now - lastRow < 100) return;
-    lastRow = now;
-    // The part and this row's time, for the screenshot captions: each frame then matches its track row.
-    {
-        lastPart = g_at.part;
-        int n = 0;
-        const AtPart* parts = atParts(n);
-        if (FILE* f = _fsopen((g_dir + "vimp-tramo.txt").c_str(), "w", _SH_DENYNO)) {
-            std::fprintf(f, "%d %s @%llu\n", g_at.part, g_at.part < n ? parts[g_at.part].name : "fin", (unsigned long long)now);
-            std::fclose(f);
-        }
+    int partCount = 0;
+    const AtPart* parts = atParts(partCount);
+    const char* partName = g_at.part < partCount ? parts[g_at.part].name : "fin";
+    if (trace::enabled()) trace::autotestTramo(g_at.part, partName, now);
+    if (FILE* f = _fsopen((g_dir + "vimp-tramo.txt").c_str(), "w", _SH_DENYNO)) {
+        std::fprintf(f, "%d %s @%llu\n", g_at.part, partName, (unsigned long long)now);
+        std::fclose(f);
     }
     float cx = 0, cy = 0, wx = 0, wy = 0;
     if (mr != g_remotes.end() && mr->second.spawned) {
@@ -6844,9 +6942,16 @@ void topCamStep(Ped me, uint64_t now) {
             wy = p.pos[1];
         }
     }
-    std::fprintf(track, "%llu,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f\n", (unsigned long long)now, g_at.part, a.x, a.y, cx, cy, wx,
-                 wy, mid.x, mid.y, h);
-    std::fflush(track);
+    char vistaData[512];
+    std::snprintf(vistaData, sizeof vistaData,
+                  "{\"t_wall_ms\":%llu,\"part\":%d,\"me_x\":%.2f,\"me_y\":%.2f,\"copy_x\":%.2f,\"copy_y\":%.2f,\"want_x\":%.2f,"
+                  "\"want_y\":%.2f,\"cam_x\":%.2f,\"cam_y\":%.2f,\"cam_h\":%.1f}",
+                  (unsigned long long)now, g_at.part, a.x, a.y, cx, cy, wx, wy, mid.x, mid.y, h);
+    trace::sampleVista(now, vistaData);
+    if (track)
+        std::fprintf(track, "%llu,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f\n", (unsigned long long)now, g_at.part, a.x, a.y, cx, cy,
+                     wx, wy, mid.x, mid.y, h);
+    if (track) std::fflush(track);
 }
 
 void autotestStep(Ped me, uint64_t now) {
@@ -7756,6 +7861,7 @@ void tickBody() {
     if (g_cfg.observe && me.valid()) observeStep(me, now);
     if (me.valid()) {
         if (!PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) calibrate(me, now);
+        traceSyncSnapshot(me, now);
         drawDebug(me, now);
     }
     g_step = "entities";

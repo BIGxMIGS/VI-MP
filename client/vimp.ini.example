@@ -144,6 +144,17 @@ debug_key=F11
 ; (hash and text) of every game prompt you come near, once each: the hashes UiPromptSetText takes
 prompt_debug=0
 
+; Trace channel (docs/TRACE.md): one JSONL file for logs, dev samples and sync snapshots.
+; trace=1 by default when dev=1. trace_legacy_log=1 mirrors human lines into vimp.log as before.
+; trace_snapshot_hz: sync.snapshot events per second (default 2 when debug=1, else 0).
+; trace_csv=1: also write legacy CSV sidecars (default 1 when vista=1). With trace on, poses and vista rows
+; always go into the JSONL even when trace_csv=0.
+; trace=1
+; trace_legacy_log=1
+; trace_level=info
+; trace_snapshot_hz=2
+; trace_csv=0
+
 ; Interface (client\ui.h). Name tags show up to tag_range metres away, smaller and fainter further off.
 tag_range=150
 ; Name tag timing in ms (-200 to 200). Turning the camera, tags that trail their players need more, tags that

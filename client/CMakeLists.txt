@@ -101,7 +101,7 @@ set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(OPUS_STATIC_RUNTIME ON CACHE BOOL "" FORCE)
 add_subdirectory("${OPUS_DIR}" opus EXCLUDE_FROM_ALL)
 
-add_library(vimp SHARED vimp.cpp scripts.cpp script_sandbox.cpp nui.cpp native_prompts.cpp voice.cpp ui_fonts.rc
+add_library(vimp SHARED vimp.cpp trace.cpp scripts.cpp script_sandbox.cpp nui.cpp native_prompts.cpp voice.cpp ui_fonts.rc
             "${CMAKE_CURRENT_BINARY_DIR}/gen/version.rc")
 target_include_directories(vimp PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
 target_link_libraries(vimp PRIVATE "${VICEHOOK_LIB}" ws2_32 lua54 opus winmm)
@@ -165,6 +165,10 @@ target_compile_options(pending_test PRIVATE /W4 /EHsc /utf-8)
 # logup_test: our log cut into pieces of whole lines and sent within the rate (logup.h), no game.
 add_executable(logup_test logup_test.cpp)
 target_compile_options(logup_test PRIVATE /W4 /EHsc /utf-8)
+
+# trace_test: JSONL trace channel (trace.cpp), no game.
+add_executable(trace_test trace_test.cpp trace.cpp)
+target_compile_options(trace_test PRIVATE /W4 /EHsc /utf-8)
 
 # crashlog_test: the hang watch, exception names and the previous session's excerpt (crashlog.h), no game.
 add_executable(crashlog_test crashlog_test.cpp)
