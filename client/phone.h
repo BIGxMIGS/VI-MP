@@ -26,6 +26,7 @@ KeyFn g_real = nullptr;           // user32's GetAsyncKeyState (through ViceHook
 std::atomic<bool> g_hide[256];    // keys the game must not see
 std::atomic<bool> g_any{false};
 std::atomic<long> g_kept{0};      // times we answered "up" for it while it was down
+std::vector<int> g_extra;         // keys hidden whatever phone_key says: console_key (F8 is VODKA's vehicle camera)
 std::vector<HMODULE> g_done;      // modules already pointed at hook
 int g_entries = 0;
 uint64_t g_nextLook = 0;
@@ -114,7 +115,7 @@ void look() {
         if (!n) continue;
         g_entries += n;
         const wchar_t* name = wcsrchr(path, L'\\');
-        logf("phone: the game no longer sees phone_key: %d import(s) of GetAsyncKeyState in %s", n,
+        logf("phone: the game no longer sees phone_key (nor console_key): %d import(s) of GetAsyncKeyState in %s", n,
              kit::narrow(name ? name + 1 : path).c_str());
     }
 }
@@ -122,13 +123,15 @@ void look() {
 // Every 2 s for the first minute (a layer may load more modules), then every 30 s.
 void step(const std::vector<int>& keys, bool on, uint64_t now) {
     bool want[256] = {};
+    bool any = false;
     if (on)
         for (int k : keys)
-            if (k > 0 && k < 256) want[k] = true;
+            if (k > 0 && k < 256) want[k] = any = true;
+    for (int k : g_extra)
+        if (k > 0 && k < 256) want[k] = any = true;
     for (int k = 0; k < 256; ++k) g_hide[k].store(want[k], std::memory_order_relaxed);
-    g_any.store(on && !keys.empty(), std::memory_order_relaxed);
-    int vk = on && !keys.empty();
-    if (!vk || now < g_nextLook) return;
+    g_any.store(any, std::memory_order_relaxed);
+    if (!any || now < g_nextLook) return;
     g_nextLook = now + (++g_looks < 30 ? 2000 : 30000);
     look();
     if (g_looks == 30 && !g_entries)

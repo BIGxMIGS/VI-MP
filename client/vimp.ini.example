@@ -123,8 +123,16 @@ car_lead_past_ms=60
 ; before 0.2.7-beta.5. [car N: height as its pose's]
 car_air=pose
 
-; debug=1: debug panel and world marks (pose crosses, a YO tag over you), and the test commands in the chat
-; (/ents, /mark, /controls, /clearworld, /tasks, /scripts; /help lists them); off for normal play
+; The console (client\console.h), as FiveM's F8: vimp.log as it is written, commands (help lists them), settings
+; changed while playing (debug 1, fps, tag_range 80...), and resmon: what each resource takes, in this game and, for
+; the server's admins (command.resmon), on the server. console_key is hidden from the game layer (F8 is also VODKA's
+; vehicle camera). console=0: none.
+console=1
+console_key=F8
+
+; debug=1: debug panel and world marks (pose crosses, a YO tag over you), and the test commands in the F8 console
+; (ents, mark, controls, clearworld, tasks, scripts; "debug 1" in the console turns it on until the game closes);
+; off for normal play
 debug=0
 ; the key that shows and hides them (larp uses F5 to F10; ViceHook F4)
 debug_key=F11

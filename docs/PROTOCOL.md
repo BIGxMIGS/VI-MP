@@ -203,6 +203,8 @@ u16 length and UTF-8. A blob over 4 MB is dropped. Kinds:
 | 33 | FILE_REF | string resource, string path, 32-byte SHA-256, u32 size | server, to a client that sent HELLO_CACHE: a resource file by its hash. The client takes it from its cache (`%LOCALAPPDATA%\ViMP\cache\files`, filled by the launcher from `/vimp/files.json` and `/vimp/file/<sha256>` over HTTP) or asks with FILE_WANT; it starts the resource once all its files are there. |
 | 34 | FILE_WANT | string resource, string path, 32-byte SHA-256 | client: send me this file whole (a FILE). Only a file it was offered, once each. |
 | 35 | FILE_KEY | 32 bytes | server, to a client that sent HELLO_CACHE, before its first FILE_REF: the key the files are sealed with for the cache and `/vimp/file/` (ChaCha20, proto/src/seal.rs; kept in resources.key beside server.cfg). FILE_REF hashes are those of the sealed files; the client opens them in memory, and seals a FILE it asked for before keeping it. |
+| 36 | RESMON_ASK | empty | client, from the F8 console's `resmon` once a second while it shows: what do your resources use? An older server ignores it. |
+| 37 | RESMON | u8 status (0 ok, 1 denied: no `command.resmon`, 2 no scripts), u16 count, then per resource: string name, f32 ms of the last second, f32 its longest call (ms), u32 KiB of its Lua | server, the answer to RESMON_ASK. |
 
 Chat: the server cleans each line (control characters and new lines become spaces, runs of spaces fold, at most
 150 characters), lets a player send at most 5 lines in 5 s (past that it answers that player alone with a server

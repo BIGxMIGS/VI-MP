@@ -1,0 +1,81 @@
+// concore_test: concore.h (the F8 console's lines, words, on/off values, Tab and resmon's text), no game.
+#include "concore.h"
+
+#include <cstdio>
+#include <thread>
+
+static int g_fail = 0;
+static void check(bool ok, const char* what) {
+    std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+    if (!ok) ++g_fail;
+}
+
+int main() {
+    using namespace concore;
+    check(levelOf("script error: [x] boom") == ERR && levelOf("download FAILED") == ERR, "errors by their words");
+    check(levelOf("phone: cannot keep the key") == WARN && levelOf("Access denied for command x.") == WARN, "warnings");
+    check(levelOf("scripts: started chat (1 scripts)") == INFO, "the rest is plain");
+    {
+        Log log(3);
+        check(log.last() == 0 && log.tail(5).empty(), "an empty log");
+        for (const char* s : {"a", "b", "c", "d"}) log.push(s);
+        auto t = log.tail(10);
+        check(log.size() == 3 && t.size() == 3 && t.front().text == "b" && t.back().text == "d", "keeps the newest");
+        check(log.last() == 4 && t.back().seq == 4, "line numbers go on");
+        auto s = log.tail(1, 1);
+        check(s.size() == 1 && s[0].text == "c", "scrolled back one");
+        check(log.tail(5, 3).empty() && log.tail(2, 2).size() == 1, "scrolled past the start");
+        log.clear();
+        check(log.size() == 0 && log.last() == 4, "cleared, numbers kept");
+    }
+    {
+        Log log(100000);
+        std::thread a([&] { for (int i = 0; i < 20000; ++i) log.push("a"); });
+        std::thread b([&] { for (int i = 0; i < 20000; ++i) log.push("b"); });
+        for (int i = 0; i < 1000; ++i) log.tail(30, static_cast<size_t>(i % 7));
+        a.join();
+        b.join();
+        check(log.size() == 40000 && log.last() == 40000, "several threads at once");
+    }
+    auto w = words("  set   tag_range  80 ");
+    check(w.size() == 3 && w[0] == "set" && w[2] == "80", "words");
+    check(rest("say  hola a  todos") == "hola a  todos" && rest("help") == "" && rest("  x y") == "y", "what follows");
+    check(onOff("1") == 1 && onOff("On") == 1 && onOff("off") == 0 && onOff("NO") == 0 && onOff("2") == -1, "on and off");
+    {
+        std::vector<std::string> all = {"debug", "debug", "clear", "clearworld", "cmdlist", "resmon"};
+        auto m = matches("CL", all);
+        check(m.size() == 2 && m[0] == "clear" && m[1] == "clearworld", "what fits, sorted");
+        check(matches("de", all).size() == 1, "each once");
+        check(shared(m) == "clear" && shared({"cmdlist", "clear"}) == "c" && shared({}).empty(), "the start they share");
+    }
+    check(find("resmon") && find("ents")->kind == TEST && !find("nothing"), "the console's commands");
+    {
+        std::vector<Row> r = {{"b", 0.1f, 0, 1}, {"a", 0.1f, 0, 1}, {"c", 2.0f, 0, 1}};
+        sortRows(r);
+        check(r[0].name == "c" && r[1].name == "a" && r[2].name == "b", "busiest first, then by name");
+    }
+    {
+        // As server/proto's resmon_round_trip_and_layout builds it: chat 0.5 / 0.25 / 312, x 0 / 0 / 90.
+        std::vector<uint8_t> b = {0, 2, 0, 4, 0, 'c', 'h', 'a', 't'};
+        auto put = [&](const void* p) { const uint8_t* q = static_cast<const uint8_t*>(p); b.insert(b.end(), q, q + 4); };
+        float half = 0.5f, quarter = 0.25f, zero = 0;
+        uint32_t kb1 = 312, kb2 = 90;
+        put(&half); put(&quarter); put(&kb1);
+        b.insert(b.end(), {1, 0, 'x'});
+        put(&zero); put(&zero); put(&kb2);
+        uint8_t st = 9;
+        std::vector<Row> rows;
+        check(readResmon(b.data(), b.size(), st, rows) && st == 0 && rows.size() == 2 && rows[0].name == "chat" &&
+                  rows[0].ms == 0.5f && rows[0].peakMs == 0.25f && rows[0].kb == 312 && rows[1].name == "x" && rows[1].kb == 90,
+              "a resmon answer");
+        check(!readResmon(b.data(), b.size() - 1, st, rows), "cut short");
+        b.push_back(0);
+        check(!readResmon(b.data(), b.size(), st, rows), "bytes left over");
+        const uint8_t denied[] = {1, 0, 0};
+        check(readResmon(denied, 3, st, rows) && st == 1 && rows.empty(), "denied, no rows");
+    }
+    check(memText(312) == "312 KiB" && memText(1536) == "1.5 MiB", "memory");
+    check(msText(0) == "0 ms" && msText(0.004f) == "<0.01 ms" && msText(1.234f) == "1.23 ms", "times");
+    std::printf(g_fail ? "%d FAILED\n" : "all passed\n", g_fail);
+    return g_fail ? 1 : 0;
+}

@@ -150,6 +150,10 @@ To see a license, type `players` in the console while that player is in the game
 adds `/players`, `/tp`, `/bring` and `/announce`; each needs `command.<name>`, so you can also give them one by one
 (`add_ace group.admin command.kick allow`).
 
+**What resources take.** `resmon` in the server's console lists each resource with the milliseconds its Lua took in
+the last second and its memory. Admins see the same in the game: F8, then `resmon` (it needs `command.resmon`, which
+`command allow` above covers).
+
 **Kick and ban.** In the console, or in the chat with a slash for players who have the ACE:
 `kick <id> [reason]`, `ban <id|identifier> [minutes] [reason]` (no minutes or 0: for good),
 `unban <identifier|#n>`, `banlist`. A ban covers the player's install (`license:`) and network address (`ip:`).

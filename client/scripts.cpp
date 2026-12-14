@@ -66,7 +66,31 @@ struct Vm {
     lua_State* L = nullptr;
     std::map<std::string, std::string> kvp;
     bool kvpDirty = false;
+    // resmon (the F8 console): the time its Lua took in the second being counted, and in the last whole one.
+    int64_t busyTicks = 0, peakTicks = 0;
+    float lastMsPerFrame = 0, lastPeakMs = 0;
 };
+
+// resmon: QueryPerformanceCounter ticks, and the frames in the second being counted.
+int64_t qpcNow() {
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return t.QuadPart;
+}
+int64_t qpcHz() {
+    static int64_t hz = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f.QuadPart ? f.QuadPart : 1; }();
+    return hz;
+}
+uint64_t g_usageSince = 0;
+int g_usageFrames = 0;
+
+// Charges a call into vm's Lua that began at t0. A call from one resource into another (an export, TriggerEvent)
+// counts for both: the caller waited for it.
+void charge(Vm* vm, int64_t t0) {
+    int64_t took = qpcNow() - t0;
+    vm->busyTicks += took;
+    vm->peakTicks = std::max(vm->peakTicks, took);
+}
 
 Env g_env;
 std::string g_dataDir;
@@ -1048,11 +1072,14 @@ bool callIn(Vm* vm, const char* fn, F push, int nres = 0) {
         return false;
     }
     int n = push(L);
+    const int64_t t0 = qpcNow();
     if (lua_pcall(L, n, nres, 0) != LUA_OK) {
+        charge(vm, t0);
         reportError(vm->name, lua_tostring(L, -1) ? lua_tostring(L, -1) : "?");
         lua_pop(L, 1);
         return false;
     }
+    charge(vm, t0);
     return true;
 }
 
@@ -1823,7 +1850,10 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         // Run it as a thread, so its top level may Wait (as on the server).
         lua_getglobal(L, "CreateThread");
         lua_insert(L, -2);
-        if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
+        const int64_t t0 = qpcNow();
+        const int ran = lua_pcall(L, 1, 0, 0);
+        charge(raw, t0);
+        if (ran != LUA_OK) {
             reportError(name, lua_tostring(L, -1) ? lua_tostring(L, -1) : "?");
             lua_pop(L, 1);
         }
@@ -2064,6 +2094,21 @@ void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {
     }
 }
 
+// Once a second: what each resource took in it becomes its resmon numbers (per frame, as FiveM's resmon shows them).
+void rollUsage(uint64_t now) {
+    ++g_usageFrames;
+    if (!g_usageSince) g_usageSince = now;
+    if (now - g_usageSince < 1000) return;
+    const double msPerTick = 1000.0 / static_cast<double>(qpcHz());
+    for (auto& v : g_vms) {
+        v->lastMsPerFrame = static_cast<float>(v->busyTicks * msPerTick / std::max(1, g_usageFrames));
+        v->lastPeakMs = static_cast<float>(v->peakTicks * msPerTick);
+        v->busyTicks = v->peakTicks = 0;
+    }
+    g_usageSince = now;
+    g_usageFrames = 0;
+}
+
 void tick() {
     nui::poll([](const std::string& res, const std::string& name, const std::string& body, uint32_t id) {
         Vm* vm = findVm(res);
@@ -2101,6 +2146,7 @@ void tick() {
     std::vector<Vm*> vms;
     for (auto& v : g_vms) vms.push_back(v.get());
     for (Vm* vm : vms) callIn(vm, "__vimp_tick", [](lua_State*) { return 0; });
+    rollUsage(GetTickCount64());
     static uint64_t lastSave = 0;
     if (GetTickCount64() - lastSave > 5000) {
         lastSave = GetTickCount64();
@@ -2129,6 +2175,31 @@ void reset() {
 }
 
 size_t running() { return g_vms.size(); }
+
+std::vector<Usage> usage() {
+    std::vector<Usage> out;
+    for (auto& v : g_vms) {
+        const int kb = lua_gc(v->L, LUA_GCCOUNT, 0);
+        out.push_back({v->name, v->lastMsPerFrame, v->lastPeakMs, static_cast<uint32_t>(std::max(0, kb))});
+    }
+    return out;
+}
+
+bool command(const std::string& line) {
+    std::string l = line;
+    while (!l.empty() && (l[0] == '/' || l[0] == ' ')) l.erase(0, 1);
+    std::string cmd = l.substr(0, l.find(' '));
+    std::transform(cmd.begin(), cmd.end(), cmd.begin(), [](unsigned char c) { return static_cast<char>(tolower(c)); });
+    if (cmd.empty() || !g_commands.count(cmd)) return false;
+    runCommand(l);
+    return true;
+}
+
+std::vector<std::string> commandNames() {
+    std::vector<std::string> out;
+    for (auto& [name, res] : g_commands) out.push_back(name);
+    return out;
+}
 std::string lastError() { return g_lastError; }
 
 std::string serverConvar(const std::string& name) {

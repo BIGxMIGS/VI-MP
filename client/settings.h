@@ -545,7 +545,7 @@ void onKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
     }
     if (g_closingKey) return;
     if (!g_open) {
-        if (static_cast<int>(key) == g_menuKey && !wasDown && !ui::g_typing) {
+        if (static_cast<int>(key) == g_menuKey && !wasDown && !ui::g_typing && !ui::g_consoleOpen) {
             g_open = true;
             ui::g_menuOpen = true;
             g_status.clear();

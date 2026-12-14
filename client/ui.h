@@ -584,6 +584,7 @@ DWORD g_chatClosingKey = 0;            // the key that sent or closed it, still 
 int g_chatHoldFrames = 0;              // and a few frames after it is let go
 bool g_chatOn = true;                  // chat=0: no chat at all (the settings menu turns it on and off)
 bool g_menuOpen = false;               // the settings menu (settings.h) has the keyboard
+bool g_consoleOpen = false;            // the F8 console (console.h) has it
 // The chat as it is now: the player's own switch, and the server's (serverui.h, vimp_ui_chat).
 bool chatOn() { return g_chatOn && !g_srvUi.part[serverui::kChat]; }
 
@@ -727,7 +728,7 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
         if (g_chatClosingKey && key == g_chatClosingKey) { g_chatClosingKey = 0; g_chatHoldFrames = 6; }
         return;
     }
-    if (!chatOn() || g_menuOpen) return;
+    if (!chatOn() || g_menuOpen || g_consoleOpen) return;
     if (!g_typing) {
         // Only once in the world and joined, and only on a fresh press (not the key repeating), and not the
         // Enter that just sent a line (still held).
@@ -823,7 +824,7 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
         // Complete the command: the one that fits, else what all that fit share; again: each that fits in turn.
         if (g_line.text.empty() || g_line.text[0] != '/' || g_line.text.find(' ') != std::string::npos) return;
         if (g_tabNext < 0) g_tabBase = g_line.text.substr(1);
-        auto fit = chatcmd::matches(g_tabBase, serverChat(), g_cfg.debug);
+        auto fit = chatcmd::matches(g_tabBase, serverChat(), false);
         if (fit.empty()) return;
         std::string done = chatcmd::complete(g_line.text, fit);
         if (g_tabNext < 0 && done != g_line.text) { g_line.set(done); return; }
@@ -931,7 +932,7 @@ void drawChat(uint64_t now) {
     if (g_typing && t.size() >= 1 && t[0] == '/') {
         const bool args = t.find(' ') != std::string::npos;
         const std::string w = args ? chatcmd::word(t) : chatcmd::lower(g_tabNext >= 0 ? g_tabBase : t.substr(1));
-        for (const chatcmd::Match& m : chatcmd::matches(w, serverChat(), g_cfg.debug))
+        for (const chatcmd::Match& m : chatcmd::matches(w, serverChat(), false))
             if (!args || m.name == w) v.hints.push_back({m.name, m.args, m.what, m.server});
         v.hintUsage = args;
         v.hintSel = std::max(0, g_tabNext);

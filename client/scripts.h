@@ -71,6 +71,19 @@ void onBlob(uint8_t kind, const std::vector<uint8_t>& body);
 void tick();
 // The server dropped us or we joined again: stop every resource (the server sends them again).
 void reset();
+// resmon (the F8 console): each running resource, what its Lua took per frame on average over the last whole second,
+// its longest call in that second, and the memory its Lua state holds now.
+struct Usage {
+    std::string name;
+    float msPerFrame;
+    float peakMs;
+    uint32_t memKb;
+};
+std::vector<Usage> usage();
+// A command a client resource registered (RegisterCommand), run as typed in the F8 console: false if none has it.
+bool command(const std::string& line);
+// The commands the client resources registered (lower case).
+std::vector<std::string> commandNames();
 // For the debug overlay: how many resources run, and the last error.
 size_t running();
 std::string lastError();

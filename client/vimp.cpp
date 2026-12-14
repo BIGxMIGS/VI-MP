@@ -40,6 +40,7 @@
 #include "anim.h"
 #include "jitter.h"
 #include "ui_kit.h"
+#include "concore.h"
 #include "native_prompts.h"
 #include "scripts.h"
 #include "nui.h"
@@ -341,6 +342,7 @@ int keyByName(std::string k) {
     return 0;
 }
 namespace phone { bool command(const std::string& line); }
+namespace console { void onResmon(const std::vector<uint8_t>& body); }  // console.h: KIND_RESMON
 bool gameInFront();
 namespace drops {  // drops.h
 void hello();
@@ -409,12 +411,16 @@ std::string g_logName = "vimp.log";
 // The server's clock now (ms), shared by every game, to line two games' logs up; false before it is known.
 bool logServerTime(uint32_t& ms);
 
+// What the F8 console shows (console.h): every line of the log as it is written.
+concore::Log g_conLog;
+
 void logf(const char* fmt, ...) {
     char line[1024];
     va_list a;
     va_start(a, fmt);
     vsnprintf(line, sizeof line, fmt, a);
     va_end(a);
+    g_conLog.push(line);
     if (!g_log) g_log = _fsopen((g_dir + g_logName).c_str(), "w", _SH_DENYNO);
     if (g_log) {
         SYSTEMTIME t;
@@ -2151,6 +2157,7 @@ void onItem(const Item& it, uint64_t now) {
             g_blobKind = 0;
             if (it.blobKind == 8) ui::onChat(body);  // KIND_CHAT
             else if (it.blobKind == roster::KIND_PLAYERS) ui::onRoster(body);
+            else if (it.blobKind == 37) console::onResmon(body);  // KIND_RESMON
             else if (vehicleBlob(it.blobKind, body, now)) {
             }
             else if (csync::onBlob(it.blobKind, body, now)) {
@@ -5172,7 +5179,7 @@ void help(const std::string& line, const chatcmd::ServerChat& srv) {
     note("help", "Yours: " + joinNames(ours));
     if (srv.listed) note("help", srv.commands.empty() ? "This server has no commands of its own." : "Server: " + joinNames(srv.commands), kit::kSunset);
     else note("help", "This server does not list its commands (an older one): /passive /pvp /team if it has them.", kit::kSunset);
-    if (g_cfg.debug) note("help", "Tests: " + joinNames(tests), kit::kMist);
+    note("help", "F8: the console (debug, resmon, the test commands" + std::string(tests.empty() ? "" : ": " + joinNames(tests)) + ")", kit::kMist);
     note("help", "/help <command>: how to use it. Tab completes, Up/Down: lines sent, Shift selects, Ctrl+C/X/V/A, "
                  "PgUp/PgDn scroll, Ctrl+Up/Down pick a line to copy.");
     ui::g_srvChatAt = nowMs();
@@ -5359,6 +5366,11 @@ bool line(const std::string& l, uint64_t now) {
     if (w.empty()) return false;
     chatcmd::ServerChat srv = ui::serverChat();
     if (w == "me" && chatcmd::meAction(l).empty()) { note("me", "/me <what you do>: * " + g_cfg.name + " waves", kit::kWarn); return true; }
+    // The test commands moved to the F8 console: say so, rather than "no such command".
+    if (const chatcmd::Spec* t = chatcmd::find(w); t && t->where == chatcmd::DEBUG && !chatcmd::has(srv.commands, w)) {
+        note("chat", "/" + w + " is in the F8 console now (with debug on: debug 1 there)", kit::kWarn);
+        return true;
+    }
     if (w == "help") {  // ours always; the server's too when it has one
         help(l, srv);
         return !chatcmd::has(srv.commands, "help");
@@ -5403,11 +5415,7 @@ void chatQueueStep() {
 // A chat line, on the script thread: one of our commands, else to the server (KIND_CHAT); it comes back to us with
 // everyone else's copy.
 void runChatLine(const std::string& line) {
-    // Test commands (ents, mark, controls, clearworld, tasks, scripts): only with debug=1, and only with the "/", so
-    // a chat line that starts with one of those words is just a chat line.
-    if (g_cfg.debug && !line.empty() && line[0] == '/' &&
-        (entsCommand(line) || markCommand(line) || phone::command(line) || clearworld::command(line) || actionprobe::command(line) || gamescripts::command(line)))
-        return;
+    // The test commands (ents, mark, controls, clearworld, tasks, scripts) are the F8 console's since 2026-12-14.
     if (chatcmds::line(line, nowMs())) return;  // /help, /tp and the rest of ours (chat_commands=0: none)
     sendBlob(8,std::vector<uint8_t>(line.begin(), line.end()));
     logf("chat: sent %zu bytes", line.size());
@@ -6695,6 +6703,7 @@ void observeStep(Ped me, uint64_t now) {
 #include "carry.h"
 #include "actionprobe.h"
 #include "phone.h"
+#include "console.h"
 
 // conn_lost: the countdown ran out. A BYE (the server would drop us anyway), the other players' copies taken away, our
 // lanes reset; no more HELLOs (g_lost.dropped). conn_lost_quit=1: the game closes, as elaaabozak's VI-MP does.
@@ -6844,6 +6853,8 @@ void tickBody() {
     if (g_clock.have) g_shownClock.step(g_clock.offset, now);
     g_step = "chat";
     chatQueueStep();  // lines typed since the last tick (natives only work here)
+    g_step = "console";
+    console::step(now);  // and in the F8 console
     g_step = "freeroam";
     freeroam::step(me, now);
     phone::step(me, now);
@@ -7110,6 +7121,9 @@ void tickBody() {
     // The settings menu (menu_key, F2) on top, and vimp.ini changes while playing (settings.h).
     g_step = "settings";
     settings::frame(now);
+    // The F8 console and resmon on top of everything (console.h).
+    g_step = "console";
+    console::frame(now);
 }
 
 void scriptMain() {
