@@ -1,0 +1,602 @@
+//! vimp-netbench: the real server (`vimp_server::Core`) and N protocol clients (`vimp_proto::client::Client`) over a
+//! simulated network, measured. Each player replays a real recording (testdata/rec-larp1.csv) at its own offset in
+//! time and place, at the frame rhythm of a game; every client draws every other one as the game client does (the
+//! adaptive delay of client/jitter.h, or a fixed delay) and the drawn place is compared with where that player really
+//! was. Reliable items (shots, state nodes, a late joiner's full state) are timed from send to delivery.
+//!
+//! The point (docs/NETBENCH.md): decide the network's options by measuring them against what VI:MP does today, on
+//! the same seeded runs.
+//!
+//!   vimp-netbench [--profile lan|good|normal|bad|awful|all] [--players N] [--secs S] [--seed K]
+//!                 [--delay adaptive|<ms>] [--tick HZ] [--relay instant|tick] [--csv]
+
+mod net;
+mod play;
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::time::Instant;
+
+use net::{Link, Profile, PROFILES};
+use play::{Playback, Stats};
+use vimp_proto::client::Client;
+use vimp_proto::sim::Rng;
+use vimp_proto::{appearance, rec, Pose, EVENT_JUMP, NODE_APPEARANCE, NODE_HEALTH, NODE_IDENTITY, NODE_OUTFIT, NODE_WEAPON};
+use vimp_server::{Config, Core};
+
+const REC: &str = include_str!("../../../testdata/rec-larp1.csv");
+
+#[derive(Debug, Clone)]
+struct Opts {
+    profiles: Vec<Profile>,
+    players: usize,
+    secs: u64,
+    seed: u64,
+    /// None: adaptive (client/jitter.h); Some(ms): fixed.
+    delay: Option<u32>,
+    tick: u16,
+    instant: bool,
+    csv: bool,
+}
+
+fn parse_args() -> Result<Opts, String> {
+    let mut o = Opts { profiles: PROFILES.to_vec(), players: 8, secs: 60, seed: 1, delay: None, tick: 20, instant: true, csv: false };
+    let mut a = std::env::args().skip(1);
+    while let Some(k) = a.next() {
+        let mut v = || a.next().ok_or(format!("{k} needs a value"));
+        match k.as_str() {
+            "--profile" => {
+                let p = v()?;
+                o.profiles = if p == "all" { PROFILES.to_vec() } else { vec![net::profile(&p).ok_or(format!("no profile {p}"))?] };
+            }
+            "--players" => o.players = v()?.parse().map_err(|_| "--players N")?,
+            "--secs" => o.secs = v()?.parse().map_err(|_| "--secs S")?,
+            "--seed" => o.seed = v()?.parse().map_err(|_| "--seed K")?,
+            "--delay" => {
+                let d = v()?;
+                o.delay = if d == "adaptive" { None } else { Some(d.parse().map_err(|_| "--delay adaptive|<ms>")?) };
+            }
+            "--tick" => o.tick = v()?.parse().map_err(|_| "--tick HZ")?,
+            "--relay" => o.instant = v()? == "instant",
+            "--csv" => o.csv = true,
+            "-h" | "--help" => return Err(String::new()),
+            _ => return Err(format!("unknown {k}")),
+        }
+    }
+    if o.players < 2 || o.players > 250 {
+        return Err("--players 2..250".into());
+    }
+    Ok(o)
+}
+
+fn addr(node: usize) -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 10_000 + node as u16))
+}
+
+/// What a sender puts in an event's data: the bench's own time, to time its delivery.
+fn stamp(now: u64) -> Vec<u8> {
+    let mut d = now.to_le_bytes().to_vec();
+    d.extend_from_slice(&[0; 4]);
+    d
+}
+
+fn outfit_part(part: u8, seed: u32) -> Vec<u8> {
+    // u8 format, u8 parts, u8 items, u8 0, u32 fold, then 24 pairs of u32: a full 200-byte node.
+    let mut d = vec![1, 3, 72, part];
+    d.extend_from_slice(&seed.to_le_bytes());
+    for i in 0..24u32 {
+        d.extend_from_slice(&(seed ^ (i * 7919)).to_le_bytes());
+        d.extend_from_slice(&i.to_le_bytes());
+    }
+    d
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Motion {
+    Rec,
+    Run,
+    Car,
+    Fast,
+}
+
+fn motion(i: usize) -> Motion {
+    [Motion::Rec, Motion::Run, Motion::Car, Motion::Fast][i % 4]
+}
+
+fn pose(x: f64, y: f64, vx: f64, vy: f64, flags: u8) -> Pose {
+    // Heading in degrees, 0 = +y, counter-clockwise (the game's).
+    let heading = ((-vx).atan2(vy).to_degrees() as f32).rem_euclid(360.0);
+    Pose { pos: [x as f32, y as f32, 0.0], heading, vel: [vx as f32, vy as f32, 0.0], flags, ..Pose::default() }
+}
+
+struct Player {
+    cl: Client,
+    up: Link,
+    down: Link,
+    /// Offset into the recording (ms) and place (m).
+    t_off: u64,
+    shift: [f32; 3],
+    /// Its game's frames: the next one, and when it last sent a pose.
+    next_frame: u64,
+    frame_ms: f64,
+    last_send: u64,
+    skew: u64,
+    shooter: bool,
+    joined_at: Option<u64>,
+    /// Drawn: one playback per remote it sees.
+    views: BTreeMap<u16, Playback>,
+}
+
+struct Run {
+    core: Core,
+    pl: Vec<Player>,
+    flight: Vec<(u64, u64, usize, bool, Vec<u8>)>, // (arrives, order, client, to_server, bytes)
+    order: u64,
+    now: u64,
+    rows: Vec<(u64, Pose)>,
+    rec_len: u64,
+    rng: Rng,
+    opts: Opts,
+    stats: Stats,
+    server_us: u128,
+    measuring: bool,
+    /// Player id -> index in `pl`.
+    by_id: BTreeMap<u16, usize>,
+}
+
+impl Run {
+    fn new(opts: &Opts, prof: Profile) -> Run {
+        let (mut rows, _) = rec::parse(REC);
+        // The recording around the origin, where the other paths are.
+        let o = rows[0].1.pos;
+        for (_, p) in &mut rows {
+            for k in 0..3 {
+                p.pos[k] -= o[k];
+            }
+        }
+        let rec_len = rows.last().map(|r| r.0).unwrap_or(1).max(1);
+        let cfg = Config { tick_hz: opts.tick, relay_instant: opts.instant, max: opts.players.max(2) + 1, ..Config::default() };
+        let mut rng = Rng::new(opts.seed * 7919 + 1);
+        let mut pl = Vec::new();
+        for i in 0..opts.players + 1 {
+            let ang = rng.f() * std::f64::consts::TAU;
+            let r = 5.0 + rng.f() * 60.0;
+            pl.push(Player {
+                cl: Client::new(&format!("P{i}")),
+                up: Link::new(prof, true, opts.seed * 1000 + i as u64 * 2 + 1),
+                down: Link::new(prof, false, opts.seed * 1000 + i as u64 * 2 + 2),
+                t_off: (rng.next_u64() % rec_len),
+                shift: [(ang.cos() * r) as f32, (ang.sin() * r) as f32, 0.0],
+                next_frame: rng.next_u64() % 17,
+                // 45 to 90 fps, as games run.
+                frame_ms: 1000.0 / (45.0 + rng.f() * 45.0),
+                last_send: 0,
+                skew: 1_000_000 * (i as u64 + 1) + 37,
+                shooter: i % 4 == 0,
+                joined_at: None,
+                views: BTreeMap::new(),
+            });
+        }
+        Run {
+            core: Core::new(cfg),
+            pl,
+            flight: Vec::new(),
+            order: 0,
+            now: 0,
+            rows,
+            rec_len,
+            rng,
+            opts: opts.clone(),
+            stats: Stats::default(),
+            server_us: 0,
+            measuring: false,
+            by_id: BTreeMap::new(),
+        }
+    }
+
+    /// Where player `i` really is at bench time `t`: a quarter replay the recording (mostly on foot, standing and
+    /// walking), a quarter run in a circle at 6 m/s, a quarter drive a figure of eight in town (up to ~33 m/s) and a
+    /// quarter a wide one at highway speed (up to ~55 m/s).
+    fn truth(&self, i: usize, t: u64) -> Pose {
+        let pl = &self.pl[i];
+        let mut p = match motion(i) {
+            Motion::Rec => {
+                // Forward, then back the same way: no jump where the recording would start over.
+                let tt = (t + pl.t_off) % (2 * self.rec_len);
+                if tt < self.rec_len {
+                    rec::at(&self.rows, tt)
+                } else {
+                    let mut p = rec::at(&self.rows, 2 * self.rec_len - tt);
+                    p.vel = [-p.vel[0], -p.vel[1], -p.vel[2]];
+                    p
+                }
+            }
+            Motion::Run => {
+                let (r, v) = (25.0f64, 6.0f64);
+                let a = (t + pl.t_off) as f64 / 1000.0 * v / r;
+                let (x, y) = (r * a.cos(), r * a.sin());
+                let (vx, vy) = (-v * a.sin(), v * a.cos());
+                pose(x, y, vx, vy, 0)
+            }
+            Motion::Car | Motion::Fast => {
+                let (ax, ay, w) = if motion(i) == Motion::Car { (150.0, 80.0, 0.15) } else { (250.0, 120.0, 0.2) };
+                let s = (t + pl.t_off) as f64 / 1000.0 * w;
+                let (x, y) = (ax * s.sin(), ay * (2.0 * s).sin());
+                let (vx, vy) = (ax * w * s.cos(), ay * 2.0 * w * (2.0 * s).cos());
+                pose(x, y, vx, vy, 1 << 5)
+            }
+        };
+        for k in 0..3 {
+            p.pos[k] += pl.shift[k];
+        }
+        p
+    }
+
+    fn send(&mut self, i: usize, to_server: bool, b: Vec<u8>) {
+        let link = if to_server { &mut self.pl[i].up } else { &mut self.pl[i].down };
+        let len = b.len();
+        for at in link.send(self.now, len) {
+            self.order += 1;
+            self.flight.push((at, self.order, i, to_server, b.clone()));
+        }
+        if self.measuring {
+            let s = &mut self.stats;
+            if to_server {
+                s.up_bytes[i] += (len + net::OVERHEAD) as u64;
+                s.up_dgrams[i] += 1;
+            } else {
+                s.down_bytes[i] += (len + net::OVERHEAD) as u64;
+                s.down_dgrams[i] += 1;
+            }
+        }
+    }
+
+    /// One millisecond.
+    fn step(&mut self, active: usize) {
+        let now = self.now;
+        // Arrivals, in the order they come.
+        let mut due: Vec<_> = Vec::new();
+        self.flight.retain(|f| {
+            if f.0 <= now {
+                due.push(f.clone());
+                false
+            } else {
+                true
+            }
+        });
+        due.sort_by_key(|f| (f.0, f.1));
+        let t0 = Instant::now();
+        for (_, _, i, to_server, b) in due {
+            if to_server {
+                self.core.on_datagram(addr(i + 1), &b, now);
+            } else if i < active {
+                let l = now + self.pl[i].skew;
+                self.pl[i].cl.on_datagram(&b, l);
+            }
+        }
+        self.core.poll(now);
+        let tick_ms = (1000 / self.opts.tick.max(1) as u64).max(1);
+        if now.is_multiple_of(tick_ms) {
+            self.core.step(now);
+        }
+        let out = self.core.take_out();
+        if self.measuring {
+            self.server_us += t0.elapsed().as_micros();
+        }
+        for (a, b) in out {
+            let i = (a.port() - 10_000) as usize - 1;
+            self.send(i, false, b);
+        }
+        for i in 0..active {
+            if now < self.pl[i].next_frame {
+                continue;
+            }
+            let jitter = (self.rng.f() - 0.5) * 4.0;
+            self.pl[i].next_frame = now + (self.pl[i].frame_ms + jitter).max(5.0) as u64;
+            self.frame(i);
+        }
+        self.now += 1;
+    }
+
+    /// One game frame of player `i`: send its pose when 50 ms have passed, shots, node changes; draw the others.
+    fn frame(&mut self, i: usize) {
+        let now = self.now;
+        let l = now + self.pl[i].skew;
+        if let Some(id) = self.pl[i].cl.id {
+            if self.pl[i].joined_at.is_none() {
+                self.pl[i].joined_at = Some(now);
+                self.by_id.insert(id, i);
+                let c = &mut self.pl[i].cl;
+                c.set_node(id, NODE_APPEARANCE, appearance(0xFBF1_DAE4_1545_B75D, i as u64));
+                for part in 0..3u8 {
+                    c.set_node(id, NODE_OUTFIT + part, outfit_part(part, i as u32 * 31 + part as u32));
+                }
+                c.set_node(id, NODE_WEAPON, vec![0; 9]);
+                c.set_node(id, NODE_HEALTH, vec![200, 0, 0]);
+            }
+            if now.saturating_sub(self.pl[i].last_send) >= 50 {
+                self.pl[i].last_send = now;
+                let p = self.truth(i, now);
+                self.pl[i].cl.send_move(id, p, l);
+                if self.pl[i].shooter && self.rng.chance(0.15) {
+                    self.pl[i].cl.event(id, EVENT_JUMP, stamp(now), l);
+                }
+                if self.rng.chance(0.01) {
+                    let w = (self.rng.next_u64() % 8).to_le_bytes();
+                    let mut d = w.to_vec();
+                    d.push(0);
+                    self.pl[i].cl.set_node(id, NODE_WEAPON, d);
+                }
+            }
+        }
+        for b in self.pl[i].cl.tick(l) {
+            self.send(i, true, b);
+        }
+        self.draw(i);
+    }
+
+    fn draw(&mut self, i: usize) {
+        let now = self.now;
+        let l = now + self.pl[i].skew;
+        let Some(st) = self.pl[i].cl.server_now(l) else { return };
+        // Shots that came since the last frame.
+        let evs = std::mem::take(&mut self.pl[i].cl.events);
+        for (_, _, kind, data) in &evs {
+            if *kind == EVENT_JUMP && data.len() == 12 && self.measuring {
+                let sent = u64::from_le_bytes(data[..8].try_into().unwrap());
+                self.stats.event_ms.push((now - sent) as f32);
+            }
+        }
+        let delay = self.opts.delay;
+        let measuring = self.measuring;
+        let mut views = std::mem::take(&mut self.pl[i].views);
+        // A remote that left (out of range) starts over when it comes back, as its copy does in the game.
+        views.retain(|net, _| self.pl[i].cl.remotes.contains_key(net));
+        let ids: Vec<u16> = self.pl[i].cl.remotes.keys().copied().collect();
+        for net in ids {
+            let Some(&who) = self.by_id.get(&net) else { continue };
+            if who == i {
+                continue;
+            }
+            let view = views.entry(net).or_insert_with(|| Playback::new(delay, now));
+            let Some((pose, delay_ms, past_newest)) = view.frame(&self.pl[i].cl.remotes[&net].timeline, st, now) else { continue };
+            // Its first 500 ms are the copy being made (counted apart: `appear`), not the network's steady state.
+            if !measuring || now < view.born + 500 {
+                continue;
+            }
+            let t_show = (st as i64 - delay_ms.round() as i64).max(0) as u64;
+            let truth = self.truth(who, t_show);
+            let now_truth = self.truth(who, now);
+            let err = pose.dist2(&truth).sqrt();
+            let s = &mut self.stats;
+            s.err.push(err);
+            if matches!(motion(who), Motion::Car | Motion::Fast) {
+                s.err_car.push(err);
+            } else {
+                s.err_foot.push(err);
+            }
+            s.delay.push(delay_ms);
+            s.lag_m.push(pose.dist2(&now_truth).sqrt());
+            if past_newest {
+                s.past_newest += 1;
+            }
+            s.frames += 1;
+            if let Some(prev) = view.prev_drawn.replace(pose) {
+                let prev_truth = view.prev_truth.unwrap_or(truth);
+                let drawn_step = prev.dist2(&pose).sqrt();
+                let true_step = prev_truth.dist2(&truth).sqrt();
+                if (drawn_step - true_step).abs() > 0.5 {
+                    s.jumps += 1;
+                }
+            }
+            view.prev_truth = Some(truth);
+        }
+        self.pl[i].views = views;
+    }
+}
+
+fn pct(v: &mut [f32], q: f64) -> f32 {
+    if v.is_empty() {
+        return f32::NAN;
+    }
+    v.sort_by(f32::total_cmp);
+    v[((v.len() - 1) as f64 * q).round() as usize]
+}
+
+fn mean(v: &[f32]) -> f32 {
+    if v.is_empty() {
+        return f32::NAN;
+    }
+    v.iter().sum::<f32>() / v.len() as f32
+}
+
+struct Outcome {
+    profile: &'static str,
+    players: usize,
+    err_p50: f32,
+    err_p95: f32,
+    foot_p95: f32,
+    car_p95: f32,
+    err_max: f32,
+    lag_p50: f32,
+    delay_mean: f32,
+    past_pct: f32,
+    jumps_per_min: f32,
+    ev_p50: f32,
+    ev_p99: f32,
+    join_ms: f32,
+    up_kbps: f32,
+    down_kbps: f32,
+    down_kbps_max: f32,
+    up_dps: f32,
+    down_dps: f32,
+    server_ms_per_s: f32,
+}
+
+fn run(opts: &Opts, prof: Profile) -> Outcome {
+    let n = opts.players;
+    let mut r = Run::new(opts, prof);
+    r.stats = Stats::new(n + 1);
+    // Everyone in (one at a time, as people join), then 5 s to settle.
+    for i in 0..n {
+        let t_end = r.now + 20_000;
+        while r.pl[i].cl.id.is_none() && r.now < t_end {
+            r.step(i + 1);
+        }
+    }
+    for _ in 0..5000 {
+        r.step(n);
+    }
+    // Measure.
+    r.measuring = true;
+    let start = r.now;
+    for _ in 0..opts.secs * 1000 {
+        r.step(n);
+    }
+    let secs = (r.now - start) as f32 / 1000.0;
+    r.measuring = false;
+    // A late joiner: how long until it holds every other player's name, look and outfit.
+    let late = n;
+    let join_start = r.now;
+    let mut join_ms = f32::NAN;
+    let need = [NODE_IDENTITY, NODE_APPEARANCE, NODE_OUTFIT, NODE_OUTFIT + 1, NODE_OUTFIT + 2];
+    while r.now < join_start + 30_000 {
+        r.step(n + 1);
+        // Every player within 250 m of it (well inside the 300 m range, so range churn does not count).
+        let me = r.truth(late, r.now);
+        let near: Vec<u16> = r.by_id.iter().filter(|(_, &j)| j != late && r.truth(j, r.now).dist2(&me) < 250.0 * 250.0).map(|(&id, _)| id).collect();
+        let c = &r.pl[late].cl;
+        let full = c.id.is_some() && near.iter().all(|id| c.remotes.get(id).is_some_and(|rm| need.iter().all(|k| rm.nodes.contains_key(k))));
+        if std::env::var("NETBENCH_DEBUG").is_ok() && !full && r.now.is_multiple_of(5000) {
+            let missing: Vec<String> = near
+                .iter()
+                .filter_map(|&id| {
+                    let have: Vec<u8> = c.remotes.get(&id).map(|rm| rm.nodes.keys().copied().collect()).unwrap_or_default();
+                    (!need.iter().all(|k| have.contains(k))).then(|| format!("{id}:{have:?}"))
+                })
+                .collect();
+            eprintln!("join +{} ms: missing {}", r.now - join_start, missing.join(" "));
+        }
+        if full {
+            join_ms = (r.now - join_start) as f32;
+            break;
+        }
+    }
+    let s = &mut r.stats;
+    let per = |v: &[u64]| v[..n].iter().map(|b| *b as f32 * 8.0 / 1000.0 / secs).collect::<Vec<f32>>();
+    let up = per(&s.up_bytes);
+    let down = per(&s.down_bytes);
+    let up_d: Vec<f32> = s.up_dgrams[..n].iter().map(|d| *d as f32 / secs).collect();
+    let down_d: Vec<f32> = s.down_dgrams[..n].iter().map(|d| *d as f32 / secs).collect();
+    let frames = s.frames.max(1) as f32;
+    Outcome {
+        profile: prof.name,
+        players: n,
+        err_p50: pct(&mut s.err, 0.5),
+        err_p95: pct(&mut s.err, 0.95),
+        foot_p95: pct(&mut s.err_foot, 0.95),
+        car_p95: pct(&mut s.err_car, 0.95),
+        err_max: pct(&mut s.err, 1.0),
+        lag_p50: pct(&mut s.lag_m, 0.5),
+        delay_mean: mean(&s.delay),
+        past_pct: s.past_newest as f32 * 100.0 / frames,
+        jumps_per_min: s.jumps as f32 / (n as f32 * (n as f32 - 1.0)).max(1.0) / secs * 60.0,
+        ev_p50: pct(&mut s.event_ms, 0.5),
+        ev_p99: pct(&mut s.event_ms, 0.99),
+        join_ms,
+        up_kbps: mean(&up),
+        down_kbps: mean(&down),
+        down_kbps_max: down.iter().copied().fold(0.0, f32::max),
+        up_dps: mean(&up_d),
+        down_dps: mean(&down_d),
+        server_ms_per_s: r.server_us as f32 / 1000.0 / secs,
+    }
+}
+
+fn main() {
+    let opts = match parse_args() {
+        Ok(o) => o,
+        Err(e) => {
+            if !e.is_empty() {
+                eprintln!("{e}");
+            }
+            eprintln!(
+                "vimp-netbench [--profile lan|good|normal|bad|awful|all] [--players N] [--secs S] [--seed K] \
+                 [--delay adaptive|<ms>] [--tick HZ] [--relay instant|tick] [--csv]"
+            );
+            std::process::exit(2);
+        }
+    };
+    let delay = opts.delay.map(|d| format!("{d} ms")).unwrap_or("adaptive".into());
+    let relay = if opts.instant { "instant" } else { "tick" };
+    let head = [
+        "profile", "players", "err_p50_m", "err_p95_m", "foot_p95_m", "car_p95_m", "err_max_m", "lag_p50_m", "delay_ms", "past_newest_%", "jumps_min",
+        "event_p50_ms", "event_p99_ms", "join_ms", "up_kbps", "down_kbps", "down_kbps_max", "up_dgram_s", "down_dgram_s",
+        "server_ms_s",
+    ];
+    if opts.csv {
+        println!("{}", head.join(","));
+    } else {
+        println!(
+            "vimp-netbench: {} players, {} s measured, seed {}, delay {delay}, tick {} Hz, relay {relay}\n",
+            opts.players, opts.secs, opts.seed, opts.tick
+        );
+        println!("| {} |", head.join(" | "));
+        println!("|{}", " --- |".repeat(head.len()));
+    }
+    for p in &opts.profiles {
+        let r = run(&opts, *p);
+        let cells = [
+            r.profile.to_string(),
+            r.players.to_string(),
+            format!("{:.3}", r.err_p50),
+            format!("{:.3}", r.err_p95),
+            format!("{:.3}", r.foot_p95),
+            format!("{:.3}", r.car_p95),
+            format!("{:.2}", r.err_max),
+            format!("{:.2}", r.lag_p50),
+            format!("{:.0}", r.delay_mean),
+            format!("{:.1}", r.past_pct),
+            format!("{:.2}", r.jumps_per_min),
+            format!("{:.0}", r.ev_p50),
+            format!("{:.0}", r.ev_p99),
+            format!("{:.0}", r.join_ms),
+            format!("{:.0}", r.up_kbps),
+            format!("{:.0}", r.down_kbps),
+            format!("{:.0}", r.down_kbps_max),
+            format!("{:.0}", r.up_dps),
+            format!("{:.0}", r.down_dps),
+            format!("{:.1}", r.server_ms_per_s),
+        ];
+        if opts.csv {
+            println!("{}", cells.join(","));
+        } else {
+            println!("| {} |", cells.join(" | "));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opts(players: usize, secs: u64) -> Opts {
+        Opts { profiles: Vec::new(), players, secs, seed: 1, delay: None, tick: 20, instant: true, csv: false }
+    }
+
+    #[test]
+    fn a_lan_run_draws_everyone_where_they_were() {
+        let r = run(&opts(4, 5), net::profile("lan").unwrap());
+        assert!(r.err_p95 < 0.05, "err p95 {}", r.err_p95);
+        assert!(r.past_pct < 1.0 && r.jumps_per_min == 0.0, "past {} jumps {}", r.past_pct, r.jumps_per_min);
+        assert!(r.join_ms.is_finite() && r.join_ms < 500.0, "join {}", r.join_ms);
+        assert!(r.ev_p99 < 60.0, "events p99 {}", r.ev_p99);
+    }
+
+    #[test]
+    fn the_same_seed_gives_the_same_run() {
+        let a = run(&opts(4, 3), net::profile("bad").unwrap());
+        let b = run(&opts(4, 3), net::profile("bad").unwrap());
+        assert_eq!((a.err_p95, a.ev_p99, a.join_ms.to_bits()), (b.err_p95, b.ev_p99, b.join_ms.to_bits()));
+    }
+}
