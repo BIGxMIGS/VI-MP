@@ -11,6 +11,8 @@
 //   to a second before it was ended, and in that time it took the player's tasks away: getting into a car was
 //   cancelled 5 times in 6. Now they are looked for every frame (freeroam_kill_ms=0; 1000 is the old way).
 // - freeroam_peds / freeroam_cars (0..1): how many people and cars the game puts around (default: as is).
+// - The story's mission icons go from the map and the minimap (freeroam_blips=0 leaves them). No running script
+//   keeps them: with every story script ended they are still there.
 #pragma once
 
 namespace freeroam {
@@ -40,6 +42,14 @@ struct State {
     uint64_t lastIntruderStart = 0, lastIntruderRan = 0;  // the last one: when it started, how long it ran
     bool release = false;              // a story script was ended: give the player back (cameras, tasks)
     bool released = false;             // done once: the story starts its script again every second or so
+    bool cams = false;                 // a story script was ended: its cameras off (every time; a save's script comes back with its opening shot)
+    // the story's map icons
+    bool blips = true;                 // freeroam_blips=0: leave them
+    uint64_t blipNext = 0;
+    int blipPass = 0, blipHidden = 0;
+    bool blipFault = false;
+    std::vector<Vector3> storyAt;      // where the story's mission blips are: a script that starts next to one is a mission's
+    int missions = 0;
 } g;
 
 std::vector<float> floats(const std::string& s) {
@@ -65,13 +75,17 @@ void load() {
     auto cars = floats(iniString("freeroam_cars", ""));
     if (!peds.empty()) g.peds = peds[0];
     if (!cars.empty()) g.cars = cars[0];
-    // F024C932: the prologue (a new game starts it; the story starts it again whenever it ends).
-    std::string kill = iniString("freeroam_kill", "F024C932");
+    g.blips = iniString("freeroam_blips", "1") != "0";
+    // Always ended: F024C932, the prologue (a new game starts it; the story starts it again whenever it ends), and
+    // 02FF4AE9, the story's script of a game past the prologue (a save, VI:MP's base save). freeroam_kill adds to
+    // them (a vimp.ini written by an older version names only the prologue).
+    g.kill = {0xF024C932u, 0x02FF4AE9u};
+    std::string kill = iniString("freeroam_kill", "");
     for (const char* p = kill.c_str(); *p;) {
         char* end = nullptr;
         unsigned long long h = std::strtoull(p, &end, 16);
         if (end == p) break;
-        g.kill.push_back(static_cast<uint32_t>(h));
+        if (std::find(g.kill.begin(), g.kill.end(), static_cast<uint32_t>(h)) == g.kill.end()) g.kill.push_back(static_cast<uint32_t>(h));
         p = end;
         while (*p == ',' || *p == ' ') ++p;
     }
@@ -85,7 +99,7 @@ void load() {
          g.wanted ? "on" : "off", g.peds, g.cars, g.kill.size(), g.killMs, g.haveLocalSpawn ? "from vimp.ini" : "from the server");
 }
 
-// INFO_REPLY (type 13): u64 t, u16 version, string name, u8 players, u8 max, u8 has spawn, [4 × f32].
+// INFO_REPLY (type 13): u64 t, u16 version, string name, u8 players, u8 max, u8 has spawn, [4 Ã— f32].
 // Called by onDatagram for every datagram of that type.
 void onInfo(const uint8_t* b, size_t n) {
     Reader r{b + 3, n - 3};
@@ -111,13 +125,32 @@ void onInfo(const uint8_t* b, size_t n) {
     }
 }
 
-void scanScripts(uint64_t now) {
+constexpr float kMissionRange = 120.0f;
+
+void scanScripts(Ped me, uint64_t now) {
     std::vector<std::pair<int, uint32_t>> now_list;
     SCRIPT::SCRIPT_THREAD_ITERATOR_RESET();
     for (int guard = 0; guard < 512; ++guard) {
         int id = SCRIPT::SCRIPT_THREAD_ITERATOR_GET_NEXT_THREAD_ID();
         if (id == 0) break;
         now_list.emplace_back(id, static_cast<uint32_t>(SCRIPT::_GET_HASH_OF_THREAD(id)));
+    }
+    // A mission's own script starts when the player comes near its blip, story script or not: one that starts within
+    // kMissionRange of a mission blip joins the scripts to end. 71BD9CF7 starts everywhere, all the time; 5B5EEFFE is ours.
+    if (g.blips && !g.storyAt.empty() && !g.threads.empty()) {
+        Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+        bool close = false;
+        for (auto& b : g.storyAt) close = close || std::hypot(b.x - at.x, b.y - at.y) < kMissionRange;
+        if (close)
+            for (auto& t : now_list) {
+                if (t.second == 0x71BD9CF7u || t.second == 0x5B5EEFFEu) continue;
+                if (std::find(g.kill.begin(), g.kill.end(), t.second) != g.kill.end()) continue;
+                bool known = false;
+                for (auto& o : g.threads) known = known || o.second == t.second;
+                if (known) continue;
+                g.kill.push_back(t.second);
+                logf("freeroam: script %08X started next to a mission's blip: ending it from now on (%d so far)", t.second, ++g.missions);
+            }
     }
     bool pass = g.killMs <= 0 || now - g.lastKillPass >= static_cast<uint64_t>(g.killMs);
     if (pass) g.lastKillPass = now;
@@ -134,6 +167,7 @@ void scanScripts(uint64_t now) {
             if (g.killed % 100 == 0) logf("freeroam: ended script %08X (thread %d), %d times so far", h, id, g.killed + 1);
             ++g.killed;
             if (!g.released) g.release = true;
+            g.cams = true;
         }
     }
     // The list without the scripts we end over and over: they would flood the log.
@@ -189,6 +223,85 @@ void place(Ped me, uint64_t now) {
     ++g.tries;
 }
 
+// The story's map icons. The blips the game makes itself (missions, shops, the safehouse) are in its blip pool but
+// are not script blips: DOES_BLIP_EXIST says no to every one of them, so no native lists them. The pool is read
+// instead (game 1.0.2.1; the read site's bytes are checked first, and without them the icons are left alone): each
+// blip in use has its id ((slot << 8) | generation) and its type, the joaat of its style's name. Those of
+// blip_style_mission (and the story's timed one) get the game's own "hidden" modifier with BLIP_ADD_MODIFIER, which
+// does take their ids. A shop the story points at carries blip_modifier_mission (a pink pin with the mission's
+// text, which stays when the modifier is taken off): that one shop is hidden too; the shop itself still works.
+// Every 2 s, for the ones the story adds later. The other shops, the safehouse and the
+// players' blips (blips.h) are other types and stay.
+// A mission also has a script of its own, which the game starts when the player comes near its blip, whether or
+// not the story's script runs: scanScripts() ends the ones that start next to a mission blip.
+// The pool's address and the blip's layout are the ones viper documents (viper-layout, game.rs: BLIP_POOL, blip::ID,
+// blip::TYPE, blip::STYLES), GPL-3.0-or-later.
+constexpr uintptr_t kBlipPoolSite = 0x00C1C166, kBlipPool = 0x07BC6828;  // `mov rcx, [rip+X]`, X = the pool
+constexpr uint8_t kBlipPoolSiteBytes[] = {0x48, 0x8B, 0x0D, 0xBB, 0xA6, 0xFA, 0x06};
+constexpr uint32_t kBlipSize = 336, kBlipType = 136, kBlipStyleCount = 68, kBlipStyles = 72, kBlipId = 320, kBlipRemoving = 330;
+constexpr Hash kStyleMission = 0x63B83205;  // joaat "blip_style_mission"
+constexpr Hash kStyleTimed = 0x50A12A3A;    // name not known: the story's grey icon with a clock
+constexpr Hash kModifierMission = 0x847B687A;  // joaat "blip_modifier_mission": on other styles the story uses
+constexpr Hash kModifierHidden = 0xB946AEF0;   // joaat "blip_modifier_hidden"
+
+// 1: the pool is where this build has it. 0: another build, nothing is read.
+int guardedBlipPoolKnown() {
+    __try {
+        const uint8_t* site = reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(getGameBase()) + kBlipPoolSite);
+        return std::memcmp(site, kBlipPoolSiteBytes, sizeof kBlipPoolSiteBytes) == 0 ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+// Hides the story's blips that are not hidden yet; how many it changed, -1 on a fault or a pool that does not look right.
+int guardedHideStoryBlips() {
+    int hidden = 0;
+    __try {
+        uintptr_t pool = *reinterpret_cast<uintptr_t*>(reinterpret_cast<uintptr_t>(getGameBase()) + kBlipPool);
+        if (!pool) return 0;  // before the map is up
+        uintptr_t storage = *reinterpret_cast<uintptr_t*>(pool);
+        uint32_t size = *reinterpret_cast<uint32_t*>(pool + 8), capacity = *reinterpret_cast<uint32_t*>(pool + 12);
+        if (!storage || size != kBlipSize || capacity == 0 || capacity > 65536) return -1;
+        for (uint32_t i = 0; i < capacity; ++i) {
+            uintptr_t b = storage + static_cast<uintptr_t>(i) * size;
+            uint32_t id = *reinterpret_cast<uint32_t*>(b + kBlipId);
+            if (!id || *reinterpret_cast<uint8_t*>(b + kBlipRemoving)) continue;
+            uint32_t type = *reinterpret_cast<uint32_t*>(b + kBlipType);
+            uint32_t styles = *reinterpret_cast<uint32_t*>(b + kBlipStyleCount);
+            const uint32_t* style = *reinterpret_cast<const uint32_t**>(b + kBlipStyles);
+            bool story = type == kStyleMission || type == kStyleTimed, marked = false, already = false;
+            for (uint32_t k = 0; style && k < styles && k < 16; ++k) {
+                marked = marked || style[k] == kModifierMission;
+                already = already || style[k] == kModifierHidden;
+            }
+            if (type == kStyleMission && g.storyAt.size() < 64) g.storyAt.push_back(vh::invoke<Vector3>(0x684259FCDFE3CE68ull, static_cast<int>(id)));  // GET_BLIP_COORDS
+            if ((story || marked) && !already)
+                if (vh::invoke<BOOL>(0x40E921D099D2C9B5ull, static_cast<int>(id), kModifierHidden)) ++hidden;  // BLIP_ADD_MODIFIER
+        }
+        return hidden;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+void hideStoryBlips(uint64_t now) {
+    if (!g.blips || g.blipFault || now < g.blipNext) return;
+    g.blipNext = now + 2000;
+    if (!g.blipPass++ && !guardedBlipPoolKnown()) {
+        g.blipFault = true;
+        logf("freeroam: map icons: this build of the game keeps its blips elsewhere: the story's are left on the map");
+        return;
+    }
+    g.storyAt.clear();
+    int hidden = guardedHideStoryBlips();
+    if (hidden < 0) {
+        g.blipFault = true;
+        logf("freeroam: map icons: the blip pool could not be read: the story's are left on the map from now on");
+        return;
+    }
+    if (hidden) {
+        g.blipHidden += hidden;
+        logf("freeroam: map icons: %d of the story's hidden (%d so far; freeroam_blips=0 leaves them)", hidden, g.blipHidden);
+    }
+}
+
 // Every frame, from tick().
 void step(Ped me, uint64_t now) {
     if (!g.loaded) load();
@@ -219,7 +332,7 @@ void step(Ped me, uint64_t now) {
     if (!g.readySince) g.readySince = now;
     if (now - g.readySince < 3000) return;
     static uint64_t lastWanted = 0;
-    scanScripts(now);
+    scanScripts(me, now);
     if (!g.wanted && now - lastWanted >= 1000) {
         lastWanted = now;
         PLAYER::SET_MAX_WANTED_LEVEL(0);
@@ -236,7 +349,12 @@ void step(Ped me, uint64_t now) {
         g.placed = false;
         g.tries = 0;
     }
+    if (g.cams) {
+        g.cams = false;
+        CAM::RENDER_SCRIPT_CAMS(FALSE, FALSE, 0, TRUE, FALSE, 0);
+    }
     if (!g.placed && (g.haveLocalSpawn || g.serverSpawn)) place(me, now);
+    hideStoryBlips(now);
 }
 
 // For the log of a cancelled enter (vimp.cpp enterWatch): what the story's script did around then.
