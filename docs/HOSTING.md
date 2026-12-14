@@ -113,7 +113,8 @@ The settings most servers touch (all of them, with defaults, are in
 |---|---|---|
 | `sv_hostname` | `VI:MP` | The name in server lists |
 | `sv_maxclients` | `32` | Most players at once (1 to 255) |
-| `sets tags` | none | Shown next to the name in the list |
+| `sets tags` | none | Shown next to the name in the list. `roleplay` (or `rp`), `racing` or `freeroam` among them sets the mode the launcher shows and filters by |
+| `sets gametype` | none | The mode the launcher shows, when it is not one of those three: shown as written (for example `Survival`). A server that says neither is listed as freeroam |
 | `vimp_pvp` | `on` | `on`, `opt-in` (`/pvp`), `teams` (`/team N`) or `off` |
 | `vimp_world_mode` | `empty` | `empty`: players only; `local`: each game keeps its own people and traffic |
 | `vimp_spawn` | the game's start | Where players start: `x,y,z[,heading]` |
