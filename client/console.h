@@ -190,7 +190,8 @@ void drawResmon(uint64_t now) {
     if (!g_resmon) return;
     using namespace kit;
     const float w = u(470), x = W - w - u(24);
-    float y = std::round(H * 0.36f);
+    // Under the console when it is open (it takes the top 44%), else a third of the way down.
+    float y = g_open ? u(16) + std::round(H * 0.44f) + u(12) : std::round(H * 0.36f);
     const float top = y;
     // The panel first, its height from the rows (a frame late is not seen).
     static float lastH = u(200);
