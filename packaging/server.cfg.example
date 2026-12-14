@@ -142,6 +142,11 @@
 # other resources' KVP, or stack statements but for a schema, so a query built from a player's text cannot do more
 # than that query. 0: all allowed, for a resource that needs it. Default: 1.
 #set vimp_db_strict 1
+# Per-server keys (docs/SERVER-KEYS.md): a player whose game says a key of its own for this server keeps their
+# license, and their license then comes in only with that key, so a key taken from another server is of no use
+# here. The links are kept in server-keys.txt beside this file. 0: the key is not read, as on an older server.
+# Default: 1.
+#set vimp_server_keys 1
 # The least VI:MP version a player's game may have to join: server (this server's own version), off (any), or a
 # version like 0.2.9-beta.2. Games before 0.2.9-beta.2 say no version, and count as older. Default: server.
 #set vimp_min_client_version "server"

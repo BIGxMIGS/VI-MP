@@ -252,6 +252,9 @@ Commands typed in the `vimp-server` window run with `source = 0` and full permis
 | `ban <id\|identifier> [minutes] [reason]` | ID or `license:...`, `0` = permanent | Bans player/identifier and writes `bans.json`. ACE `command.ban`. |
 | `unban <identifier\|#n>` | identifier or `#id` | Lifts ban(s). ACE `command.unban`. |
 | `banlist` | — | Lists active bans. ACE `command.banlist`. |
+| `license_links` | — | Lists licenses linked to a per-server key ([SERVER-KEYS.md](SERVER-KEYS.md)). ACE `command.license_links`. |
+| `license_link <now> <old>` | two licenses | The player who has license `now` comes in as `old` from their next join. ACE `command.license_link`. |
+| `license_unlink <license>` | license | Frees a linked license (a player who changed PC links again). ACE `command.license_unlink`. |
 | `worldtime <HH:MM>` | 24-hour time | Sets synced world clock across all clients. ACE `command.worldtime`. |
 | `worldweather <id\|none\|auto>` | weather ID (e.g. `am_sunny`, `am_rain`) | Overrides synced weather (`auto` resumes cycle). ACE `command.worldweather`. |
 | `worldscale <ms>` | **ms** per game minute (`2000` default, `0` frozen) | Sets clock speed across all clients. ACE `command.worldscale`. |
@@ -307,6 +310,7 @@ Directives: `ensure <res>`, `start <res>`, `stop <res>`, `set <k> <v>` (server o
 | `sv_masterUrl` | `https://masterlist.vimp.app/heartbeat` | URL | Custom masterlist heartbeat endpoint. |
 | `vimp_resources` | `./resources` | path | Override resources directory (CLI `--resources` wins). |
 | `vimp_db` | `vimp.db` | path \| `off` | SQLite database file beside `server.cfg` (`off` = in-memory). |
+| `vimp_server_keys` | `1` | `1` \| `0` | Per-server keys ([SERVER-KEYS.md](SERVER-KEYS.md)): `0` ignores the key at the end of HELLO, as an older server does. Read at start. |
 | `vimp_db_strict` | `1` | `1` \| `0` | `0` lets a resource's SQL stack statements, ATTACH files, use any PRAGMA and reach `vimp_kvp` ([Storage](#storage-kvp-files--sqlite-vimpdbquery--oxmysql)). Read at start. |
 | `vimp_autoreload` | `0` | `0` \| `1` | Watches started resources and hot-restarts 300 ms after file edits. |
 | `vimp_min_client_version` | `server` | `server` \| `off` \| `x.y.z` | Minimum allowed client version (`server` = require this server's version). |

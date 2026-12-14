@@ -128,6 +128,7 @@ struct Settings {
     bool voiceHud = true;                    // voice_hud=0: no voice chip and talkers, bottom right
     bool voiceTestTone = false;              // voice_test_tone=1 (dev): a tone instead of the microphone, talking 3 s of 5
     bool scripts = true;                     // scripts=0: do not run the server's resources (no HELLO_SCRIPTS)
+    bool serverKeys = false;                 // server_keys=1: a key of its own for every server (serverkeys.h)
     bool observe =
 #ifdef VIMP_TEST_BUILD
         true;  // test build: measure remotes unless observe=0
@@ -529,6 +530,7 @@ std::string iniString(const char* key, const std::string& def) {
 // outlives a reinstall of the mod; VIMP_LICENSE_KEY sets another one (tests). Empty: none is sent.
 extern "C" BOOLEAN NTAPI SystemFunction036(PVOID buf, ULONG len);  // RtlGenRandom, advapi32
 std::string g_installKey;
+#include "serverkeys.h"
 
 bool goodKey(const std::string& k) {
     if (k.size() < 16 || k.size() > 64) return false;
@@ -572,6 +574,94 @@ void loadInstallKey() {
         std::fclose(f);
         g_installKey = key;  // only a key that was kept: one that changes every run identifies nobody
     }
+}
+
+// Per-server keys (server_keys=1, serverkeys.h, docs/SERVER-KEYS.md): the secret they are made from, beside
+// license.key, made once (VIMP_SERVER_KEYS_SECRET sets another one: tests), and the servers the install's key was
+// said to. Empty secret: none could be kept, so the install's key is said as before.
+std::string g_serverKeySecret;
+std::string g_keyDir;
+
+std::string keyDir() {
+    if (g_keyDir.empty()) {
+        char buf[MAX_PATH] = {};
+        DWORD got = GetEnvironmentVariableA("LOCALAPPDATA", buf, sizeof buf);
+        g_keyDir = got > 0 && got < sizeof buf ? std::string(buf) + "\\VIMP\\" : g_dir;
+        CreateDirectoryA(g_keyDir.c_str(), nullptr);
+    }
+    return g_keyDir;
+}
+
+void loadServerKeySecret() {
+    char buf[MAX_PATH] = {};
+    DWORD got = GetEnvironmentVariableA("VIMP_SERVER_KEYS_SECRET", buf, sizeof buf);
+    if (got >= 32 && got < sizeof buf && goodKey(buf)) {
+        g_serverKeySecret = buf;
+        return;
+    }
+    std::string file = keyDir() + "server-keys.key";
+    if (FILE* f = std::fopen(file.c_str(), "rb")) {
+        char k[80] = {};
+        size_t n = std::fread(k, 1, sizeof k - 1, f);
+        std::fclose(f);
+        std::string key(k, n);
+        while (!key.empty() && (key.back() == '\n' || key.back() == '\r' || key.back() == ' ')) key.pop_back();
+        if (key.size() >= 32 && goodKey(key)) {
+            g_serverKeySecret = key;
+            return;
+        }
+    }
+    unsigned char rnd[32];
+    if (!SystemFunction036(rnd, sizeof rnd)) return;
+    std::string key;
+    for (unsigned char c : rnd) {
+        char h[3];
+        std::snprintf(h, sizeof h, "%02x", c);
+        key += h;
+    }
+    if (FILE* f = std::fopen(file.c_str(), "wb")) {
+        bool ok = std::fwrite(key.data(), 1, key.size(), f) == key.size();
+        ok = std::fclose(f) == 0 && ok;
+        if (ok) g_serverKeySecret = key;  // only a secret that was kept: one that changes every run would change every key
+    }
+}
+
+// What HELLO says about keys for g_cfg.server, worked out once per server.
+const serverkeys::Choice& helloKeys() {
+    static std::string forServer;
+    static serverkeys::Choice choice;
+    static bool made = false;
+    if (made && forServer == g_cfg.server) return choice;
+    made = true;
+    forServer = g_cfg.server;
+    if (g_cfg.serverKeys && g_serverKeySecret.empty()) loadServerKeySecret();
+    char known[8] = {};
+    DWORD got = GetEnvironmentVariableA("VIMP_KNOWN_SERVER", known, sizeof known);
+    bool launcherKnows = got > 0 && got < sizeof known && known[0] == '1';
+    std::string listFile = keyDir() + "license-servers.txt";
+    std::string list;
+    if (FILE* f = std::fopen(listFile.c_str(), "rb")) {
+        char b[4096];
+        size_t n;
+        while ((n = std::fread(b, 1, sizeof b, f)) > 0 && list.size() < (1u << 20)) list.append(b, n);
+        std::fclose(f);
+    }
+    bool given = serverkeys::listed(list, g_cfg.server);
+    choice = serverkeys::choose(g_cfg.serverKeys, g_installKey, g_serverKeySecret, g_cfg.server, launcherKnows, given);
+    if (choice.installKey && !given) {
+        if (FILE* f = std::fopen(listFile.c_str(), "ab")) {
+            std::string line = serverkeys::normalize(g_cfg.server) + "\n";
+            std::fwrite(line.data(), 1, line.size(), f);
+            std::fclose(f);
+        }
+    }
+    if (g_cfg.serverKeys && g_serverKeySecret.empty())
+        logf("server keys: on, but server-keys.key could not be kept in %s: the install's key is said as before", keyDir().c_str());
+    else if (g_cfg.serverKeys)
+        logf("server keys: on: %s gets %s", g_cfg.server.c_str(),
+             choice.installKey ? "its server key and the install's key it already has (played on before), to keep the license"
+                               : "only its server key (new to this PC): it never sees the install's key");
+    return choice;
 }
 
 // The last session's log, kept before this one's is opened anew ("w"): vimp-<name>.log becomes
@@ -695,6 +785,7 @@ void loadSettings() {
     }
     g_cfg.promptDebug = iniString("prompt_debug", "0") == "1";
     g_cfg.scripts = iniString("scripts", "1") != "0";
+    g_cfg.serverKeys = iniString("server_keys", "0") == "1";
     g_cfg.voice = iniString("voice", "1") != "0";
     {
         std::string k = iniString("voice_key", "N");
@@ -2561,6 +2652,13 @@ void onItem(const Item& it, uint64_t now) {
             else if (npcsync::onBlob(it.blobKind, body)) {
             }
             else if (wsync::onBlob(it.blobKind, body, now)) {
+            }
+            else if (it.blobKind == 49 /* KIND_HELLO_KEYS */) {
+                // How the server knows us by our server key (server/src/keys.rs).
+                static const char* what[] = {"a license of its own on this server",
+                                             "the license from before, linked to this server's key now",
+                                             "the license from before, by this server's key"};
+                if (!body.empty() && body[0] < 3) logf("server keys: the server knows us: %s", what[body[0]]);
             }
             else if (it.blobKind == 41 /* KIND_HELLO_NET */) {
                 if (!body.empty()) {
@@ -7411,8 +7509,10 @@ void tickBody() {
         // After the name, always: the install's key (may be empty), the server's password (sv_password, may be
         // empty), then this start's session number. An older server reads the key and the password where they
         // always were, and nothing after them.
-        w.put<uint8_t>(static_cast<uint8_t>(g_installKey.size()));
-        for (char c : g_installKey) w.put<uint8_t>(static_cast<uint8_t>(c));
+        // (server_keys=1: a server new to this PC gets its server key here instead: serverkeys.h.)
+        const serverkeys::Choice& keys = helloKeys();
+        w.put<uint8_t>(static_cast<uint8_t>(keys.key.size()));
+        for (char c : keys.key) w.put<uint8_t>(static_cast<uint8_t>(c));
         size_t n = g_cfg.password.size() < 64 ? g_cfg.password.size() : 64;
         w.put<uint8_t>(static_cast<uint8_t>(n));
         for (size_t i = 0; i < n; i++) w.put<uint8_t>(static_cast<uint8_t>(g_cfg.password[i]));
@@ -7425,6 +7525,12 @@ void tickBody() {
             size_t vn = std::strlen(ver) < 32 ? std::strlen(ver) : 32;
             w.put<uint8_t>(static_cast<uint8_t>(vn));
             for (size_t i = 0; i < vn; i++) w.put<uint8_t>(static_cast<uint8_t>(ver[i]));
+        }
+        // Then, with server_keys=1, this server's own key (docs/SERVER-KEYS.md); an older server reads nothing past
+        // the version.
+        if (!keys.serverKey.empty()) {
+            w.put<uint8_t>(static_cast<uint8_t>(keys.serverKey.size()));
+            for (char c : keys.serverKey) w.put<uint8_t>(static_cast<uint8_t>(c));
         }
         sendMsg(w);
         g_lastHello = now;
