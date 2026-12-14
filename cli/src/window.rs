@@ -380,6 +380,20 @@ fn manual_addr(host: &str, port: &str) -> Result<String, String> {
 ///
 /// The masterlist's servers are only listed (and asked) while the Public tab is open (`public_open`); else
 /// only how many there were last time is sent, for the tab.
+/// One of the client's files (vimp.asi, ViceHook, its loader) in a word, as client_state says it: ready, missing
+/// (Connect installs it), other (Connect updates it), changed (not from this release) or absent (not beside
+/// vimp.exe either, so Connect cannot install it).
+fn client_part(word: &str, fixable: bool) -> &'static str {
+    match (word, fixable) {
+        ("ready" | "installed", _) => "ready",
+        ("other version", _) => "other",
+        ("not from this release", _) => "changed",
+        ("missing", true) => "missing",
+        ("missing", false) => "absent",
+        _ => "other",
+    }
+}
+
 fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open: bool) -> String {
     let saved = ctx.cfg.pairs("servers");
     // Added by hand (Add server): address = name, the name may be empty.
@@ -578,10 +592,16 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
         },
         Err(_) => None,
     };
-    // The client in the layer's mods, as Connect will find it.
+    // The client in the layer's mods, as Connect will find it. clientParts says it in a word per file for the
+    // footer's one short line (client_part); client and vicehook keep the long English, for its tooltip.
+    let mut parts: Vec<String> = Vec::new();
     let (client, vicehook) = match &rt {
         Ok(rt) => {
             let st = crate::client_state(ctx, rt);
+            for (i, label) in ["ViceHook", "vimp.asi", "loader"].iter().enumerate().take(st.len()) {
+                let (_, w, fixable) = st[i];
+                parts.push(format!("{{\"name\":{},\"state\":{}}}", jstr(label), jstr(client_part(w, fixable))));
+            }
             let word = |i: usize| -> String {
                 let (_, w, fixable) = st[i];
                 match (w, fixable) {
@@ -600,7 +620,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
     };
     let opt = |o: Option<String>| o.map(|s| jstr(&s)).unwrap_or_else(|| "null".into());
     format!(
-        "{{\"profile\":{},\"profiles\":[{}],\"settings\":{},\"host\":{},\"hosting\":{hosting},\"game\":{},\"client\":{},\"vicehook\":{},\"publicList\":{public_json},\"clientVersion\":{},\"setup\":{},\"servers\":[{}]}}",
+        "{{\"profile\":{},\"profiles\":[{}],\"settings\":{},\"host\":{},\"hosting\":{hosting},\"game\":{},\"client\":{},\"vicehook\":{},\"clientParts\":[{}],\"publicList\":{public_json},\"clientVersion\":{},\"setup\":{},\"servers\":[{}]}}",
         jstr(&profile),
         profiles(ctx).iter().map(|p| jstr(p)).collect::<Vec<_>>().join(","),
         settings_json(ctx),
@@ -608,6 +628,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
         opt(game),
         opt(client),
         opt(vicehook),
+        parts.join(","),
         jstr(&update::current()),
         needs_setup(ctx, rt.is_ok()),
         servers.join(",")
@@ -2700,6 +2721,16 @@ mod tests {
         let got = server_players(&[addr]);
         t.join().unwrap();
         assert_eq!(got.get(&addr), Some(&vec![("Ana".to_string(), None)]));
+    }
+
+    #[test]
+    fn the_footer_says_each_client_file_in_a_word() {
+        assert_eq!(client_part("ready", true), "ready");
+        assert_eq!(client_part("installed", true), "ready");
+        assert_eq!(client_part("other version", true), "other");
+        assert_eq!(client_part("not from this release", false), "changed");
+        assert_eq!(client_part("missing", true), "missing");
+        assert_eq!(client_part("missing", false), "absent");
     }
 
     #[test]
