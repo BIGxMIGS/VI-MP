@@ -25,7 +25,7 @@
 //   vimp:// links:   window.vimp.link({ addr }) a link named that server (cli/src/link.rs): a public server with no
 //                    password, room and the same version is joined at once; any other is shown with its Connect button.
 //                    The page answers { cmd: 'link_seen' }; the host repeats it until then
-//                    { cmd: 'refresh' } | { cmd: 'ready' } | { cmd: 'settings', language, name, larp, game, resolution, ... }
+//                    { cmd: 'refresh' } | { cmd: 'ready' } | { cmd: 'settings', language, name, larp, runtime, game, auto_update, update_channel, <in-game keys> }
 //                    { cmd: 'profile', name, remove } | { cmd: 'browse', what: 'larp'|'game'|'resources' }
 //   state.host: the Host server screen's server.cfg; state.hosting: the server this window runs (or null)
 //   host -> window:  window.vimp.picked({ what, path })   the file picked after 'browse'
@@ -57,6 +57,10 @@
 //                    { cmd: 'hub_install', name } (what it needs too, then ensured) | { cmd: 'hub_remove', name } (to a backup)
 //                    -> window.vimp.hubJob({ name, text, busy }) while it works, then a notice and window.vimp.hub(...)
 //                    { cmd: 'hub_open', name } opens its page on the hub (no name: the hub itself)
+//   News (vimp.app/news.json, cli/src/news.rs): { cmd: 'news', force } -> window.vimp.news({ off, tried, error,
+//                    items: [{ id, date, until, kind, pinned, title: { <lang>: text }, text: { ... }, link }] })
+//                    off: news = off in config.ini (the tab hides); link: whether it has one, opened by
+//                    { cmd: 'news_open', id } (the host has the address, checked when it read the feed)
 (() => {
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -107,12 +111,12 @@
 
   // The community, in the footer: [name sent in 'open', label, address shown on hover]. The host keeps the
   // same list (LINKS in cli/src/window.rs).
-  const LINKS = [['discord', 'Discord', 'discord.gg/PAAVfqVw6M'], ['fluxer', 'Fluxer', 'fluxer.gg/d1mOVKb1'], ['github', 'GitHub', 'github.com/bcortezf/VI-MP']];
+  const LINKS = [['discord', 'Discord', 'discord.gg/PAAVfqVw6M'], ['fluxer', 'Fluxer', 'fluxer.gg/d1mOVKb1'], ['github', 'GitHub', 'github.com/VI-MP/VI-MP']];
   // A server's icon (load_server_icon in its server.cfg), first in its row: `s.icon` is the address the host gives
   // the picture at, once it has it (cli/src/window.rs). The same space without one, so the flags and names line up.
+  const icon = (s) => (s.icon ? `<span class="sicon" style="background-image:url('${esc(s.icon)}')"></span>` : '<span class="sicon none"></span>');
   // An icon for the design sample (the page opened in a browser, with no host): two letters on a colour.
   const sampleIcon = (colour, text) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="${colour}"/><text x="48" y="62" font-family="Arial" font-weight="700" font-size="40" text-anchor="middle" fill="#fff">${text}</text></svg>`);
-  const icon = (s) => (s.icon ? `<span class="sicon" style="background-image:url('${esc(s.icon)}')"></span>` : '<span class="sicon none"></span>');
   // ---- flags: a server's region (sets region "UK") as a small flag before its name --------------------------
   // Drawn here, 30 x 20: Windows has no flag emoji, and the launcher carries no picture files for them. Flags of
   // plain bands are a line each; the others are drawn by hand, simplified (no coats of arms, few stars). A region
@@ -209,7 +213,7 @@
   const MINE = ['favorites', 'recent'];
   let savedSrc = null;
   try { savedSrc = localStorage.getItem('vimp.source'); } catch (_) { /* no storage */ }
-  const st = { servers: [], sel: null, view: 'all', src: SOURCES.some((x) => x[0] === savedSrc) ? savedSrc : null, filter: 'all', q: '', info: {}, update: null, updHidden: false, confirm: null, versions: null, verAsked: false, verPick: null, verConfirm: null, gone: { manual: new Set(), recent: new Set() }, join: null, joinTick: null };
+  const st = { servers: [], sel: null, view: 'all', src: SOURCES.some((x) => x[0] === savedSrc) ? savedSrc : null, filter: 'all', q: '', info: {}, update: null, updHidden: false, confirm: null, versions: null, verAsked: false, verPick: null, verConfirm: null, gone: { manual: new Set(), recent: new Set() }, join: null, joinTick: null, news: null, newsFresh: new Set() };
   // The made-up steps of the join screen until the host says how far it is: join.step<n> and join.step<n>.sub.
   const JOIN_STEPS = [1, 2, 3, 4];
   const JOIN_PHASE = ['client', 'client', 'launch', 'network'];
@@ -385,17 +389,11 @@
 
   // ---- settings ----
   // Functions, not lists: their labels follow the language.
-  const GAME_DEFAULT = () => ['', t('opt.default')];
   const OPTS = () => ({
-    resolution: [GAME_DEFAULT(), ['1920x1080', '1920 × 1080'], ['2560x1440', '2560 × 1440'], ['3440x1440', '3440 × 1440'], ['3840x2160', '3840 × 2160']],
-    upscaler: [GAME_DEFAULT(), ['off', t('opt.off')], ['dlss', 'DLSS'], ['fsr', 'FSR'], ['dittosr', 'DittoSR']],
-    quality: [GAME_DEFAULT(), ...['native', 'quality', 'balanced', 'performance', 'ultra-performance'].map((k) => [k, t(`opt.quality.${k}`)])],
-    fg: [GAME_DEFAULT(), ['off', t('opt.off')], ['2x', '2×'], ['3x', '3×'], ['4x', '4×']],
-    controls: [GAME_DEFAULT(), ['mnk', t('opt.controls.mnk')], ['pad', t('opt.controls.pad')]],
     runtime: [['', t('opt.runtime.auto')], ['larp', t('opt.runtime.larp')], ['victory', t('opt.runtime.victory')], ['darner', 'Darner'], ['custom', t('opt.runtime.custom')]],
-    skip_intro: [['on', t('opt.intro.on')], ['off', t('opt.intro.off')]],
     auto_update: [['auto', t('opt.update.auto')], ['notify', t('opt.update.notify')], ['off', t('opt.update.off')]],
     update_channel: [['stable', t('opt.channel.stable')], ['beta', t('opt.channel.beta')]],
+    news: [['on', t('opt.news.on')], ['off', t('opt.news.off')]],
     language: [['', t('opt.language.auto')], ...I18N.list.map((x) => [x.code, x.name])],
   });
   // In game (the client's vimp.ini; the game's F2 menu has the same rows and picks a change up while playing).
@@ -428,7 +426,7 @@
       <label class="field"><input id="s-${k}" value="${esc(v[k])}" spellcheck="false"></label>${browse ? `<div class="btn2" data-browse="${k}">${esc(t('common.browse'))}</div>` : '<span></span>'}
       ${hint ? `<div class="hint">${hint}</div>` : ''}</div>`;
     const pick = (k, label, hint) => `<div class="row"><label for="s-${k}">${label}</label>
-      <select id="s-${k}">${OPTS()[k].map(([val, l]) => `<option value="${val}" ${(v[k] || ({ skip_intro: 'on', auto_update: 'auto', update_channel: 'stable' }[k] || '')) === val ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><span></span>
+      <select id="s-${k}">${OPTS()[k].map(([val, l]) => `<option value="${val}" ${(v[k] || ({ auto_update: 'auto', update_channel: 'stable', news: 'on' }[k] || '')) === val ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><span></span>
       ${hint ? `<div class="hint">${hint}</div>` : ''}</div>`;
     // set.<key> is a row's label, set.<key>.hint the line under it.
     const lh = (k) => [esc(t(`set.${k}`)), `set.${k}.hint` in I18N.en ? esc(t(`set.${k}.hint`)) : ''];
@@ -439,11 +437,9 @@
       <h2>${esc(t('set.h.game'))}</h2>${text('larp', ...lh('larp'), true)}
       ${pick('runtime', ...lh('runtime'))}
       ${text('game', ...lh('game'), true)}
-      <h2>${esc(t('set.h.graphics'))}</h2><div class="hint">${esc(t('set.h.graphics.hint'))}</div>${pick('resolution', ...lh('resolution'))}${pick('upscaler', ...lh('upscaler'))}${pick('quality', ...lh('quality'))}
-      ${pick('fg', ...lh('fg'))}${pick('controls', ...lh('controls'))}
-      ${pick('skip_intro', ...lh('skip_intro'))}
       <h2>${esc(t('set.h.updates'))}</h2>${pick('auto_update', ...lh('auto_update'))}
       ${pick('update_channel', ...lh('update_channel'))}
+      ${pick('news', ...lh('news'))}
       <div class="row"><label>${esc(t('set.version'))}</label><span class="note" id="upd-note">${esc(updNote())}</span><div class="btn2" id="upd-check2">${esc(t('set.version.check'))}</div></div>
       <div id="ver-row">${versionRow()}</div>
       <h2>${esc(t('set.h.ingame'))}</h2>${v.ingame ? `<div class="hint">${esc(t('set.h.ingame.hint'))}</div>` + GAME().map((r) => gamePick(v.ingame, r)).join('') + audioRows(v.ingame) : `<div class="hint">${esc(t('set.h.ingame.none'))}</div>`}
@@ -486,7 +482,7 @@
 
   const saveSettings = () => {
     const m = { cmd: 'settings' };
-    ['language', 'name', 'larp', 'runtime', 'game', 'resolution', 'upscaler', 'quality', 'fg', 'controls', 'skip_intro', 'auto_update', 'update_channel'].forEach((k) => { m[k] = $(`#s-${k}`).value; });
+    ['language', 'name', 'larp', 'runtime', 'game', 'auto_update', 'update_channel', 'news'].forEach((k) => { m[k] = $(`#s-${k}`).value; });
     document.querySelectorAll('[data-game]').forEach((el) => { m[el.id.slice(2)] = el.value; });
     send(m);
   };
@@ -633,15 +629,86 @@
     st.view = view;
     st.confirm = null;
     document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.view === view));
-    const set = view === 'settings', host = view === 'host', res = view === 'resources';
+    const set = view === 'settings', host = view === 'host', res = view === 'resources', news = view === 'news';
     const m = document.querySelector('main');
-    m.classList.toggle('only-settings', set); m.classList.toggle('only-host', host); m.classList.toggle('only-res', res);
-    $('#settings').hidden = !set; $('#hostpage').hidden = !host; $('#resources').hidden = !res;
+    m.classList.toggle('only-settings', set); m.classList.toggle('only-host', host); m.classList.toggle('only-res', res || news);
+    $('#settings').hidden = !set; $('#hostpage').hidden = !host; $('#resources').hidden = !res; $('#news').hidden = !news;
     if (!set && st.micOn) micTest(false);
+    drawNewsBadge(); drawNewsBar();
+    // The News tab: what was not read yet shows as new while it is open, and counts as read from now on.
+    if (news) { st.newsFresh = new Set(unread().map((i) => i.id)); markRead([...st.newsFresh]); drawNews(); send({ cmd: 'news', force: false }); return; }
     if (res) { drawResources(); send({ cmd: 'hub', force: false }); return; }
     if (set) { send({ cmd: 'audio_devices' }); askVersions(); st.verPick = null; if (st.verConfirm && st.verConfirm.from === 'settings') st.verConfirm = null; }
     if (set) drawSettings(); else if (host) openHost();
     else { $('#title').textContent = t('nav.servers'); drawList(); }
+  }
+
+  // ---- news (vimp.app/news.json, cli/src/news.rs) ----
+  // The items read: their ids, in the window's storage (the newest 200).
+  let newsSeen = [];
+  try { newsSeen = JSON.parse(localStorage.getItem('vimp.news.seen') || '[]'); } catch (_) { /* no storage */ }
+  if (!Array.isArray(newsSeen)) newsSeen = [];
+  const saveSeen = () => {
+    newsSeen = newsSeen.slice(-200);
+    try { localStorage.setItem('vimp.news.seen', JSON.stringify(newsSeen)); } catch (_) { /* no storage */ }
+  };
+  const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  // The items still current: one whose `until` has passed is not shown.
+  const newsItems = () => { const n = st.news; if (!n || n.off) return []; const d = today(); return (n.items || []).filter((i) => !i.until || i.until >= d); };
+  const unread = () => newsItems().filter((i) => !newsSeen.includes(i.id));
+  // A text in the window's language: its own, else the same language from another country (pt for pt-BR), else
+  // English, else the first there is.
+  const inLang = (m) => {
+    if (!m) return '';
+    const c = I18N.code.toLowerCase(), base = c.split('-')[0], k = Object.keys(m);
+    const own = k.find((x) => x.toLowerCase() === c) ?? k.find((x) => x.toLowerCase().split('-')[0] === base);
+    return m[own] ?? m.en ?? m[k[0]] ?? '';
+  };
+  const newsDate = (d) => { try { return new Date(`${d}T12:00:00`).toLocaleDateString(I18N.code, { day: 'numeric', month: 'long', year: 'numeric' }); } catch (_) { return d; } };
+  const markRead = (ids) => {
+    let changed = false;
+    ids.forEach((id) => { if (!newsSeen.includes(id)) { newsSeen.push(id); changed = true; } });
+    if (changed) saveSeen();
+    drawNewsBadge(); drawNewsBar();
+  };
+  // The tab, with how many are not read yet (hidden when news = off).
+  function drawNewsBadge() {
+    const a = document.querySelector('#nav a[data-view="news"]'), b = $('#news-badge');
+    if (!a || !b) return;
+    a.hidden = !!(st.news && st.news.off);
+    const n = unread().length;
+    b.hidden = !n || st.view === 'news';
+    b.textContent = n > 9 ? '9+' : String(n);
+  }
+  // A pinned item not read yet, above the server list, until it is read or closed.
+  function drawNewsBar() {
+    const bar = $('#newsbar'); if (!bar) return;
+    const i = unread().find((x) => x.pinned);
+    bar.hidden = !i;
+    if (!i) { bar.innerHTML = ''; return; }
+    bar.className = `newsbar k-${i.kind}`;
+    bar.innerHTML = `<span class="tag nk-${esc(i.kind)}">${esc(t(`news.kind.${i.kind}`))}</span><b>${esc(inLang(i.title))}</b>
+      <span class="sub">${esc(inLang(i.text).split('\n')[0])}</span>
+      <a id="newsbar-open">${esc(t('news.bar.open'))}</a><i id="newsbar-close" data-newsid="${esc(i.id)}" title="${esc(t('news.bar.close'))}">✕</i>`;
+  }
+  function drawNews() {
+    const n = st.news, items = newsItems();
+    const err = n && n.error ? `<div class="hub-err">${th('news.err', { error: n.error })}${items.length ? ` ${esc(t('news.err.last'))}` : ''}</div>` : '';
+    const card = (i) => {
+      const fresh = st.newsFresh.has(i.id), text = inLang(i.text);
+      return `<article class="news-card k-${esc(i.kind)}${fresh ? ' fresh' : ''}">
+        <div class="news-head"><span class="tag nk-${esc(i.kind)}">${esc(t(`news.kind.${i.kind}`))}</span>${fresh ? `<span class="tag nk-new">${esc(t('news.new'))}</span>` : ''}<time>${esc(newsDate(i.date))}</time></div>
+        <h3>${esc(inLang(i.title))}</h3>
+        ${text ? `<p>${esc(text).replace(/\n/g, '<br>')}</p>` : ''}
+        ${i.link ? `<a class="news-more" data-newsopen="${esc(i.id)}">${esc(t('news.more'))} ↗</a>` : ''}
+      </article>`;
+    };
+    const body = !n || !n.tried ? (n && n.error ? '' : `<div class="empty"><b>${esc(t('news.loading'))}</b></div>`)
+      : items.length ? items.map(card).join('') : `<div class="empty"><b>${esc(t('news.none'))}</b>${esc(t('news.none.sub'))}</div>`;
+    $('#news').innerHTML = `<h1>${esc(t('nav.news'))}</h1>
+      <p class="lead">${esc(t('news.lead'))}</p>
+      <div class="hub-bar"><div class="btn2 sm" id="news-refresh"><i class="spin">↻</i><span>${esc(t('common.refresh'))}</span></div></div>
+      <div class="news-list">${err}${body}</div>`;
   }
 
   // ---- resources (resources.vimp.app) ----
@@ -1190,8 +1257,14 @@
     if (tg.closest('#btn-clear')) { st.confirm = st.confirm ? null : inRecent() ? 'recent' : 'added'; drawConfirm(); return; }
     if (tg.closest('#confirm-ok')) return clearAll();
     if (tg.closest('#confirm-no')) { st.confirm = null; return drawConfirm(); }
+    if (tg.closest('#newsbar-close')) return markRead([tg.closest('#newsbar-close').dataset.newsid]);
+    if (tg.closest('#newsbar-open')) return showView('news');
     const nav = tg.closest('#nav a');
     if (nav) return showView(nav.dataset.view);
+    if (st.view === 'news') {
+      if (tg.closest('#news-refresh')) { tg.closest('#news-refresh').classList.add('busy'); return send({ cmd: 'news', force: true }); }
+      const more = tg.closest('[data-newsopen]'); if (more) return send({ cmd: 'news_open', id: more.dataset.newsopen });
+    }
     if (st.view === 'resources') {
       const hk = tg.closest('[data-hubkind]'); if (hk) { st.hubKind = hk.dataset.hubkind; return drawResources(); }
       if (tg.closest('#hub-refresh')) { tg.closest('#hub-refresh').classList.add('busy'); return send({ cmd: 'hub', force: true }); }
@@ -1321,6 +1394,10 @@
         loadLang(lang).then(() => { drawFooter(); drawUpdate(); if (st.setup) drawSetup(); showView(st.view); });
       }
       if (st.refreshing) doneRefresh();
+      // News turned on or off in Settings: ask again (the host answers off, or fetches them).
+      const newsSet = (e.settings || {}).news || 'on';
+      if (st.newsSet && st.newsSet !== newsSet) send({ cmd: 'news', force: false });
+      st.newsSet = newsSet;
       pickSource(); st.got = true;
       // A server just added: select it, so its details (and Remove) show.
       if (st.added) { const s = st.servers.find((x) => x.manual === st.added); if (s) { st.sel = s.id; st.added = null; } }
@@ -1432,6 +1509,14 @@
       if (st.view === 'resources') drawHubGrid();
     },
     hubJob(j) { st.hubJob = j.busy ? j : null; if (st.view === 'resources') drawHubGrid(); },
+    news(d) {
+      st.news = d;
+      const r = $('#news-refresh'); if (r) r.classList.remove('busy');
+      if (d.off && st.view === 'news') return showView('all');
+      // Open on the tab: what just came is new there, and read.
+      if (st.view === 'news') { unread().forEach((i) => st.newsFresh.add(i.id)); markRead([...st.newsFresh]); drawNews(); }
+      drawNewsBadge(); drawNewsBar();
+    },
     server(s) { const i = st.servers.findIndex((x) => x.id === s.id); if (i < 0) st.servers.push(s); else Object.assign(st.servers[i], s); drawList(); },
   };
 
@@ -1445,7 +1530,7 @@
   else {
     // Sample data, and a pretend host that keeps it (opened in a browser, for design work).
     window.vimp.update({ status: 'available', current: '0.2.8-beta.5', latest: '0.2.8-beta.6', mode: 'auto', channel: 'beta', pin: null, beta: true,
-      page: 'https://github.com/bcortezf/VI-MP/releases/tag/v0.2.8-beta.6',
+      page: 'https://github.com/VI-MP/VI-MP/releases/tag/v0.2.8-beta.6',
       notes: "## What's new\n- Updates itself from GitHub\n- Voice: mic test in Settings\n- Fixes for the server list" });
     window.vimp.audio({ inputs: [{ id: 'mic-1', name: 'Headset Microphone (Arctis 7 Chat)', default: true }, { id: 'mic-2', name: 'Microphone (Realtek(R) Audio)' }],
       outputs: [{ id: 'spk-1', name: 'Speakers (Realtek(R) Audio)', default: true }, { id: 'spk-2', name: 'Headphones (Arctis 7 Game)' }] });
@@ -1457,6 +1542,9 @@
       sampleState();
     }
   }
+  // VI:MP's news: now, then every 30 minutes (the host keeps them 15).
+  send({ cmd: 'news', force: false });
+  setInterval(() => send({ cmd: 'news', force: false }), 30 * 60 * 1000);
   });
 
   // ---- sample data (no host) ----
@@ -1596,12 +1684,33 @@
     else if (m.cmd === 'hub_open') window.open(`${h.base}${m.name ? `/#/r/${m.name}` : ''}`, '_blank', 'noopener');
     return true;
   }
+  // ?sample=nonews: no items; ?sample=newsoff: turned off in Settings.
+  function sampleNews(m) {
+    if (!m.cmd.startsWith('news')) return false;
+    const q = new URLSearchParams(location.search).get('sample');
+    const items = q === 'nonews' ? [] : [
+      { id: 'maintenance-12-20', date: '2026-12-15', until: '2099-01-01', kind: 'maintenance', pinned: true, link: true,
+        title: { en: 'Official servers down on Saturday from 10:00 to 12:00 (UTC)', es: 'Servidores oficiales caídos el sábado de 10:00 a 12:00 (UTC)' },
+        text: { en: 'We are moving them to a new machine. Your progress is kept.', es: 'Los pasamos a una máquina nueva. Tu progreso se mantiene.' } },
+      { id: 'launcher-news', date: '2026-12-14', kind: 'release', pinned: false, link: true,
+        title: { en: 'VI:MP 0.3.1: news in the launcher', es: 'VI:MP 0.3.1: novedades en el launcher' },
+        text: { en: 'This tab shows what is new: releases, events and maintenance.\nTurn it off in Settings > Updates.', es: 'Esta pestaña muestra lo nuevo: versiones, eventos y mantenimientos.\nApágala en Ajustes > Actualizaciones.' } },
+      { id: 'race-night', date: '2026-12-10', kind: 'event', pinned: false, link: false,
+        title: { en: 'Race night on the official server', es: 'Noche de carreras en el servidor oficial' },
+        text: { en: 'Friday 21:00 UTC, Port Gellhorn. Bring a fast car.', es: 'Viernes 21:00 UTC, Port Gellhorn. Trae un auto rápido.' } },
+      { id: 'welcome', date: '2026-12-01', kind: 'info', pinned: false, link: false, title: { en: 'Welcome to VI:MP' }, text: { en: 'Community multiplayer for GTA VI.' } },
+    ];
+    if (m.cmd === 'news') setTimeout(() => window.vimp.news(q === 'newsoff' ? { off: true, tried: false, error: null, items: [] } : { off: false, tried: true, error: null, items }), 300);
+    else if (m.cmd === 'news_open') window.open('https://vimp.app', '_blank', 'noopener');
+    return true;
+  }
   // What the host would do with a message, on the sample data.
   function sample(m) {
     console.log('to host:', m);
     if (m.cmd === 'open') { const l = LINKS.find((x) => x[0] === m.link); if (l) window.open(`https://${l[2]}`, '_blank', 'noopener'); return; }
     if (sampleSetup(m)) return;
     if (sampleHub(m)) return;
+    if (sampleNews(m)) return;
     const d = st.sample; if (!d) return;
     if (m.cmd === 'settings' && m.language != null) { st.sampleLang = m.language; sampleState(); }
     if (m.cmd === 'versions') { setTimeout(() => window.vimp.versions(sampleVersions()), 500); return; }

@@ -6,7 +6,7 @@
 <body>
 <header class="titlebar">
   <div class="vimp"><span>VI</span><span class="dp"><i></i><i></i></span><span>MP</span></div>
-  <nav id="nav"><a data-view="all" class="on" data-i18n="nav.servers">Servers</a><a data-view="host" title="Set up and run a VI:MP server on this PC" data-i18n-title="nav.host.title"><i class="live"></i><span data-i18n="nav.host">Host server</span></a><a data-view="resources" data-i18n="nav.resources">Resources</a><a data-view="settings" data-i18n="nav.settings">Settings</a></nav>
+  <nav id="nav"><a data-view="all" class="on" data-i18n="nav.servers">Servers</a><a data-view="host" title="Set up and run a VI:MP server on this PC" data-i18n-title="nav.host.title"><i class="live"></i><span data-i18n="nav.host">Host server</span></a><a data-view="resources" data-i18n="nav.resources">Resources</a><a data-view="news"><span data-i18n="nav.news">News</span><i class="nbadge" id="news-badge" hidden></i></a><a data-view="settings" data-i18n="nav.settings">Settings</a></nav>
   <div class="profile" id="profile-btn"><div class="av" id="av">?</div><div><b id="profile">Player</b> <span data-i18n="profile.menu">profile ▾</span></div>
     <div class="menu" id="profiles" hidden></div></div>
   <div class="win"><i data-win="min">—</i><i data-win="max">☐</i><i data-win="close" class="close">✕</i></div>
@@ -14,6 +14,7 @@
 
 <main>
   <section class="list">
+    <div class="newsbar" id="newsbar" hidden></div>
     <div class="bar">
       <h1 id="title" data-i18n="nav.servers">Servers</h1><span class="count" id="count"></span>
       <label class="field"><input id="search" placeholder="Search by name or resource" data-i18n-placeholder="list.search" spellcheck="false"><kbd>CTRL K</kbd></label>
@@ -43,6 +44,7 @@
   <aside class="detail" id="detail"></aside>
   <section class="settings" id="settings" hidden></section>
   <section class="settings respage" id="resources" hidden></section>
+  <section class="settings respage newspage" id="news" hidden></section>
   <section class="hostpage" id="hostpage" hidden>
     <div class="settings host-form" id="host-form"></div>
     <aside class="host-status" id="host-status"></aside>

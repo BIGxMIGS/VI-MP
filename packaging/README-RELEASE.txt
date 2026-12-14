@@ -109,5 +109,5 @@ Allow vimp-server.exe in the Windows firewall (Windows asks once). Players outsi
 UDP 7788 and TCP 7788 forwarded on your router, or a VPN such as Tailscale/ZeroTier/Radmin VPN with its IP.
 
 VI:MP is free software under the GNU General Public License, version 3 or later (see LICENSE).
-Source code and more: https://github.com/bcortezf/VI-MP
+Source code and more: https://github.com/VI-MP/VI-MP
 Not affiliated with Rockstar Games or Take-Two Interactive.
