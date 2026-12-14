@@ -2255,6 +2255,7 @@ dependencies = [
  "tao",
  "vimp-proto",
  "webview2-com",
+ "windows",
  "windows-core",
  "wry",
 ]

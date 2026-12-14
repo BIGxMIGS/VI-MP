@@ -349,10 +349,13 @@ unchanged. `IsVimp()` answers `true` for those who want to tell the difference.
 ## 7. NUI
 
 **Exists** (option 1 below, `docs/NUI.md`). A resource's `ui_page` shows in a transparent WebView2 window that
-`vimp.exe nui` keeps over the game's window. `SendNUIMessage` (a `message` event in the page), `RegisterNUICallback`
-(the page's `fetch` or `XMLHttpRequest` to `https://<resource>/<name>`), `SetNuiFocus`, `IsNuiFocused` and
-`GetParentResourceName()` in the page work. Missing: DUI, `nui://` URLs, `SendLoadingScreenMessage`, and
-`SetNuiFocusKeepInput` (accepted, ignored). With no page, callbacks that look like "ready" are still called once.
+`vimp.exe nui` keeps over the game's window, isolated under `https://cfx-nui-<resource>/` with `nui://` URL
+rewriting and HTTP Range requests (`206`). `SendNUIMessage` (table), `SendNuiMessage` (raw JSON string),
+`RegisterNUICallback`, `RegisterNuiCallback`, `RegisterNuiCallbackType` (`__cfx_nui:<name>`), `SetNuiFocus`,
+`SetNuiFocusKeepInput` (`WS_EX_NOACTIVATE` for cursor-only focus; key mappings and voice PTT active when keeping
+input), `IsNuiFocused`, `IsNuiFocusKeepingInput`, `GetNuiCursorPosition`, `SetCursorLocation`,
+`GetParentResourceName()`, and `invokeNative('openUrl', url)` work. Missing: DUI and `SendLoadingScreenMessage`.
+With no page, callbacks that look like "ready" are still called once.
 
 **How it is in FiveM.** A Chromium (CEF) inside the game draws the pages of every resource over the picture.
 `ui_page` declares the page, `SendNUIMessage` sends it a message, the page answers with

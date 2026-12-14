@@ -22,9 +22,19 @@ void drop(const std::string& res);
 bool hasPage(const std::string& res);
 // SendNUIMessage: a JSON text, to the resource's page as a `message` event.
 void message(const std::string& res, const std::string& json);
-// SetNuiFocus: keyboard and mouse to the page (the game gets neither while one holds them).
+// SetNuiFocus: keyboard and mouse to the page (the game gets neither unless keepInput is set).
 void focus(const std::string& res, bool keyboard, bool cursor);
+// SetNuiFocusKeepInput: keeps game keyboard input active when cursor-only focus is held (and allows key mappings /
+// voice PTT while keyboard focus is held).
+void keepInput(const std::string& res, bool keep);
 bool focused();
+bool keepingInput();
+// True when the foreground window belongs to the NUI helper process (`vimp.exe nui`).
+bool helperFocused();
+// GetNuiCursorPosition: cursor position in pixels relative to the game's client area.
+bool cursorPosition(int& x, int& y);
+// SetCursorLocation: normalized [0..1] coordinates inside the game's client area (only while game/NUI is in front).
+bool setCursorLocation(float x, float y);
 // The answer to a page's call (the callback's cb), by the call's id.
 void reply(uint32_t id, const std::string& text);
 // Every frame: connects, sends and reads. `call` gets each callback the pages made: resource, name,
@@ -41,6 +51,8 @@ void personalMessage(const std::string& name, const std::string& json);
 bool hasPersonal();
 // False once the page window could not start or went away: personal pages stay off this session.
 bool usable();
+// Opens WebView2 DevTools for active resource pages (`nui_devtools` in F8). False if no page window is running.
+bool openDevTools();
 // vimp.asi is unloaded while the game goes on (ViceHook's reload, the Insert key): the page window goes with it.
 // Without this the old window stayed over the game beside the new one's (12-13: two speedometers, the old one
 // shown on foot). Takes no lock and allocates nothing: it runs in DllMain.

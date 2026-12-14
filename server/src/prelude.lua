@@ -628,27 +628,63 @@ if not IS_SERVER then
 	function SetAudioSubmixOutputVolumes() end
 
 	-- NUI: the resource's `ui_page` in a browser over the game (vimp.exe's WebView2, client/nui.cpp).
-	-- SendNUIMessage reaches the page as a `message` event; the page's fetch('https://<resource>/<name>', body)
-	-- calls the RegisterNUICallback of that name, with the body decoded as JSON and a function that answers it.
+	-- SendNUIMessage encodes a table to JSON; SendNuiMessage takes a JSON string (or a table) directly.
+	-- The page's fetch('https://<resource>/<name>', body) or fetch('https://cfx-nui-<resource>/<name>', { method='POST', body=... })
+	-- calls RegisterNUICallback (or __cfx_nui:<name> registered via RegisterNuiCallbackType).
 	local nuiCallbacks = {}
+	local nuiCallbackTypes = {}
+	local readyFallbackScheduled = {}
 	local hasPage = host.nui_has_page and host.nui_has_page() or false
+	local function maybeReadyFallback(name)
+		local n = tostring(name):lower()
+		if not hasPage and not readyFallbackScheduled[name] and (n:find('ready') or n:find('loaded')) then
+			readyFallbackScheduled[name] = true
+			SetTimeout(1000, function()
+				local cb = nuiCallbacks[tostring(name)]
+				if cb then
+					cb({}, function() end)
+				else
+					local list = handlers['__cfx_nui:' .. tostring(name)]
+					if list then
+						for _, h in ipairs({ table.unpack(list) }) do
+							spawn(function() h.fn({}, function() end) end, nil)
+						end
+					end
+				end
+			end)
+		end
+	end
 	function SendNUIMessage(msg)
 		if not host.nui_message then return end
 		host.nui_message(json.encode(msg))
 	end
-	SendNuiMessage = SendNUIMessage
-	function RegisterNUICallback(name, cb)
-		nuiCallbacks[tostring(name)] = cb
-		-- With no page, a callback whose name says "ready" or "loaded" is called once, a second after it is set
-		-- (pma-voice waits for 'uiReady' from a page it would have had).
-		local n = tostring(name):lower()
-		if not hasPage and (n:find('ready') or n:find('loaded')) then
-			SetTimeout(1000, function() cb({}, function() end) end)
+	function SendNuiMessage(msg)
+		if not host.nui_message then return end
+		if type(msg) == 'string' then
+			host.nui_message(msg)
+		else
+			host.nui_message(json.encode(msg))
 		end
 	end
-	function RegisterNuiCallbackType() end
+	function RegisterNUICallback(name, cb)
+		local k = tostring(name)
+		nuiCallbacks[k] = cb
+		nuiCallbackTypes[k] = true
+		-- With no page, a callback whose name says "ready" or "loaded" is called once, a second after it is set
+		-- (pma-voice waits for 'uiReady' from a page it would have had).
+		maybeReadyFallback(k)
+	end
+	RegisterNuiCallback = RegisterNUICallback
+	function RegisterNuiCallbackType(name)
+		local k = tostring(name)
+		if not nuiCallbackTypes[k] then
+			nuiCallbackTypes[k] = true
+			if not nuiCallbacks[k] then maybeReadyFallback(k) end
+		end
+	end
 	function __vimp_nui_call(name, body, id)
 		local cb = nuiCallbacks[name]
+		local eventList = (not cb and nuiCallbackTypes[name]) and handlers['__cfx_nui:' .. name] or nil
 		local answered = false
 		local function answer(r)
 			if answered then return end
@@ -656,22 +692,57 @@ if not IS_SERVER then
 			if r == nil then r = {} end
 			host.nui_reply(id, json.encode(r))
 		end
-		if not cb then return answer({}) end
+		if not cb and (not eventList or #eventList == 0) then return answer({}) end
 		local data = {}
 		if body and body ~= '' then
 			local ok, v = pcall(json.decode, body)
 			data = ok and v or body
 		end
-		spawn(function() cb(data, answer) end, nil)
+		local function invoke(fn)
+			spawn(function()
+				local ok, err = xpcall(function() fn(data, answer) end, function(e)
+					if debug and debug.traceback then return debug.traceback(tostring(e), 2) end
+					return tostring(e)
+				end)
+				if not ok then
+					if host.error then host.error(err) end
+					answer({})
+				end
+			end, nil)
+		end
+		if cb then
+			invoke(cb)
+		else
+			for _, h in ipairs({ table.unpack(eventList) }) do
+				invoke(h.fn)
+			end
+		end
 	end
-	local nuiFocus, nuiCursor = false, false
+	local nuiFocus, nuiCursor, nuiKeep = false, false, false
 	function SetNuiFocus(focus, cursor)
 		nuiFocus, nuiCursor = focus and true or false, cursor and true or false
 		if host.nui_focus then host.nui_focus(nuiFocus, nuiCursor) end
 	end
-	function SetNuiFocusKeepInput() end
-	function IsNuiFocused() return nuiFocus or nuiCursor end
-	function IsNuiFocusKeepingInput() return false end
+	function SetNuiFocusKeepInput(keep)
+		nuiKeep = keep and true or false
+		if host.nui_keep_input then host.nui_keep_input(nuiKeep) end
+	end
+	function IsNuiFocused()
+		if host.nui_is_focused then return host.nui_is_focused() end
+		return nuiFocus or nuiCursor
+	end
+	function IsNuiFocusKeepingInput()
+		if host.nui_is_keeping_input then return host.nui_is_keeping_input() end
+		return nuiKeep
+	end
+	function GetNuiCursorPosition()
+		if host.nui_cursor_pos then return host.nui_cursor_pos() end
+		return 0, 0
+	end
+	function SetCursorLocation(x, y)
+		if host.nui_set_cursor then return host.nui_set_cursor(tonumber(x) or 0.0, tonumber(y) or 0.0) end
+		return false
+	end
 
 	-- Entities FiveM makes in one call; GTA VI makes them over a few frames, so these wait (call them from a thread).
 	-- The model is the game's 64-bit key (GET_ENTITY_MODEL of a car shows one), not a GTA V name hash.

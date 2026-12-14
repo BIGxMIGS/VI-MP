@@ -297,6 +297,10 @@ void run(const std::string& raw, uint64_t now) {
         if (cmd == "help") help(w);
         else if (cmd == "clear") { g_conLog.clear(); g_scroll = 0; }
         else if (cmd == "resmon") resmonCommand(w);
+        else if (cmd == "nui_devtools") {
+            if (nui::openDevTools()) reply("opening NUI DevTools window...");
+            else warn("no NUI window running yet (join a server with a resource page first)");
+        }
         else if (cmd == "settings") {
             for (const Setting& st : settingsList()) reply(std::string(st.name) + " = " + valueText(st) + "  (" + st.what + ")");
         } else if (cmd == "cmdlist") cmdlist();

@@ -1555,6 +1555,30 @@ int h_nui_focus(lua_State* L) {
     nui::focus(vmOf(L)->name, lua_toboolean(L, 1) != 0, lua_toboolean(L, 2) != 0);
     return 0;
 }
+int h_nui_keep_input(lua_State* L) {
+    nui::keepInput(vmOf(L)->name, lua_toboolean(L, 1) != 0);
+    return 0;
+}
+int h_nui_is_focused(lua_State* L) {
+    lua_pushboolean(L, nui::focused());
+    return 1;
+}
+int h_nui_is_keeping_input(lua_State* L) {
+    lua_pushboolean(L, nui::keepingInput());
+    return 1;
+}
+int h_nui_cursor_pos(lua_State* L) {
+    int x = 0, y = 0;
+    nui::cursorPosition(x, y);
+    lua_pushinteger(L, x);
+    lua_pushinteger(L, y);
+    return 2;
+}
+int h_nui_set_cursor(lua_State* L) {
+    bool ok = nui::setCursorLocation(static_cast<float>(luaL_checknumber(L, 1)), static_cast<float>(luaL_checknumber(L, 2)));
+    lua_pushboolean(L, ok);
+    return 1;
+}
 int h_nui_reply(lua_State* L) {
     size_t n = 0;
     const char* s = luaL_checklstring(L, 2, &n);
@@ -1782,7 +1806,9 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"resources", h_resources}, {"joaat", h_joaat}, {"my_server_id", h_my_server_id},
         {"voice", h_voice}, {"voice_ptt", h_voice_ptt}, {"voice_talking", h_voice_talking},
         {"key_mapping", h_key_mapping}, {"raw_keymap", h_raw_keymap}, {"kvp_get", h_kvp_get}, {"kvp_set", h_kvp_set},
-        {"nui_message", h_nui_message}, {"nui_focus", h_nui_focus}, {"nui_reply", h_nui_reply},
+        {"nui_message", h_nui_message}, {"nui_focus", h_nui_focus}, {"nui_keep_input", h_nui_keep_input},
+        {"nui_is_focused", h_nui_is_focused}, {"nui_is_keeping_input", h_nui_is_keeping_input},
+        {"nui_cursor_pos", h_nui_cursor_pos}, {"nui_set_cursor", h_nui_set_cursor}, {"nui_reply", h_nui_reply},
         {"nui_has_page", h_nui_has_page}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"set_player_outfit", h_set_player_outfit}, {"get_player_outfit", h_get_player_outfit}, {"spawn_result", h_spawn_result},
         {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model},
         {"set_player_model", h_set_player_model}, {"player_model_state", h_player_model_state},
@@ -2125,6 +2151,14 @@ void rollUsage(uint64_t now) {
 void tick() {
     nui::poll([](const std::string& res, const std::string& name, const std::string& body, uint32_t id) {
         Vm* vm = findVm(res);
+        if (!vm) {
+            for (auto& v : g_vms) {
+                if (v->name.size() == res.size() && _stricmp(v->name.c_str(), res.c_str()) == 0) {
+                    vm = v.get();
+                    break;
+                }
+            }
+        }
         if (!vm) return nui::reply(id, "");
         callIn(vm, "__vimp_nui_call", [&](lua_State* L) {
             lua_pushstring(L, name.c_str());
@@ -2137,7 +2171,7 @@ void tick() {
         for (const auto& piece : g_latentOut.pump(GetTickCount64(), g_env.pending ? g_env.pending() : 0))
             if (g_env.sendBlob) g_env.sendBlob(KIND_LATENT, piece);
     if (g_vms.empty()) return;
-    bool focused = gameFocused();
+    bool focused = gameFocused() || (nui::focused() && nui::keepingInput() && nui::helperFocused());
     for (size_t i = 0; i < g_keys.size(); ++i) {
         KeyMap k = g_keys[i];
         bool down = focused && (GetAsyncKeyState(k.vk) & 0x8000) != 0;

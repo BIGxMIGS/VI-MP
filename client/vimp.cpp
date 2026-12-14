@@ -7003,7 +7003,7 @@ void tickBody() {
     scripts::tick();
     native_prompts::tick();
     g_step = "voice";
-    voiceFrame(me, now, gameInFront());
+    voiceFrame(me, now, gameInFront() || (nui::focused() && nui::keepingInput() && nui::helperFocused()));
     g_step = "personal";
     personalStep(me, now);
 

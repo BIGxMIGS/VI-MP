@@ -2,36 +2,41 @@
 //!
 //! vimp.asi starts this when a resource with a `ui_page` starts (client/nui.cpp). It is a borderless,
 //! transparent WebView2 window owned by the game's window (so it stays above it, and hides with it), kept
-//! on the game's client area. Each resource's page is an iframe of one root page, served from memory as
-//! `http://nui.localhost/<resource>/<file>`. Into every page goes a small script that gives
-//! `GetParentResourceName()` and turns `fetch`/`XMLHttpRequest` to `https://<resource>/<name>` into calls to
-//! that resource's `RegisterNUICallback`, answered over the socket.
+//! on the game's client area.
 //!
-//! While no page holds the focus the window lets the mouse through and never takes the keyboard (a layered
-//! window: Windows draws one only once its layer attributes are set, which tao leaves out; without them every
-//! page was invisible until one took the focus). When one
-//! does (SetNuiFocus), the window comes to the front and the page gets both; then the game gets the
-//! foreground back. It ends when the game's process does, or when the socket closes.
+//! Each resource's page runs as an iframe of one root page (`http://nui.localhost/`), served from memory
+//! under its own FiveM-compatible origin `https://cfx-nui-<resource>/<file>` via WebView2's
+//! `WebResourceRequested` interceptor (so root-relative URLs like `/assets/app.js`, isolated
+//! `localStorage`/`IndexedDB`, secure-context APIs, cross-origin isolation from the root page and other
+//! resources, and HTTP Range requests for `<audio>`/`<video>` all work like FiveM). `nui://<resource>/<file>`
+//! URLs are rewritten to `https://cfx-nui-<resource>/<file>` in HTML, CSS, and at runtime by the injected
+//! shim. `http://nui.localhost/<resource>/<file>` remains available as a fallback.
 //!
-//! The window shows only while the game is in use: hidden while another program has the foreground (alt-tab,
-//! a click on Discord) or the game is minimized, shown again when the game (or a page with the focus) is back
-//! in front. Without this the pages (HUD, minimap) stayed over every other program (12-13).
+//! Performance design:
+//! - Resource files are stored as `Arc<[u8]>` in a case-folded `HashMap` (O(1) lookup, zero-copy serving),
+//!   with HTML shim injection and CSS `nui://` rewriting pre-computed once on `TO_FILE`.
+//! - Host -> root communication uses WebView2's `PostWebMessageAsJson` (`window.chrome.webview` message
+//!   event) instead of `ExecuteScript`, avoiding V8 compilation and double-JSON escaping on every HUD tick.
+//! - Messages sent before `ROOT` finishes loading wait in `pending_msgs` until `ROOT` posts `root_ready`.
+//! - Resource iframes report readiness right after `DOMContentLoaded` (with `onload` as fallback) so slow
+//!   external images/fonts do not stall queued `SendNUIMessage` delivery.
+//! - When no resource or personal pages are active, the overlay window hides (`SW_HIDE`) so DWM does not
+//!   composite an idle transparent layer over the game.
 //!
-//! The socket carries frames: u32 length, then u8 kind and its fields, each u32 length and bytes.
+//! The player's own pages (kind `page` from resources.vimp.app, client/personal.h) are iframes of the same
+//! root, served from `http://personal.localhost/<name>/<file>`, sandboxed (scripts only: no forms, popups,
+//! dialogs, top navigation, nor the root's or the resources' pages) and with a Content-Security-Policy that
+//! lets them load only their own files: nothing from the internet, nothing sent anywhere. They never take the
+//! mouse or the keyboard, have no callbacks, no `invokeNative`, and get only the client's fixed feed as
+//! `message` events. The root and resource pages ignore messages from them.
 //!
-//! The player's own pages (kind `page` from resources.vimp.app, client/personal.h) are iframes of the same root,
-//! but served from another origin, `http://personal.localhost/<name>/<file>`, sandboxed (scripts only: no forms,
-//! popups, dialogs, top navigation, nor the root's or the resources' pages) and with a Content-Security-Policy
-//! that lets them load only their own files: nothing from the internet, nothing sent anywhere. They never take the
-//! mouse or the keyboard, have no callbacks, and get only the client's fixed feed as `message` events. The
-//! resources' pages ignore `message` events from them (SHIM).
-//!
-//! Links out: a resource page's `window.open(url)` or `<a target="_blank">` never opens a browser window of its
-//! own. An `https:`, `http:` or `discord:` address goes to Windows (ShellExecute, as the launcher's links), so a
-//! `https://discord.gg/...` invite opens the Discord app if it is installed, otherwise the browser; anything else is
-//! dropped. The same goes for a page that tries to navigate the root page away. At most one address a second.
+//! Links out: a resource page's `window.open(url)`, `<a target="_blank">`, or `invokeNative('openUrl', url)`
+//! never opens a browser window of its own. An `https:`, `http:` or `discord:` address goes to Windows
+//! (ShellExecute, as the launcher's links), so a `https://discord.gg/...` invite opens the Discord app if it
+//! is installed, otherwise the browser; anything else is dropped. At most one address a second.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -60,6 +65,12 @@ const TO_PDROP: u8 = 9;
 const TO_PMESSAGE: u8 = 12;
 const FROM_CALL: u8 = 10;
 const FROM_HELLO: u8 = 11;
+const FROM_LOG: u8 = 13;
+const TO_DEVTOOLS: u8 = 14;
+
+/// Maximum incoming TCP frame size (64 MiB): guards against a corrupt length field causing an OOM.
+const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
+const CFX_HOST_PREFIX: &str = "cfx-nui-";
 
 #[repr(C)]
 #[derive(Default)]
@@ -90,17 +101,39 @@ extern "system" {
     fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
     fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
     fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
+    fn SetWindowLongW(hwnd: isize, index: i32, new_long: i32) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
+    fn WaitForSingleObject(h: *mut core::ffi::c_void, ms: u32) -> u32;
 }
 
 const GW_HWNDPREV: u32 = 3;
 const GWL_EXSTYLE: i32 = -20;
 const WS_EX_TOPMOST: i32 = 0x0008;
+const WS_EX_NOACTIVATE: i32 = 0x0800_0000;
 const HWND_NOTOPMOST: isize = -2;
 const SW_HIDE: i32 = 0;
 const SW_SHOWNOACTIVATE: i32 = 4;
 
 fn topmost(hwnd: isize) -> bool {
     hwnd != 0 && unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } & WS_EX_TOPMOST != 0
+}
+
+/// Toggles `WS_EX_NOACTIVATE` so cursor-only `keepInput` clicks do not steal foreground keyboard focus.
+fn set_no_activate(hwnd: isize, on: bool) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        let want = if on { ex | WS_EX_NOACTIVATE } else { ex & !WS_EX_NOACTIVATE };
+        if want != ex {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, want);
+        }
+    }
 }
 
 /// Whether the game is the program in use: not minimized, and the foreground window is one of the game's
@@ -123,10 +156,7 @@ fn game_in_use(game: isize, game_pid: u32) -> Option<bool> {
 
 /// Keeps the pages window in front of the game's window. Being owned by it is not enough across two
 /// processes: once a page gives the keyboard back (SetForegroundWindow on the game), the game's window can end
-/// up in front of this one, and a page that holds no focus (a chat, a HUD) is then drawn under the game. Seen
-/// on Windows 11 with the game borderless: front to back "ViceHook overlay, game, pages".
-/// Puts it just in front of the game, under whatever is in front of the game, so a program in front of the
-/// game still covers the pages. Does nothing while the order is already right.
+/// up in front of this one, and a page that holds no focus (a chat, a HUD) is then drawn under the game.
 fn keep_above_game(me: isize, game: isize) {
     unsafe {
         let mut h = GetWindow(game, GW_HWNDPREV);
@@ -138,9 +168,6 @@ fn keep_above_game(me: isize, game: isize) {
             h = GetWindow(h, GW_HWNDPREV);
             n += 1;
         }
-        // after: the window just in front of the game (0, HWND_TOP, when the game is the front one). Not a
-        // topmost one (ViceHook's overlay is): put after it, this window became topmost too and stayed over
-        // every program once the game lost the foreground. Then HWND_TOP: in front of the game, under them.
         let mut above = GetWindow(game, GW_HWNDPREV);
         if topmost(above) && !topmost(game) {
             above = 0;
@@ -162,19 +189,139 @@ fn click_through(window: &tao::window::Window, on: bool) {
         unsafe { SetLayeredWindowAttributes(window.hwnd() as isize, 0, 255, 2) };
     }
 }
-#[link(name = "kernel32")]
-extern "system" {
-    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
-    fn WaitForSingleObject(h: *mut core::ffi::c_void, ms: u32) -> u32;
+
+/// Tracks which resource holds NUI focus, keyboard/cursor flags, and `SetNuiFocusKeepInput`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct FocusState {
+    res: String,
+    kb: bool,
+    cursor: bool,
+    keep_input: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FocusEffect {
+    changed: bool,
+    click_through: bool,
+    focusable: bool,
+    no_activate: bool,
+    activate_nui: bool,
+    focus_kb: bool,
+    focus_webview: bool,
+    give_back_game: bool,
+}
+
+impl FocusState {
+    fn wants_activation(&self) -> bool {
+        self.kb || (self.cursor && !self.keep_input)
+    }
+
+    fn apply(&mut self, res: &str, kb: bool, cursor: bool, keep_input: bool) -> FocusEffect {
+        let was_active = self.wants_activation();
+        let wants = kb || cursor;
+        let next_res = if wants { res.to_string() } else { String::new() };
+        let next_keep = if wants { keep_input } else { false };
+        let changed = self.res != next_res || self.kb != kb || self.cursor != cursor || self.keep_input != next_keep;
+        let was_kb = self.kb;
+        let was_cursor = self.cursor;
+        self.res = next_res;
+        self.kb = kb;
+        self.cursor = cursor;
+        self.keep_input = next_keep;
+        let now_active = self.wants_activation();
+        FocusEffect {
+            changed,
+            click_through: !cursor,
+            focusable: now_active,
+            no_activate: !now_active,
+            activate_nui: now_active && (!was_active || (kb && !was_kb) || (cursor && !was_cursor)),
+            focus_kb: now_active && kb && !was_kb,
+            focus_webview: now_active && (!was_active || kb != was_kb || cursor != was_cursor),
+            give_back_game: was_active && !now_active,
+        }
+    }
+
+    fn drop_resource(&mut self, res: &str) -> Option<FocusEffect> {
+        if !self.res.is_empty() && self.res.eq_ignore_ascii_case(res) {
+            Some(self.apply("", false, false, false))
+        } else {
+            None
+        }
+    }
 }
 
 enum Ev {
     Frame(u8, Vec<Vec<u8>>),
+    RootReady,
     Tick,
     Quit(String),
 }
 
-type Files = Arc<Mutex<HashMap<String, HashMap<String, Vec<u8>>>>>;
+/// Pre-prepared, zero-copy file store keyed by lowercased resource name (O(1) case-insensitive lookup).
+type ResourceStore = Arc<Mutex<HashMap<String, HashMap<String, Arc<[u8]>>>>>;
+type PersonalStore = Arc<Mutex<HashMap<String, HashMap<String, Arc<[u8]>>>>>;
+
+fn insert_resource_file(store: &ResourceStore, res: &str, path: &str, bytes: Vec<u8>) {
+    let prepared: Arc<[u8]> = prepare_resource_bytes(res, path, bytes).into();
+    store
+        .lock()
+        .unwrap()
+        .entry(res.to_ascii_lowercase())
+        .or_default()
+        .insert(path.to_string(), prepared);
+}
+
+fn insert_personal_file(store: &PersonalStore, name: &str, path: &str, bytes: Vec<u8>) {
+    let prepared: Arc<[u8]> = if mime(path).starts_with("text/html") {
+        let html = String::from_utf8_lossy(&bytes);
+        let at = find_html_inject_offset(&html);
+        let mut out = String::with_capacity(html.len() + PSHIM.len());
+        out.push_str(&html[..at]);
+        out.push_str(PSHIM);
+        out.push_str(&html[at..]);
+        out.into_bytes().into()
+    } else {
+        bytes.into()
+    };
+    store.lock().unwrap().entry(name.to_string()).or_default().insert(path.to_string(), prepared);
+}
+
+/// A message queued for `ROOT` via WebView2's `PostWebMessageAsJson`.
+struct RootMsg {
+    primary: String,
+    fallback: Option<String>,
+}
+
+impl RootMsg {
+    fn plain(json: String) -> Self {
+        Self { primary: json, fallback: None }
+    }
+
+    fn with_raw_data(kind: &str, key: &str, name: &str, raw_json: &str) -> Self {
+        let trimmed = raw_json.trim();
+        let data = if trimmed.is_empty() { "null" } else { trimmed };
+        let primary = format!(r#"{{"t":{},{}:{},"data":{}}}"#, js_str(kind), js_str(key), js_str(name), data);
+        let fallback = format!(r#"{{"t":{},{}:{},"data":{}}}"#, js_str(kind), js_str(key), js_str(name), js_str(raw_json));
+        Self { primary, fallback: Some(fallback) }
+    }
+}
+
+/// Sends a pre-serialized JSON object directly to `ROOT`'s `window.chrome.webview` message listener
+/// without compiling or executing JavaScript through V8.
+fn post_root_msg(webview: &wry::WebView, msg: &RootMsg) {
+    use windows_core::HSTRING;
+    use wry::WebViewExtWindows;
+    let Ok(core) = (unsafe { webview.controller().CoreWebView2() }) else {
+        return;
+    };
+    let h = HSTRING::from(&msg.primary);
+    if unsafe { core.PostWebMessageAsJson(&h) }.is_err() {
+        if let Some(ref fb) = msg.fallback {
+            let hf = HSTRING::from(fb);
+            let _ = unsafe { core.PostWebMessageAsJson(&hf) };
+        }
+    }
+}
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let arg = |name: &str| -> Option<String> {
@@ -204,6 +351,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let window = builder.build(&event_loop).map_err(|e| format!("nui: cannot open the window: {e}"))?;
     click_through(&window, true);
+    set_no_activate(window.hwnd() as isize, true);
 
     // The socket, read on a thread of its own.
     {
@@ -215,8 +363,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 let _ = proxy.send_event(Ev::Quit("the game closed the socket".into()));
                 return;
             }
-            let mut body = vec![0u8; u32::from_le_bytes(len) as usize];
-            if s.read_exact(&mut body).is_err() || body.is_empty() {
+            let frame_len = u32::from_le_bytes(len) as usize;
+            if frame_len == 0 || frame_len > MAX_FRAME_BYTES {
+                let _ = proxy.send_event(Ev::Quit(format!("invalid frame length {frame_len}")));
+                return;
+            }
+            let mut body = vec![0u8; frame_len];
+            if s.read_exact(&mut body).is_err() {
                 let _ = proxy.send_event(Ev::Quit("the game closed the socket".into()));
                 return;
             }
@@ -236,14 +389,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
         });
     }
-    // Ten times a second: follow the game's window; end with the game.
+    // ~30 Hz: follow the game's window smoothly (only acts when rect/order changes); end with the game.
     {
         let proxy = event_loop.create_proxy();
         std::thread::spawn(move || {
-            // SYNCHRONIZE; the handle lives as long as this thread (as this program).
             let proc = if pid != 0 { (unsafe { OpenProcess(0x0010_0000, 0, pid) }) as usize } else { 0 };
             loop {
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(33));
                 if proc != 0 && unsafe { WaitForSingleObject(proc as *mut core::ffi::c_void, 0) } == 0 {
                     let _ = proxy.send_event(Ev::Quit("the game ended".into()));
                     return;
@@ -255,24 +407,21 @@ pub fn run(args: &[String]) -> Result<(), String> {
         });
     }
 
-    let files: Files = Arc::new(Mutex::new(HashMap::new()));
-    let personal: Files = Arc::new(Mutex::new(HashMap::new()));
+    let files: ResourceStore = Arc::new(Mutex::new(HashMap::new()));
+    let personal: PersonalStore = Arc::new(Mutex::new(HashMap::new()));
     let served_personal = personal.clone();
     let data = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("ViMP").join("nui"));
     let mut web = WebContext::new(data);
     let served = files.clone();
+    let cfx_files = files.clone();
     let calls = writer.clone();
+    let ready_proxy = event_loop.create_proxy();
     let webview = WebViewBuilder::new_with_web_context(&mut web)
         .with_transparent(true)
         .with_custom_protocol("nui".into(), move |_id, req| serve(&served, req))
         .with_custom_protocol("personal".into(), move |_id, req| serve_personal(&served_personal, req))
         .with_ipc_handler(move |req: Request<String>| {
-            // "id\nresource\nname\nbody", from the root page's __vimpCall.
-            let mut it = req.body().splitn(4, '\n');
-            let (id, res, name, body) = (it.next(), it.next(), it.next(), it.next());
-            if let (Some(id), Some(res), Some(name)) = (id, res, name) {
-                send(&calls, FROM_CALL, &[res.as_bytes(), name.as_bytes(), body.unwrap_or("").as_bytes(), id.as_bytes()]);
-            }
+            handle_ipc(&calls, &ready_proxy, req.body());
         })
         .with_new_window_req_handler(|url, _features| {
             // Never WebView2's own popup window: the address, if allowed, goes to Windows.
@@ -291,6 +440,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .with_url("http://nui.localhost/")
         .build(&window)
         .map_err(|e| format!("nui: cannot start WebView2 (is the WebView2 runtime installed?): {e}"))?;
+    install_cfx_nui_protocol(&webview, cfx_files);
     if std::env::var_os("VIMP_NUI_DEVTOOLS").is_none() {
         game_like(&webview);
     }
@@ -305,9 +455,33 @@ pub fn run(args: &[String]) -> Result<(), String> {
         pid
     };
     let mut shown = true;
-    let mut kb_focus = false;
-    let mut cursor_focus = false;
-    let mut pages = 0usize;
+    let mut root_ready = false;
+    let mut pending_msgs: Vec<RootMsg> = Vec::new();
+    let mut focus = FocusState::default();
+    let mut pages: HashSet<String> = HashSet::new();
+    let mut personal_pages: HashSet<String> = HashSet::new();
+
+    let apply_focus = move |window: &tao::window::Window, webview: &wry::WebView, eff: &FocusEffect| {
+        if !eff.changed {
+            return;
+        }
+        click_through(window, eff.click_through);
+        set_no_activate(window.hwnd() as isize, eff.no_activate);
+        let _ = window.set_focusable(eff.focusable);
+        if eff.activate_nui {
+            unsafe { SetForegroundWindow(window.hwnd() as isize) };
+        }
+        if eff.focus_kb {
+            window.set_focus();
+        }
+        if eff.focus_webview {
+            let _ = webview.focus();
+        }
+        if eff.give_back_game && game != 0 {
+            unsafe { SetForegroundWindow(game) };
+        }
+    };
+
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         let Event::UserEvent(ev) = event else { return };
@@ -315,6 +489,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Ev::Quit(why) => {
                 eprintln!("vimp nui: {why}");
                 *flow = ControlFlow::Exit;
+            }
+            Ev::RootReady => {
+                root_ready = true;
+                let n = pending_msgs.len();
+                for m in pending_msgs.drain(..) {
+                    post_root_msg(&webview, &m);
+                }
+                let msg = format!("ready (flushed {n} queued)");
+                send(&writer, FROM_LOG, &[b"root", msg.as_bytes()]);
             }
             Ev::Tick => {
                 if game == 0 {
@@ -324,7 +507,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     *flow = ControlFlow::Exit;
                     return;
                 }
-                match game_in_use(game, game_pid) {
+                let any_page = !pages.is_empty() || !personal_pages.is_empty();
+                let want_show = if !any_page { Some(false) } else { game_in_use(game, game_pid) };
+                match want_show {
                     Some(false) => {
                         if shown {
                             shown = false;
@@ -357,13 +542,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             Ev::Frame(kind, f) => {
                 let s = |i: usize| f.get(i).map(|b| String::from_utf8_lossy(b).to_string()).unwrap_or_default();
+                let mut emit = |msg: RootMsg| {
+                    if root_ready {
+                        post_root_msg(&webview, &msg);
+                    } else {
+                        pending_msgs.push(msg);
+                    }
+                };
                 match kind {
                     TO_FILE => {
                         if let (Some(res), Some(path), Some(bytes)) = (f.first(), f.get(1), f.get(2)) {
-                            let res = String::from_utf8_lossy(res).to_string();
+                            let res = String::from_utf8_lossy(res);
                             let path = String::from_utf8_lossy(path).replace('\\', "/");
                             if valid_resource_name(&res) && valid_file_path(&path) {
-                                files.lock().unwrap().entry(res).or_default().insert(path, bytes.clone());
+                                insert_resource_file(&files, &res, &path, bytes.clone());
                             }
                         }
                     }
@@ -373,62 +565,46 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         if !valid_resource_name(&res) || !valid_file_path(&path) {
                             return;
                         }
-                        pages += 1;
-                        let _ = webview.evaluate_script(&format!(
-                            "__vimpPage({},{})",
+                        pages.insert(res.clone());
+                        let origin = cfx_origin(&res);
+                        let url = format!("{origin}/{path}");
+                        emit(RootMsg::plain(format!(
+                            r#"{{"t":"page","res":{},"url":{},"origin":{}}}"#,
                             js_str(&res),
-                            js_str(&format!("/{}/{}", res, path.trim_start_matches('/')))
-                        ));
+                            js_str(&url),
+                            js_str(&origin)
+                        )));
                     }
                     TO_DROP => {
                         let res = s(0);
-                        pages = pages.saturating_sub(1);
-                        files.lock().unwrap().remove(&res);
-                        let _ = webview.evaluate_script(&format!("__vimpDrop({})", js_str(&res)));
+                        pages.remove(&res);
+                        files.lock().unwrap().remove(&res.to_ascii_lowercase());
+                        if let Some(eff) = focus.drop_resource(&res) {
+                            apply_focus(&window, &webview, &eff);
+                        }
+                        emit(RootMsg::plain(format!(r#"{{"t":"drop","res":{}}}"#, js_str(&res))));
                     }
                     TO_MESSAGE => {
-                        // The text is JSON from the game's json.encode: a value JavaScript reads as it is.
-                        let json = s(1);
-                        let value = if json.trim().is_empty() { "null".to_string() } else { json };
-                        let _ = webview.evaluate_script(&format!(
-                            "__vimpMsg({},JSON.parse({}))",
-                            js_str(&s(0)),
-                            js_str(&value)
-                        ));
+                        emit(RootMsg::with_raw_data("msg", "res", &s(0), &s(1)));
                     }
                     TO_FOCUS => {
                         let (res, kb, cursor) = (s(0), s(1) == "1", s(2) == "1");
-                        let wants = kb || cursor;
-                        let _ = webview.evaluate_script(&format!(
-                            "__vimpFocus({},{},{})",
+                        let keep_input = f.get(3).map(|b| b == b"1").unwrap_or(false);
+                        emit(RootMsg::plain(format!(
+                            r#"{{"t":"focus","res":{},"kb":{},"cursor":{}}}"#,
                             js_str(&res),
                             kb,
                             cursor
-                        ));
-                        if wants != kb_focus || cursor != cursor_focus {
-                            kb_focus = kb;
-                            cursor_focus = cursor;
-                            click_through(&window, !cursor_focus);
-                            window.set_focusable(wants);
-                            if wants {
-                                unsafe { SetForegroundWindow(window.hwnd()) };
-                                if kb {
-                                    window.set_focus();
-                                }
-                                if kb || cursor {
-                                    let _ = webview.focus();
-                                }
-                            } else if game != 0 {
-                                unsafe { SetForegroundWindow(game) };
-                            }
-                        }
+                        )));
+                        let eff = focus.apply(&res, kb, cursor, keep_input);
+                        apply_focus(&window, &webview, &eff);
                     }
                     TO_PFILE => {
                         if let (Some(name), Some(path), Some(bytes)) = (f.first(), f.get(1), f.get(2)) {
-                            let name = String::from_utf8_lossy(name).to_string();
+                            let name = String::from_utf8_lossy(name);
                             let path = String::from_utf8_lossy(path).replace('\\', "/");
                             if valid_personal_name(&name) && valid_file_path(&path) {
-                                personal.lock().unwrap().entry(name).or_default().insert(path, bytes.clone());
+                                insert_personal_file(&personal, &name, &path, bytes.clone());
                             }
                         }
                     }
@@ -437,30 +613,134 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         if !valid_personal_name(&name) || !valid_file_path(&path) {
                             return;
                         }
-                        let _ = webview.evaluate_script(&format!(
-                            "__vimpPPage({},{})",
+                        personal_pages.insert(name.clone());
+                        let url = format!("http://personal.localhost/{name}/{path}");
+                        emit(RootMsg::plain(format!(
+                            r#"{{"t":"ppage","name":{},"url":{}}}"#,
                             js_str(&name),
-                            js_str(&format!("http://personal.localhost/{name}/{path}"))
-                        ));
+                            js_str(&url)
+                        )));
                     }
                     TO_PDROP => {
                         let name = s(0);
+                        personal_pages.remove(&name);
                         personal.lock().unwrap().remove(&name);
-                        let _ = webview.evaluate_script(&format!("__vimpPDrop({})", js_str(&name)));
+                        emit(RootMsg::plain(format!(r#"{{"t":"pdrop","name":{}}}"#, js_str(&name))));
                     }
                     TO_PMESSAGE => {
-                        let json = s(1);
-                        let value = if json.trim().is_empty() { "null".to_string() } else { json };
-                        let _ = webview.evaluate_script(&format!("__vimpPMsg({},JSON.parse({}))", js_str(&s(0)), js_str(&value)));
+                        emit(RootMsg::with_raw_data("pmsg", "name", &s(0), &s(1)));
                     }
                     TO_REPLY => {
-                        let _ = webview.evaluate_script(&format!("__vimpReply({},{})", s(0).parse::<u32>().unwrap_or(0), js_str(&s(1))));
+                        let id = s(0).parse::<u32>().unwrap_or(0);
+                        emit(RootMsg::plain(format!(
+                            r#"{{"t":"reply","id":{id},"text":{}}}"#,
+                            js_str(&s(1))
+                        )));
+                    }
+                    TO_DEVTOOLS => {
+                        open_devtools(&webview, &writer);
                     }
                     _ => {}
                 }
             }
         }
     });
+}
+
+/// Intercepts `https://cfx-nui-<resource>/<path>` inside WebView2 so every resource runs in its own isolated
+/// origin, matching FiveM's NUI origin layout. Supports CORS preflight and HTTP Range requests (`206`).
+fn install_cfx_nui_protocol(webview: &wry::WebView, files: ResourceStore) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_2, ICoreWebView2_22, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+    };
+    use webview2_com::{take_pwstr, WebResourceRequestedEventHandler};
+    use windows::Win32::UI::Shell::SHCreateMemStream;
+    use windows_core::{Interface, HSTRING, PWSTR};
+    use wry::WebViewExtWindows;
+
+    let result: windows_core::Result<()> = (|| unsafe {
+        let core = webview.controller().CoreWebView2()?;
+        let env = core.cast::<ICoreWebView2_2>()?.Environment()?;
+        let filter = HSTRING::from("https://cfx-nui-*/*");
+        if let Ok(core22) = core.cast::<ICoreWebView2_22>() {
+            core22.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                &filter,
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+            )?;
+        } else {
+            core.AddWebResourceRequestedFilter(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+        }
+        let mut token = 0i64;
+        core.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let req = args.Request()?;
+                let mut uri_raw = PWSTR::null();
+                req.Uri(&mut uri_raw)?;
+                let uri = take_pwstr(uri_raw);
+                if parse_cfx_url(&uri).is_none() {
+                    return Ok(());
+                }
+                let mut method_raw = PWSTR::null();
+                req.Method(&mut method_raw)?;
+                let method = take_pwstr(method_raw);
+                let headers = req.Headers()?;
+                let get_header = |name: &str| -> Option<String> {
+                    let hname = HSTRING::from(name);
+                    let mut val = PWSTR::null();
+                    if headers.GetHeader(&hname, &mut val).is_ok() && !val.is_null() {
+                        Some(take_pwstr(val))
+                    } else {
+                        None
+                    }
+                };
+                let origin = get_header("Origin");
+                let range = get_header("Range");
+                let resp = serve_cfx_parts(&files, &method, &uri, origin.as_deref(), range.as_deref());
+                let mut hdr_text = String::with_capacity(192);
+                for (name, value) in &resp.headers {
+                    hdr_text.push_str(name);
+                    hdr_text.push_str(": ");
+                    hdr_text.push_str(value);
+                    hdr_text.push_str("\r\n");
+                }
+                let reason = HSTRING::from(resp.reason);
+                let hdr_h = HSTRING::from(hdr_text);
+                let slice = resp.body_slice();
+                let stream = if slice.is_empty() { None } else { SHCreateMemStream(Some(slice)) };
+                let web_resp = env.CreateWebResourceResponse(stream.as_ref(), resp.status as i32, &reason, &hdr_h)?;
+                args.SetResponse(&web_resp)?;
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        Ok(())
+    })();
+    if let Err(e) = result {
+        eprintln!("vimp nui: could not register https://cfx-nui-* handler: {e}");
+    }
+}
+
+/// Opens the WebView2 DevTools window on demand (triggered by `nui_devtools` in the F8 console).
+fn open_devtools(webview: &wry::WebView, writer: &Arc<Mutex<TcpStream>>) {
+    use wry::WebViewExtWindows;
+    let result: windows_core::Result<()> = (|| unsafe {
+        let core = webview.controller().CoreWebView2()?;
+        if let Ok(settings) = core.Settings() {
+            let _ = settings.SetAreDevToolsEnabled(true);
+        }
+        core.OpenDevToolsWindow()?;
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let msg = format!("could not open DevTools: {e}");
+        eprintln!("vimp nui: {msg}");
+        send(writer, FROM_LOG, &[b"devtools", msg.as_bytes()]);
+    }
 }
 
 /// Makes the pages behave like a game's UI and not like a browser, as FiveM's NUI does: no context menu on a
@@ -484,6 +764,192 @@ fn game_like(webview: &wry::WebView) {
     }
 }
 
+/// Handles a JSON IPC message posted by `ROOT` (`root_ready`, `call`, `open_url`, or `log`).
+fn handle_ipc(calls: &Arc<Mutex<TcpStream>>, proxy: &tao::event_loop::EventLoopProxy<Ev>, raw: &str) {
+    match parse_ipc(raw) {
+        Some(IpcMsg::RootReady) => {
+            let _ = proxy.send_event(Ev::RootReady);
+        }
+        Some(IpcMsg::Call { id, res, name, body }) => {
+            if !valid_resource_name(&res) {
+                return;
+            }
+            send(calls, FROM_CALL, &[res.as_bytes(), name.as_bytes(), body.as_bytes(), id.as_bytes()]);
+        }
+        Some(IpcMsg::OpenUrl { url }) => {
+            open_external(&url);
+        }
+        Some(IpcMsg::Log { res, msg }) => {
+            if !valid_resource_name(&res) {
+                return;
+            }
+            let clean: String = msg.chars().take(512).collect();
+            send(calls, FROM_LOG, &[res.as_bytes(), clean.as_bytes()]);
+        }
+        None => {}
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum IpcMsg {
+    RootReady,
+    Call { id: String, res: String, name: String, body: String },
+    OpenUrl { url: String },
+    Log { res: String, msg: String },
+}
+
+/// Parses a flat JSON object sent by `ROOT` (`window.ipc.postMessage(JSON.stringify(...))`).
+fn parse_ipc(raw: &str) -> Option<IpcMsg> {
+    let t = json_string_field(raw, "t")?;
+    match t.as_str() {
+        "root_ready" => Some(IpcMsg::RootReady),
+        "call" => Some(IpcMsg::Call {
+            id: json_string_or_u64_field(raw, "id")?,
+            res: json_string_field(raw, "res")?,
+            name: json_string_field(raw, "name")?,
+            body: json_string_field(raw, "body").unwrap_or_else(|| "{}".to_string()),
+        }),
+        "open_url" => Some(IpcMsg::OpenUrl { url: json_string_field(raw, "url")? }),
+        "log" => Some(IpcMsg::Log {
+            res: json_string_field(raw, "res")?,
+            msg: json_string_field(raw, "msg")?,
+        }),
+        _ => None,
+    }
+}
+
+/// Extracts a JSON string value for `"key": "..."` from a top-level JSON object (no external crates).
+fn find_json_field<'a>(obj: &'a str, key: &str) -> Option<&'a str> {
+    let mut rest = obj.trim_start();
+    if !rest.starts_with('{') {
+        return None;
+    }
+    rest = &rest[1..];
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() || rest.starts_with('}') {
+            return None;
+        }
+        if rest.starts_with(',') {
+            rest = &rest[1..];
+            continue;
+        }
+        let (k, after_k) = take_json_str(rest)?;
+        let after_colon = after_k.trim_start().strip_prefix(':')?.trim_start();
+        if k == key {
+            return Some(after_colon);
+        }
+        rest = skip_json_value(after_colon)?;
+    }
+}
+
+fn json_string_field(obj: &str, key: &str) -> Option<String> {
+    take_json_str(find_json_field(obj, key)?).map(|(s, _)| s)
+}
+
+fn json_string_or_u64_field(obj: &str, key: &str) -> Option<String> {
+    let v = find_json_field(obj, key)?;
+    if v.starts_with('"') {
+        take_json_str(v).map(|(s, _)| s)
+    } else {
+        let end = v.find(|c: char| !c.is_ascii_digit()).unwrap_or(v.len());
+        (end > 0).then(|| v[..end].to_string())
+    }
+}
+
+fn take_json_str(s: &str) -> Option<(String, &str)> {
+    let mut chars = s.char_indices();
+    if chars.next()?.1 != '"' {
+        return None;
+    }
+    let mut out = String::new();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => return Some((out, &s[i + 1..])),
+            '\\' => {
+                let (_, esc) = chars.next()?;
+                match esc {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    '/' => out.push('/'),
+                    'b' => out.push('\u{0008}'),
+                    'f' => out.push('\u{000C}'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    'u' => {
+                        fn read_hex4(it: &mut std::str::CharIndices<'_>) -> Option<u16> {
+                            let mut v = 0u16;
+                            for _ in 0..4 {
+                                let (_, d) = it.next()?;
+                                v = (v << 4) | d.to_digit(16)? as u16;
+                            }
+                            Some(v)
+                        }
+                        let u = read_hex4(&mut chars)?;
+                        if (0xD800..=0xDBFF).contains(&u) {
+                            let (_, b) = chars.next()?;
+                            let (_, u2) = chars.next()?;
+                            if b == '\\' && u2 == 'u' {
+                                let lo = read_hex4(&mut chars)?;
+                                if (0xDC00..=0xDFFF).contains(&lo) {
+                                    let cp = 0x10000 + (((u as u32 - 0xD800) << 10) | (lo as u32 - 0xDC00));
+                                    if let Some(ch) = char::from_u32(cp) {
+                                        out.push(ch);
+                                    }
+                                }
+                            }
+                        } else if let Some(ch) = char::from_u32(u as u32) {
+                            out.push(ch);
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    None
+}
+
+fn skip_json_value(s: &str) -> Option<&str> {
+    let s = s.trim_start();
+    if s.starts_with('"') {
+        return take_json_str(s).map(|(_, r)| r);
+    }
+    if s.starts_with('{') || s.starts_with('[') {
+        let mut depth = 0usize;
+        let mut in_str = false;
+        let mut esc = false;
+        for (i, c) in s.char_indices() {
+            if in_str {
+                if esc {
+                    esc = false;
+                } else if c == '\\' {
+                    esc = true;
+                } else if c == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            match c {
+                '"' => in_str = true,
+                '{' | '[' => depth += 1,
+                '}' | ']' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(&s[i + c.len_utf8()..]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        return None;
+    }
+    let end = s.find(|c: char| matches!(c, ',' | '}' | ']') || c.is_whitespace()).unwrap_or(s.len());
+    (end > 0).then(|| &s[end..])
+}
+
 /// An address a page may hand to Windows: `https:`, `http:` (to a host) or `discord:`, short, and with no space,
 /// quote or control character that ShellExecute or a command line could read another way. No `file:`,
 /// `ms-settings:`, `javascript:` nor any other scheme.
@@ -501,15 +967,42 @@ fn external_link_allowed(url: &str) -> bool {
     }
 }
 
-/// The pages' own addresses (the root, the resources' and the player's pages), which the window may navigate to.
+/// Parses `https://cfx-nui-<resource>/<path>` into `(resource_lower, decoded_path)`.
+fn parse_cfx_url(url: &str) -> Option<(String, String)> {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("HTTPS://"))?;
+    let (host, tail) = match rest.find(['/', '?', '#']) {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let host_low = host.to_ascii_lowercase();
+    let res = host_low.strip_prefix(CFX_HOST_PREFIX)?;
+    if !valid_resource_name(res) {
+        return None;
+    }
+    let path_part = tail.split(['?', '#']).next().unwrap_or("/");
+    let decoded = percent_decode(path_part.trim_start_matches('/'));
+    Some((res.to_string(), decoded))
+}
+
+fn cfx_origin(res: &str) -> String {
+    format!("https://{CFX_HOST_PREFIX}{}", res.to_ascii_lowercase())
+}
+
+/// The pages' own addresses (the root, the resources' `cfx-nui-*` origins, and the player's pages), which
+/// the window may navigate to.
 fn is_own_page(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
+    if lower == "about:blank" {
+        return true;
+    }
+    if parse_cfx_url(url).is_some() {
+        return true;
+    }
     let rest = lower.strip_prefix("http://").or_else(|| lower.strip_prefix("https://"));
-    lower == "about:blank"
-        || rest.is_some_and(|r| {
-            let host = r.split(['/', '?', '#']).next().unwrap_or("");
-            host == "nui.localhost" || host == "personal.localhost"
-        })
+    rest.is_some_and(|r| {
+        let host = r.split(['/', '?', '#']).next().unwrap_or("");
+        host == "nui.localhost" || host == "personal.localhost"
+    })
 }
 
 /// Hands an allowed address to Windows, at most one a second (a page cannot open a flood of tabs).
@@ -586,14 +1079,20 @@ fn mime(path: &str) -> &'static str {
     let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
         "html" | "htm" => "text/html; charset=utf-8",
-        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "js" | "mjs" | "cjs" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
-        "json" => "application/json",
+        "json" | "map" => "application/json",
+        "webmanifest" => "application/manifest+json",
+        "xml" => "application/xml; charset=utf-8",
+        "txt" => "text/plain; charset=utf-8",
+        "wasm" => "application/wasm",
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
+        "avif" => "image/avif",
         "gif" => "image/gif",
+        "ico" => "image/x-icon",
         "woff" => "font/woff",
         "woff2" => "font/woff2",
         "ttf" => "font/ttf",
@@ -601,40 +1100,341 @@ fn mime(path: &str) -> &'static str {
         "ogg" => "audio/ogg",
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        "webm" => "video/webm",
+        "mp4" => "video/mp4",
+        "glb" => "model/gltf-binary",
+        "gltf" => "model/gltf+json",
         _ => "application/octet-stream",
     }
 }
 
-fn serve(files: &Files, req: Request<Vec<u8>>) -> Response<std::borrow::Cow<'static, [u8]>> {
-    let path = percent_decode(req.uri().path());
-    let reply = |status: u16, ty: &str, body: Vec<u8>| {
-        Response::builder()
-            .status(status)
-            .header(CONTENT_TYPE, ty)
-            .header("Cache-Control", "no-store")
-            .body(std::borrow::Cow::Owned(body))
-            .unwrap()
+/// O(1) zero-copy lookup using the case-folded resource key.
+fn lookup_file(files: &ResourceStore, res_lower: &str, file: &str) -> Option<Arc<[u8]>> {
+    files.lock().unwrap().get(res_lower).and_then(|m| m.get(file).cloned())
+}
+
+/// Rewrites `nui://<resource>/<path>` to `https://cfx-nui-<resource>/<path>` in HTML and CSS.
+fn rewrite_nui_urls(text: &str) -> Cow<'_, str> {
+    if !text.to_ascii_lowercase().contains("nui://") {
+        return Cow::Borrowed(text);
+    }
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 6 <= bytes.len() && bytes[i..i + 6].eq_ignore_ascii_case(b"nui://") {
+            let start = i + 6;
+            let mut end = start;
+            while end < bytes.len() {
+                let b = bytes[end];
+                if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            if end > start && end < bytes.len() && bytes[end] == b'/' {
+                let host = &text[start..end];
+                if valid_resource_name(host) {
+                    out.push_str("https://");
+                    out.push_str(CFX_HOST_PREFIX);
+                    out.push_str(&host.to_ascii_lowercase());
+                    out.push('/');
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    Cow::Owned(out)
+}
+
+/// Finds where to inject `<script>...</script>` inside an HTML document without ever placing it before
+/// `<!DOCTYPE ...>` (which would trigger Quirks Mode).
+fn find_html_inject_offset(html: &str) -> usize {
+    let base = if html.starts_with('\u{feff}') { 3 } else { 0 };
+    let body = &html[base..];
+    let lower = body.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+
+    let find_tag_end = |prefix: &str| -> Option<usize> {
+        let mut from = 0;
+        while let Some(rel) = lower[from..].find(prefix) {
+            let start = from + rel;
+            let after = start + prefix.len();
+            if after < bytes.len() && matches!(bytes[after], b'>' | b' ' | b'\t' | b'\r' | b'\n' | b'/') {
+                if let Some(gt) = lower[after..].find('>') {
+                    return Some(base + after + gt + 1);
+                }
+            }
+            from = after;
+        }
+        None
     };
+
+    if let Some(at) = find_tag_end("<head") {
+        return at;
+    }
+    if let Some(at) = find_tag_end("<html") {
+        return at;
+    }
+    if let Some(rel) = lower.find("<!doctype") {
+        if let Some(gt) = lower[rel..].find('>') {
+            return base + rel + gt + 1;
+        }
+    }
+    base
+}
+
+fn prepare_resource_bytes(res: &str, file: &str, bytes: Vec<u8>) -> Vec<u8> {
+    let ty = mime(file);
+    if ty.starts_with("text/html") {
+        let raw = String::from_utf8_lossy(&bytes);
+        let rewritten = rewrite_nui_urls(&raw);
+        let shim = format!("<script>{}</script>", SHIM.replace("__RES__", &js_str(res)));
+        let at = find_html_inject_offset(&rewritten);
+        let mut out = String::with_capacity(rewritten.len() + shim.len());
+        out.push_str(&rewritten[..at]);
+        out.push_str(&shim);
+        out.push_str(&rewritten[at..]);
+        out.into_bytes()
+    } else if ty.starts_with("text/css") {
+        let raw = String::from_utf8_lossy(&bytes);
+        match rewrite_nui_urls(&raw) {
+            Cow::Borrowed(_) => bytes,
+            Cow::Owned(s) => s.into_bytes(),
+        }
+    } else {
+        bytes
+    }
+}
+
+/// Parses a single HTTP `Range: bytes=start-end` header against `total` length.
+fn parse_byte_range(header: &str, total: usize) -> Option<Result<(usize, usize), ()>> {
+    let spec = header.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') {
+        return None; // Multi-range not needed; fall back to full 200.
+    }
+    let (start_s, end_s) = spec.split_once('-')?;
+    if total == 0 {
+        return Some(Err(()));
+    }
+    let start_s = start_s.trim();
+    let end_s = end_s.trim();
+    if start_s.is_empty() {
+        let suffix: usize = end_s.parse().ok()?;
+        if suffix == 0 {
+            return Some(Err(()));
+        }
+        let take = suffix.min(total);
+        Some(Ok((total - take, total - 1)))
+    } else {
+        let start: usize = start_s.parse().ok()?;
+        if start >= total {
+            return Some(Err(()));
+        }
+        let end = if end_s.is_empty() {
+            total - 1
+        } else {
+            end_s.parse::<usize>().ok()?.min(total - 1)
+        };
+        if end < start {
+            return Some(Err(()));
+        }
+        Some(Ok((start, end)))
+    }
+}
+
+fn origin_is_personal(origin: Option<&str>) -> bool {
+    origin.is_some_and(|o| {
+        let low = o.trim().to_ascii_lowercase();
+        low == "null" || low == "http://personal.localhost" || low == "https://personal.localhost"
+    })
+}
+
+/// Zero-copy response descriptor backed by an `Arc<[u8]>` slice (avoids copying large assets before `SHCreateMemStream`).
+struct RespParts {
+    status: u16,
+    reason: &'static str,
+    headers: Vec<(&'static str, String)>,
+    body: Option<(Arc<[u8]>, usize, usize)>,
+    inline_body: Vec<u8>,
+}
+
+impl RespParts {
+    fn body_slice(&self) -> &[u8] {
+        if let Some((ref arc, start, end)) = self.body {
+            &arc[start..end]
+        } else {
+            &self.inline_body
+        }
+    }
+
+    #[cfg(test)]
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+}
+
+fn build_resource_parts(
+    method: &str,
+    ty: &str,
+    bytes: Arc<[u8]>,
+    origin: Option<&str>,
+    range: Option<&str>,
+) -> RespParts {
+    let is_head = method.eq_ignore_ascii_case("HEAD");
+    let allow_cors = !origin_is_personal(origin);
+    let total = bytes.len();
+    let mut headers = Vec::with_capacity(6);
+    headers.push(("Content-Type", ty.to_string()));
+    headers.push(("Cache-Control", "no-store".to_string()));
+    headers.push(("Accept-Ranges", "bytes".to_string()));
+    if allow_cors {
+        headers.push(("Access-Control-Allow-Origin", "*".to_string()));
+    }
+
+    if let Some(r_hdr) = range {
+        match parse_byte_range(r_hdr, total) {
+            Some(Ok((start, end))) => {
+                let len = end - start + 1;
+                headers.push(("Content-Range", format!("bytes {start}-{end}/{total}")));
+                headers.push(("Content-Length", len.to_string()));
+                return RespParts {
+                    status: 206,
+                    reason: "Partial Content",
+                    headers,
+                    body: if is_head { None } else { Some((bytes, start, end + 1)) },
+                    inline_body: Vec::new(),
+                };
+            }
+            Some(Err(())) => {
+                headers.push(("Content-Range", format!("bytes */{total}")));
+                return RespParts {
+                    status: 416,
+                    reason: "Range Not Satisfiable",
+                    headers,
+                    body: None,
+                    inline_body: Vec::new(),
+                };
+            }
+            None => {}
+        }
+    }
+
+    headers.push(("Content-Length", total.to_string()));
+    RespParts {
+        status: 200,
+        reason: "OK",
+        headers,
+        body: if is_head { None } else { Some((bytes, 0, total)) },
+        inline_body: Vec::new(),
+    }
+}
+
+fn serve_cfx_parts(
+    files: &ResourceStore,
+    method: &str,
+    uri: &str,
+    origin: Option<&str>,
+    range: Option<&str>,
+) -> RespParts {
+    if method.eq_ignore_ascii_case("OPTIONS") {
+        let mut headers = vec![("Cache-Control", "no-store".to_string())];
+        if !origin_is_personal(origin) {
+            headers.push(("Access-Control-Allow-Origin", "*".to_string()));
+            headers.push(("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS".to_string()));
+            headers.push(("Access-Control-Allow-Headers", "*".to_string()));
+        }
+        return RespParts { status: 204, reason: "No Content", headers, body: None, inline_body: Vec::new() };
+    }
+    if !method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("HEAD") {
+        return RespParts {
+            status: 405,
+            reason: "Method Not Allowed",
+            headers: vec![("Content-Type", "text/plain".to_string())],
+            body: None,
+            inline_body: b"method not allowed".to_vec(),
+        };
+    }
+    let Some((res_low, file)) = parse_cfx_url(uri) else {
+        return RespParts {
+            status: 404,
+            reason: "Not Found",
+            headers: vec![("Content-Type", "text/plain".to_string())],
+            body: None,
+            inline_body: b"not found".to_vec(),
+        };
+    };
+    if !valid_file_path(&file) {
+        return RespParts {
+            status: 404,
+            reason: "Not Found",
+            headers: vec![("Content-Type", "text/plain".to_string())],
+            body: None,
+            inline_body: b"not found".to_vec(),
+        };
+    }
+    match lookup_file(files, &res_low, &file) {
+        Some(bytes) => build_resource_parts(method, mime(&file), bytes, origin, range),
+        None => RespParts {
+            status: 404,
+            reason: "Not Found",
+            headers: vec![
+                ("Content-Type", "text/plain".to_string()),
+                ("Cache-Control", "no-store".to_string()),
+            ],
+            body: None,
+            inline_body: format!("not found: {res_low}/{file}").into_bytes(),
+        },
+    }
+}
+
+fn serve(files: &ResourceStore, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    let path = percent_decode(req.uri().path());
     if path == "/" || path.is_empty() {
-        return reply(200, "text/html; charset=utf-8", ROOT.as_bytes().to_vec());
+        return Response::builder()
+            .status(200)
+            .header(CONTENT_TYPE, "text/html; charset=utf-8")
+            .header("Cache-Control", "no-store")
+            .body(Cow::Borrowed(ROOT.as_bytes()))
+            .unwrap();
+    }
+    if path == "/favicon.ico" {
+        return Response::builder().status(204).header("Cache-Control", "no-store").body(Cow::Borrowed(b"".as_slice())).unwrap();
     }
     let rest = path.trim_start_matches('/');
     let (res, file) = rest.split_once('/').unwrap_or((rest, ""));
-    let got = files.lock().unwrap().get(res).and_then(|m| m.get(file).cloned());
-    match got {
-        Some(bytes) if mime(file).starts_with("text/html") => {
-            // The page's own scripts run after ours: GetParentResourceName and the callbacks exist from the start.
-            let shim = format!("<script>{}</script>", SHIM.replace("__RES__", &js_str(res)));
-            let html = String::from_utf8_lossy(&bytes).to_string();
-            let lower = html.to_ascii_lowercase();
-            let at = lower.find("<head>").map(|i| i + 6).unwrap_or(0);
-            let mut out = html[..at].to_string();
-            out.push_str(&shim);
-            out.push_str(&html[at..]);
-            reply(200, mime(file), out.into_bytes())
+    let not_found = || {
+        Response::builder()
+            .status(404)
+            .header(CONTENT_TYPE, "text/plain")
+            .header("Cache-Control", "no-store")
+            .body(Cow::Owned(format!("not found: {path}").into_bytes()))
+            .unwrap()
+    };
+    if !valid_resource_name(res) || !valid_file_path(file) {
+        return not_found();
+    }
+    let origin = req.headers().get("origin").and_then(|v| v.to_str().ok());
+    let range = req.headers().get("range").and_then(|v| v.to_str().ok());
+    let method = req.method().as_str();
+    match lookup_file(files, &res.to_ascii_lowercase(), file) {
+        Some(bytes) => {
+            let parts = build_resource_parts(method, mime(file), bytes, origin, range);
+            let mut b = Response::builder().status(parts.status);
+            for (k, v) in &parts.headers {
+                b = b.header(*k, v.as_str());
+            }
+            b.body(Cow::Owned(parts.body_slice().to_vec())).unwrap()
         }
-        Some(bytes) => reply(200, mime(file), bytes),
-        None => reply(404, "text/plain", format!("not found: {path}").into_bytes()),
+        None => not_found(),
     }
 }
 
@@ -656,10 +1456,10 @@ fn personal_csp(name: &str) -> String {
     )
 }
 
-fn serve_personal(files: &Files, req: Request<Vec<u8>>) -> Response<std::borrow::Cow<'static, [u8]>> {
+fn serve_personal(files: &PersonalStore, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     let path = percent_decode(req.uri().path());
     // The page is sandboxed (its origin is "null"): its own fetches of its files need this answer; any other page
-    // (a resource's, origin nui.localhost) gets no such header, so cannot read the player's pages.
+    // (a resource's, origin cfx-nui-* or nui.localhost) gets no such header, so cannot read the player's pages.
     let sandboxed = req.headers().get("origin").map(|o| o.as_bytes() == b"null").unwrap_or(false);
     let rest = path.trim_start_matches('/');
     let (name, file) = rest.split_once('/').unwrap_or((rest, ""));
@@ -673,23 +1473,14 @@ fn serve_personal(files: &Files, req: Request<Vec<u8>>) -> Response<std::borrow:
         if sandboxed {
             r = r.header("Access-Control-Allow-Origin", "null");
         }
-        r.body(std::borrow::Cow::Owned(body)).unwrap()
+        r.body(Cow::Owned(body)).unwrap()
     };
     if !valid_personal_name(name) || !valid_file_path(file) {
         return reply(404, "text/plain", b"not found".to_vec());
     }
     let got = files.lock().unwrap().get(name).and_then(|m| m.get(file).cloned());
     match got {
-        Some(bytes) if mime(file).starts_with("text/html") => {
-            let html = String::from_utf8_lossy(&bytes).to_string();
-            let lower = html.to_ascii_lowercase();
-            let at = lower.find("<head>").map(|i| i + 6).unwrap_or(0);
-            let mut out = html[..at].to_string();
-            out.push_str(PSHIM);
-            out.push_str(&html[at..]);
-            reply(200, mime(file), out.into_bytes())
-        }
-        Some(bytes) => reply(200, mime(file), bytes),
+        Some(bytes) => reply(200, mime(file), bytes.to_vec()),
         None => reply(404, "text/plain", b"not found".to_vec()),
     }
 }
@@ -717,27 +1508,53 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-/// The root page: one iframe per resource page, the bridge to the window (window.ipc), and the focus.
-const ROOT: &str = r#"<!doctype html><html><head><meta charset="utf-8"><style>
+/// The root page: one cross-origin iframe per resource page (`https://cfx-nui-<res>/`), verified
+/// `postMessage` bridge to `window.ipc`, native `window.chrome.webview` receiver (zero `ExecuteScript`),
+/// collision-free call IDs, bounded pre-ready queue, cleanup on drop, focus management, and isolated
+/// personal page iframes (`http://personal.localhost/`).
+const ROOT: &str = r#"<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"><style>
 html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
 iframe{position:fixed;inset:0;width:100%;height:100%;border:0;background:transparent;pointer-events:none;z-index:1}
-iframe.focus{pointer-events:auto;z-index:10}
+iframe.focus{pointer-events:auto;z-index:1000000}
 iframe.personal{z-index:0;pointer-events:none}iframe.personal.hide{visibility:hidden}
 </style></head><body><script>
-const frames={},calls={};let next=1,order=0;
-const msg=(w,d)=>{try{w.dispatchEvent(new MessageEvent('message',{data:d}))}catch(e){w.postMessage(d,'*')}};
-window.__vimpPage=(res,url)=>{__vimpDrop(res);const el=document.createElement('iframe');el.setAttribute('allowtransparency','true');
- const fr={el,ready:false,q:[],z:++order};frames[res]=fr;el.style.zIndex=String(fr.z);
- el.onload=()=>{fr.ready=true;for(const m of fr.q)msg(el.contentWindow,m);fr.q=[]};
+const frames={},calls={};let next=1,order=0,focusState={res:'',kb:false,cursor:false};
+const deliver=(fr,d)=>{try{fr.el.contentWindow.postMessage(d,fr.origin)}catch(e){}};
+const applyFrameFocus=fr=>{const on=fr.res===focusState.res&&(focusState.kb||focusState.cursor);
+ fr.el.classList.toggle('focus',on&&focusState.cursor);fr.el.style.zIndex=on?'1000000':String(fr.z);
+ if(on&&focusState.kb&&fr.ready){fr.el.focus();try{fr.el.contentWindow.focus()}catch(e){}}};
+const markReady=fr=>{if(fr.ready)return;fr.ready=true;for(const m of fr.q)deliver(fr,m);fr.q.length=0;applyFrameFocus(fr)};
+window.__vimpPage=(res,url,origin)=>{__vimpDrop(res);const el=document.createElement('iframe');
+ el.setAttribute('allowtransparency','true');el.setAttribute('allow','clipboard-read; clipboard-write; autoplay');
+ const fr={res,el,origin:origin||new URL(url,location.href).origin,ready:false,q:[],z:++order};
+ frames[res]=fr;el.style.zIndex=String(fr.z);
+ el.onload=()=>markReady(fr);
  el.src=url;document.body.appendChild(el)};
-window.__vimpDrop=res=>{const fr=frames[res];if(fr){fr.el.remove();delete frames[res]}};
-window.__vimpMsg=(res,data)=>{const fr=frames[res];if(!fr)return;if(fr.ready)msg(fr.el.contentWindow,data);else fr.q.push(data)};
-window.__vimpFocus=(res,kb,cursor)=>{for(const k in frames){const f=frames[k];if(!f)continue;
- const on=k===res&&(kb||cursor);f.el.classList.toggle('focus',on&&cursor);f.el.style.zIndex=on?'10':String(f.z);
- if(on&&kb){f.el.focus();try{f.el.contentWindow.focus()}catch(e){}}}};
-window.__vimpCall=(res,name,body)=>new Promise(ok=>{const id=next++;calls[id]=ok;
- window.ipc.postMessage(id+'\n'+res+'\n'+name+'\n'+(body==null?'{}':String(body)))});
-window.__vimpReply=(id,text)=>{const ok=calls[id];delete calls[id];if(ok)ok(text==null||text===''?'{}':text)};
+window.__vimpDrop=res=>{const fr=frames[res];if(fr){fr.el.remove();delete frames[res]}
+ for(const id in calls){if(calls[id].res===res)delete calls[id]}
+ if(focusState.res===res)focusState={res:'',kb:false,cursor:false}};
+window.__vimpMsg=(res,data)=>{const fr=frames[res];if(!fr)return;
+ if(fr.ready)deliver(fr,data);else{if(fr.q.length>=256)fr.q.shift();fr.q.push(data)}};
+window.__vimpFocus=(res,kb,cursor)=>{focusState={res:kb||cursor?res:'',kb:!!kb,cursor:!!cursor};
+ for(const k in frames){if(frames[k])applyFrameFocus(frames[k])}};
+window.__vimpReply=(id,text)=>{const c=calls[id];delete calls[id];if(!c)return;
+ const fr=frames[c.res];if(!fr)return;
+ deliver(fr,{__vimpReply:1,id:c.localId,text:text==null||text===''?'{}':String(text)})};
+window.addEventListener('message',e=>{const d=e.data;if(!d||typeof d!=='object')return;
+ let owner=null;for(const k in frames){const f=frames[k];if(f&&f.el.contentWindow===e.source&&e.origin===f.origin){owner=f;break}}
+ if(!owner)return;
+ if(d.__vimpFrameReady===1){markReady(owner);
+ }else if(d.__vimpCall===1){const localId=Number(d.id);if(!Number.isFinite(localId))return;
+  const ipcId=next++;calls[ipcId]={res:owner.res,localId};
+  const target=typeof d.res==='string'&&d.res?d.res:owner.res;
+  const name=typeof d.name==='string'?d.name:'';
+  const body=d.body==null?'{}':String(d.body);
+  window.ipc.postMessage(JSON.stringify({t:'call',id:ipcId,res:target,name,body}));
+ }else if(d.__vimpOpenUrl===1&&typeof d.url==='string'){
+  window.ipc.postMessage(JSON.stringify({t:'open_url',url:d.url}));
+ }else if(d.__vimpLog===1&&typeof d.msg==='string'){
+  window.ipc.postMessage(JSON.stringify({t:'log',res:owner.res,msg:d.msg.slice(0,512)}));
+ }});
 const mine={};
 window.__vimpPPage=(name,url)=>{__vimpPDrop(name);const el=document.createElement('iframe');el.className='personal';
  el.setAttribute('sandbox','allow-scripts');el.setAttribute('allowtransparency','true');el.setAttribute('tabindex','-1');
@@ -746,27 +1563,106 @@ window.__vimpPPage=(name,url)=>{__vimpPDrop(name);const el=document.createElemen
 window.__vimpPDrop=name=>{const fr=mine[name];if(fr){fr.el.remove();delete mine[name]}};
 window.__vimpPMsg=(name,data)=>{const fr=mine[name];if(!fr)return;fr.el.classList.toggle('hide',!!(data&&data.paused));
  if(fr.ready)fr.el.contentWindow.postMessage(data,'*');else fr.last=data};
+if(window.chrome&&window.chrome.webview){window.chrome.webview.addEventListener('message',e=>{
+ const m=e.data;if(!m||typeof m!=='object')return;
+ switch(m.t){
+  case'page':__vimpPage(m.res,m.url,m.origin);break;
+  case'drop':__vimpDrop(m.res);break;
+  case'msg':__vimpMsg(m.res,m.data);break;
+  case'focus':__vimpFocus(m.res,m.kb,m.cursor);break;
+  case'reply':__vimpReply(m.id,m.text);break;
+  case'ppage':__vimpPPage(m.name,m.url);break;
+  case'pdrop':__vimpPDrop(m.name);break;
+  case'pmsg':__vimpPMsg(m.name,m.data);break;
+ }});}
+window.ipc.postMessage(JSON.stringify({t:'root_ready'}));
 </script></body></html>"#;
 
-/// Put first in every resource page. `https://<resource>/<name>` (a host with no dot) is a callback; the rest
-/// goes out as usual.
-const SHIM: &str = r#"(function(){var R=__RES__;window.GetParentResourceName=function(){return R};var P=window.parent;
-window.addEventListener('message',function(e){if(e.origin==='null'||e.origin==='http://personal.localhost')e.stopImmediatePropagation()},true);
-function cb(u){try{var x=new URL(String(u),location.href);var h=x.hostname,p=x.protocol;
- if(p!=='https:'&&p!=='http:')return null;if(h.indexOf('.')>=0&&h!=='localhost')return null;
+/// Put first inside every resource HTML page (after `<head ...>`). Gives FiveM's `GetParentResourceName()`,
+/// `invokeNative('openUrl', url)`, `nui://` URL rewriting (DOM, CSS, `new Audio`), early `DOMContentLoaded`
+/// readiness signal, JS error forwarding, and `fetch`/`XMLHttpRequest` callback interception over `postMessage`
+/// to `ROOT` (`http://nui.localhost`).
+const SHIM: &str = r#"(function(){var R=__RES__,RL=R.toLowerCase(),P=window.parent,RO='http://nui.localhost',pend={},seq=1;
+window.GetParentResourceName=function(){return R};
+window.invokeNative=function(t,a){if(t==='openUrl'&&typeof a==='string')P.postMessage({__vimpOpenUrl:1,url:a},RO)};
+window.addEventListener('message',function(e){
+ if(e.origin==='null'||e.origin==='http://personal.localhost'){e.stopImmediatePropagation();return}
+ if(e.source===P&&e.origin===RO&&e.data&&e.data.__vimpReply===1){
+  var fn=pend[e.data.id];delete pend[e.data.id];if(fn)fn(e.data.text);e.stopImmediatePropagation();return}},true);
+function sigReady(){setTimeout(function(){try{P.postMessage({__vimpFrameReady:1},RO)}catch(e){}},0)}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',sigReady,{once:true});else sigReady();
+function post(res,name,body){return new Promise(function(ok){var id=seq++;pend[id]=ok;
+ P.postMessage({__vimpCall:1,id:id,res:res,name:name,body:body==null?'{}':String(body)},RO)})}
+var logN=0,logT=Date.now();
+function sendLog(m){try{var now=Date.now();if(now-logT>2000){logT=now;logN=0}if(++logN>10)return;
+ P.postMessage({__vimpLog:1,msg:String(m).slice(0,512)},RO)}catch(e){}}
+window.addEventListener('error',function(e){sendLog((e.message||'error')+(e.filename?' @ '+e.filename+':'+e.lineno:''))});
+window.addEventListener('unhandledrejection',function(e){var r=e.reason;sendLog('unhandled rejection: '+(r&&r.stack||r&&r.message||r))});
+var CE=console.error;if(CE)console.error=function(){try{var a=[];for(var i=0;i<arguments.length;i++)a.push(typeof arguments[i]==='string'?arguments[i]:(arguments[i]&&arguments[i].message)||String(arguments[i]));sendLog(a.join(' '))}catch(e){}return CE.apply(console,arguments)};
+function rw(u){if(typeof u!=='string')return u;var m=u.match(/^nui:\/\/([A-Za-z0-9_-]+)\/(.*)$/i);
+ return m?'https://cfx-nui-'+m[1].toLowerCase()+'/'+m[2]:u}
+function rwCss(v){return typeof v==='string'&&/nui:\/\//i.test(v)?v.replace(/nui:\/\/([A-Za-z0-9_-]+)\//gi,function(_,h){return'https://cfx-nui-'+h.toLowerCase()+'/'}):v}
+function cb(u,m){try{u=rw(String(u));var x=new URL(u,location.href);var h=x.hostname.toLowerCase(),p=x.protocol;
+ if(p!=='https:'&&p!=='http:')return null;
+ var cfx=h.indexOf('cfx-nui-')===0;
+ var meth=String(m||'GET').toUpperCase();
+ if(cfx){if(meth==='GET'||meth==='HEAD'||meth==='OPTIONS')return null;h=h.slice(8)}
+ else if(h.indexOf('.')>=0||h==='localhost')return null;
  var name=decodeURIComponent(x.pathname.replace(/^\//,''));if(!name)return null;
- return[h.replace(/^cfx-nui-/i,''),name]}catch(e){}return null}
-function bodyOf(o){if(!o||o.body==null)return'{}';return typeof o.body==='string'?o.body:String(o.body)}
+ return[h===RL?R:h,name]}catch(e){}return null}
+function readBody(b){if(b==null)return Promise.resolve('{}');
+ if(typeof b==='string')return Promise.resolve(b);
+ if(typeof URLSearchParams!=='undefined'&&b instanceof URLSearchParams)return Promise.resolve(b.toString());
+ if(typeof FormData!=='undefined'&&b instanceof FormData){var o={};b.forEach(function(v,k){o[k]=v});return Promise.resolve(JSON.stringify(o))}
+ if(typeof Blob!=='undefined'&&b instanceof Blob)return b.text();
+ if(typeof ArrayBuffer!=='undefined'&&(b instanceof ArrayBuffer||ArrayBuffer.isView(b))){try{return Promise.resolve(new TextDecoder().decode(b))}catch(e){}}
+ return Promise.resolve(String(b))}
 function resp(t){if(t==null||t==='')t='{}';return new Response(t,{status:200,headers:{'Content-Type':'application/json; charset=UTF-8'}})}
-var F=window.fetch;window.fetch=function(u,o){var url=u&&typeof u==='object'&&u.url?u.url:u;var c=cb(url);if(!c)return F.apply(this,arguments);
- return P.__vimpCall(c[0],c[1],bodyOf(o)).then(resp)};
+var F=window.fetch;window.fetch=function(u,o){
+ var isReq=u&&typeof u==='object'&&typeof u.url==='string';
+ var url=rw(isReq?u.url:typeof u==='string'?u:String(u));
+ var meth=(o&&o.method)||(isReq&&u.method)||'GET';
+ var c=cb(url,meth);
+ if(!c){if(isReq){if(url!==u.url)return F.call(this,new Request(url,u),o);return F.apply(this,arguments)}
+  return F.call(this,url,o)}
+ var sig=(o&&o.signal)||(isReq&&u.signal);
+ if(sig&&sig.aborted)return Promise.reject(new DOMException('The operation was aborted.','AbortError'));
+ var bp=(o&&o.body!=null)?readBody(o.body):(isReq&&meth.toUpperCase()!=='GET'&&meth.toUpperCase()!=='HEAD'?u.clone().text().then(function(t){return t||'{}'}):Promise.resolve('{}'));
+ return bp.then(function(b){return post(c[0],c[1],b)}).then(resp)};
 var X=window.XMLHttpRequest.prototype,O=X.open,S=X.send,H=X.setRequestHeader;
-X.open=function(m,u){this.__v=cb(u);if(!this.__v)return O.apply(this,arguments);this.__vm=m||'POST'};
+X.open=function(m,u){this.__vm=m||'GET';var ru=rw(typeof u==='string'?u:String(u));this.__vu=ru;this.__v=cb(ru,this.__vm);
+ if(!this.__v){var a=Array.prototype.slice.call(arguments);a[1]=ru;return O.apply(this,a)}};
 X.setRequestHeader=function(){if(!this.__v)return H.apply(this,arguments)};
-X.send=function(b){var t=this;if(!t.__v)return S.apply(t,arguments);P.__vimpCall(t.__v[0],t.__v[1],b==null?'{}':b).then(function(r){
- ['readyState','status','responseText','response','statusText'].forEach(function(k,i){Object.defineProperty(t,k,{value:[4,200,r,r,'OK'][i],configurable:true})});
- t.getResponseHeader=function(){return'application/json; charset=UTF-8'};t.getAllResponseHeaders=function(){return'content-type: application/json; charset=UTF-8\r\n'};
- ['readystatechange','load','loadend'].forEach(function(e){var h=t['on'+e];if(h)h.call(t,new Event(e));t.dispatchEvent(new Event(e))})})};
+X.send=function(b){var t=this;if(!t.__v)return S.apply(t,arguments);
+ readBody(b).then(function(body){return post(t.__v[0],t.__v[1],body)}).then(function(r){
+  var rt=t.responseType||'',rv=r;
+  if(rt==='json'){try{rv=JSON.parse(r)}catch(e){rv=null}}
+  else if(rt==='arraybuffer'){try{rv=new TextEncoder().encode(r).buffer}catch(e){}}
+  else if(rt==='blob'){rv=new Blob([r],{type:'application/json; charset=UTF-8'})}
+  Object.defineProperty(t,'readyState',{value:4,configurable:true});
+  Object.defineProperty(t,'status',{value:200,configurable:true});
+  Object.defineProperty(t,'statusText',{value:'OK',configurable:true});
+  Object.defineProperty(t,'response',{value:rv,configurable:true});
+  Object.defineProperty(t,'responseURL',{value:t.__vu||'',configurable:true});
+  if(rt===''||rt==='text')Object.defineProperty(t,'responseText',{value:r,configurable:true});
+  t.getResponseHeader=function(k){return String(k).toLowerCase()==='content-type'?'application/json; charset=UTF-8':null};
+  t.getAllResponseHeaders=function(){return'content-type: application/json; charset=UTF-8\r\n'};
+  ['readystatechange','load','loadend'].forEach(function(ev){t.dispatchEvent(new Event(ev))})})};
+function wrapProp(C,k,fn){try{var d=Object.getOwnPropertyDescriptor(C.prototype,k);if(!d||!d.set)return;
+ Object.defineProperty(C.prototype,k,{configurable:true,enumerable:d.enumerable,get:d.get,set:function(v){d.set.call(this,fn(v))}})}catch(e){}}
+[window.HTMLImageElement,window.HTMLMediaElement,window.HTMLScriptElement,window.HTMLSourceElement,window.HTMLIFrameElement].forEach(function(c){if(c)wrapProp(c,'src',rw)});
+if(window.HTMLLinkElement)wrapProp(window.HTMLLinkElement,'href',rw);
+if(window.Audio){var OA=window.Audio;window.Audio=function(u){return u===undefined?new OA():new OA(rw(u))};window.Audio.prototype=OA.prototype}
+var SA=Element.prototype.setAttribute;Element.prototype.setAttribute=function(k,v){
+ var kl=String(k).toLowerCase();
+ if(kl==='src'||kl==='href'||kl==='poster')v=rw(v);else if(kl==='style')v=rwCss(v);
+ return SA.call(this,k,v)};
+if(window.CSSStyleDeclaration){
+ if(CSSStyleDeclaration.prototype.setProperty){var SP=CSSStyleDeclaration.prototype.setProperty;
+  CSSStyleDeclaration.prototype.setProperty=function(p,v,pr){return SP.call(this,p,rwCss(v),pr)}}
+ wrapProp(CSSStyleDeclaration,'backgroundImage',rwCss);
+ wrapProp(CSSStyleDeclaration,'background',rwCss);
+}
 })();"#;
 
 #[cfg(test)]
@@ -780,19 +1676,169 @@ mod tests {
     }
 
     #[test]
+    fn html_shim_injection_preserves_doctype_and_head_attrs() {
+        let cases = [
+            ("<html><head><title>x</title></head></html>", "<html><head><script>", "<title>x</title>"),
+            ("<!DOCTYPE html><html lang=\"en\"><HEAD data-x=\"1\"><meta></HEAD></html>", "<!DOCTYPE html><html lang=\"en\"><HEAD data-x=\"1\"><script>", "<meta>"),
+            ("\u{feff}<!doctype html><html><body/></html>", "\u{feff}<!doctype html><html><script>", "<body/>"),
+            ("<!doctype html><div>hi</div>", "<!doctype html><script>", "<div>hi</div>"),
+            ("<div>hi</div>", "<script>", "<div>hi</div>"),
+        ];
+        for (input, prefix, contains) in cases {
+            let at = find_html_inject_offset(input);
+            let out = format!("{}<script></script>{}", &input[..at], &input[at..]);
+            assert!(out.starts_with(prefix), "input={input:?} -> out={out:?}");
+            assert!(out.contains(contains), "input={input:?} -> out={out:?}");
+        }
+    }
+
+    #[test]
+    fn nui_urls_are_rewritten_in_html_and_css() {
+        assert_eq!(
+            rewrite_nui_urls(r#"<img src="nui://MyHud/img/logo.png">"#),
+            r#"<img src="https://cfx-nui-myhud/img/logo.png">"#
+        );
+        assert_eq!(
+            rewrite_nui_urls("background: url(NUI://menu-v2/bg.webp)"),
+            "background: url(https://cfx-nui-menu-v2/bg.webp)"
+        );
+        assert_eq!(rewrite_nui_urls("plain https://example.com/a"), "plain https://example.com/a");
+        assert_eq!(rewrite_nui_urls("nui://bad.host/x"), "nui://bad.host/x");
+    }
+
+    #[test]
+    fn range_requests_work_for_media() {
+        assert_eq!(parse_byte_range("bytes=0-9", 100), Some(Ok((0, 9))));
+        assert_eq!(parse_byte_range("bytes=50-", 100), Some(Ok((50, 99))));
+        assert_eq!(parse_byte_range("bytes=-10", 100), Some(Ok((90, 99))));
+        assert_eq!(parse_byte_range("bytes=10-500", 100), Some(Ok((10, 99))));
+        assert_eq!(parse_byte_range("bytes=100-110", 100), Some(Err(())));
+        assert_eq!(parse_byte_range("bytes=0-1", 0), Some(Err(())));
+        assert_eq!(parse_byte_range("bytes=-0", 100), Some(Err(())));
+        assert_eq!(parse_byte_range("bytes=0-1, 2-3", 100), None);
+    }
+
+    #[test]
+    fn cfx_nui_origin_serves_isolated_resources_case_insensitively() {
+        let files: ResourceStore = Arc::new(Mutex::new(HashMap::new()));
+        insert_resource_file(
+            &files,
+            "MyMenu",
+            "html/index.html",
+            b"<!DOCTYPE html><html><head class=\"a\"><title>x</title></head><body><img src=\"nui://MyMenu/a.png\"></body></html>".to_vec(),
+        );
+        insert_resource_file(&files, "MyMenu", "sound.ogg", b"0123456789".to_vec());
+
+        let page = serve_cfx_parts(&files, "GET", "https://cfx-nui-mymenu/html/index.html", Some("http://nui.localhost"), None);
+        assert_eq!(page.status, 200);
+        let body = String::from_utf8(page.body_slice().to_vec()).unwrap();
+        assert!(body.starts_with("<!DOCTYPE html><html><head class=\"a\"><script>(function(){var R=\"MyMenu\""), "{body}");
+        assert!(body.contains("src=\"https://cfx-nui-mymenu/a.png\""), "{body}");
+        assert_eq!(page.header("Access-Control-Allow-Origin"), Some("*"));
+
+        let part = serve_cfx_parts(&files, "GET", "https://cfx-nui-mymenu/sound.ogg", None, Some("bytes=2-5"));
+        assert_eq!(part.status, 206);
+        assert_eq!(part.header("Content-Range"), Some("bytes 2-5/10"));
+        assert_eq!(part.body_slice(), b"2345");
+
+        let head = serve_cfx_parts(&files, "HEAD", "https://cfx-nui-mymenu/sound.ogg", None, None);
+        assert_eq!(head.status, 200);
+        assert_eq!(head.header("Content-Length"), Some("10"));
+        assert!(head.body_slice().is_empty());
+
+        let opts = serve_cfx_parts(&files, "OPTIONS", "https://cfx-nui-mymenu/cb", Some("https://cfx-nui-mymenu"), None);
+        assert_eq!(opts.status, 204);
+
+        let blocked_cors = serve_cfx_parts(&files, "GET", "https://cfx-nui-mymenu/sound.ogg", Some("null"), None);
+        assert!(blocked_cors.header("Access-Control-Allow-Origin").is_none());
+
+        assert_eq!(serve_cfx_parts(&files, "GET", "https://cfx-nui-mymenu/../secret", None, None).status, 404);
+        assert_eq!(serve_cfx_parts(&files, "POST", "https://cfx-nui-mymenu/cb", None, None).status, 405);
+    }
+
+    #[test]
     fn pages_get_the_shim_and_files_their_type() {
-        let files: Files = Arc::new(Mutex::new(HashMap::new()));
-        files.lock().unwrap().entry("menu".into()).or_default().insert("html/index.html".into(), b"<html><head><title>x</title></head></html>".to_vec());
-        files.lock().unwrap().entry("menu".into()).or_default().insert("html/app.js".into(), b"1".to_vec());
+        let files: ResourceStore = Arc::new(Mutex::new(HashMap::new()));
+        insert_resource_file(&files, "menu", "html/index.html", b"<html><head><title>x</title></head></html>".to_vec());
+        insert_resource_file(&files, "menu", "html/app.js", b"1".to_vec());
         let get = |p: &str| serve(&files, Request::builder().uri(format!("http://nui.localhost{p}")).body(Vec::new()).unwrap());
         let page = get("/menu/html/index.html");
         let body = String::from_utf8(page.body().to_vec()).unwrap();
         assert!(body.starts_with("<html><head><script>(function(){var R=\"menu\""), "{body}");
         assert!(body.contains("<title>x</title>"));
         assert_eq!(get("/menu/html/app.js").headers()[CONTENT_TYPE], "text/javascript; charset=utf-8");
+        assert_eq!(get("/favicon.ico").status(), 204);
         assert_eq!(get("/menu/html/none.js").status(), 404);
         assert_eq!(get("/other/html/app.js").status(), 404);
-        assert!(String::from_utf8(get("/").body().to_vec()).unwrap().contains("__vimpCall"));
+        assert_eq!(get("/bad.name/html/app.js").status(), 404);
+        assert_eq!(get("/menu/../x").status(), 404);
+        let root = String::from_utf8(get("/").body().to_vec()).unwrap();
+        assert!(root.contains("__vimpCall") && root.contains("e.origin===f.origin"));
+        assert!(root.contains("window.chrome.webview.addEventListener"));
+        assert!(root.contains("1000000"), "focused iframe z-index stays above unfocused frames");
+    }
+
+    #[test]
+    fn root_message_payloads_handle_empty_and_raw_json() {
+        let m = RootMsg::with_raw_data("msg", "res", "hud", r#"{"speed":120}"#);
+        assert_eq!(m.primary, r#"{"t":"msg","res":"hud","data":{"speed":120}}"#);
+        let empty = RootMsg::with_raw_data("msg", "res", "hud", "   ");
+        assert_eq!(empty.primary, r#"{"t":"msg","res":"hud","data":null}"#);
+    }
+
+    #[test]
+    fn ipc_json_messages_are_parsed_safely() {
+        assert_eq!(
+            parse_ipc(r#"{"t":"call","id":7,"res":"my-menu","name":"a\nb","body":"{\"k\":\"v\"}"}"#),
+            Some(IpcMsg::Call {
+                id: "7".into(),
+                res: "my-menu".into(),
+                name: "a\nb".into(),
+                body: r#"{"k":"v"}"#.into(),
+            })
+        );
+        assert_eq!(
+            parse_ipc(r#"{"t":"open_url","url":"https://discord.gg/test"}"#),
+            Some(IpcMsg::OpenUrl { url: "https://discord.gg/test".into() })
+        );
+        assert_eq!(
+            parse_ipc(r#"{"t":"log","res":"hud","msg":"boom \u00e9"}"#),
+            Some(IpcMsg::Log { res: "hud".into(), msg: "boom é".into() })
+        );
+        assert_eq!(parse_ipc(r#"{"t":"root_ready"}"#), Some(IpcMsg::RootReady));
+        assert_eq!(parse_ipc(r#"{"t":"unknown"}"#), None);
+        assert_eq!(parse_ipc("not json"), None);
+    }
+
+    #[test]
+    fn focus_state_handles_keep_input_and_transitions() {
+        let mut st = FocusState::default();
+        // Cursor-only with keepInput: interactive mouse, NO foreground stealing.
+        let e = st.apply("hud", false, true, true);
+        assert!(e.changed);
+        assert!(!e.click_through);
+        assert!(!e.focusable);
+        assert!(e.no_activate);
+        assert!(!e.activate_nui);
+        assert!(!e.give_back_game);
+
+        // Full focus: takes foreground and keyboard.
+        let e = st.apply("hud", true, true, false);
+        assert!(e.changed && e.activate_nui && e.focus_kb && !e.no_activate);
+
+        // Same state again: no redundant OS calls.
+        let e = st.apply("hud", true, true, false);
+        assert!(!e.changed && !e.activate_nui);
+
+        // Switching to cursor-only with keepInput gives game foreground back while keeping cursor.
+        let e = st.apply("hud", false, true, true);
+        assert!(e.changed && !e.click_through && e.no_activate && e.give_back_game);
+
+        // Dropping the focused resource releases cursor cleanly.
+        let e = st.drop_resource("hud").unwrap();
+        assert!(e.changed && e.click_through && e.no_activate);
+        assert_eq!(st, FocusState::default());
+        assert!(st.drop_resource("hud").is_none());
     }
 
     #[test]
@@ -813,9 +1859,9 @@ mod tests {
 
     #[test]
     fn personal_pages_are_kept_to_their_own_files() {
-        let files: Files = Arc::new(Mutex::new(HashMap::new()));
-        files.lock().unwrap().entry("my-hud".into()).or_default().insert("index.html".into(), b"<html><head></head><body>hi</body></html>".to_vec());
-        files.lock().unwrap().entry("my-hud".into()).or_default().insert("data.json".into(), b"{}".to_vec());
+        let files: PersonalStore = Arc::new(Mutex::new(HashMap::new()));
+        insert_personal_file(&files, "my-hud", "index.html", b"<html><head></head><body>hi</body></html>".to_vec());
+        insert_personal_file(&files, "my-hud", "data.json", b"{}".to_vec());
         let get = |p: &str, origin: Option<&str>| {
             let mut r = Request::builder().uri(format!("http://personal.localhost{p}"));
             if let Some(o) = origin {
@@ -826,7 +1872,7 @@ mod tests {
         let page = get("/my-hud/index.html", None);
         let body = String::from_utf8(page.body().to_vec()).unwrap();
         assert!(body.starts_with("<html><head><script>(function(){['RTCPeerConnection'"), "{body}");
-        assert!(!body.contains("__vimpCall") && !body.contains("GetParentResourceName"), "no callbacks for personal pages");
+        assert!(!body.contains("__vimpCall") && !body.contains("GetParentResourceName") && !body.contains("invokeNative"), "no callbacks for personal pages");
         let csp = page.headers()["Content-Security-Policy"].to_str().unwrap().to_string();
         assert!(csp.starts_with("default-src http://personal.localhost/my-hud/;"), "{csp}");
         assert!(csp.contains("connect-src http://personal.localhost/my-hud/;") && csp.contains("frame-src 'none'"), "{csp}");
@@ -836,7 +1882,7 @@ mod tests {
         assert_eq!(get("/my-hud/../x", None).status(), 404);
         assert_eq!(get("/Bad/index.html", None).status(), 404);
         assert_eq!(get("/other/index.html", None).status(), 404);
-        let root = String::from_utf8(serve(&files, Request::builder().uri("http://nui.localhost/").body(Vec::new()).unwrap()).body().to_vec()).unwrap();
+        let root = String::from_utf8(serve(&Arc::new(Mutex::new(HashMap::new())), Request::builder().uri("http://nui.localhost/").body(Vec::new()).unwrap()).body().to_vec()).unwrap();
         assert!(root.contains("'sandbox','allow-scripts'") && root.contains("__vimpPMsg"));
         assert!(SHIM.contains("e.origin==='null'"), "resource pages ignore the personal pages' messages");
         for ok in ["my-hud", "a1", "9x"] {
@@ -883,10 +1929,24 @@ mod tests {
 
     #[test]
     fn the_window_stays_on_its_own_pages() {
-        for own in ["http://nui.localhost/", "http://nui.localhost/menu/index.html", "https://personal.localhost/p/a", "about:blank"] {
+        for own in [
+            "http://nui.localhost/",
+            "http://nui.localhost/menu/index.html",
+            "https://cfx-nui-menu/index.html",
+            "https://cfx-nui-My_Menu-2/assets/app.js",
+            "https://personal.localhost/p/a",
+            "about:blank",
+        ] {
             assert!(is_own_page(own), "{own}");
         }
-        for other in ["https://discord.gg/x", "http://nui.localhost.evil.com/", "http://evil.com/nui.localhost", "file:///C:/x"] {
+        for other in [
+            "https://discord.gg/x",
+            "http://nui.localhost.evil.com/",
+            "https://cfx-nui-evil.com/",
+            "http://cfx-nui-menu/index.html",
+            "http://evil.com/nui.localhost",
+            "file:///C:/x",
+        ] {
             assert!(!is_own_page(other), "{other}");
         }
     }

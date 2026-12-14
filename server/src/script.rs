@@ -2041,6 +2041,111 @@ mod tests {
     const PRELUDE_TEST_VEC: &str = "function vector3(x,y,z) return setmetatable({x,y,z}, {__vimp_vec=3}) end";
 
     #[test]
+    fn client_nui_prelude_parity() {
+        use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
+        let lua = Lua::new();
+        let msgs: Arc<Mutex<Vec<String>>> = Default::default();
+        let replies: Arc<Mutex<Vec<(i64, String)>>> = Default::default();
+        let errs: Arc<Mutex<Vec<String>>> = Default::default();
+        let focused = Arc::new(AtomicBool::new(false));
+        let keep = Arc::new(AtomicBool::new(false));
+        let cursor_set: Arc<Mutex<Option<(f64, f64)>>> = Default::default();
+
+        let host = lua.create_table().unwrap();
+        host.set("resource_name", lua.create_function(|_, ()| Ok("hud")).unwrap()).unwrap();
+        host.set("is_server", lua.create_function(|_, ()| Ok(false)).unwrap()).unwrap();
+        host.set("now", lua.create_function(|_, ()| Ok(0i64)).unwrap()).unwrap();
+        host.set("my_server_id", lua.create_function(|_, ()| Ok(1i64)).unwrap()).unwrap();
+        host.set("print", lua.create_function(|_, _: mlua::MultiValue| Ok(())).unwrap()).unwrap();
+        {
+            let errs = errs.clone();
+            host.set("error", lua.create_function(move |_, s: String| { errs.lock().unwrap().push(s); Ok(()) }).unwrap()).unwrap();
+        }
+        host.set("nui_has_page", lua.create_function(|_, ()| Ok(true)).unwrap()).unwrap();
+        {
+            let msgs = msgs.clone();
+            host.set("nui_message", lua.create_function(move |_, s: String| { msgs.lock().unwrap().push(s); Ok(()) }).unwrap()).unwrap();
+        }
+        {
+            let replies = replies.clone();
+            host.set("nui_reply", lua.create_function(move |_, (id, s): (i64, String)| { replies.lock().unwrap().push((id, s)); Ok(()) }).unwrap()).unwrap();
+        }
+        {
+            let f1 = focused.clone();
+            let f2 = focused.clone();
+            host.set("nui_focus", lua.create_function(move |_, (kb, cu): (bool, bool)| { f1.store(kb || cu, Ordering::SeqCst); Ok(()) }).unwrap()).unwrap();
+            host.set("nui_is_focused", lua.create_function(move |_, ()| Ok(f2.load(Ordering::SeqCst))).unwrap()).unwrap();
+        }
+        {
+            let k1 = keep.clone();
+            let k2 = keep.clone();
+            host.set("nui_keep_input", lua.create_function(move |_, k: bool| { k1.store(k, Ordering::SeqCst); Ok(()) }).unwrap()).unwrap();
+            host.set("nui_is_keeping_input", lua.create_function(move |_, ()| Ok(k2.load(Ordering::SeqCst))).unwrap()).unwrap();
+        }
+        host.set("nui_cursor_pos", lua.create_function(|_, ()| Ok((320i64, 180i64))).unwrap()).unwrap();
+        {
+            let cursor_set = cursor_set.clone();
+            host.set("nui_set_cursor", lua.create_function(move |_, (x, y): (f64, f64)| { *cursor_set.lock().unwrap() = Some((x, y)); Ok(true) }).unwrap()).unwrap();
+        }
+        let mp = lua.create_table().unwrap();
+        mp.set("pack_args", lua.create_function(|_, _: mlua::MultiValue| Ok(String::new())).unwrap()).unwrap();
+        mp.set("unpack_args", lua.create_function(|_, _: String| Ok(mlua::MultiValue::new())).unwrap()).unwrap();
+        let js = lua.create_table().unwrap();
+        js.set("encode", lua.create_function(|_, v: Value| {
+            match v {
+                Value::String(s) => Ok(format!("\"{}\"", s.to_str()?)),
+                Value::Table(t) => {
+                    if let Some(ok) = t.get::<Option<bool>>("ok")? {
+                        Ok(format!("{{\"ok\":{ok}}}"))
+                    } else if let Some(v) = t.get::<Option<String>>("echo")? {
+                        Ok(format!("{{\"echo\":\"{v}\"}}"))
+                    } else {
+                        Ok("{}".to_string())
+                    }
+                }
+                _ => Ok("{}".to_string()),
+            }
+        }).unwrap()).unwrap();
+        js.set("decode", lua.create_function(|l, s: String| {
+            let t = l.create_table()?;
+            if s.contains("hi") {
+                t.set("msg", "hi")?;
+            }
+            Ok(Value::Table(t))
+        }).unwrap()).unwrap();
+        lua.globals().set("__host", host).unwrap();
+        lua.globals().set("msgpack", mp).unwrap();
+        lua.globals().set("json", js).unwrap();
+        lua.load(PRELUDE).exec().unwrap();
+
+        lua.load(r#"
+            SendNUIMessage({ ok = true })
+            SendNuiMessage('{"raw":1}')
+            assert(RegisterNuiCallback == RegisterNUICallback)
+            RegisterNuiCallback('ping', function(data, cb) cb({ echo = data.msg }) end)
+            RegisterNuiCallbackType('typed')
+            AddEventHandler('__cfx_nui:typed', function(data, cb) cb({ ok = true }) end)
+            RegisterNUICallback('boom', function() error('kaboom') end)
+            SetNuiFocusKeepInput(true)
+            SetNuiFocus(false, true)
+            assert(IsNuiFocused() == true)
+            assert(IsNuiFocusKeepingInput() == true)
+            local cx, cy = GetNuiCursorPosition()
+            assert(cx == 320 and cy == 180)
+            assert(SetCursorLocation(0.5, 0.25) == true)
+            __vimp_nui_call('ping', '{"msg":"hi"}', 1)
+            __vimp_nui_call('typed', '{}', 2)
+            __vimp_nui_call('boom', '{}', 3)
+        "#).exec().unwrap();
+
+        assert_eq!(*msgs.lock().unwrap(), vec!["{\"ok\":true}", "{\"raw\":1}"]);
+        assert_eq!(*cursor_set.lock().unwrap(), Some((0.5, 0.25)));
+        assert_eq!(*replies.lock().unwrap(), vec![(1, "{\"echo\":\"hi\"}".to_string()), (2, "{\"ok\":true}".to_string()), (3, "{}".to_string())]);
+        assert_eq!(errs.lock().unwrap().len(), 1);
+        assert!(errs.lock().unwrap()[0].contains("kaboom"), "{:?}", errs.lock().unwrap());
+    }
+
+    #[test]
     fn joaat_matches_the_game() {
         assert_eq!(joaat("adder"), 0xB779A091);
         assert_eq!(joaat("ADDER"), 0xB779A091);
