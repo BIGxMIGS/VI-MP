@@ -4,7 +4,7 @@
 
 use crate::Core;
 
-pub const COMMANDS: &[&str] = &["kick", "ban", "unban", "banlist", "worldtime", "worldweather", "worldscale"];
+pub const COMMANDS: &[&str] = &["kick", "ban", "unban", "banlist", "worldtime", "worldweather", "worldscale", "license_links", "license_link", "license_unlink"];
 
 /// Runs `words` (the command and its arguments) for `by`; the lines to answer with.
 pub fn run(core: &mut Core, words: &[String], by: &str) -> Vec<String> {
@@ -83,6 +83,35 @@ pub fn run(core: &mut Core, words: &[String], by: &str) -> Vec<String> {
             bans.iter()
                 .map(|b| format!("#{} {} [{}] {}, by {}: {}", b.id, b.name, b.identifiers.join(" "), b.until(), b.by, b.reason))
                 .collect()
+        }
+        // Per-server keys (keys.rs, docs/SERVER-KEYS.md).
+        Some("license_links") => {
+            let rows = core.links().list();
+            if rows.is_empty() {
+                return vec!["no license is linked to a server key".into()];
+            }
+            let mut out: Vec<String> =
+                rows.iter().map(|(k, l)| format!("license:{} <- server key license:{k} (since {})", l.license, crate::bans::utc(l.since))).collect();
+            out.push(format!("{} link(s)", rows.len()));
+            out
+        }
+        Some("license_link") => {
+            let (Some(now_has), Some(give)) = (args.first(), args.get(1)) else {
+                return vec!["usage: license_link <license the player has now> <license to give back>".into()];
+            };
+            let now = core.unix_time();
+            match core.links_mut().link(now_has, give, now) {
+                Ok(l) => vec![l],
+                Err(e) => vec![e],
+            }
+        }
+        Some("license_unlink") => {
+            let Some(what) = args.first() else { return vec!["usage: license_unlink <license>  (see license_links)".into()] };
+            match core.links_mut().unlink(what) {
+                Ok(0) => vec![format!("{what} is not linked to a server key")],
+                Ok(n) => vec![format!("unlinked {n}: that license may come in with its install's key again")],
+                Err(e) => vec![e],
+            }
         }
         _ => vec![format!("unknown command: {}", words.join(" "))],
     }

@@ -1181,6 +1181,30 @@ impl Msg {
         b
     }
 
+    /// A HELLO with a per-server key after the client's version (docs/SERVER-KEYS.md).
+    pub fn hello_with_server_key(name: &str, key: &str, password: &str, session: u64, version: &str, server_key: &str) -> Vec<u8> {
+        let mut b = Self::hello_with_version(name, key, password, session, version);
+        b.push(server_key.len().min(64) as u8);
+        b.extend_from_slice(&server_key.as_bytes()[..server_key.len().min(64)]);
+        b
+    }
+
+    /// The per-server key a HELLO may carry after the client's version (server_keys=1, docs/SERVER-KEYS.md): 16 to
+    /// 64 letters and digits, as the install's key. Older clients send none; older servers do not read so far.
+    pub fn hello_server_key(b: &[u8]) -> Option<String> {
+        Self::hello_session(b)?;
+        let at = 6 + *b.get(5)? as usize;
+        let at = at + 1 + *b.get(at)? as usize;
+        let at = at + 1 + *b.get(at)? as usize + 8;
+        let at = at + 1 + *b.get(at)? as usize;
+        let n = *b.get(at)? as usize;
+        let key = b.get(at + 1..at + 1 + n)?;
+        if !(16..=64).contains(&n) || !key.iter().all(|c| c.is_ascii_alphanumeric()) {
+            return None;
+        }
+        Some(String::from_utf8_lossy(key).into_owned())
+    }
+
     /// The client's version a HELLO carries after the session number, if any (clients before 0.2.9-beta.2 send none).
     pub fn hello_client_version(b: &[u8]) -> Option<String> {
         Self::hello_session(b)?;
@@ -1904,6 +1928,14 @@ mod tests {
         assert_eq!(crate::Msg::hello_password(&h).as_deref(), Some("pw"));
         assert_eq!(crate::Msg::hello_client_version(&h).as_deref(), Some("0.2.9-beta.2"));
         assert_eq!(crate::Msg::hello_client_version(&crate::Msg::hello_with_session("Ana", "", "", 9)), None);
+        // A per-server key after the version: what came before reads as it did.
+        let k = "0123456789abcdef0123456789abcdef01234567";
+        let h = crate::Msg::hello_with_server_key("Ana", "install0123456789", "pw", 9, "0.3.2", k);
+        assert_eq!(crate::Msg::hello_key(&h).as_deref(), Some("install0123456789"));
+        assert_eq!(crate::Msg::hello_client_version(&h).as_deref(), Some("0.3.2"));
+        assert_eq!(crate::Msg::hello_server_key(&h).as_deref(), Some(k));
+        assert_eq!(crate::Msg::hello_server_key(&crate::Msg::hello_with_version("Ana", "", "", 9, "0.3.1")), None);
+        assert_eq!(crate::Msg::hello_server_key(&crate::Msg::hello_with_server_key("Ana", "", "", 9, "0.3.2", "short")), None);
     }
 
     use super::*;

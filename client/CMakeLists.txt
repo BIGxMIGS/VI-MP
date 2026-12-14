@@ -130,6 +130,10 @@ target_compile_options(netlost_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(filecache_test filecache_test.cpp)
 target_compile_options(filecache_test PRIVATE /W4 /EHsc /utf-8)
 
+# serverkeys_test: serverkeys.h (per-server keys: HMAC-SHA256, the key for a server, what HELLO says), no game.
+add_executable(serverkeys_test serverkeys_test.cpp)
+target_compile_options(serverkeys_test PRIVATE /W4 /EHsc /utf-8)
+
 # roster_test: roster.h (the server's list of every player and the player list made of it), no game.
 add_executable(roster_test roster_test.cpp)
 target_compile_options(roster_test PRIVATE /W4 /EHsc /utf-8)

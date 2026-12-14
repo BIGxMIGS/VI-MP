@@ -4,6 +4,10 @@
 server=127.0.0.1:7788
 ; Your name over your head in the others' games. Default: this PC's name.
 name=
+; server_keys=1: every server gets a key of its own, made from a secret that never leaves this PC
+; (%LOCALAPPDATA%\VIMP\server-keys.key), so a server cannot use what it gets to be you on another one. Servers you
+; played on before keep your license. Off while it is being tested (docs/SERVER-KEYS.md).
+server_keys=0
 ; conn_lost_after: seconds with nothing from the server before a box says the connection is lost and counts down
 ; conn_lost_countdown seconds; anything from the server takes it away (you are let back in by yourself). At 0 you
 ; leave: the other players go and the badge says "Disconnected" (join again from the launcher). conn_lost_quit=1: the

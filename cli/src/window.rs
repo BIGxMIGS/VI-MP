@@ -326,6 +326,23 @@ fn is_this_pc(a: &SocketAddr) -> bool {
 const MANUAL: &str = "manual";
 /// config.ini's section of the servers played on (address = when, in ms).
 const RECENT: &str = "recent";
+/// config.ini's section of the servers played on before per-server keys (docs/SERVER-KEYS.md): `recent` as it was
+/// the first time this launcher started a game, never changed after. Those servers already have the install's key,
+/// so a game with server_keys=1 may say it there once more, to keep its license (`vimp play --known-server`).
+const PLAYED_BEFORE: &str = "played_before";
+/// The key that says PLAYED_BEFORE was made (it may hold no server).
+const PLAYED_BEFORE_MADE: &str = "_made";
+
+/// Whether `addr` is one of the servers played on before per-server keys; makes that list the first time.
+fn played_before(cfg: &mut crate::ini::Ini, addr: &str) -> bool {
+    if cfg.get(PLAYED_BEFORE, PLAYED_BEFORE_MADE).is_none() {
+        for (k, _) in cfg.pairs(RECENT) {
+            cfg.set(PLAYED_BEFORE, &k, "1");
+        }
+        cfg.set(PLAYED_BEFORE, PLAYED_BEFORE_MADE, "1");
+    }
+    cfg.pairs(PLAYED_BEFORE).iter().any(|(k, _)| k != PLAYED_BEFORE_MADE && k.eq_ignore_ascii_case(addr))
+}
 
 /// resolve(), remembered for 5 minutes: the masterlist's host names would otherwise wait on DNS every few
 /// seconds, for each one.
@@ -2173,6 +2190,8 @@ impl Host {
         let me = self.clone();
         std::thread::spawn(move || {
             let mut ctx = Ctx::load();
+            // Before this server goes into `recent`: a server new to this PC must never be told it was played on.
+            let known = played_before(&mut ctx.cfg, &addr);
             ctx.cfg.set(RECENT, &addr, &now_ms().to_string());
             let _ = ctx.save();
             let name = profile_name(&ctx);
@@ -2186,6 +2205,7 @@ impl Host {
             let out = Command::new(std::env::current_exe().unwrap_or_else(|_| exe_dir().join("vimp.exe")))
                 .args(["play", &addr, "--name", &name])
                 .args(password.iter().flat_map(|p| ["--password".to_string(), p.clone()]))
+                .args(known.then_some("--known-server"))
                 .stdin(Stdio::null())
                 .creation_flags(CREATE_NO_WINDOW)
                 .output();
@@ -2833,6 +2853,23 @@ mod tests {
         let got = server_players(&[addr]);
         t.join().unwrap();
         assert_eq!(got.get(&addr), Some(&vec![("Ana".to_string(), None)]));
+    }
+
+    #[test]
+    fn servers_played_on_before_per_server_keys_are_frozen_the_first_time() {
+        let mut cfg = crate::ini::Ini::parse("[recent]\nold.example:7788=1\n");
+        assert!(played_before(&mut cfg, "old.example:7788"));
+        // A new server goes into `recent` once played on, but never into the list made the first time.
+        assert!(!played_before(&mut cfg, "new.example:7788"));
+        cfg.set(RECENT, "new.example:7788", "2");
+        assert!(!played_before(&mut cfg, "new.example:7788"), "a retry must not count as played on before");
+        assert!(played_before(&mut cfg, "OLD.example:7788"));
+        assert!(!played_before(&mut cfg, PLAYED_BEFORE_MADE));
+        // No history at all: nothing was played on before.
+        let mut empty = crate::ini::Ini::parse("");
+        assert!(!played_before(&mut empty, "a:1"));
+        empty.set(RECENT, "a:1", "1");
+        assert!(!played_before(&mut empty, "a:1"));
     }
 
     #[test]

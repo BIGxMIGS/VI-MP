@@ -36,7 +36,7 @@ fn usage() -> ! {
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
-         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_pvp_commands, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_death_messages, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage, vimp_vehicle_keep, vimp_world, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend and vimp_resources); resources come from
+         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_pvp_commands, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_death_messages, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage, vimp_vehicle_keep, vimp_world, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to).
@@ -276,6 +276,13 @@ fn config() -> (String, Config, Opts) {
                         "server" | "on" => {}
                         _ if vimp_proto::version_cmp(v, "0.0.0").is_some() => c.min_client = Some(v.trim_start_matches('v').to_string()),
                         _ => log(&format!("server.cfg: vimp_min_client_version {v} is not server, off or a version like 0.2.9-beta.2: keeping server")),
+                    }
+                }
+                // vimp_server_keys: on unless 0/off (keys.rs, docs/SERVER-KEYS.md).
+                if let Some(v) = cfg.var("vimp_server_keys").filter(|s| !s.trim().is_empty()) {
+                    c.server_keys = !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no");
+                    if !c.server_keys {
+                        log("server keys: vimp_server_keys off: a license comes in with its install's key alone, even one linked to a server key");
                     }
                 }
                 if let Some(v) = cfg.var("vimp_recv_batch").filter(|s| !s.trim().is_empty()) {
@@ -956,6 +963,23 @@ fn main() {
             Ok(b) => core.set_bans(b),
             Err(e) => {
                 log(&format!("bans: {e}"));
+                std::process::exit(1)
+            }
+        }
+    }
+    // server-keys.txt beside server.cfg (per-server keys, keys.rs). As with bans, one that cannot be read stops the
+    // server: an empty list written over it would free every linked license.
+    if let Some(p) = &opts.cfg_path {
+        let path = std::path::Path::new(p).parent().unwrap_or(std::path::Path::new(".")).join(vimp_server::keys::FILE);
+        match vimp_server::keys::Links::load(&path) {
+            Ok(l) => {
+                if !l.is_empty() {
+                    log(&format!("server keys: {} license(s) linked to a per-server key ({})", l.len(), path.display()));
+                }
+                core.set_links(l);
+            }
+            Err(e) => {
+                log(&format!("server keys: {e}"));
                 std::process::exit(1)
             }
         }

@@ -171,6 +171,48 @@ fn a_password_server_lets_in_only_who_knows_it() {
 }
 
 #[test]
+fn per_server_keys_keep_the_license_and_stop_a_stolen_key() {
+    use vimp_server::ident::license;
+    const INSTALL: &str = "0123456789abcdef0123456789abcdef01234567";
+    const HERE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const ELSEWHERE: &str = "cccccccccccccccccccccccccccccccccccccccc";
+    let welcome = |core: &mut Core| match core.take_out().iter().find_map(|o| Msg::decode(&o.1)) {
+        Some(Msg::Welcome { id, .. }) => id,
+        m => panic!("{m:?}"),
+    };
+    let mut core = Core::new(Config::default());
+    // An older game: the license of its install's key, as before.
+    core.on_datagram(addr(1), &Msg::hello_with_version("Ana", INSTALL, "", 1, "0.3.1"), 0);
+    let id = welcome(&mut core);
+    assert_eq!(core.player_license(id), Some(license(INSTALL).as_str()));
+    // The same player with server_keys=1 (this server is in its history): the same license, now linked.
+    core.on_datagram(addr(2), &Msg::hello_with_server_key("Ana", INSTALL, "", 2, "0.3.2", HERE), 1_000);
+    let id = welcome(&mut core);
+    assert_eq!(core.player_license(id), Some(license(INSTALL).as_str()));
+    assert!(core.log.iter().any(|l| l.contains("now linked to its server key")), "{:?}", core.log);
+    assert_eq!(core.links().len(), 1);
+    // Someone who took the install's key from another server: refused, and told why.
+    core.on_datagram(addr(3), &Msg::hello_with_version("Ana", INSTALL, "", 3, "0.3.1"), 2_000);
+    match core.take_out().iter().find_map(|o| Msg::decode(&o.1)) {
+        Some(Msg::Refuse { reason }) => assert!(reason.contains("server_keys"), "{reason}"),
+        m => panic!("{m:?}"),
+    }
+    core.on_datagram(addr(4), &Msg::hello_with_server_key("Ana", INSTALL, "", 4, "0.3.2", ELSEWHERE), 2_000);
+    assert!(matches!(core.take_out().iter().find_map(|o| Msg::decode(&o.1)), Some(Msg::Refuse { .. })));
+    // A game new to this server says only its server key: a license of its own.
+    core.on_datagram(addr(5), &Msg::hello_with_server_key("Bo", ELSEWHERE, "", 5, "0.3.2", ELSEWHERE), 3_000);
+    let id = welcome(&mut core);
+    assert_eq!(core.player_license(id), Some(license(ELSEWHERE).as_str()));
+    assert_eq!(core.links().len(), 1, "nothing to link");
+    // vimp_server_keys 0: the key at the end is not read, nothing is linked or refused.
+    let mut off = Core::new(Config { server_keys: false, ..Config::default() });
+    off.on_datagram(addr(1), &Msg::hello_with_server_key("Ana", INSTALL, "", 1, "0.3.2", HERE), 0);
+    let id = welcome(&mut off);
+    assert_eq!(off.player_license(id), Some(license(INSTALL).as_str()));
+    assert!(off.links().is_empty());
+}
+
+#[test]
 fn a_server_lets_in_only_its_version_or_newer() {
     let mut core = Core::new(Config { min_client: Some("0.2.9-beta.2".into()), ..Config::default() });
     let answer = |core: &mut Core, b: &[u8], from: usize| {

@@ -17,6 +17,7 @@ pub mod entities;
 pub mod drops;
 pub mod http;
 pub mod ident;
+pub mod keys;
 pub mod luaval;
 pub mod manager;
 pub mod master;
@@ -185,6 +186,9 @@ pub struct Config {
     /// 0.2.9-beta.2) is older. The 12-13 test of 0.2.9-beta.1 had a player on 0.2.8 among betas, without their fixes.
     /// vimp-server sets it to its own version unless server.cfg says otherwise ("off": anyone); None here: anyone.
     pub min_client: Option<String>,
+    /// vimp_server_keys (on by default): a HELLO that ends with a per-server key is known by it, and a license
+    /// linked to one comes in only with it (keys.rs, docs/SERVER-KEYS.md). Off: the key at the end is not read.
+    pub server_keys: bool,
     /// N1 (vimp_net_batch, off by default): multi-item REL_BATCH datagrams and piggybacked ACKs for peers that
     /// announce `NET_BATCH` in `HELLO_NET`.
     pub net_batch: bool,
@@ -250,6 +254,7 @@ impl Default for Config {
             pvp_commands: true,
             recv_batch: 64,
             min_client: None,
+            server_keys: true,
             npc_sync: true,
             npc_max: DEFAULT_NPC_CLAIMS,
             npc_damage: true,
@@ -623,6 +628,10 @@ pub struct Core {
     /// The unix time (seconds) when the server's clock was 0: bans end at a date.
     unix_at_zero: u64,
     bans: bans::Bans,
+    /// Per-server keys and the licenses they are linked to (keys.rs).
+    links: keys::Links,
+    /// What HELLO_KEYS will tell a game that is joining, by its address (sent after WELCOME).
+    key_states: HashMap<SocketAddr, u8>,
     /// How many events each client may send.
     pub limits: ratelimit::EventLimits,
     kicked: HashMap<SocketAddr, Kicked>,
@@ -722,6 +731,8 @@ impl Core {
             now: 0,
             unix_at_zero: 0,
             bans: bans::Bans::default(),
+            links: keys::Links::default(),
+            key_states: HashMap::new(),
             limits: ratelimit::EventLimits::default(),
             kicked: HashMap::new(),
             ask: false,
@@ -845,6 +856,19 @@ impl Core {
 
     pub fn bans(&self) -> &bans::Bans {
         &self.bans
+    }
+
+    /// server-keys.txt beside server.cfg (keys.rs).
+    pub fn set_links(&mut self, links: keys::Links) {
+        self.links = links;
+    }
+
+    pub fn links(&self) -> &keys::Links {
+        &self.links
+    }
+
+    pub fn links_mut(&mut self) -> &mut keys::Links {
+        &mut self.links
     }
 
     /// Puts a player out with `reason` (it is shown on its screen). False: no such player.
@@ -1319,7 +1343,7 @@ impl Core {
                         return;
                     }
                 }
-                self.join(from, name, key, Msg::hello_session(b), replaced, now)
+                self.join(from, name, key, Msg::hello_server_key(b), Msg::hello_session(b), replaced, now)
             }
             // A late HELLO of an earlier start (one this session replaced): not ours to answer.
             (Msg::Hello { .. }, Some(id))
@@ -1338,7 +1362,7 @@ impl Core {
                     replaced.drain(..replaced.len() - REPLACED_KEPT);
                 }
                 self.drop_player(id, RECONNECTED);
-                self.join(from, name, key, Msg::hello_session(b), replaced, now);
+                self.join(from, name, key, Msg::hello_server_key(b), Msg::hello_session(b), replaced, now);
             }
             // Our WELCOME was lost, or a repeated HELLO of this start came late: say it again.
             (Msg::Hello { .. }, Some(id)) => self.welcome(from, id, now),
@@ -1630,9 +1654,10 @@ impl Core {
     }
 
     /// A new client's HELLO, past the password: refused, kept connecting, or in.
-    fn join(&mut self, from: SocketAddr, name: String, key: Option<String>, session: Option<u64>, replaced: Vec<u64>, now: u64) {
-        let license = key.map(|k| ident::license(&k));
+    #[allow(clippy::too_many_arguments)]
+    fn join(&mut self, from: SocketAddr, name: String, key: Option<String>, server_key: Option<String>, session: Option<u64>, replaced: Vec<u64>, now: u64) {
         let name = if name.trim().is_empty() { "player".to_string() } else { name.trim().to_string() };
+        let Some(license) = self.license_of(from, &name, key, server_key) else { return };
         if self.refuse_banned(from, &name, license.as_deref()) {
             return;
         }
@@ -1641,6 +1666,43 @@ impl Core {
             return self.hold(from, name, license, session, replaced, now);
         }
         self.enter(from, name, license, session, replaced, None, now);
+    }
+
+    /// The license a joining game is known by (keys.rs): from its key as before, or from its per-server key when its
+    /// HELLO ends with one. None: refused, and told why (its license comes in only with another server key).
+    fn license_of(&mut self, from: SocketAddr, name: &str, key: Option<String>, server_key: Option<String>) -> Option<Option<String>> {
+        if !self.cfg.server_keys {
+            return Some(key.map(|k| ident::license(&k)));
+        }
+        let mut saved = None;
+        let who = self.links.who(key.as_deref(), server_key.as_deref(), self.unix_time(), &mut saved);
+        if let Some(e) = saved {
+            self.log.push(format!("server keys: {e}"));
+        }
+        match who {
+            keys::Who::Plain(license) => Some(license),
+            keys::Who::Keyed(license, state) => {
+                if state == keys::STATE_LINKED {
+                    self.log.push(format!("server keys: {name} keeps license:{license}, now linked to its server key"));
+                }
+                if self.key_states.len() > 4096 {
+                    self.key_states.clear();
+                }
+                self.key_states.insert(from, state);
+                Some(Some(license))
+            }
+            keys::Who::Refused(license) => {
+                let short = "Server key needed (server_keys)";
+                let full = format!(
+                    "This server knows license:{license} by its per-server key, and this game did not say it. \
+                     Turn on server_keys=1 in vimp.ini on the PC you play from, or ask the server's owner to run \
+                     license_unlink {license} if you moved to another PC."
+                );
+                self.log.push(format!("refused {from} ({name}): license:{license} is linked to another server key"));
+                self.out.push((from, Msg::refuse_with_text(short, &full)));
+                None
+            }
+        }
     }
 
     /// The player is in (WELCOME), unless the server is full.
@@ -1736,6 +1798,10 @@ impl Core {
         self.script_in.push(ScriptIn::Joined { id, name, old });
         self.by_addr.insert(from, id);
         self.welcome(from, id, now);
+        // Per-server keys: how this server knows the game (its HELLO ended with a server key).
+        if let Some(state) = self.key_states.remove(&from) {
+            self.blob_to(id, blob::KIND_HELLO_KEYS, &[state]);
+        }
     }
 
     /// Something to every player who sees entity `net`, but its owner.

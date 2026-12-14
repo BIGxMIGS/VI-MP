@@ -86,6 +86,8 @@ play options:
   --runtime F          auto (default), larp, victory, darner or custom
   --name NAME          your name over your head (default: config name, else this PC's name)
   --password P         the server's password, for a locked server
+  --known-server       this PC played on the server before per-server keys (the launcher knows): a game with
+                       server_keys=1 says its install's key there too, to keep its license (docs/SERVER-KEYS.md)
   --freeroam | --story freeroam (default): the client turns the story off and starts you where the
                        server says; story: your save as it is
   --console x|s        --data DIR --cache DIR   the layer's save and cache folders
@@ -915,6 +917,7 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     if let Some(p) = a.opt("--password") {
         vimp.push(("VIMP_PASSWORD".into(), p));
     }
+    let known_server = a.flag("--known-server");
     let extra = a.rest_after_dashes();
     let server = server_address(ctx, a.next());
     a.done();
@@ -1013,6 +1016,8 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         env.insert("LARP_CONTROLS_INI".into(), rt.root.join("controls.ini").display().to_string());
     }
     env.insert("VIMP_SERVER".into(), server.clone());
+    // Per-server keys (docs/SERVER-KEYS.md): whether this server already has the install's key.
+    env.insert("VIMP_KNOWN_SERVER".into(), if known_server { "1" } else { "0" }.into());
     if let Some(n) = &name {
         env.insert("VIMP_NAME".into(), n.clone());
     }

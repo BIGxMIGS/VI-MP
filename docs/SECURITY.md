@@ -121,6 +121,20 @@ Nothing else is contacted: no analytics, no telemetry, no crash reporting, no ac
   `identifier.ip:<address>` is shared by everyone behind one router. The console warns when either is given a right.
   Use `identifier.license:<license>`.
 
+### Who a player is (`license:`)
+
+- **The install key** (`%LOCALAPPDATA%\VIMP\license.key`, random, made once) is what a player's `license:` comes
+  from: the server keeps only its SHA-256. Until per-server keys, the game sent this one key to every server. A server
+  that logged it, or anyone reading the unencrypted traffic, could use it to be that player on other servers.
+- **Per-server keys** (`server_keys=1` in `vimp.ini`, off while being tested; [SERVER-KEYS.md](SERVER-KEYS.md)). The
+  game makes a key for each server, HMAC-SHA256 of the server's address under a secret that never leaves the PC
+  (`server-keys.key`). A server new to the PC never sees the install key, even an older server. A server the PC
+  played on before already has the install key, and gets it once more with its server key. An updated server links
+  the two, keeps the license, and from then on lets that license in only with that server key. `server-keys.txt`
+  holds licenses, never keys.
+- What it does not do: it is not an account. A key taken before a player linked still works on servers where they
+  have not; the first to link wins; and a server key read off the wire works on that one server.
+
 ### Mod loading into the game
 
 VI:MP does not inject code into a running process. It drops files where the game layer looks for plugins:

@@ -127,6 +127,7 @@ The settings most servers touch (all of them, with defaults, are in
 | `vimp_server_log` | `off` | Keep the console in `server-logs/`, one file per start |
 | `vimp_db` | `vimp.db` | Where resources keep their data (SQLite) |
 | `vimp_db_strict` | `1` | Keeps a resource's SQL to its own tables (no other files, no stacked statements); `0` only for a resource that needs it |
+| `vimp_server_keys` | `1` | Players with per-server keys keep their license and cannot be impersonated with a key taken elsewhere ([SERVER-KEYS.md](SERVER-KEYS.md)) |
 
 VI:MP itself gives players no commands to make cars or teleport, and the `empty` world has no traffic: a freeroam
 server that wants them adds a resource (`CreateVehicle`, `SetEntityCoords`), for example the trainer, `vimp-trainer`.
@@ -163,6 +164,10 @@ the last second and its memory. Admins see the same in the game: F8, then `resmo
 `kick <id> [reason]`, `ban <id|identifier> [minutes] [reason]` (no minutes or 0: for good),
 `unban <identifier|#n>`, `banlist`. A ban covers the player's install (`license:`) and network address (`ip:`).
 Bans are kept in `bans.json` beside `server.cfg`.
+
+**Per-server keys.** Players who use them keep their `license:`, and a key taken from another server cannot be used
+to be them on yours. There is nothing to set up. `license_links`, `license_link` and `license_unlink` help a player
+who changed PC: see [SERVER-KEYS.md](SERVER-KEYS.md).
 
 **Event limits.** Players' `TriggerServerEvent` calls are rate-limited as in FiveM (`rateLimiter_netEvent_*`,
 `rateLimiter_netEventFlood_*`, `rateLimiter_netEventSize_*`). Raise them only if one of your resources really sends
@@ -266,6 +271,7 @@ Everything that matters is beside `server.cfg`:
 | `resources\` | Your resources |
 | `resources.key` | The key your resources are sealed with (private) |
 | `bans.json` | Bans |
+| `server-keys.txt` | Licenses linked to players' per-server keys ([SERVER-KEYS.md](SERVER-KEYS.md)) |
 | `vimp.db` | What resources saved (KVP, database) |
 
 ## When something goes wrong
