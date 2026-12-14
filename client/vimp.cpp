@@ -128,7 +128,7 @@ struct Settings {
     bool voiceHud = true;                    // voice_hud=0: no voice chip and talkers, bottom right
     bool voiceTestTone = false;              // voice_test_tone=1 (dev): a tone instead of the microphone, talking 3 s of 5
     bool scripts = true;                     // scripts=0: do not run the server's resources (no HELLO_SCRIPTS)
-    bool serverKeys = false;                 // server_keys=1: a key of its own for every server (serverkeys.h)
+    bool serverKeys = true;                  // server_keys=0: the install's key to every server, as before 0.3.1-beta.5 (serverkeys.h)
     bool observe =
 #ifdef VIMP_TEST_BUILD
         true;  // test build: measure remotes unless observe=0
@@ -576,7 +576,7 @@ void loadInstallKey() {
     }
 }
 
-// Per-server keys (server_keys=1, serverkeys.h, docs/SERVER-KEYS.md): the secret they are made from, beside
+// Per-server keys (server_keys, on by default; serverkeys.h, docs/SERVER-KEYS.md): the secret they are made from, beside
 // license.key, made once (VIMP_SERVER_KEYS_SECRET sets another one: tests), and the servers the install's key was
 // said to. Empty secret: none could be kept, so the install's key is said as before.
 std::string g_serverKeySecret;
@@ -785,7 +785,7 @@ void loadSettings() {
     }
     g_cfg.promptDebug = iniString("prompt_debug", "0") == "1";
     g_cfg.scripts = iniString("scripts", "1") != "0";
-    g_cfg.serverKeys = iniString("server_keys", "0") == "1";
+    g_cfg.serverKeys = iniString("server_keys", "1") != "0";
     g_cfg.voice = iniString("voice", "1") != "0";
     {
         std::string k = iniString("voice_key", "N");
@@ -7509,7 +7509,7 @@ void tickBody() {
         // After the name, always: the install's key (may be empty), the server's password (sv_password, may be
         // empty), then this start's session number. An older server reads the key and the password where they
         // always were, and nothing after them.
-        // (server_keys=1: a server new to this PC gets its server key here instead: serverkeys.h.)
+        // (server_keys, on by default: a server new to this PC gets its server key here instead: serverkeys.h.)
         const serverkeys::Choice& keys = helloKeys();
         w.put<uint8_t>(static_cast<uint8_t>(keys.key.size()));
         for (char c : keys.key) w.put<uint8_t>(static_cast<uint8_t>(c));
@@ -7526,7 +7526,7 @@ void tickBody() {
             w.put<uint8_t>(static_cast<uint8_t>(vn));
             for (size_t i = 0; i < vn; i++) w.put<uint8_t>(static_cast<uint8_t>(ver[i]));
         }
-        // Then, with server_keys=1, this server's own key (docs/SERVER-KEYS.md); an older server reads nothing past
+        // Then, with server_keys on (the default), this server's own key (docs/SERVER-KEYS.md); an older server reads nothing past
         // the version.
         if (!keys.serverKey.empty()) {
             w.put<uint8_t>(static_cast<uint8_t>(keys.serverKey.size()));

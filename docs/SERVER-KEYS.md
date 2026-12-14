@@ -4,8 +4,8 @@ This is for **server owners**. It explains what changes in how VI:MP identifies 
 what an older server does, and what you have to do. Short version: **update `vimp-server`, back up one more file,
 and learn three console commands.** There is nothing to configure.
 
-Players turn the feature on with `server_keys=1` in `vimp.ini` while it is being tested; it will become the default
-later. See [For players](#for-players).
+It is on by default in the game from 0.3.1-beta.5. Players do nothing; one who needs to can turn it off with
+`server_keys=0` in `vimp.ini`. See [For players](#for-players).
 
 - [Why this exists](#why-this-exists)
 - [What you have to do](#what-you-have-to-do)
@@ -39,7 +39,7 @@ Per-server keys close that hole without anyone losing their license.
 
 ## What you have to do
 
-1. **Update `vimp-server`** to the first release after 0.3.1-beta.4 (its release notes say "per-server keys"):
+1. **Update `vimp-server`** to 0.3.1-beta.5 or newer:
    - **From the launcher:** the launcher updates itself and the `vimp-server.exe` beside it. Restart your server.
    - **From a terminal:** stop the server, put the new release's files in place, start it again. Your `server.cfg`,
      resources, `bans.json` and `vimp.db` stay as they are.
@@ -59,7 +59,7 @@ Nothing changes in `server.cfg`. `vimp_server_keys` is on by default, and you sh
 
 ### On the player's PC
 
-With `server_keys=1`, the game keeps a second secret, `%LOCALAPPDATA%\VIMP\server-keys.key` (32 random bytes),
+With `server_keys` on (the default), the game keeps a second secret, `%LOCALAPPDATA%\VIMP\server-keys.key` (32 random bytes),
 **which is never sent anywhere**. For each server it makes a **server key**:
 
 ```
@@ -108,7 +108,7 @@ After the welcome, the server tells the game which case it was (`HELLO_KEYS`). T
 
 ## What each kind of server does
 
-| | Player with an older game, or `server_keys` off | Player with `server_keys=1`, played here before | Player with `server_keys=1`, new here |
+| | Player with a game before 0.3.1-beta.5, or `server_keys=0` | Updated player, played here before | Updated player, new here |
 |---|---|---|---|
 | **Updated server** (`vimp_server_keys` 1, default) | Joins with their license as before. If that license is linked, they are refused (step 3). | Keeps their license; it gets linked on this first join and is protected from then on. | Gets a license of their own for this server. |
 | **Updated server, `vimp_server_keys 0`** | As before. | Keeps their license (the install key is read as before); nothing is linked or refused. | Gets a license made from the server key. |
@@ -137,7 +137,8 @@ that one.
 **"Server key needed (server_keys)".** The player's license is linked here, but their game did not send the matching
 server key. The usual causes:
 
-- They turned `server_keys` off. Turning it back on (`server_keys=1` in `vimp.ini`) fixes it.
+- They turned `server_keys` off (`server_keys=0`), or play with a game older than 0.3.1-beta.5. Turning it back
+  on (remove the line or set `server_keys=1`) or updating fixes it.
 - They moved to another PC, reinstalled Windows or deleted `%LOCALAPPDATA%\VIMP`, so `server-keys.key` is new. If
   they kept `license.key`, run `license_unlink <their license>`. Their next join links the new key.
 - Someone else is using the player's install key. That is the protection working. Keep the link.
@@ -175,7 +176,7 @@ A player who moves to a new PC and wants to keep everything copies `license.key`
 ## Limits
 
 - **A key taken before the update still works on servers where the player has not linked yet.** Linking happens the
-  first time the player joins an updated server with `server_keys=1`. Until then, that server accepts the install
+  first time the player joins an updated server with an updated game. Until then, that server accepts the install
   key alone, as it always did.
 - **First to link wins.** If a thief joins an updated server with a stolen install key and server keys before the
   real player, the license is linked to the thief. The real player is refused and has to ask you to unlink (see
@@ -191,15 +192,18 @@ A player who moves to a new PC and wants to keep everything copies `license.key`
 
 ## For players
 
-While this is being tested it is off. To turn it on, add this to `vimp.ini` beside `vimp.asi`, under `[vimp]`:
+It is on by default from 0.3.1-beta.5: update and join as usual. Your license stays the same on servers you played
+on before, and servers you have never played on never see your install key.
+
+To turn it off (only if a server owner asks you to), add this to `vimp.ini` beside `vimp.asi`, under `[vimp]`, or set
+the environment variable `VIMP_SERVER_KEYS=0`:
 
 ```
-server_keys=1
+server_keys=0
 ```
 
-Or set the environment variable `VIMP_SERVER_KEYS=1`. Then join as usual. Your license stays the same on servers you
-played on, and servers you have never played on never see your install key. If a server refuses you with "Server key
-needed", turn the setting back on, or ask the owner to run `license_unlink` (see above) if you changed PC.
+If a server refuses you with "Server key needed", make sure the setting is not off, or ask the owner to run
+`license_unlink` (see above) if you changed PC.
 
 Keep `%LOCALAPPDATA%\VIMP\license.key` and `server-keys.key` private, and copy both when you move to another PC.
 

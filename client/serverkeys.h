@@ -1,5 +1,5 @@
-// Per-server keys (server_keys=1 in vimp.ini; docs/SERVER-KEYS.md). The install's key (license.key) has been said in
-// HELLO to every server, so any server could keep it and be this player on another. With server_keys=1 each server
+// Per-server keys (server_keys in vimp.ini, on by default; docs/SERVER-KEYS.md). The install's key (license.key) has been said in
+// HELLO to every server, so any server could keep it and be this player on another. With server_keys on, each server
 // gets a key of its own instead: HMAC-SHA256 of the server's address under a secret that never leaves this PC
 // (server-keys.key beside license.key), cut to 40 hex digits. A server can do nothing with it anywhere else, and
 // the secret cannot be worked out from it.
@@ -70,7 +70,7 @@ struct Choice {
     bool installKey = false;
 };
 
-// on: server_keys=1. secret: server-keys.key (empty: none could be made, so as before). known: the launcher says
+// on: server_keys (on unless 0). secret: server-keys.key (empty: none could be made, so as before). known: the launcher says
 // this PC played there before per-server keys; given: license-servers.txt lists it.
 inline Choice choose(bool on, const std::string& installKey, const std::string& secret, const std::string& server,
                      bool known, bool given) {

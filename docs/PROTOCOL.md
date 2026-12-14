@@ -407,7 +407,7 @@ not shown to anyone, and needs ACE `command.<name>` unless the command is not re
 
 ## Per-server keys
 
-[SERVER-KEYS.md](SERVER-KEYS.md) explains this for server owners. A game with `server_keys=1` ends its HELLO, after
+[SERVER-KEYS.md](SERVER-KEYS.md) explains this for server owners. A game with `server_keys` on (the default since 0.3.1-beta.5) ends its HELLO, after
 the client version, with `u8 length + server key`: 16 to 64 letters and digits (the game sends the first 40 hex
 digits of `HMAC-SHA256(secret, "vimp-server-key:" + address in lower case)`, from a secret that never leaves the PC).
 The install key field keeps its place:

@@ -126,7 +126,7 @@ Nothing else is contacted: no analytics, no telemetry, no crash reporting, no ac
 - **The install key** (`%LOCALAPPDATA%\VIMP\license.key`, random, made once) is what a player's `license:` comes
   from: the server keeps only its SHA-256. Until per-server keys, the game sent this one key to every server. A server
   that logged it, or anyone reading the unencrypted traffic, could use it to be that player on other servers.
-- **Per-server keys** (`server_keys=1` in `vimp.ini`, off while being tested; [SERVER-KEYS.md](SERVER-KEYS.md)). The
+- **Per-server keys** (`server_keys` in `vimp.ini`, on by default; [SERVER-KEYS.md](SERVER-KEYS.md)). The
   game makes a key for each server, HMAC-SHA256 of the server's address under a secret that never leaves the PC
   (`server-keys.key`). A server new to the PC never sees the install key, even an older server. A server the PC
   played on before already has the install key, and gets it once more with its server key. An updated server links
