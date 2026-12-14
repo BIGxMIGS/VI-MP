@@ -21,6 +21,7 @@ typed.
 | `help [command]` | the commands and how to use them |
 | `clear` | empties the console |
 | `resmon [0 \| 1]` | shows or hides what each resource takes (see below) |
+| `nui_devtools` | opens WebView2 DevTools for active resource pages (NUI) |
 | `settings` | the settings you can change here, with their values |
 | `cmdlist` | every command: the console's, the chat's, the client resources' and the server's |
 | `say <text>` | a chat line; `say /kick 3` is a server command |

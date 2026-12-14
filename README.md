@@ -444,6 +444,10 @@ VI-MP/
 
 | Document | About |
 |---|---|
+| [docs/NATIVES.md](docs/NATIVES.md) | GTA VI natives & CFX/VI:MP API reference ([vimp.app/natives](https://vimp.app/natives)) |
+| [docs/SERVER-API.md](docs/SERVER-API.md) | Server API, events, console & chat commands, ACE and `server.cfg` convars |
+| [docs/CLIENT-API.md](docs/CLIENT-API.md) | Client API, game helpers, NUI, voice, F8 console and `vimp.ini` settings |
+| [docs/CONSOLE.md](docs/CONSOLE.md) | The in-game F8 console and `resmon` profiler |
 | [docs/FIVEM-COMPAT.md](docs/FIVEM-COMPAT.md), [docs/FIVEM-NATIVES.md](docs/FIVEM-NATIVES.md) | What of FiveM works, counted from the code |
 | [docs/RESOURCES.md](docs/RESOURCES.md), [docs/NUI.md](docs/NUI.md) | Resources, scripts and their pages |
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | The wire protocol |

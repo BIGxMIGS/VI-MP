@@ -1,0 +1,396 @@
+# Server Reference (API, Events, Commands & Configuration)
+
+Complete reference for developing and operating VI:MP servers (`vimp-server`).
+
+VI:MP stays neutral as a multiplayer platform: the server provides networking, synchronization, isolation (routing buckets & distance culling), ACE permissions, a CfxLua 5.4 scripting host, SQLite storage, and diagnostics (`resmon`). Gameplay rules, economies, jobs, menus, and custom chat belong in server resources. Built-in defaults (such as built-in HUD elements or `/pvp` commands) can be disabled from `server.cfg` so your resources own the full experience.
+
+Interactive searchable reference for all API functions and GTA VI natives: **[vimp.app/natives](https://vimp.app/natives)**.
+For client-side scripting, NUI, voice, game natives, and F8 console tools, see [CLIENT-API.md](CLIENT-API.md) and [NATIVES.md](NATIVES.md).
+
+## Contents
+
+- [Scripting runtime & `fxmanifest.lua`](#scripting-runtime--fxmanifestlua)
+- [Server & shared Lua API](#server--shared-lua-api)
+- [Server events](#server-events)
+- [Server console & chat commands](#server-console--chat-commands)
+- [ACE permissions](#ace-permissions)
+- [`server.cfg` convars reference](#servercfg-convars-reference)
+- [Optional default resources](#optional-default-resources)
+
+---
+
+## Scripting runtime & `fxmanifest.lua`
+
+Every resource runs in its own isolated **CfxLua (Lua 5.4 + LuaGLM)** state:
+
+- **Extra FiveM syntax:** compound assignments (`+=`, `-=`, `..=`), safe navigation (`a?.b`), `/* */` block comments, backtick compile-time JOAAT hashes (`` `INPUT_ENTER` ``), and `in` table unpacking.
+- **Native vectors:** `vector2(x, y)`, `vector3(x, y, z)`, `vector4(x, y, z, w)`, and `quat(w, x, y, z)` are first-class Lua types (`type(v) == 'vector3'`, `#v` magnitude in meters, `v.xy` swizzling) serialized natively across `msgpack`, `json`, events, exports, and state bags.
+- **Serialization:** global `msgpack` (`pack`, `unpack`, `pack_args`, `unpack_args`) and `json` (`encode`, `decode`).
+- **JavaScript / C#:** not supported; `.js` scripts are skipped with a warning.
+
+### Resource layout (`fxmanifest.lua`)
+
+Place resources inside `resources/` (or nested `[category]/` folders). Both `fxmanifest.lua` and legacy `__resource.lua` are parsed. Globs (`*`, `?`, `**`) are supported in script and file lists:
+
+```lua
+fx_version 'cerulean'
+game 'gta5'
+
+name 'my-gamemode'
+author 'Your Name'
+version '1.0.0'
+
+dependencies {
+    'oxmysql',
+}
+
+shared_scripts {
+    'shared/*.lua',
+}
+
+server_scripts {
+    '@oxmysql/lib/MySQL.lua',
+    'server/**/*.lua',
+}
+
+client_scripts {
+    'client/*.lua',
+}
+
+ui_page 'web/index.html'
+
+files {
+    'web/**/*',
+    'config.json',
+}
+
+server_export 'getPlayerProfile'
+export 'openMenu'
+```
+
+- Cross-resource `@resource/path.lua` includes are supported in `server_scripts`, `client_scripts`, and `shared_scripts`.
+- `server_export 'fn'` and `export 'fn'` automatically register the matching global function as an export.
+
+---
+
+## Server & shared Lua API
+
+### Scheduler & promises (shared)
+
+| Function | Arguments & units | Returns | Notes |
+|---|---|---|---|
+| `CreateThread(fn)` / `Citizen.CreateThread(fn)` | `fn: function` | — | Runs coroutine immediately until its first `Wait` or return. |
+| `CreateThreadNow(fn)` / `Citizen.CreateThreadNow(fn)` | `fn: function` | — | Runs immediately (alias of `CreateThread`). |
+| `Wait(ms)` / `Citizen.Wait(ms)` | `ms: number` (**ms**) | — | Yields coroutine for at least `ms` milliseconds (`0` = next tick). Must be called inside a thread. |
+| `SetTimeout(ms, fn)` / `Citizen.SetTimeout(ms, fn)` | `ms: number` (**ms**), `fn: function` | `timerId: integer` | Schedules one-shot callback in a new coroutine. |
+| `ClearTimeout(timerId)` / `Citizen.ClearTimeout(timerId)` | `timerId: integer` | — | Cancels a pending timeout. |
+| `promise.new()` | — | `promise` | Methods: `p:resolve(v)`, `p:reject(err)`, `p:next(fn)`. |
+| `Citizen.Await(p)` | `p: promise` | `any` | Yields thread until `p` resolves; raises on reject. |
+| `Citizen.Trace(text)` / `RconPrint(text)` | `text: string` | — | Prints directly to server console/log. |
+
+### Events & network events
+
+| Function | Side | Arguments & units | Returns | Notes |
+|---|---|---|---|---|
+| `AddEventHandler(name, fn)` | Shared | `name: string`, `fn: function` | `cookie: table` | Runs `fn` in its own coroutine. |
+| `RemoveEventHandler(cookie)` | Shared | `cookie: table` | — | Unregisters handler. |
+| `RegisterNetEvent(name [, fn])` | Shared | `name: string`, `fn?: function` | `cookie \| nil` | Required before a client may trigger `name` with `TriggerServerEvent`. Aliases: `RegisterServerEvent`, `AddNetEventHandler`. |
+| `TriggerEvent(name, ...)` | Shared | `name: string`, `...: any` | — | Dispatches locally to all server resources (msgpack-copied). |
+| `TriggerEventInternal(name, payload)` | Shared | `name: string`, `payload: string` | — | Pre-packed msgpack local event. |
+| `CancelEvent()` | Server | — | — | Cancels current cancelable event (`chatMessage`, `weaponDamageEvent`, `playerConnecting`, or local `TriggerEvent`). |
+| `WasEventCanceled()` | Server | — | `boolean` | True if a handler canceled the last `TriggerEvent`. |
+| `GetInvokingResource()` | Shared | — | `string \| nil` | Calling resource name, or `nil` for same resource / host. |
+| `TriggerClientEvent(name, target, ...)` | Server | `name: string`, `target: integer` (`-1` = all), `...: any` | — | Reliable network event to one or all clients. `'chat:addMessage'` also prints in VI:MP's built-in chat (truncated at 150 chars). |
+| `TriggerClientEventInternal(name, target, payload, len)` | Server | `name`, `target`, `payload: string`, `len: integer` (**bytes**) | — | Pre-packed reliable client event. |
+| `TriggerLatentClientEvent(name, target, bps, ...)` | Server | `name`, `target`, `bps: integer` (**bytes/sec**, `0` = 25,000), `...: any` | — | Streams large payloads in chunks without stalling poses or normal events. |
+| `TriggerLatentClientEventInternal(name, target, payload, len, bps)` | Server | `name`, `target`, `payload`, `len` (**bytes**), `bps` (**bytes/sec**) | — | Pre-packed latent client event. |
+
+### Exports (shared)
+
+- **Declare:** `exports('getBalance', function(playerId) return 500 end)` (or `server_export 'getBalance'` in `fxmanifest.lua`).
+- **Invoke:** `exports.economy:getBalance(source)` or `exports['economy']:getBalance(source)`.
+- **Bridge compatibility:** `exports()` automatically registers `__cfx_export_<resource>_<name>` so bridge resources posing as another framework work unchanged.
+- Exported functions may call `Wait()`, and Lua functions/callbacks can be passed across resource boundaries as function references.
+
+### State bags
+
+| API | Side | Arguments & units | Returns | Notes |
+|---|---|---|---|---|
+| `GlobalState.<key>` / `GlobalState:set(k, v, replicated)` | Shared | `k: string`, `v: any`, `replicated?: boolean` | — | On server, `GlobalState.k = v` replicates automatically to all clients. |
+| `Player(id).state` | Shared | `id: integer` | state bag | Bag name `player:<id>`. Removed automatically after `playerDropped`. |
+| `Entity(id).state` | Shared | `id: integer` | state bag | Bag name `entity:<id>`. |
+| `GetStateBagValue(bag, key)` | Shared | `bag: string`, `key: string` | `any \| nil` | Reads and unpacks a bag key. |
+| `SetStateBagValue(bag, key, payload, len, replicated)` | Shared | `bag`, `key`, `payload`, `len` (**bytes**), `replicated: boolean` | — | Low-level pre-packed setter. |
+| `StateBagHasKey(bag, key)` | Shared | `bag: string`, `key: string` | `boolean` | Checks key presence without unpacking. |
+| `GetStateBagKeys(bag)` | Server | `bag: string` | `string[]` | Lists all keys in the bag. |
+| `AddStateBagChangeHandler(keyFilter, bagFilter, fn)` | Shared | `keyFilter: string \| nil`, `bagFilter: string \| nil`, `fn(bag, key, val, reserved, replicated)` | `cookie: integer` | `nil` or `''` matches any key/bag. |
+| `RemoveStateBagChangeHandler(cookie)` | Shared | `cookie: integer` | — | Removes state bag listener. |
+| `GetPlayerFromStateBagName(bag)` | Shared | `bag: string` | `integer` | Extracts `id` from `'player:<id>'`, or `0`. |
+| `GetEntityFromStateBagName(bag)` | Shared | `bag: string` | `integer` | Extracts `id` from `'entity:<id>'`, or `0`. |
+
+### Players, entities & isolation (routing buckets)
+
+| Function | Arguments & units | Returns | Notes |
+|---|---|---|---|
+| `GetPlayers()` | — | `string[]` | Connected player server IDs as strings (`{'1', '2'}`). |
+| `GetNumPlayerIndices()` | — | `integer` | Connected player count. |
+| `GetPlayerFromIndex(index)` | `index: integer` (0-based) | `string \| nil` | Player server ID at index. |
+| `DoesPlayerExist(id)` | `id: integer \| string` | `boolean` | True if player is connected. |
+| `GetPlayerName(id)` | `id: integer \| string` | `string \| nil` | Player display name. |
+| `GetPlayerIdentifiers(id)` | `id: integer \| string` | `string[]` | Ordered list: `license:<key>`, `license2:<key>`, `vimp:<name>`, `ip:<addr>`. Works inside `playerConnecting`. |
+| `GetPlayerIdentifier(id, index)` | `id`, `index: integer` (0-based) | `string \| nil` | Single identifier (`0` is `license:<key>`). |
+| `GetNumPlayerIdentifiers(id)` | `id` | `integer` | Identifier count. |
+| `GetPlayerIdentifierByType(id, kind)` | `id`, `kind: 'license' \| 'license2' \| 'vimp' \| 'ip'` | `string \| nil` | Preferred way to fetch `license:...`. |
+| `GetPlayerEndpoint(id)` / `GetPlayerEP(id)` | `id` | `string \| nil` | Remote UDP address (`ip:port`). |
+| `GetPlayerPed(id)` | `id` | `integer` | On server, equals the player's entity/server ID. |
+| `DoesEntityExist(ent)` | `ent: integer` | `boolean` | True for connected players or tracked vehicles/NPCs. |
+| `GetEntityCoords(ent)` | `ent: integer` | `vector3` (**meters**) | Last reported world position, or `vector3(0, 0, 0)`. |
+| `GetAllVehicles()` | — | `integer[]` | Network IDs of all synced vehicles (`kind == 2`). |
+| `GetAllPeds()` | — | `integer[]` | Server IDs of all connected player peds. |
+| `NetworkDoesNetworkIdExist(netId)` | `netId: integer` | `boolean` | True if tracked by the server entity registry. |
+| `NetworkGetEntityFromNetworkId(netId)` / `NetworkGetNetworkIdFromEntity(ent)` | `id: integer` | `integer` | Identity mapping on server. |
+| `SetPlayerRoutingBucket(id, bucket)` | `id`, `bucket: integer` (default `0`) | — | Isolates player into dimension `bucket`. |
+| `GetPlayerRoutingBucket(id)` | `id` | `integer` | Current routing bucket. |
+| `SetEntityRoutingBucket(netId, bucket)` | `netId: integer`, `bucket: integer` | — | Isolates synced entity into `bucket`. |
+| `GetEntityRoutingBucket(netId)` | `netId: integer` | `integer` | Entity's current routing bucket. |
+| `DropPlayer(id, reason)` | `id`, `reason: string` | — | Kicks player immediately. |
+| `TempBanPlayer(id, reason)` | `id`, `reason: string` | — | Bans player for **10 minutes** (saved to `bans.json`). |
+| `MumbleSetPlayerMuted(id, muted)` | `id`, `muted: boolean` | — | Server-mutes player's Opus voice routing. |
+| `MumbleIsPlayerMuted(id)` | `id` | `boolean` | True if server-muted. |
+
+### Commands, ACE & convars
+
+| Function | Side | Arguments & units | Returns | Notes |
+|---|---|---|---|---|
+| `RegisterCommand(name, fn [, restricted])` | Shared | `name: string`, `fn(src, args, raw)`, `restricted?: boolean` | — | If `restricted`, requires ACE `command.<name>`. Published in `/info.json` for client Tab completion. |
+| `ExecuteCommand(line)` | Shared | `line: string` | — | Runs as `resource.<name>` (requires ACE) after current script yields/returns. |
+| `ExecutePlayerCommand(playerId, line)` | Server | `playerId: integer`, `line: string` | `boolean` | **VI:MP extension:** runs a command as `playerId` with their ACE permissions (for custom chat resources). |
+| `GetRegisteredCommands()` | Server | — | `{name, resource, arity}[]` | All resource-registered commands. |
+| `GetResourceCommands(res)` | Server | `res: string` | `{name, resource, arity}[]` | Commands registered by `res`. |
+| `IsPrincipalAceAllowed(principal, object)` | Server | `principal: string`, `object: string` | `boolean` | Evaluates ACE rules for a principal. |
+| `IsPlayerAceAllowed(playerId, object)` | Server | `playerId: integer`, `object: string` | `boolean` | Evaluates ACE rules for a player. |
+| `IsAceAllowed(object)` | Server | `object: string` | `boolean` | Checks active `source` player (`> 0`) or `resource.<name>`. |
+| `GetConvar(name, def)` / `GetConvarInt` / `GetConvarFloat` / `GetConvarBool` | Shared | `name: string`, `def` | typed value | `GetConvarBool` is true only for `'true'` or `'1'`. |
+| `SetConvar(name, value)` | Server | `name: string`, `value: any` | — | Live server convar (`vimp_autoreload`, `vimp_time`, `vimp_weather`, `rateLimiter_*`, etc.). |
+| `SetConvarReplicated(name, value)` / `SetConvarServerInfo` | Server | `name: string`, `value: any` | — | Updates and replicates convar to every client. |
+| `AddConvarChangeListener(filter, fn)` | Shared | `filter: string \| nil` (`*` wildcards), `fn(name)` | `cookie: integer` | Fires when matching convar changes. |
+| `RemoveConvarChangeListener(cookie)` | Shared | `cookie: integer` | — | Removes convar listener. |
+
+### Storage: KVP, files & SQLite (`VimpDbQuery` / `oxmysql`)
+
+All server KVP and SQL calls share one local SQLite file (`vimp.db` beside `server.cfg`; change with `set vimp_db "data/game.db"` or `set vimp_db off` for in-memory):
+
+| Function | Arguments & units | Returns | Notes |
+|---|---|---|---|
+| `SetResourceKvp(k, v)` / `SetResourceKvpInt` / `SetResourceKvpFloat` | `k: string`, `v` | — | Scoped per resource; committed immediately (`*NoSync` aliases and `FlushResourceKvp` supported). |
+| `GetResourceKvpString(k)` / `GetResourceKvpInt` / `GetResourceKvpFloat` | `k: string` | `string\|nil` / `int` / `float` | Reads KVP for current resource. |
+| `DeleteResourceKvp(k)` | `k: string` | — | Deletes key (`DeleteResourceKvpNoSync` alias). |
+| `StartFindKvp(prefix)` / `FindKvp(h)` / `EndFindKvp(h)` | `prefix: string` / `h: integer` | `handle` / `key\|nil` | Prefix iteration over server KVP keys. |
+| `LoadResourceFile(res, path)` | `res: string`, `path: string` | `string \| nil` | Reads relative file inside resource folder. |
+| `SaveResourceFile(res, path, data, len)` | `res`, `path`, `data: string`, `len: integer` (**bytes**, `-1` = all) | `boolean` | Writes inside started resource folder (no `..`). Avoid saving into your own folder with `vimp_autoreload 1`. |
+| `VimpDbQuery(sql [, params])` | `sql: string`, `params?: table` (`?` list or `@name`/`:name` map) | `rows, cols` or `{affectedRows, insertId, changedRows}` | **VI:MP extension:** synchronous SQLite with automatic translation of common MySQL DDL/DML (`AUTO_INCREMENT`, `INSERT IGNORE`, `ON DUPLICATE KEY UPDATE`, `NOW()`, etc.). Raises on error. |
+| `VimpDbTransaction(queries [, sharedParams])` | `queries: table`, `sharedParams?: table` | `ok: boolean, err?: string` | **VI:MP extension:** atomic multi-statement SQLite transaction. |
+
+For FiveM resources expecting `oxmysql` / `mysql-async`, ensure the bundled `oxmysql` resource before dependent resources and include `'@oxmysql/lib/MySQL.lua'` in `server_scripts`.
+
+### Resources & utilities (shared)
+
+`GetCurrentResourceName()`, `GetResourceState(res)`, `GetResourcePath(res)`, `GetNumResources()`, `GetResourceByFindIndex(i)`, `GetNumResourceMetadata(res, key)` *(server)*, `GetResourceMetadata(res, key, i)` *(server)*, `IsDuplicityVersion()`, `IsVimp()` *(VI:MP extension — returns `true`)*, `GetGameName()` *(returns `'fivem'` by default)*, `GetGameTimer()` *(uptime in **ms**)*, `GetHashKey(s)` / `joaat(s)` *(32-bit JOAAT hash)*.
+
+---
+
+## Server events
+
+| Event | `source` | Cancelable | Arguments & units | Description |
+|---|---|---|---|---|
+| `playerConnecting` | temp ID | Yes | `(name, setKickReason, deferrals)` | Connection gate before join. `deferrals`: `.defer()`, `.update(msg)`, `.presentCard(card)` *(TextBlock text only)*, `.done(rejectReason?)`, `.handover()`. |
+| `playerJoining` | player ID | No | `(oldTempId: string)` | Player entered the session. |
+| `playerDropped` | player ID | No | `(reason: string)` | Player disconnected; state bag still readable during handler. |
+| `chatMessage` | player ID | Yes | `(playerId, playerName, message)` | Non-command chat line. `CancelEvent()` suppresses global broadcast. |
+| `weaponDamageEvent` | attacker ID | Yes | `(senderId, data)` | Validated player-on-player hit. `data = { hitGlobalId, hitGlobalIds, weaponType, weaponDamage, willKill }`. `CancelEvent()` blocks hit delivery. |
+| `playerEnteredScope` | `nil` | No | `(playerId, forPlayerId)` | `playerId` entered `forPlayerId`'s scope (`vimp_range`, same bucket). |
+| `playerLeftScope` | `nil` | No | `(playerId, forPlayerId)` | `playerId` left `forPlayerId`'s scope or bucket. |
+| `entityCreated` | owner ID | No | `(entityNetId, ownerId, kind)` | Synced entity claimed (`kind`: `2` = vehicle, `3` = NPC ped). |
+| `playerModelChanged` | player ID | No | `(playerId, modelHex, prevModelHex)` | **VI:MP:** 64-bit hex model keys (`"0x..."`, prev is all zeros initially). |
+| `entityModelChanged` | owner ID | No | `(entityNetId, ownerId, kind, modelHex, prevModelHex)` | **VI:MP:** non-player entity model reported/changed. |
+| `playerWeaponChanged` | player ID | No | `(playerId, weaponHex)` | **VI:MP:** player's held weapon changed (`"0x0000000000000000"` = unarmed). |
+| `playerDied` | player ID | No | `(playerId, killerId)` | **VI:MP:** player died (`killerId` = credited player within 10 s, or `0`). |
+| `playerRevived` | player ID | No | `(playerId)` | **VI:MP:** player respawned/revived. |
+| `weaponDropped` | player ID | No | `(dropId, playerId, weaponHex, ammo, x, y, z)` | **VI:MP:** ground weapon drop created (`x, y, z` in **meters**). |
+| `weaponPickedUp` | player ID | No | `(dropId, playerId)` | **VI:MP:** player picked up drop `dropId`. |
+| `weaponDropGone` | `nil` | No | `(dropId)` | **VI:MP:** drop expired or evicted without pickup. |
+| `onServerResourceStart` / `onResourceStart` | `nil` | No | `(resourceName: string)` | Resource started. |
+| `onServerResourceStop` / `onResourceStop` | `nil` | No | `(resourceName: string)` | Resource stopping (before Lua state closes). |
+
+---
+
+## Server console & chat commands
+
+### Server console commands (stdin / terminal)
+
+Commands typed in the `vimp-server` window run with `source = 0` and full permissions:
+
+| Command | Arguments | What it does |
+|---|---|---|
+| `start <resource>` | resource name | Starts resource (and missing dependencies first). |
+| `stop <resource>` | resource name | Stops resource (and dependents first), closes Lua state on server & clients. |
+| `restart <resource>` | resource name | Hot-reloads files and `fxmanifest.lua` from disk without disconnecting players. |
+| `ensure <resource>` | resource name | Starts if stopped, restarts if running. |
+| `refresh` | — | Re-scans `resources/` for newly added folders. |
+| `resmon` | — | Prints CPU time (**ms/s**, peak **ms**) and Lua memory (**KB/MB**) per resource. |
+| `say <text>` | chat message | Broadcasts a `(server)` chat line to all players. |
+| `kick <id> [reason]` | player ID | Disconnects player. Also usable from chat with ACE `command.kick`. |
+| `ban <id\|identifier> [minutes] [reason]` | ID or `license:...`, `0` = permanent | Bans player/identifier and writes `bans.json`. ACE `command.ban`. |
+| `unban <identifier\|#n>` | identifier or `#id` | Lifts ban(s). ACE `command.unban`. |
+| `banlist` | — | Lists active bans. ACE `command.banlist`. |
+| `worldtime <HH:MM>` | 24-hour time | Sets synced world clock across all clients. ACE `command.worldtime`. |
+| `worldweather <id\|none\|auto>` | weather ID (e.g. `am_sunny`, `am_rain`) | Overrides synced weather (`auto` resumes cycle). ACE `command.worldweather`. |
+| `worldscale <ms>` | **ms** per game minute (`2000` default, `0` frozen) | Sets clock speed across all clients. ACE `command.worldscale`. |
+
+### Built-in player chat commands
+
+| Command | Active when | What it does |
+|---|---|---|
+| `/passive [status]` | `vimp_pvp_commands on` (default) | Toggles passive mode (no player damage given or received). |
+| `/pvp [status]` | `vimp_pvp_commands on` (default) | Leaves passive mode / shows PvP status. |
+| `/team <1-8 \| 0>` | `vimp_pvp teams` & `vimp_pvp_commands on` | Joins team `1..8` (friendly fire off) or `0` (no team). |
+
+Set `set vimp_pvp_commands off` in `server.cfg` to reclaim `/passive`, `/pvp`, and `/team` for your own resources. Any server resource registering a command with the same name as a built-in admin command (`kick`, `ban`, etc.) takes precedence.
+
+---
+
+## ACE permissions
+
+Configure permissions in `server.cfg` using standard FiveM ACE directives:
+
+```cfg
+# Grant a group access to all commands (including kick, ban, restart, resmon)
+add_ace group.admin command allow
+
+# Or grant individual commands
+add_ace group.mod command.kick allow
+add_ace group.mod command.ban allow
+add_ace group.mod command.resmon allow
+
+# Grant a resource permission to call ExecuteCommand('restart ...')
+add_ace resource.myadmin command.restart allow
+
+# Assign a player by their persistent VI:MP license identifier
+add_principal identifier.license:0123456789abcdef group.admin
+```
+
+Directives supported: `add_ace <principal> <object> allow|deny`, `remove_ace`, `add_principal <child> <parent>`, `remove_principal`.
+
+---
+
+## `server.cfg` convars reference
+
+Directives: `ensure <res>`, `start <res>`, `stop <res>`, `set <k> <v>` (server only), `setr <k> <v>` (replicated to clients), `sets <k> <v>` (public server list metadata), `exec <file.cfg>`, `endpoint_add_udp "0.0.0.0:7788"`.
+
+### General, identity & masterlist
+
+| Convar | Default | Units / values | Description |
+|---|---|---|---|
+| `sv_hostname` | `"VI:MP"` | string | Server name shown in launcher and masterlist. |
+| `sv_maxclients` | `32` | players (`>= 1`) | Maximum concurrent players. |
+| `sv_password` | *(empty)* | string | Require password on join. |
+| `sv_master` | `0` | `0` \| `1` | `1` publishes heartbeats to the public masterlist. |
+| `sv_masterUrl` | `https://masterlist.vimp.app/heartbeat` | URL | Custom masterlist heartbeat endpoint. |
+| `vimp_resources` | `./resources` | path | Override resources directory (CLI `--resources` wins). |
+| `vimp_db` | `vimp.db` | path \| `off` | SQLite database file beside `server.cfg` (`off` = in-memory). |
+| `vimp_autoreload` | `0` | `0` \| `1` | Watches started resources and hot-restarts 300 ms after file edits. |
+| `vimp_min_client_version` | `server` | `server` \| `off` \| `x.y.z` | Minimum allowed client version (`server` = require this server's version). |
+
+### Scope, world, clock & weather
+
+| Convar | Default | Units / values | Description |
+|---|---|---|---|
+| `vimp_range` | `300` | **meters** (`50..1000`) | Interest culling radius within which players see each other. |
+| `vimp_spawn` | *(game default)* | `x,y,z[,heading]` (**m**, **deg**) | Freeroam initial spawn coordinates. |
+| `vimp_world_mode` | `empty` | `empty` \| `local` | Replicated (`players_only`): `empty` clears ambient game NPCs/traffic; `local` keeps each client's local world. |
+| `vimp_world` | `on` | `on` \| `off` | Enables server-synced clock, weather, and explosion broadcast. |
+| `vimp_time` | `12:00` | `HH:MM` \| `real` \| `off` | Initial clock time, real UTC+offset clock, or per-client clock. |
+| `vimp_time_scale` | `2000` | **ms** per game minute (`0` = frozen) | Clock speed (`2000` matches GTA VI's normal pace). |
+| `vimp_time_utc_offset` | `0` | **hours** | UTC offset when `vimp_time` is `real`. |
+| `vimp_weather` | `am_sunny` | weather ID, weighted list (`id:weight,...`), or `none` | Synced weather or weather cycle (e.g. `am_sunny:30, am_clouds:10, am_rain:2`). |
+| `vimp_weather_cycle` | `30` | **minutes** | Interval between weather changes in a list. |
+| `vimp_weather_random` | `on` | `on` \| `off` | Weighted random vs sequential cycle order. |
+| `vimp_weather_blend` | `30` | **seconds** (`0` = instant) | Weather transition blend duration on clients. |
+
+### Gameplay rules & disabling built-in UI (platform neutrality)
+
+Servers building their own UI or combat systems can turn off VI:MP's built-in elements individually or all at once:
+
+| Convar | Type | Default | Values | Description |
+|---|---|---|---|---|
+| `vimp_pvp` | `set` | `on` | `on` \| `opt-in` \| `teams` \| `off` | Built-in player damage rule. |
+| `vimp_pvp_commands` | `set` | `on` | `on` \| `off` | Enable/disable built-in `/passive`, `/pvp`, `/team`. |
+| `vimp_jacking` | `set` | `on` | `on` \| `off` | Allow pulling another player out of a vehicle seat. |
+| `vimp_weapon_drops` | `set` | `on` | `on` \| `off` | Synced ground weapon drops on death/drop. |
+| `vimp_death_messages` | `set` | `on` | `on` \| `off` | Built-in chat kill/death feed lines. |
+| `vimp_builtin_ui` | `setr` | `on` | `on` \| `off` | Turn **all** built-in VI:MP HUD elements off on clients. |
+| `vimp_ui_tags` | `setr` | `on` | `on` \| `off` | Built-in overhead player name tags. |
+| `vimp_ui_players` | `setr` | `on` | `on` \| `off` | Built-in player list (F3). |
+| `vimp_ui_notices` | `setr` | `on` | `on` \| `off` | Built-in corner notices. |
+| `vimp_ui_chat` | `setr` | `on` | `on` \| `off` | Built-in chat box. |
+| `vimp_ui_voice` | `setr` | `on` | `on` \| `off` | Built-in voice HUD chip. |
+| `vimp_ui_badge` | `setr` | `on` | `on` \| `off` | Built-in connection badge. |
+| `vimp_ui_drops` | `setr` | `on` | `on` \| `off` | Built-in ground weapon drop labels. |
+| `vimp_personal` | `setr` | `1` | `1` \| `0` | Allow or disallow players' personal HUD pages (`resources.vimp.app`). |
+
+### Entity synchronization
+
+| Convar | Default | Units / values | Description |
+|---|---|---|---|
+| `vimp_npc_sync` | `on` | `on` \| `off` | Share ambient NPCs across nearby players. |
+| `vimp_npc_max` | `24` | peds (`1..64`) | Max NPCs one player may claim at once. |
+| `vimp_npc_damage` | `on` | `on` \| `off` | Route hits on remote NPC copies to their owner. |
+| `vimp_vehicle_keep` | `30` | **minutes** (`0` = until stop) | How long unoccupied synced vehicles persist (up to 256). |
+| `vimp_object_sync` | `off` | `on` \| `off` | Experimental synced world objects (Phase 1). |
+| `vimp_npc_handover` | `off` | `on` \| `off` | Experimental NPC authority handover (Phase 3). |
+| `vimp_traffic_sync` | `off` | `on` \| `off` | Experimental shared AI traffic vehicles (Phase 4). |
+| `vimp_traffic_max` | `16` | vehicles | Max active traffic vehicles claimed per player. |
+| `vimp_parked_sync` | `off` | `on` \| `off` | Experimental shared parked vehicles (Phase 4). |
+| `vimp_parked_max` | `16` | vehicles | Max parked vehicles claimed per player. |
+| `vimp_traffic_handover` | `off` | `on` \| `off` | Experimental traffic vehicle authority handover. |
+| `vimp_crime_sync` | `off` | `on` \| `off` | Experimental wanted/police crime sync (Phase 5). |
+
+### Networking, transport, rate limits & logging
+
+| Convar | Default | Units / values | Description |
+|---|---|---|---|
+| `vimp_tick_hz` | `20` | **Hz** (`5..60`) | Server snapshot tick rate. |
+| `vimp_relay` | `instant` | `instant` \| `tick` | Relay player poses immediately (`instant`) or on snapshot ticks. |
+| `vimp_relay_batch_ms` | `10` | **ms** (`0..50`) | Relay coalescing window (`0` = no batching). |
+| `vimp_recv_batch` | `64` | datagrams (`1..1024`) | Max UDP datagrams drained per server loop pass. |
+| `vimp_net_batch` | `off` | `on` \| `off` | UDP packet batching (`HELLO_NET_V2`). |
+| `vimp_net_rto` | `off` | `on` \| `off` | Adaptive RTT-based retransmit timeout (RFC 6298). |
+| `vimp_net_fast_retransmit` | `off` | `on` \| `off` | Fast retransmit on duplicate ACKs. |
+| `vimp_net_quant` | `off` | `on` \| `off` | Quantized compact pose encoding. |
+| `vimp_net_delta` | `off` | `on` \| `off` | Baseline delta compression for snapshots. |
+| `vimp_priority_sync` | `off` | `on` \| `off` | Distance/relevance priority scheduler. |
+| `vimp_congestion_control` | `off` | `on` \| `off` | Adaptive bandwidth congestion control. |
+| `vimp_net_budget_kbps` | `0` | **kbit/s** (`0` = uncapped) | Per-client outbound bandwidth cap when priority sync is on. |
+| `vimp_max_dgram_bytes` | `1200` | **bytes** (`512..1400`) | Max UDP payload size per datagram. |
+| `vimp_session_token` | `off` | `on` \| `off` | Session cookie anti-spoofing handshake check. |
+| `rateLimiter_netEvent_rate` / `_burst` | `50` / `200` | **events/s** / burst | Per-client `TriggerServerEvent` soft limit (excess dropped). |
+| `rateLimiter_netEventFlood_rate` / `_burst` | `75` / `300` | **events/s** / burst | Flood threshold (client kicked when exceeded). |
+| `rateLimiter_netEventSize_rate` / `_burst` | `131072` / `393216` | **bytes/s** / **bytes** | Event payload bandwidth limit (128 KB/s, 384 KB burst). |
+| `vimp_server_log` | `off` | `on` \| `off` | Mirror server console to `server-logs/` (`vimp_server_log_dir`, `vimp_server_log_total_mb` default `500` MB). |
+| `vimp_client_logs` | `off` | `on` \| `off` | Collect players' `vimp.log` to `client-logs/` (`vimp_client_logs_dir`, `vimp_client_log_max_mb` `50` MB, `vimp_client_logs_total_mb` `2000` MB). |
+
+---
+
+## Optional default resources
+
+The example server ships optional resources in `resources/`. None of them are built into the engine — remove any `ensure` line in `server.cfg` to replace or omit them:
+
+| Resource | Purpose |
+|---|---|
+| `oxmysql` / `mysql-async` | Exposes FiveM's `MySQL.*` and `exports.oxmysql` on top of VI:MP's `VimpDbQuery` (SQLite). |
+| `hardcap` | Enforces `sv_maxclients` during `playerConnecting`. |
+| `admin` | Example ACE-restricted admin chat commands (`/players`, `/tp`, `/bring`, `/announce`). |
+| `playerblips` | Example minimap blips for nearby players (skipped if client `player_blips=1` is enabled). |
+| `sessionmanager` | Example session state (`exports.sessionmanager:getSession()`, `GlobalState.sessionPlayers`). |
+| `spawnmanager` | FiveM-compatible `addSpawnPoint` / `spawnPlayer` / `setAutoSpawn` exports. |
+| `vimp-speedometer` | Example NUI speedometer resource for drivers. |
