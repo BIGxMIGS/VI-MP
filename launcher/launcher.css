@@ -68,6 +68,9 @@ tbody tr.sel td { background: var(--night-2); }
 tbody tr.sel td:first-child { box-shadow: inset 4px 0 0 var(--flamingo); }
 tbody tr.offline td:not(.x) { opacity: .45; }
 .name b { font-weight: 600; font-size: 15px; }
+.flag { display: inline-block; width: 24px; height: 16px; margin-right: 10px; vertical-align: -2px; border-radius: 2px; overflow: hidden; box-shadow: 0 0 0 1px rgba(255, 255, 255, .12); }
+.flag.none { box-shadow: none; }
+.flag.code { font: 700 10px/16px var(--display); text-align: center; letter-spacing: .04em; color: var(--mist); background: var(--night-2); }
 .name small { display: block; }
 .name small { color: var(--mist); font-size: 12px; }
 .mode { font-family: var(--display); font-weight: 700; letter-spacing: .1em; text-transform: uppercase; font-size: 13px; color: var(--mist); }
