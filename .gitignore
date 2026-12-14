@@ -8,8 +8,6 @@ third_party/opus/
 !third_party/mlua-sys/build/
 dist/
 
-# site/: your own Wrangler config and its local state (site/README.md)
-site/wrangler.toml
 .wrangler/
 
 # The server database a server.cfg run makes beside itself (server/src/db.rs)

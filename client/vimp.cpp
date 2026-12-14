@@ -101,7 +101,6 @@ struct Settings {
     uint64_t carFallback = 0xAB8A9425D879B1C4ull;  // car_fallback: the model made when a remote's own will not load (0: none)
     int clearWorldEvery = 0;                 // clear_world_every: seconds between clearworld runs (0: only by hand)
     float carClear = 4.0f;                   // car_clear: metres of the game's own cars cleared where a remote's copy appears (0: off)
-    bool carCommand = true;                  // car_command=0: no /car in the chat
     float carSnap = 6.0f;                    // car_snap: metres off its pose (across) before a remote car is put back at once
     float carPull = 3.0f;                    // car_pull: how hard a remote car is steered toward its pose (1/s)
     int carLeadMs = 80;                      // car_lead_ms: a remote car aims this far past the shown time (0: as before)
@@ -644,7 +643,6 @@ void loadSettings() {
     g_cfg.carFallback = std::strtoull(iniString("car_fallback", "0xAB8A9425D879B1C4").c_str(), nullptr, 0);
     g_cfg.carClear = static_cast<float>(std::atof(iniString("car_clear", "4").c_str()));
     g_cfg.clearWorldEvery = std::atoi(iniString("clear_world_every", "0").c_str());
-    g_cfg.carCommand = iniString("car_command", "1") != "0";
     g_cfg.carSnap = std::max(1.0f, static_cast<float>(std::atof(iniString("car_snap", "6").c_str())));
     g_cfg.carPull = std::clamp(static_cast<float>(std::atof(iniString("car_pull", "3").c_str())), 0.5f, 10.0f);
     g_cfg.carLeadMs = std::clamp(std::atoi(iniString("car_lead_ms", "80").c_str()), 0, 250);
@@ -886,9 +884,9 @@ void loadSettings() {
          ""
 #endif
     );
-    logf("options: players_only %d, car_command %d, car_fallback 0x%llX, car_clear %.1f, car_snap %.1f, car_pull %.1f, "
+    logf("options: players_only %d, car_fallback 0x%llX, car_clear %.1f, car_snap %.1f, car_pull %.1f, "
          "ahead_ms %d, lead_ms %d, voice %d, debug %d, dev %d",
-         (int)g_cfg.playersOnly, (int)g_cfg.carCommand, (unsigned long long)g_cfg.carFallback, g_cfg.carClear, g_cfg.carSnap,
+         (int)g_cfg.playersOnly, (unsigned long long)g_cfg.carFallback, g_cfg.carClear, g_cfg.carSnap,
          g_cfg.carPull, g_cfg.aheadMs, g_cfg.leadMs, (int)g_cfg.voice, (int)g_cfg.debug, (int)g_cfg.dev);
     logf("rp-sync-v2: walk_order %s, catchup_mode %s, ahead_cap %d (the server may change each: vimp_walk_order, "
          "vimp_catchup_mode, vimp_ahead_cap)", g_cfg.walkStraight ? "straight" : "anymeans", g_cfg.catchupSnap ? "snap" : "slide",
@@ -3139,7 +3137,7 @@ void spawnOrphans() {
     g_job = SpawnJob{};
 }
 
-// The remote's model, then (every third try) car_fallback or, when that is the same model, another of /car's;
+// The remote's model, then (every third try) car_fallback or, when that is the same model, another of kCarModels;
 // never given up: every 3 s, then every 10 s after four failures. Not while someone stands where it goes.
 bool trySpawnVehicle(uint16_t id, Remote& rm, uint64_t now) {
     SpawnJob got;
@@ -4600,69 +4598,26 @@ void step(uint64_t now) {
 #include "settings.h"
 #include "voice_ui.h"
 
-// /car [1-4 | 0x<model key>]: a car in front of us, with us at the wheel (car_command=0 turns it off). With
-// players_only there is no traffic, so this is how a player gets one. Made in tick() (spawnVehicle waits frames).
+// A car in front of us, with us at the wheel: only for the autotest (autotest_enter). The chat's /car is gone
+// (0.3.0): a server that wants players to make cars gives them a resource for it (vimp-trainer, or its own).
 // The four are models seen in the game's own vehicle pool (2026-12-10); the first one made in 263 ms in game.
 const uint64_t kCarModels[] = {0xAB8A9425D879B1C4ull, 0xC90B5928E300DA7Full, 0x6CA96923A869BA29ull, 0xC6046E50D9AAB079ull};
 uint64_t g_carAsk = 0;
-
-// "/car", "/car 2", "/car 0x..." and the same without the slash (a keyboard whose / the chat missed).
-// Also "CAR 2" and "car2" (ronda 2: both were typed and taken as chat).
-uint64_t g_carAuto = 1;  // the model to make: 1 for "car" with nothing after it (one already loaded, if any)
-
-bool carCommand(const std::string& raw) {
-    std::string line = raw;
-    for (char& c : line) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    size_t at = line.rfind("/car", 0) == 0 ? 4 : line.rfind("car", 0) == 0 ? 3 : 0;
-    if (!g_cfg.carCommand || !at) return false;
-    if (line.size() > at && line[at] != ' ' && !std::isdigit(static_cast<unsigned char>(line[at]))) return false;
-    std::string arg = line.size() > at ? line.substr(at) : "";
-    while (!arg.empty() && arg[0] == ' ') arg.erase(0, 1);
-    uint64_t model = g_carAuto;
-    if (arg.rfind("0x", 0) == 0 || arg.rfind("0X", 0) == 0) model = std::strtoull(arg.c_str(), nullptr, 16);
-    else if (!arg.empty()) {
-        int n = std::atoi(arg.c_str());
-        if (n >= 1 && n <= static_cast<int>(sizeof kCarModels / sizeof kCarModels[0])) model = kCarModels[n - 1];
-    }
-    g_carAsk = model;
-    return true;
-}
-
-// "car" with nothing after it: the first of /car's models and car_fallback that is already loaded in this game, else
-// the first one (it is then asked for and waited for).
-uint64_t pickCarModel() {
-    std::vector<uint64_t> list(std::begin(kCarModels), std::end(kCarModels));
-    if (g_cfg.carFallback && std::find(list.begin(), list.end(), g_cfg.carFallback) == list.end()) list.push_back(g_cfg.carFallback);
-    std::string tried;
-    for (uint64_t m : list) {
-        bool in = false;
-        if (!guardedHasModel(m, in)) break;
-        char b[24];
-        snprintf(b, sizeof b, " %llX:%d", (unsigned long long)m, in ? 1 : 0);
-        tried += b;
-        if (in) {
-            logf("car command: 0x%016llX chosen: already loaded (loaded:%s)", (unsigned long long)m, tried.c_str());
-            return m;
-        }
-    }
-    logf("car command: 0x%016llX chosen: none of /car's models is loaded yet (loaded:%s)", (unsigned long long)list[0], tried.c_str());
-    return list[0];
-}
 
 // spawnVehicle waits frames (2.8 and 5.5 s in game, 2026-12-10): it runs on a script fiber of its own
 // so our pass (poses, the interface) goes on meanwhile (spawnWorker). tick() only says which ped asked.
 Ped g_carMe;
 
 void carStep(Ped me) {
-    if (!g_carAsk || !newcars::room("/car")) return;
-    uint64_t model = g_carAsk == g_carAuto ? pickCarModel() : g_carAsk;
+    if (!g_carAsk || !newcars::room("test car")) return;
+    uint64_t model = g_carAsk;
     g_carAsk = 0;
     if (!vh::invoke<BOOL>(0xD21824F5CAB09D98ull, model)) {  // IS_MODEL_A_VEHICLE
-        ui::notice("/car", "that is no vehicle model", kit::kDanger);
+        ui::notice("test car", "that is no vehicle model", kit::kDanger);
         return;
     }
     if (PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) {
-        ui::notice("/car", "get out of this one first", kit::kDanger);
+        ui::notice("test car", "get out of this one first", kit::kDanger);
         return;
     }
     Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
@@ -4671,7 +4626,7 @@ void carStep(Ped me) {
     Vehicle v;
     uint64_t t0 = nowMs();
     if (!waitModel(model, "car command")) {
-        ui::notice("/car", "its model did not load in 60 s", kit::kDanger);
+        ui::notice("test car", "its model did not load in 60 s", kit::kDanger);
         return;
     }
     // Where we stand now (we may have walked while it loaded).
@@ -4681,7 +4636,7 @@ void carStep(Ped me) {
     BOOL ok = spawnVehicle(model, pos, h, &v);
     if (!ok || !v.valid()) {
         logf("car command: spawnVehicle 0x%016llX refused", (unsigned long long)model);
-        ui::notice("/car", "the game would not make it", kit::kDanger);
+        ui::notice("test car", "the game would not make it", kit::kDanger);
         return;
     }
     newcars::made(v);
@@ -4692,7 +4647,7 @@ void carStep(Ped me) {
 }
 
 // CreateVehicle from resources (scripts.h askVehicle): made on spawnWorker's fiber too, in the order asked; the
-// script's thread waits for the result (vehicleResult). Made as mission entities, as /car's: once the player
+// script's thread waits for the result (vehicleResult). Made as mission entities, as the test car is: once the player
 // sits in one, it is ours and goes to the others as any car of ours does (sendStage2).
 struct ScriptCar {
     int ticket = 0;
@@ -4918,8 +4873,8 @@ void playerModelKeep(Ped me, uint64_t now) {
     if (ENTITY::IS_ENTITY_VISIBLE(g_storyPed)) hideBody(g_storyPed, true);
 }
 
-// The script fiber that waits frames for the game: /car's car, the scripts' cars, the remotes' copies (spawnJobStep)
-// and the player's own model (playerModelStep).
+// The script fiber that waits frames for the game: the autotest's car, the scripts' cars, the remotes' copies
+// (spawnJobStep) and the player's own model (playerModelStep).
 void spawnWorker() {
     while (true) {
         if (g_carAsk && g_carMe.valid()) carStep(g_carMe);
@@ -5448,8 +5403,11 @@ void chatQueueStep() {
 // A chat line, on the script thread: one of our commands, else to the server (KIND_CHAT); it comes back to us with
 // everyone else's copy.
 void runChatLine(const std::string& line) {
-    if (carCommand(line)) return;  // ours, not the server's
-    if (entsCommand(line) || markCommand(line) || phone::command(line) || clearworld::command(line) || actionprobe::command(line) || gamescripts::command(line)) return;
+    // Test commands (ents, mark, controls, clearworld, tasks, scripts): only with debug=1, and only with the "/", so
+    // a chat line that starts with one of those words is just a chat line.
+    if (g_cfg.debug && !line.empty() && line[0] == '/' &&
+        (entsCommand(line) || markCommand(line) || phone::command(line) || clearworld::command(line) || actionprobe::command(line) || gamescripts::command(line)))
+        return;
     if (chatcmds::line(line, nowMs())) return;  // /help, /tp and the rest of ours (chat_commands=0: none)
     sendBlob(8,std::vector<uint8_t>(line.begin(), line.end()));
     logf("chat: sent %zu bytes", line.size());
@@ -6106,7 +6064,7 @@ void enterTestStep(Ped me, uint64_t now) {
     if (now < g_et.until) return;
     bool inCar = PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
     switch (g_et.phase) {
-    case 0:  // once the world has loaded: /car
+    case 0:  // once the world has loaded: a car
         if (now - g_et.since < 25000) return;
         logf("entertest: starting (game window in front: %d): making a car", gameInFront() ? 1 : 0);
         g_carAsk = kCarModels[0];
@@ -7247,7 +7205,7 @@ void scriptMain() {
             sendMsg(w);
         }
     }).detach();
-    scriptRegister(g_self, spawnWorker);  // /car and the remotes' copies, on a fiber of their own
+    scriptRegister(g_self, spawnWorker);  // the test car, the scripts' cars and the remotes' copies, on a fiber of their own
     while (true) {
         tick();
         WAIT(0);

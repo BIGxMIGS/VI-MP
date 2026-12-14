@@ -24,7 +24,7 @@ What is in this zip
   server.cfg.example  every server setting with its default, commented: copy it to server.cfg
   vimp-bot.exe      test players for a server
   server\           an example server.cfg with the default resources (player blips, admin commands, hardcap...)
-                    and one example resource
+                    and two optional ones, off in server.cfg (a speedometer, and hello, an example)
   licenses\, LICENSE, THIRD_PARTY.md   licences
 
 Play (join a friend's server)

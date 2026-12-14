@@ -47,7 +47,7 @@ tested on the Beta channel; the notes of every release are in [docs/releases/](d
   [x] Other players, or bots, walk, drive, aim and shoot in your game
   [x] Name tags, the player list (F3, every player in the server), a connection badge
   [x] Text chat (T) and voice chat (N to talk, or an open microphone)
-  [x] Vehicles: drive, get in as a passenger (G), cars spawned with /car
+  [x] Vehicles: drive, get in as a passenger (G), cars made by resources (CreateVehicle)
   [x] PvP rules (on, opt-in, teams, off), weapons dropped for everyone, death messages
   [x] Shared people (NPCs): the same pedestrians, hits and deaths for everyone near
   [x] The pause menu keeps the world and the other players running
@@ -109,7 +109,7 @@ in [docs/IDENTITY.md](docs/IDENTITY.md).
                  v                                       |                v
  +--------------------------------+    UDP 7788          |   +--------------------------------+
  | GTA VI under larp              |<=====================+   | masterlist.vimp.app            |
- |   mods\ViceHook.dll            |   poses, events,         |   one Cloudflare Worker (site/)|
+ |   mods\ViceHook.dll            |   poses, events,         |   Cloudflare Worker            |
  |   mods\vimp.asi   (C++ client) |   chat, voice            |   feeds the launcher's Public  |
  |   mods\vimp.ini   (settings)   |                          |   tab                          |
  +--------------------------------+                          +--------------------------------+
@@ -123,7 +123,8 @@ in [docs/IDENTITY.md](docs/IDENTITY.md).
 | `cli/` | `vimp.exe`: the launcher window (the `launcher/` page in WebView2) and the `vimp` command line: install the client, list servers, host, start the game connected (`vimp help`). |
 | `launcher/` | The launcher's page (HTML, CSS, JS) that `vimp.exe` shows. Opened in a browser on its own, it fills itself with sample data for design work. |
 | `bot/` | `vimp-bot`: fake players that walk in circles, for testing on one PC. |
-| `site/` | The vimp.app website and the masterlist, one Cloudflare Worker ([site/README.md](site/README.md)). |
+
+The vimp.app website and the masterlist live in their own repositories: [VI-MP/web](https://github.com/VI-MP/web) and [VI-MP/masterlist](https://github.com/VI-MP/masterlist).
 
 ## Install and play
 
@@ -170,7 +171,7 @@ traffic.
   |  N     |  hold to talk (or "Open microphone" in F2)                   |
   |  G     |  get in a car as a passenger                                 |
   |  F11   |  debug panel, once "Debug panel" is on in F2                 |
-  |  /car  |  a car in front of you, with you at the wheel (/car 1-4)     |
+  |  /help |  the chat commands: yours and the server's                  |
   +--------+--------------------------------------------------------------+
 ```
 
@@ -300,6 +301,7 @@ The main `vimp_*` convars (`set` in `server.cfg`; the `setr` ones are also sent 
 |---|---|---|
 | `vimp_pvp` | `on` | Who may hurt whom: `on`, `opt-in` (players who typed `/pvp`), `teams` (`/team N`, no friendly fire) or `off`. |
 | `vimp_pvp_commands` | `on` | Players may type `/passive`, `/pvp` and `/team`. |
+| `vimp_chat_tp` | `off` | Players may `/tp` to another player or to coordinates (their own game moves them). |
 | `vimp_jacking` | `on` | A player may pull another out of a car seat; off: sent to a free seat. |
 | `vimp_weapon_drops` | `on` | Dropped weapons lie on the ground for everyone; the first to pick one up gets it. |
 | `vimp_death_messages` | `on` | A chat line when a player dies ("Ana killed Beto", "Ana ran over Beto", "Beto died"). |
@@ -431,7 +433,6 @@ VI-MP/
 |-- cli/            vimp.exe: the launcher window and the `vimp` command line
 |-- launcher/       the launcher's page (HTML, CSS, JS)
 |-- bot/            vimp-bot, test players
-|-- site/           vimp.app and the masterlist (one Cloudflare Worker)
 |-- packaging/      what the release zip adds: server.cfg.example, README-RELEASE.txt
 |-- examples/       other ways to run the server (Pterodactyl)
 |-- tools/          build, install, fetch ViceHook and libopus, package a release, test scripts

@@ -45,8 +45,7 @@ inline const std::vector<Spec>& specs() {
         {"ban", "<id> [reason]", "admins: bans a player", SERVER},
         {"unban", "<name>", "admins: takes a ban away", SERVER},
         {"banlist", "", "admins: the bans", SERVER},
-        // Ours, for tests (vimp.ini.example says more). They work with or without the "/".
-        {"car", "[1-4 | 0x<model>]", "a car in front of you, you at the wheel", DEBUG},
+        // Ours, for tests: only with debug=1 in vimp.ini, and only with the "/" (vimp.ini.example says more).
         {"ents", "", "the remote players and cars, and marks over them", DEBUG},
         {"mark", "<text>", "a line in vimp.log with the time and where you are", DEBUG},
         {"clearworld", "[peds | cars]", "the game's own people and cars within 150 m go", DEBUG},
@@ -157,7 +156,7 @@ inline int player(const std::string& arg, const std::map<uint16_t, std::string>&
 }
 
 // What a server says about its chat in info.json (server/src/http.rs):
-//   "vimpChat":{"commands":["passive","pvp","car"],"tp":true}
+//   "vimpChat":{"commands":["passive","pvp","team"],"tp":true}
 // false: it says nothing (an older server); then every command we do not run goes to it, as before.
 struct ServerChat {
     bool listed = false;

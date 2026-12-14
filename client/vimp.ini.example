@@ -123,7 +123,8 @@ car_lead_past_ms=60
 ; before 0.2.7-beta.5. [car N: height as its pose's]
 car_air=pose
 
-; debug=1: debug panel and world marks (pose crosses, a YO tag over you); off for normal play
+; debug=1: debug panel and world marks (pose crosses, a YO tag over you), and the test commands in the chat
+; (/ents, /mark, /controls, /clearworld, /tasks, /scripts; /help lists them); off for normal play
 debug=0
 ; the key that shows and hides them (larp uses F5 to F10; ViceHook F4)
 debug_key=F11
@@ -174,17 +175,15 @@ players_only=1
 ; does. [population:]
 empty_world=1
 ; kill_scripts=<hash or name>,...: the game's own scripts to end whenever they run (the FiveM way: no story or
-; phone scripts in a multiplayer world). vimp.log lists the running ones ("game scripts:"); "scripts" in the chat
-; lists them too. Empty (default): none are ended.
+; phone scripts in a multiplayer world). vimp.log lists the running ones ("game scripts:"); /scripts in the chat
+; (debug=1) lists them too. Empty (default): none are ended.
 kill_scripts=
-; /car [1-4 | 0x<model key>] in the chat: a car in front of you, you at the wheel (car_command=0: off).
-car_command=1
 ; A remote player's car that will not load here is made as this model instead (0: none; its driver is hidden).
 car_fallback=0xAB8A9425D879B1C4
 ; Metres of the game's own cars cleared where a remote player's car appears (0: off).
 car_clear=4
-; "clearworld" in the chat deletes, once, the game's own people and cars within 150 m (also "clearworld peds",
-; "clearworld cars"); never ours, the other players' or their cars', nor a script's mission entities. Every N seconds
+; /clearworld in the chat (debug=1) deletes, once, the game's own people and cars within 150 m (also /clearworld peds,
+; /clearworld cars); never ours, the other players' or their cars', nor a script's mission entities. Every N seconds
 ; on its own with clear_world_every=N (0: only when asked).
 clear_world_every=0
 ; world_sweep=N (seconds; 0: off), with players_only=1 and empty_world=1: what clearworld does, quietly, every N s
