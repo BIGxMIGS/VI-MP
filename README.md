@@ -156,8 +156,10 @@ The vimp.app website and the masterlist live in their own repositories: [VI-MP/w
    your local network, with players and ping), or type `IP:port` in "Direct connect". If it is locked, type its
    password. Press Connect (or Enter, or double click): you land in freeroam.
 
-By default you start in online freeroam with no save game: VI:MP uses a data folder of its own
-(`<larp>\vimp\<name>\data`, cleared of the game's autosaves before each start), so your story save is never touched.
+By default you start in online freeroam from VI:MP's base save, the same for everyone and past the prologue (a new
+game is the prologue, which locks the pause map). VI:MP uses a data folder of its own (`<larp>\vimp\<name>\data`):
+before each start the game's autosaves there are cleared and the base save (`base-save` beside `vimp.exe`) is put back,
+so your story save is never touched. `--new-game` starts from a new game instead, `--save` from your own save.
 The world has only players by default; `players_only=0` in `vimp.ini` brings back the game's own people and
 traffic.
 

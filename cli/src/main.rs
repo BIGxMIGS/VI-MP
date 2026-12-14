@@ -87,11 +87,13 @@ play options:
   --freeroam | --story freeroam (default): the client turns the story off and starts you where the
                        server says; story: your save as it is
   --console x|s        --data DIR --cache DIR   the layer's save and cache folders
-  --save               freeroam starting from your save (default in freeroam: no save game, a data
-                       folder of VI:MP's own, <larp>\\vimp\\<name>\\data or, for VIctory and Darner,
+  --save               freeroam starting from your save (default in freeroam: VI:MP's base save, a
+                       data folder of VI:MP's own, <larp>\\vimp\\<name>\\data or, for VIctory and Darner,
                        %LOCALAPPDATA%\\ViMP\\<layer>\\<name>\\data, made once from the layer's without the
-                       saves; settings and profile kept, the game's autosaves there cleared on every
-                       start, your story is never touched)
+                       saves; settings and profile kept, the game's autosaves there cleared and the
+                       base save (base-save beside vimp.exe, past the prologue, so the pause map
+                       opens) put back on every start; your story is never touched)
+  --new-game           freeroam from a new game instead of the base save (the prologue: no pause map)
   --set KEY=VALUE      any variable for the game (LARP_PERF_OVERLAY=1...)
   --vimp key=value     any client setting of vimp.ini for this start (debug=0, tags=0...)
   --log FILE           the layer's output (default: <folder>\\vimp-play-<name>.log; -2, -3... if in use)
@@ -874,6 +876,8 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     let no_install = a.flag("--no-install");
     let keep_save = a.flag("--save");
     let fresh = a.flag("--fresh") || (freeroam && !keep_save);
+    let new_game = a.flag("--new-game");
+    let mut base_save = false;
     let mut old: Vec<&str> = OLD_PLAY_OPTIONS.iter().copied().filter(|f| a.opt(f).is_some()).collect();
     if a.flag("--no-skip-intro") {
         old.push("--no-skip-intro");
@@ -964,6 +968,21 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
                         return fail(e);
                     }
                 }
+                // A new game is the prologue, and the prologue locks the pause map: everyone starts from the
+                // same save past it instead (base-save beside vimp.exe), put back on every start.
+                if !new_game {
+                    let base = exe_dir().join(BASE_SAVE);
+                    match if dry { Ok(base.is_dir().then_some(0)) } else { put_base_save(&base, &to) } {
+                        Ok(Some(n)) => {
+                            base_save = true;
+                            if n > 0 {
+                                println!("  base save: {n} slot(s) from {}", base.display());
+                            }
+                        }
+                        Ok(None) => println!("  no {} beside vimp.exe: the game starts a new game (the prologue)", BASE_SAVE),
+                        Err(e) => return fail(e),
+                    }
+                }
                 env.insert(var, to.display().to_string());
             }
             // A custom layer: we do not know where it keeps its saves, so it plays from them.
@@ -1009,7 +1028,15 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     println!(
         "server {server} as {} ({})",
         name.as_deref().unwrap_or("?"),
-        if !freeroam { "story" } else if fresh { "freeroam, no save game" } else { "freeroam from your save" }
+        if !freeroam {
+            "story"
+        } else if base_save {
+            "freeroam, VI:MP's base save"
+        } else if fresh {
+            "freeroam, new game"
+        } else {
+            "freeroam from your save"
+        }
     );
     if dry {
         for (k, v) in &env {
@@ -1222,6 +1249,57 @@ fn log_tail(path: &Path, n: usize) -> Vec<String> {
     let text = std::fs::read(path).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
     let lines: Vec<String> = text.lines().map(str::trim_end).filter(|l| !l.is_empty()).map(str::to_string).collect();
     lines[lines.len().saturating_sub(n)..].to_vec()
+}
+
+/// VI:MP's base save, beside vimp.exe: the game's save slot folders (`SARC*~*`), as they are in a data folder.
+const BASE_SAVE: &str = "base-save";
+
+/// Where a data folder keeps the save slots: `7952987A\saves\<user>\<config>` (the game's title id, larp's one
+/// user, the one config). The first one there is used; a data folder the game has not run in yet gets the usual one.
+fn save_slots_dir(data: &Path) -> PathBuf {
+    let saves = data.join("7952987A").join("saves");
+    let first_dir = |d: &Path| -> Option<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        v.sort();
+        v.into_iter().next()
+    };
+    first_dir(&saves)
+        .and_then(|user| first_dir(&user))
+        .unwrap_or_else(|| saves.join("0009000000000001").join("00000000-0000-0000-0000-00007952987a"))
+}
+
+/// Copies the base save's slots (`base`'s `SARC*` folders) into the data folder `data`, over what is there.
+/// None: there is no base save. Some(n): n slots copied.
+fn put_base_save(base: &Path, data: &Path) -> Result<Option<usize>, String> {
+    if !base.is_dir() {
+        return Ok(None);
+    }
+    fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            if e.file_type()?.is_dir() {
+                copy(&e.path(), &to.join(e.file_name()))?;
+            } else {
+                std::fs::copy(e.path(), to.join(e.file_name()))?;
+            }
+        }
+        Ok(())
+    }
+    let slots = save_slots_dir(data);
+    let mut n = 0;
+    let entries = std::fs::read_dir(base).map_err(|e| format!("cannot read {}: {e}", base.display()))?;
+    for e in entries.flatten() {
+        let name = e.file_name();
+        if !name.to_string_lossy().starts_with("SARC") || !e.path().is_dir() {
+            continue;
+        }
+        let to = slots.join(&name);
+        let _ = std::fs::remove_dir_all(&to);
+        copy(&e.path(), &to).map_err(|err| format!("cannot copy the base save to {}: {err}", to.display()))?;
+        n += 1;
+    }
+    Ok(Some(n))
 }
 
 /// A data folder with no save game: a copy of `from` without the save slots (SARC*) and temp files, made once.
@@ -1994,6 +2072,39 @@ mod tests {
         // larp's own data keeps its saves.
         assert!(slots(&from).join("SARC0001~aa").is_dir());
         assert_eq!(clear_saves(&to).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_base_save_goes_where_the_slots_are() {
+        let root = std::env::temp_dir().join(format!("vimp-base-{}-{}", std::process::id(), now_ms()));
+        let (base, data) = (root.join("base-save"), root.join("data"));
+        let slot = base.join("SARC0000~ab").join("v1");
+        std::fs::create_dir_all(&slot).unwrap();
+        std::fs::write(slot.join("0"), "base").unwrap();
+        std::fs::write(base.join("readme.txt"), "not a slot").unwrap();
+        assert_eq!(put_base_save(&root.join("none"), &data).unwrap(), None);
+
+        // A data folder the game never ran in: the usual place.
+        assert_eq!(put_base_save(&base, &data).unwrap(), Some(1));
+        let usual = data.join("7952987A").join("saves").join("0009000000000001").join("00000000-0000-0000-0000-00007952987a");
+        assert_eq!(std::fs::read_to_string(usual.join("SARC0000~ab").join("v1").join("0")).unwrap(), "base");
+        assert!(!usual.join("readme.txt").exists());
+
+        // An autosave over it is cleared and the base save put back as it was.
+        std::fs::write(usual.join("SARC0000~ab").join("v1").join("0"), "played").unwrap();
+        std::fs::create_dir_all(usual.join("SARC0000~ab").join("v2")).unwrap();
+        clear_saves(&data).unwrap();
+        assert_eq!(put_base_save(&base, &data).unwrap(), Some(1));
+        assert_eq!(std::fs::read_to_string(usual.join("SARC0000~ab").join("v1").join("0")).unwrap(), "base");
+        assert!(!usual.join("SARC0000~ab").join("v2").exists());
+
+        // Another user folder already there: the slots go beside its profile.
+        let other = root.join("data2").join("7952987A").join("saves").join("0009000000000002").join("cfg");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("Player~bb"), "profile").unwrap();
+        assert_eq!(put_base_save(&base, &root.join("data2")).unwrap(), Some(1));
+        assert!(other.join("SARC0000~ab").join("v1").join("0").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
