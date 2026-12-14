@@ -402,13 +402,13 @@ veh_lights=1
 ; veh_paint=1: sync custom paint mod items (PAINT1/PAINT2; Kerosene vehcustom). veh_siren=1: send siren flag and fit police parts on copies.
 veh_paint=1
 veh_siren=0
-; veh_wreck=1: a car that blows up in its driver's game blows up in yours too (a copy made of a wreck, quietly). 0 (the
-; default until it is tried in game): it stays whole here, as before.
-veh_wreck=0
+; veh_wreck=1: a car that blows up in its driver's game blows up in yours too (a copy made of a wreck, quietly). 0: it
+; stays whole here, as before.
+veh_wreck=1
 ; car_park=1: a car of yours you leave behind (150 m away for 30 s) stays in everyone's game where it stands, kept by
 ; the server (vimp_vehicle_keep) or driven by the nearest player, and anyone can take its wheel. 0: it goes from the
-; others' games, as before (the default until it is tried in game). An older server: as before.
-car_park=0
+; others' games, as before. An older server: as before.
+car_park=1
 
 ; weapon_give=1: the weapon another player holds is given to their copy here (into its inventory, 120 rounds, with
 ; the game's own function, checked against the dump first), drawn, and put away when they hold none; a weapon this
@@ -461,14 +461,14 @@ melee_react=1
 weapon_drop_sync=1
 ; explosion_sync=1: explosions in your game (grenades, rockets, cars blowing up) are shown in the others' games, and
 ; theirs in yours (fire, sound and shake). explosion_damage (0 to 1, 0 by default) is how much another game's
-; explosion harms here: hits between players already go by the game that had it. 0 (the default until it is tried
-; in game): neither told nor shown.
-explosion_sync=0
+; explosion harms here: hits between players already go by the game that had it. 0: neither told nor
+; shown.
+explosion_sync=1
 explosion_damage=0
 ; world_sync=1: the time and weather the server says (a server with vimp_world on), the same for everyone; a change of
 ; weather comes in over the server's vimp_weather_blend seconds. A resource that sets them itself (vimp-timeweather, a
-; trainer) wins while it does. 0 (the default until it is tried in game): your game keeps its own.
-world_sync=0
+; trainer) wins while it does. 0: your game keeps its own.
+world_sync=1
 ; log_upload=1: a server that keeps its players' logs (vimp_client_logs on) is sent this game's log (vimp.log) while
 ; you play there, for its owner to fix problems; it tells you so in the chat. The log has no password or key in it.
 ; 0: it is never sent. [log: ...]

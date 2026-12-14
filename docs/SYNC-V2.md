@@ -125,8 +125,8 @@ MetaPed category per item; see [`docs/KEROSENE-SYNC.md`](KEROSENE-SYNC.md).
 [`docs/EMOTES-SYNC.md`](EMOTES-SYNC.md)); a pass on driving the ped, measured with the mirror.
 
 **World pass 1 (0.3.0, tests without the game; needs checking in game):** what one player sees, the others see.
-Every part is off by default (client and server) until it is tried in game, then on in the next beta (the sync plan's
-rule); each logs a line a minute with its counters.
+Every part is on by default since 0.3.0-beta.8 (it was off in beta.7) and can be turned off on its own (client
+and server); each logs a line a minute with its counters.
 - Parked cars stay: a car left behind is given to the server (blob PARK) instead of going from the others' games; it
   stays where it stands for `vimp_vehicle_keep` minutes (`car_park`; `cargo test`: `a_car_left_parked_stays_in_everyones_game`).
 - Explosions: each game finds the explosions near it and tells them once (EVENT_EXPLOSION); the others show them
