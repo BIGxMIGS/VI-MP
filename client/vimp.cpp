@@ -1081,7 +1081,12 @@ void loadSettings() {
                           ) == "1";
     {
         const bool traceDefault = g_cfg.dev;
-        const bool traceOn = iniString("trace", traceDefault ? "1" : "0") == "1";
+        // An empty value (the launcher's "Auto") is the default too.
+        const auto orDefault = [](const char* key, const char* def) {
+            std::string v = iniString(key, def);
+            return v.empty() ? std::string(def) : v;
+        };
+        const bool traceOn = orDefault("trace", traceDefault ? "1" : "0") == "1";
         trace::Options to;
         to.enabled = traceOn;
         const std::string traceBase = logBase(g_logName);
@@ -1097,10 +1102,10 @@ void loadSettings() {
             to.minLevel = trace::Level::Debug;
         else
             to.minLevel = trace::Level::Info;
-        int snapHz = std::atoi(iniString("trace_snapshot_hz", g_cfg.debug ? "2" : "0").c_str());
+        int snapHz = std::atoi(orDefault("trace_snapshot_hz", g_cfg.debug ? "2" : "0").c_str());
         if (snapHz < 0) snapHz = g_cfg.debug ? 2 : 0;
         to.snapshotHz = snapHz;
-        to.csvCompat = iniString("trace_csv", g_cfg.vista ? "1" : "0") == "1";
+        to.csvCompat = orDefault("trace_csv", g_cfg.vista ? "1" : "0") == "1";
         trace::configure(to, traceBase);
         trace::setServerClock(logServerTime);
         if (traceOn)

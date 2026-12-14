@@ -789,7 +789,7 @@ fn settings_json(ctx: &Ctx) -> String {
 /// The client's settings the in-game menu (F2) has too, with the client's defaults (chat, the player list, name
 /// tags and blips are not here: the server's resources decide them). The launcher writes them
 /// to larp\mods\vimp.ini, and a running game picks the change up within a second.
-const GAME_SETTINGS: [(&str, &str); 9] = [
+const GAME_SETTINGS: [(&str, &str); 14] = [
     ("debug", "0"),
     ("tag_range", "150"),
     ("ui_scale", "1"),
@@ -799,6 +799,12 @@ const GAME_SETTINGS: [(&str, &str); 9] = [
     ("mic_gain", "1"),
     ("voice_input_device", ""),
     ("voice_output_device", ""),
+    // Advanced: the trace channel (docs/TRACE.md), read when the game starts. "" leaves the client's default.
+    ("trace", ""),
+    ("trace_level", "info"),
+    ("trace_snapshot_hz", ""),
+    ("trace_legacy_log", "1"),
+    ("trace_csv", ""),
 ];
 
 /// The client's vimp.ini: in the mods folder of the game layer the launcher plays with.
@@ -818,6 +824,13 @@ fn check_game_setting(key: &str, value: &str) -> Result<String, String> {
         "debug" | "voice" => Err(format!("{key}: {v} is not 0 or 1")),
         "voice_mode" if v == "ptt" || v == "open" => Ok(v.to_string()),
         "voice_mode" => Err(format!("voice_mode: {v} is not ptt or open")),
+        "trace" | "trace_csv" if v.is_empty() || v == "0" || v == "1" => Ok(v.to_string()),
+        "trace_legacy_log" if v == "0" || v == "1" => Ok(v.to_string()),
+        "trace" | "trace_csv" | "trace_legacy_log" => Err(format!("{key}: {v} is not 0 or 1")),
+        "trace_level" if matches!(v, "error" | "warn" | "info" | "debug") => Ok(v.to_string()),
+        "trace_level" => Err(format!("trace_level: {v} is not error, warn, info or debug")),
+        "trace_snapshot_hz" if v.is_empty() || matches!(v.parse::<u32>(), Ok(0..=20)) => Ok(v.to_string()),
+        "trace_snapshot_hz" => Err(format!("trace_snapshot_hz: {v} is not a number from 0 to 20")),
         "tag_range" => range(10.0, 2000.0),
         "ui_scale" => range(0.5, 3.0),
         "voice_volume" => range(0.0, 2.0),
@@ -1452,6 +1465,8 @@ impl Host {
                     for (k, _) in GAME_SETTINGS {
                         let Some(v) = field(msg, k) else { continue };
                         match check_game_setting(k, &v) {
+                            // "": the client's own default, so the key goes.
+                            Ok(v) if v.is_empty() => changed |= ini.remove("vimp", k),
                             Ok(v) if ini.get("vimp", k).unwrap_or_default() != v => {
                                 ini.set("vimp", k, &v);
                                 changed = true;
@@ -2947,6 +2962,13 @@ mod tests {
         assert_eq!(check_game_setting("voice_input_device", mic), Ok(mic.into()));
         assert_eq!(check_game_setting("voice_output_device", ""), Ok("".into()));
         assert!(check_game_setting("voice_input_device", "a\nb").is_err());
+        assert_eq!(check_game_setting("trace", ""), Ok("".into()));
+        assert_eq!(check_game_setting("trace", "1"), Ok("1".into()));
+        assert!(check_game_setting("trace_legacy_log", "").is_err());
+        assert_eq!(check_game_setting("trace_level", "debug"), Ok("debug".into()));
+        assert!(check_game_setting("trace_level", "all").is_err());
+        assert_eq!(check_game_setting("trace_snapshot_hz", "5"), Ok("5".into()));
+        assert!(check_game_setting("trace_snapshot_hz", "50").is_err());
         assert!(GAME_SETTINGS.iter().all(|(k, d)| check_game_setting(k, d).is_ok()));
     }
 

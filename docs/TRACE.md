@@ -15,6 +15,8 @@ Override with `trace_file=my.events.jsonl`. On a new session the previous trace 
 
 ## Enable
 
+The launcher sets these in Settings > Advanced (an empty value, its Auto, is the default below). They are read when the game starts.
+
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `trace` | `1` when `dev=1`, else `0` | Write JSONL |
