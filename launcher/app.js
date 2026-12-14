@@ -116,6 +116,7 @@
   // the picture at, once it has it (cli/src/window.rs). The same space without one, so the names line up.
   const icon = (s) => (s.icon ? `<span class="sicon" style="background-image:url('${esc(s.icon)}')"></span>` : '<span class="sicon none"></span>');
   // An icon for the design sample (the page opened in a browser, with no host): two letters on a colour.
+  const sampleBanner = (from, to) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient></defs><rect width="1280" height="400" fill="url(#g)"/><circle cx="980" cy="150" r="90" fill="#ffd27a" opacity=".85"/><path d="M0 330 L160 250 300 300 470 210 640 300 800 240 960 310 1120 260 1280 320 V400 H0z" fill="#0b0914" opacity=".55"/></svg>`);
   const sampleIcon = (colour, text) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="${colour}"/><text x="48" y="62" font-family="Arial" font-weight="700" font-size="40" text-anchor="middle" fill="#fff">${text}</text></svg>`);
   // ---- flags: a server's region (sets region "UK") as a small flag before its name --------------------------
   // Drawn here, 30 x 20: Windows has no flag emoji, and the launcher carries no picture files for them. Flags of
@@ -354,6 +355,7 @@
     drawList();
   };
 
+  const bannersAsked = new Set();
   function drawDetail() {
     const s = st.servers.find((x) => x.id === st.sel);
     const d = $('#detail');
@@ -365,8 +367,14 @@
     // Up to 10 names (two columns of five); the ping only when the server gives one.
     const shown = who.slice(0, 10);
     const more = Math.max(s.players || 0, who.length) - shown.length;
+    // Its banner (load_server_banner): `s.banner` is the one it says it has, `s.photo` the picture once the host
+    // has it. Asked for here, once for each, when the server is first looked at: the list does not carry banners.
+    if (s.banner && !s.photo && !bannersAsked.has(`${s.addr}|${s.banner}`)) {
+      bannersAsked.add(`${s.addr}|${s.banner}`);
+      send({ cmd: 'banner', addr: s.addr });
+    }
     d.innerHTML = `
-      <div class="photo" style="${s.photo ? `background-image:url('${esc(s.photo)}')` : ''}"><div class="over"><div class="mode">${esc([m[0], s.language].filter(Boolean).join(' · '))}${s.official ? `<span class="tag official">${esc(t('tag.official'))}</span>` : ''}</div><h2>${esc(s.name)}</h2></div></div>
+      <div class="photo" style="${s.photo ? `background-image:url('${esc(s.photo)}')` : ''}"><div class="over"><div class="mode">${esc([m[0], s.language].filter(Boolean).join(' · '))}${s.official ? `<span class="tag official">${esc(t('tag.official'))}</span>` : ''}</div><div class="title">${s.icon ? icon(s) : ''}<h2>${esc(s.name)}</h2></div></div></div>
       <div class="stripe"><i></i><i></i><i></i></div>
       <div class="body-pane">
         <div class="stats">
@@ -1558,7 +1566,7 @@
       // (the sample's icons: drawn here; a real one is the server's PNG)
       { id: 'home', name: 'Home', addr: '192.168.1.10:7788', sub: '192.168.1.10:7788 · local network', mode: 'free', players: 3, slots: 32, ping: 2, fav: true, recent: true, lan: true, from: 'fav' },
       pub({ id: 'stable', official: true, region: 'US', icon: sampleIcon('#ff4fa3', 'VI'), version: '0.2.8-beta.5', name: 'VI:MP Public Server #1 (Stable)', addr: '201.188.198.177:7788', sub: '201.188.198.177:7788 · internet', mode: 'free', players: 4, slots: 32, ping: 62 }),
-      pub({ id: 'leonida', region: 'GB', icon: sampleIcon('#27d3c3', 'LR'), version: '0.2.8-beta.5', name: 'Leonida Roleplay', addr: '203.0.113.7:7788', sub: '203.0.113.7:7788 · internet', mode: 'rp', language: 'English', players: 48, slots: 64, ping: 38, fav: true, recent: true, from: 'fav',
+      pub({ id: 'leonida', region: 'GB', icon: sampleIcon('#27d3c3', 'LR'), banner: 'sample', photo: sampleBanner('#1b2a6b', '#ff4fa3'), version: '0.2.8-beta.5', name: 'Leonida Roleplay', addr: '203.0.113.7:7788', sub: '203.0.113.7:7788 · internet', mode: 'rp', language: 'English', players: 48, slots: 64, ping: 38, fav: true, recent: true, from: 'fav',
         description: 'Roleplay across all of Leonida. Proximity voice, radio and phone. Bring your character or make one when you arrive.',
         resources: ['pma-voice', 'chat', 'spawnmanager', 'economy', 'jobs', ...Array(18).fill('x')],
         who: [{ name: 'Lucia', ping: 12 }, { name: 'Mateo', ping: 44 }, { name: 'Sofia', ping: 31 }, { name: 'Tomas R.', ping: 58 }, { name: 'Vale', ping: 27 }] }),

@@ -114,6 +114,8 @@ The settings most servers touch (all of them, with defaults, are in
 | `sv_hostname` | `VI:MP` | The name in server lists |
 | `sv_maxclients` | `32` | Most players at once (1 to 255) |
 | `load_server_icon` | none | The picture server lists show before the name: `load_server_icon icon.png`, a file beside the cfg. A square PNG, 16 to 256 pixels a side (96x96 is the usual), 64 KiB at most; another file is refused with a line in the log. The server gives it at `/icon.png`, and info.json says which one it is (`iconVersion`) |
+| `load_server_banner` | none | The wide picture a list shows over the server's details: `load_server_banner banner.png`, a file beside the cfg. A PNG 480 to 1920 pixels wide and 120 to 600 high, at least twice as wide as high (1280x400 is a good one), 512 KiB at most. Given at `/banner.png`; info.json says which one it is (`bannerVersion`), and the launcher asks for it only when a player looks at the server |
+| `sets sv_projectDesc` | none | What the server says of itself, under its banner in the launcher: `sets sv_projectDesc "Serious roleplay, English"` (400 characters at most) |
 | `sets region` | none | Where the server is, as a two-letter country code: `sets region "UK"` (`UK` and `GB` are the same; `EU` works too). The launcher shows its flag before the name. Without it, the country of `sets locale "en-GB"` is used |
 | `sets tags` | none | Shown next to the name in the list. `roleplay` (or `rp`), `racing` or `freeroam` among them sets the mode the launcher shows and filters by |
 | `sets gametype` | none | The mode the launcher shows, when it is not one of those three: shown as written (for example `Survival`). A server that says neither is listed as freeroam |

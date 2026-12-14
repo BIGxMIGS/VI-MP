@@ -31,6 +31,13 @@
 # (96x96 is the usual), 64 KiB at most.
 #load_server_icon icon.png
 
+# The wide picture over the server's details in the list: a PNG beside this file, 480 to 1920 pixels wide,
+# 120 to 600 high, at least twice as wide as high (1280x400 is a good one), 512 KiB at most.
+#load_server_banner banner.png
+
+# What the server says of itself, under that picture (400 characters at most).
+#sets sv_projectDesc "A short description of your server"
+
 # Where the server is: a two-letter country code (UK, DE, US, BR... or EU). The server list shows its flag.
 #sets region "UK"
 

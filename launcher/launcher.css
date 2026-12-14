@@ -108,6 +108,9 @@ td.reg .flag { margin-right: 0; vertical-align: middle; }
 .photo::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(11,9,20,0) 35%, rgba(11,9,20,.92) 100%); }
 .photo .over { position: absolute; left: 26px; right: 26px; bottom: 16px; z-index: 1; }
 .photo .mode { color: var(--aqua); font-size: 14px; }
+.photo .title { display: flex; align-items: flex-end; gap: 12px; margin-top: 2px; }
+.photo .title .sicon { float: none; flex: none; width: 48px; height: 48px; margin: 0 0 3px; border-radius: 8px; box-shadow: 0 0 0 1px rgba(255, 255, 255, .18); }
+.photo .title h2 { min-width: 0; overflow-wrap: anywhere; }
 .photo h2 { font-family: var(--display); font-weight: 900; font-style: italic; text-transform: uppercase; font-size: 46px; line-height: .95; margin-top: 2px; }
 .detail .stripe { height: 5px; margin-right: -8px; overflow: hidden; }
 .body-pane { padding: 20px 26px 0; display: flex; flex-direction: column; gap: 18px; min-height: 0; flex: 1; }

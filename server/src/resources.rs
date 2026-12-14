@@ -374,6 +374,8 @@ pub struct ServerCfg {
     pub endpoints: Vec<String>,
     /// `load_server_icon <file>`: the PNG the server lists show beside the name, relative to the cfg that names it.
     pub icon: Option<PathBuf>,
+    /// `load_server_banner <file>`: the wide PNG the server lists show over its details, relative to the cfg.
+    pub banner: Option<PathBuf>,
 }
 
 impl ServerCfg {
@@ -447,6 +449,7 @@ impl ServerCfg {
                 }
                 ("exec", n) if n >= 2 && depth < 8 => self.exec(&base.join(&w[1]), depth + 1)?,
                 ("load_server_icon", n) if n >= 2 => self.icon = Some(base.join(&w[1])),
+                ("load_server_banner", n) if n >= 2 => self.banner = Some(base.join(&w[1])),
                 ("endpoint_add_udp" | "endpoint_add_tcp", n) if n >= 2 => {
                     if !self.endpoints.contains(&w[1]) {
                         self.endpoints.push(w[1].clone());
