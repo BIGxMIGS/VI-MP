@@ -316,7 +316,11 @@ The main `vimp_*` convars (`set` in `server.cfg`; the `setr` ones are also sent 
 | `vimp_tick_hz` | `20` | Snapshots a second the server sends (10 to 128). With `vimp_relay instant` poses do not wait for it. |
 | `vimp_relay` | `instant` | Poses and events go on as they come (`instant`) or with the next snapshot (`tick`). |
 | `vimp_relay_batch_ms` | `10` | With `instant`: poses within this many ms go on together (0 to 50). |
-| `vimp_pose_hz` (`setr`) | `20` | Poses a second each client sends (10 to 128). The server decides, its players follow; never more than one a frame (a game at 60 fps sends 60), and clients before 0.3.1 stop at 60. Above 60, lower `vimp_delay_ms` too, or the copies are drawn as late as before. |
+| `vimp_sync_hz` (`setr`) | none | Sets every rate below that has no convar of its own, each within its range: `setr vimp_sync_hz 60`. See [docs/SERVER-API.md](docs/SERVER-API.md#sync-rates). |
+| `vimp_pose_hz` (`setr`) | `20` | Poses a second each client sends (10 to 128); the car it drives goes with it. The server decides, its players follow; never more than one a frame (a game at 60 fps sends 60), and clients before 0.3.1 stop at 60. Above 60, lower `vimp_delay_ms` too, or the copies are drawn as late as before. |
+| `vimp_npc_rate` (`setr`) | the client's `npc_rate` (10) | Poses a second of each person (NPC) a player shares (1 to 60). |
+| `vimp_traffic_hz` (`setr`) | `10` | Poses a second of each moving traffic car a player shares (1 to 60). |
+| `vimp_aim_hz` / `vimp_controls_hz` / `vimp_motion_hz` (`setr`) | `5` / `10` / `10` | The aim point while aiming, a car's steering and throttle, and changes of motion (jump, climb, getting in), a second (1 to 60). |
 | `vimp_delay_ms` (`setr`) | the client's `delay_ms` | The least interpolation delay on this server (30 to 400 ms). |
 | `vimp_builtin_ui` (`setr`) | `on` | `off`: VI:MP's own name tags, player list, notices, chat, voice chip and badge are not drawn for this server's players. Each has its own: `vimp_ui_tags`, `vimp_ui_players`, `vimp_ui_notices`, `vimp_ui_chat`, `vimp_ui_voice`, `vimp_ui_badge`. |
 | `vimp_personal` (`setr`) | `on` | `0`: the players' own pages from resources.vimp.app are not shown on this server (their themes still are). See docs/RESOURCES.md. |

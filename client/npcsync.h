@@ -4,7 +4,7 @@
 // nobody but each player's leftovers: 22 to 39 people within 150 m on 2026-12-12) and no two saw the same. FiveM
 // (OneSync) does it with GTA Online's own network objects, which this game does not give us; the idea is the same:
 // - Whose game makes a person drives it: it CLAIMs an ENTITY_PED entity for it, sends its model (APPEARANCE), its
-//   pose (MOVE, npc_rate a second) and its death (HEALTH), and GONE when its game removes it or it is left behind.
+//   pose (MOVE, npc_rate a second, or the server's vimp_npc_rate) and its death (HEALTH), and GONE when its game removes it or it is left behind.
 // - Everyone else makes a copy (a mission entity, as a player's copy) and drives it with the same follow and gait
 //   code as a player's copy. The server passes it to whoever is in range, as any entity.
 // - Only with a server that answers blob HELLO_NPCS (vimp_npc_sync on, the default in 0.2.8+): an older server, or
@@ -47,6 +47,7 @@ struct Mine {
     bool modelSent = false, deadSent = false;
     float prev[3] = {};
     uint64_t prevT = 0, lastMove = 0, claimedAt = 0;
+    double nextMove = 0;  // when its next pose goes (syncrates::due)
     int sentHealth = INT32_MIN;  // the HEALTH node last sent
     uint64_t healthAt = 0;
     uint16_t version[16] = {};   // each node's own version: our health traffic does not move pushNode's one counter
@@ -435,10 +436,12 @@ void step(Ped me, uint64_t now) {
     }
     copiesReact(now);
     unshield(now, false);
-    uint64_t every = static_cast<uint64_t>(1000 / std::max(1, g_cfg.npcRate));
+    // npc_rate a second: the server's (vimp_npc_rate, vimp_sync_hz), else vimp.ini's.
+    double every = g_rates.everyMs(syncrates::kNpc, std::max(1, g_cfg.npcRate));
     for (auto& [local, m] : g.mine) {
-        if (!m.net || now - m.lastMove < every) continue;
+        if (!m.net || now < m.nextMove) continue;
         if (!ENTITY::DOES_ENTITY_EXIST(m.ref)) continue;  // the next scan drops it
+        syncrates::due(m.nextMove, now, every);
         m.lastMove = now;
         if (!m.modelSent) {
             std::vector<uint8_t> d(16, 0);

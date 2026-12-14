@@ -142,6 +142,10 @@ target_compile_options(personal_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(serverui_test serverui_test.cpp)
 target_compile_options(serverui_test PRIVATE /W4 /EHsc /utf-8)
 
+# syncrates_test: syncrates.h (how many times a second each kind of sync data goes, as the server says), no game.
+add_executable(syncrates_test syncrates_test.cpp)
+target_compile_options(syncrates_test PRIVATE /W4 /EHsc /utf-8)
+
 # anim_test: the animation sync's pure decisions (anim.h: motion, jumps, getting in and out, seats, wire data), no game.
 add_executable(anim_test anim_test.cpp)
 target_compile_options(anim_test PRIVATE /W4 /EHsc /utf-8)

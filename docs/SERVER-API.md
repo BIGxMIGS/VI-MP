@@ -355,12 +355,37 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 | `vimp_traffic_handover` | `off` | `on` \| `off` | Experimental traffic vehicle authority handover. |
 | `vimp_crime_sync` | `off` | `on` \| `off` | Experimental wanted/police crime sync (Phase 5). |
 
+### Sync rates
+
+How many times a second each kind of sync data goes out. The server decides and its players follow, whatever
+their `vimp.ini` says (client/syncrates.h). All are replicated (`setr`; the server replicates them even with `set`).
+A kind's own convar wins over `vimp_sync_hz`.
+
+| Convar | Default | Range | What goes at that rate |
+|---|---|---|---|
+| `vimp_sync_hz` | none | | All of the below that have no convar of their own, each kept within its range |
+| `vimp_pose_hz` | `20` | `10..128` | The player's pose, and the car they drive with it |
+| `vimp_npc_rate` | `vimp.ini`'s `npc_rate` (10) | `1..60` | Each person (NPC) the player shares |
+| `vimp_traffic_hz` | `10` | `1..60` | Each moving traffic car the player shares (parked ones: once a second) |
+| `vimp_aim_hz` | `5` | `1..60` | The aim point while aiming |
+| `vimp_controls_hz` | `10` | `1..60` | The steering, throttle and brake of the car the player drives |
+| `vimp_motion_hz` | `10` | `1..60` | At most this many changes of motion (jump, climb, getting in) |
+
+- Never more than one of each a frame: a game at 60 fps sends 60 even when the server asks 128.
+- Poses are sent once (a lost one is not sent again); aim, controls and motion are nodes, sent reliably, so they stop
+  at 60.
+- Clients before 0.3.1 read only `vimp_pose_hz`, up to 60; the rest stay at their defaults there.
+- What it costs, per player (with its IP and UDP headers, ~80 bytes a pose): 128 poses a second are ~80 kbit/s up;
+  each player near you adds as much down, so 32 players at 128 Hz are ~1.4 Mbit/s down each and ~44 Mbit/s out of
+  the server. 24 shared people at 60 Hz are ~900 kbit/s up per player. `tools/netbench` (`--pose-hz`) measures it.
+- Above 60, lower `vimp_delay_ms` too (60, say), or the others are still drawn as late as at 20 Hz.
+  `vimp_tick_hz` need not follow: with `vimp_relay instant` poses go on as they come.
+
 ### Networking, transport, rate limits & logging
 
 | Convar | Default | Units / values | Description |
 |---|---|---|---|
 | `vimp_tick_hz` | `20` | **Hz** (`10..128`) | Server snapshot tick rate. |
-| `vimp_pose_hz` (`setr`) | `20` | **Hz** (`10..128`) | Poses a second each client sends; at most one a frame, clients before 0.3.1 stop at 60. |
 | `vimp_relay` | `instant` | `instant` \| `tick` | Relay player poses immediately (`instant`) or on snapshot ticks. |
 | `vimp_relay_batch_ms` | `10` | **ms** (`0..50`) | Relay coalescing window (`0` = no batching). |
 | `vimp_recv_batch` | `64` | datagrams (`1..1024`) | Max UDP datagrams drained per server loop pass. |

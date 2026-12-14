@@ -371,7 +371,9 @@ uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
     // Its moment on the shared clock: this pose's (it goes out in the same frame), so a receiver plays it there.
     m.t = sharedNow(now);
     m.hasT = true;
-    if (g_myId >= 0 && (!g_motionSentOnce || m != g_motionSent) && now - g_motionSentAt >= 100) {
+    // At most 10 changes a second, or the server's vimp_motion_hz.
+    if (g_myId >= 0 && (!g_motionSentOnce || m != g_motionSent) &&
+        static_cast<double>(now - g_motionSentAt) >= g_rates.everyMs(syncrates::kMotion) - 0.5) {
         if ((m.bits & anim::MB_ENTERING) != (g_motionSent.bits & anim::MB_ENTERING) || m.enterNet != g_motionSent.enterNet)
             logf("motion: %s", (m.bits & anim::MB_ENTERING) ? ("getting into vehicle " + std::to_string(m.enterNet) + " seat " +
                                                               std::to_string(m.enterSeat)).c_str()
@@ -745,7 +747,7 @@ void carControlsBroken(const char* what) {
 // besides (NODE_CONTROLS; a copy takes them for 2 s). Whatever car_controls says: that is about the others' copies
 // here, and theirs may want ours.
 void carControlsOurs(Ped me, uint64_t now) {
-    static uint64_t last = 0, lastSent = 0, lastLog = 0;
+    static uint64_t lastSent = 0, lastLog = 0;
     static std::vector<uint8_t> sent;
     static uint16_t sentFor = 0;
     static int said = 0, slow = 0;
@@ -757,8 +759,9 @@ void carControlsOurs(Ped me, uint64_t now) {
         else if (carFnsReady())
             logf("car controls: on (sending ours; copies: car_controls=%s)", copies);
     }
-    if (!g_cfg.carControlsSend || g_myId < 0 || now - last < 100) return;
-    last = now;
+    static double next = 0;
+    // 10 a second, or the server's vimp_controls_hz.
+    if (!g_cfg.carControlsSend || g_myId < 0 || !syncrates::due(next, now, g_rates.everyMs(syncrates::kControls))) return;
     if (!PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) return;
     Vehicle v = vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE);  // GET_VEHICLE_PED_IS_USING
     if (!v.valid() || pedInSeat(v, -1) != me) return;

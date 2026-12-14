@@ -492,6 +492,13 @@ pub struct Loaded {
 pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     // Existing client sync tuning
     "vimp_pose_hz",
+    // How many times a second each kind of sync data goes (client/syncrates.h)
+    "vimp_sync_hz",
+    "vimp_npc_rate",
+    "vimp_traffic_hz",
+    "vimp_aim_hz",
+    "vimp_controls_hz",
+    "vimp_motion_hz",
     "vimp_delay_ms",
     "vimp_delay_max_ms",
     "vimp_catchup_rate",

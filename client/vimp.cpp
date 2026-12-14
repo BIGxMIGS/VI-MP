@@ -57,6 +57,7 @@
 #include "logup.h"
 #include "crashlog.h"
 #include "pausecalc.h"
+#include "syncrates.h"
 
 #pragma comment(lib, "ws2_32.lib")
 
@@ -1348,6 +1349,8 @@ std::map<uint16_t, Remote> g_remotes;
 uint64_t g_lastHello = 0, g_lastPose = 0, g_lastPong = 0;
 double g_nextPose = 0;  // when our next pose goes: every g_poseEvery ms on average, whatever the frame rate
 // The server may set both with replicated convars (setr in its server.cfg), so its players need not touch vimp.ini:
+//   vimp_sync_hz, vimp_pose_hz, vimp_npc_rate, vimp_traffic_hz, vimp_aim_hz, vimp_controls_hz, vimp_motion_hz: how
+//                          many times a second each kind goes (syncrates.h, g_rates). For our pose:
 //   vimp_pose_hz  10..128: how often we send our pose (default 20, 50 ms). 30: 33 ms, the copies 17 ms fresher; 60: one
 //                          a frame at 60 fps; 128: one every 7.8 ms (never more than one a frame: a player at 60 fps
 //                          sends 60 whatever the server asks, at 10 fps 10). Up to 30 until 0.2.8, up to 60 until 0.3.1.
@@ -1358,6 +1361,8 @@ double g_nextPose = 0;  // when our next pose goes: every g_poseEvery ms on aver
 // Read once a second (applyServerSync); back to 50 ms and vimp.ini's delay when the server sets none.
 int g_poseMs = 50;          // that interval rounded, for the delay (jitter.h)
 double g_poseEvery = 50.0;  // and exact: 128 Hz is 7.8125 ms, not 8 (125 Hz)
+// What the server says each kind of sync data goes at (syncrates.h: vimp_sync_hz, vimp_pose_hz, vimp_npc_rate...).
+syncrates::Rates g_rates = syncrates::read([](const char*) { return std::string(); });
 int g_iniDelayMs = -1;    // vimp.ini's delay_ms, kept while a server's vimp_delay_ms is in force
 float g_iniCatchup = -1;  // vimp.ini's catchup_rate, kept while a server's vimp_catchup_rate is in force
 float g_iniTrim = -1;     // vimp.ini's trim_max_m, kept while a server's vimp_trim_max_m is in force
@@ -1590,11 +1595,17 @@ void applyServerSync(uint64_t now) {
     if (now < g_syncReadAt) return;
     g_syncReadAt = now + 1000;
     applyServerUi();
-    int hz = convarInt("vimp_pose_hz", 10, 128);
-    double every = hz > 0 ? 1000.0 / hz : 50.0;
+    syncrates::Rates rates = syncrates::read([](const char* name) { return scripts::serverConvar(name); });
+    if (rates != g_rates) {
+        std::string set = syncrates::list(rates);
+        logf("sync: rates a second from the server: %s", set.empty() ? "none (the defaults)" : set.c_str());
+        g_rates = rates;
+    }
+    int hz = g_rates.hz[syncrates::kPose];
+    double every = g_rates.everyMs(syncrates::kPose);
     if (every != g_poseEvery) {
-        logf("sync: poses %d a second, every %.1f ms (%s; at most one a frame)", hz > 0 ? hz : 20, every,
-             hz > 0 ? "server's vimp_pose_hz" : "default");
+        logf("sync: poses %d a second, every %.1f ms (%s; at most one a frame)", hz, every,
+             g_rates.server[syncrates::kPose] ? "the server's" : "default");
         g_poseEvery = every;
         g_poseMs = std::max(1, static_cast<int>(every + 0.5));
     }
@@ -6101,17 +6112,16 @@ void sendStage2(Ped me, uint64_t now) {
     if (weapon) aiming = g_ownAim.step(vh::invoke<BOOL>(0xB41E31626C906982ull, player) != 0, now);
     else g_ownAim.drop();
     uint64_t packedW = (weapon & ~(1ull << 63)) | (aiming ? 1ull << 63 : 0);
-    // While aiming, the aim point goes too (21 bytes), 5 times a second: the copy turns to face it.
-    static uint64_t lastAimSent = 0;
+    // While aiming, the aim point goes too (21 bytes), 5 times a second (vimp_aim_hz): the copy turns to face it.
+    static double nextAim = 0;
     float aimP[3] = {};
     if (aiming) aimPoint(aimP);
-    bool aimDue = aiming && now - lastAimSent >= 200;
+    bool aimDue = aiming && syncrates::due(nextAim, now, g_rates.everyMs(syncrates::kAim));
     if (connected && (packedW != g_sentWeapon || aimDue)) {
         std::vector<uint8_t> d(aiming ? 21 : 9, 0);
         std::memcpy(d.data(), &weapon, 8);
         d[8] = aiming ? 1 : 0;
         if (aiming) std::memcpy(d.data() + 9, aimP, 12);
-        lastAimSent = now;
         pushNode(static_cast<uint16_t>(g_myId), NODE_WEAPON, d);
         static int logged = 0;
         if (logged++ < 20) logf("our weapon 0x%016llX%s", (unsigned long long)weapon, aiming ? " (aiming)" : "");
