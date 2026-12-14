@@ -184,9 +184,26 @@ struct HttpInfo {
     version: String,
     /// The resources it runs.
     resources: Vec<String>,
+    /// Where it says it is (`sets region "UK"`, else the country of `sets locale "en-GB"`): an ISO 3166-1 two-letter
+    /// code in capitals, "" when it says neither or something else.
+    region: String,
     /// Its mode for the list, from its public convars (`sets gametype`, `sets tags`): "rp", "free", "races" or its
     /// own word; "" when it says neither.
     mode: String,
+}
+
+/// A region as a server wrote it, as an ISO 3166-1 alpha-2 code in capitals: "gb", "UK" (the usual word for GB)
+/// and "en-GB" or "en_GB" (a locale: its country) all give "GB". Anything that is not two letters gives "".
+fn region_of(said: &str) -> String {
+    let said = said.trim();
+    let code = said.rsplit(['-', '_']).next().unwrap_or(said).trim().to_ascii_uppercase();
+    if code.len() != 2 || !code.bytes().all(|c| c.is_ascii_uppercase()) {
+        return String::new();
+    }
+    match code.as_str() {
+        "UK" => "GB".to_string(),
+        _ => code,
+    }
 }
 
 /// A server's mode from what it says of itself. A known word in `gametype`, else in `tags`, gives one of the
@@ -223,8 +240,14 @@ fn parse_info(body: &str) -> HttpInfo {
         _ => Vec::new(),
     };
     let var = |k: &str| j.get("vars").and_then(|v| v.str(k)).unwrap_or("");
+    // Its region; a locale counts only for its country ("en-GB"), not alone ("en").
+    let region = match region_of(var("region")) {
+        r if !r.is_empty() => r,
+        _ if var("locale").contains(['-', '_']) => region_of(var("locale")),
+        _ => String::new(),
+    };
     let mode = mode_of(var("gametype"), var("tags"));
-    HttpInfo { version, resources, mode }
+    HttpInfo { version, resources, region, mode }
 }
 
 /// The info.json of the servers that answered, asked in parallel, and remembered (10 minutes; 1 minute when it
@@ -510,6 +533,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
                 _ => String::new(),
             };
             let other_version = !version.is_empty() && version != update::current();
+            let region = http.map(|i| i.region.as_str()).unwrap_or("");
             // Its own word (sets gametype / sets tags); a server that says nothing is freeroam.
             let mode = http.map(|i| i.mode.as_str()).filter(|m| !m.is_empty()).unwrap_or("free");
             let name = match &r.label {
@@ -519,7 +543,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
             format!(
                 "{{\"id\":{a},\"addr\":{a},\"name\":{},\"sub\":{},\"mode\":{},\"players\":{players},\"slots\":{slots},\"ping\":{ping},\
                  \"fav\":{},\"manual\":{},\"recent\":{},\"public\":{},\"official\":{},\"from\":\"{}\",\"local\":{here},\"lan\":{lan},\"locked\":{locked},\
-                 \"version\":{},\"otherVersion\":{other_version},\"description\":{},\"resources\":[{resources}],\"who\":[{who}]}}",
+                 \"version\":{},\"otherVersion\":{other_version},\"description\":{},\"region\":\"{region}\",\"resources\":[{resources}],\"who\":[{who}]}}",
                 jstr(&name),
                 jstr(&format!("{} · {place}", r.addr)),
                 jstr(mode),
@@ -2563,7 +2587,18 @@ mod tests {
     #[test]
     fn server_http_documents() {
         let i = parse_info(r#"{"enhancedHostSupport":false,"resources":["vimp-trainer","",7,"he\u0001llo"],"server":"VI:MP 0.2.8-beta.6","vars":{"sv_maxClients":"32"},"version":0}"#);
-        assert_eq!(i, HttpInfo { version: "0.2.8-beta.6".into(), resources: vec!["vimp-trainer".into(), "hello".into()], mode: String::new() });
+        assert_eq!(i, HttpInfo { version: "0.2.8-beta.6".into(), resources: vec!["vimp-trainer".into(), "hello".into()], region: String::new(), mode: String::new() });
+        // The region: a two-letter code, UK for GB, or a locale's country.
+        let region = |vars: &str| parse_info(&format!(r#"{{"server":"VI:MP 0.3.0","vars":{{{vars}}}}}"#)).region;
+        assert_eq!(region(r#""region":"UK""#), "GB");
+        assert_eq!(region(r#""region":" de ""#), "DE");
+        assert_eq!(region(r#""locale":"en-GB""#), "GB");
+        assert_eq!(region(r#""locale":"pt_BR""#), "BR");
+        assert_eq!(region(r#""locale":"en""#), "");
+        assert_eq!(region(r#""region":"FR","locale":"en-US""#), "FR");
+        assert_eq!(region(r#""region":"United Kingdom""#), "");
+        assert_eq!(region(r#""region":"<b""#), "");
+        assert_eq!(region(r#""tags":"rp""#), "");
         // The mode: a known word in gametype, else in tags; another gametype as it comes.
         let mode = |vars: &str| parse_info(&format!(r#"{{"server":"VI:MP 0.3.0","vars":{{{vars}}}}}"#)).mode;
         assert_eq!(mode(r#""tags":"roleplay, english""#), "rp");
