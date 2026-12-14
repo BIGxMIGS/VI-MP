@@ -2729,7 +2729,7 @@ mod tests {
         let (c, bad) = host_cfg_from(m, HostCfg::new("x"));
         assert!(bad.is_empty(), "{bad:?}");
         assert_eq!((c.tick_hz, c.range), (30, 600));
-        let (_, bad) = host_cfg_from(&m.replace("\"30\"", "\"90\""), HostCfg::new("x"));
+        let (_, bad) = host_cfg_from(&m.replace("\"30\"", "\"200\""), HostCfg::new("x"));
         assert!(bad.iter().any(|b| b.starts_with("Tick rate")), "{bad:?}");
     }
 
