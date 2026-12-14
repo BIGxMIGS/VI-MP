@@ -4,7 +4,7 @@
 
 <p align="center">
   <b>Multiplayer for GTA VI, in the spirit of FiveM and alt:V.</b><br>
-  <a href="https://github.com/bcortezf/VI-MP/releases">Download</a> &middot;
+  <a href="https://github.com/VI-MP/VI-MP/releases">Download</a> &middot;
   <a href="https://vimp.app">vimp.app</a> &middot;
   <a href="https://discord.gg/PAAVfqVw6M">Discord</a> &middot;
   <a href="https://fluxer.gg/d1mOVKb1">Fluxer</a> &middot;
@@ -144,7 +144,7 @@ The vimp.app website and the masterlist live in their own repositories: [VI-MP/w
 ```
 
 1. Download the latest `VI-MP-v<version>-windows-x64.zip` from
-   [Releases](https://github.com/bcortezf/VI-MP/releases) and unzip it anywhere, for example `C:\Games\VI-MP`.
+   [Releases](https://github.com/VI-MP/VI-MP/releases) and unzip it anywhere, for example `C:\Games\VI-MP`.
    Keep the files together.
 2. Double-click `vimp.exe`. The first time, a quick setup asks which build you play with (larp, VIctory or Darner),
    its folder, the game exe if the build does not know it, and your player name. Later: Settings > Run quick setup.
@@ -191,7 +191,7 @@ Every option, with its default and what it does, is in [client/vimp.ini.example]
 | Stable (default) | `main` | a normal release, `v0.2.8` | everyone |
 | Beta | `develop` | a pre-release, `v0.2.8-beta.1`, `-beta.2`... | testers who pick Beta |
 
-A release of VI:MP updates itself from this repo's [GitHub releases](https://github.com/bcortezf/VI-MP/releases).
+A release of VI:MP updates itself from this repo's [GitHub releases](https://github.com/VI-MP/VI-MP/releases).
 When the window opens it asks for the latest release of its channel; if it is newer, it downloads its
 `*-windows-x64.zip` (checking its SHA-256 against GitHub's digest and the release's `SHA256SUMS.txt`), puts the new
 files beside `vimp.exe` and restarts. Your `config.ini`, the client's `vimp.ini` and the files already in the
@@ -466,12 +466,12 @@ VI-MP/
 ```text
   Discord ....... https://discord.gg/PAAVfqVw6M
   Fluxer ........ https://fluxer.gg/d1mOVKb1
-  GitHub ........ https://github.com/bcortezf/VI-MP
+  GitHub ........ https://github.com/VI-MP/VI-MP
   Website ....... https://vimp.app
 ```
 
 The same links are in the launcher's footer. Bugs and ideas go to
-[GitHub issues](https://github.com/bcortezf/VI-MP/issues); security problems as
+[GitHub issues](https://github.com/VI-MP/VI-MP/issues); security problems as
 [docs/SECURITY.md](docs/SECURITY.md) says, not in a public issue.
 
 The launcher speaks English, Español, Português (Brasil), Français and Deutsch. Another language is one JSON file:

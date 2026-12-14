@@ -32,7 +32,7 @@
             "name": "Git repository",
             "description": "The VI:MP repository the server is built from.",
             "env_variable": "GIT_REPO",
-            "default_value": "https://github.com/bcortezf/VI-MP.git",
+            "default_value": "https://github.com/VI-MP/VI-MP.git",
             "user_viewable": true,
             "user_editable": true,
             "rules": "required|string|max:256",

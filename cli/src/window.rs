@@ -40,7 +40,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const LINKS: [(&str, &str); 3] = [
     ("discord", "https://discord.gg/PAAVfqVw6M"),
     ("fluxer", "https://fluxer.gg/d1mOVKb1"),
-    ("github", "https://github.com/bcortezf/VI-MP"),
+    ("github", "https://github.com/VI-MP/VI-MP"),
 ];
 
 fn link_url(name: &str) -> Option<&'static str> {
@@ -2609,7 +2609,7 @@ mod tests {
     fn only_listed_links_open() {
         assert_eq!(link_url("discord"), Some("https://discord.gg/PAAVfqVw6M"));
         assert_eq!(link_url("fluxer"), Some("https://fluxer.gg/d1mOVKb1"));
-        assert_eq!(link_url("github"), Some("https://github.com/bcortezf/VI-MP"));
+        assert_eq!(link_url("github"), Some("https://github.com/VI-MP/VI-MP"));
         assert_eq!(link_url("https://example.com"), None);
         assert_eq!(link_url(""), None);
         assert!(LINKS.iter().all(|(_, url)| url.starts_with("https://")));
