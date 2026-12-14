@@ -76,7 +76,6 @@ struct Settings {
     std::string name;
     uint64_t model = 0x32EDCFD0174003E8ull;  // a_m_m_aa_bigshot_beachpop_mixed_high_00
     follow::Mode move = follow::LEAD;        // move=lead (default, best in the autotest), blend, task, set
-    bool tags = true;
     float tagHeight = 1.0f;
     int delayMs = 70;                        // interpolation delay (with adaptive_delay: the least); 120 before 0.2.7-beta.5
     bool adaptiveDelay = true;               // adaptive_delay=1: each sender drawn as far behind as its poses need (jitter.h)
@@ -254,8 +253,6 @@ struct Settings {
     bool aimSync = true;                     // aim_sync=0: an aiming copy is only turned to the aim, its weapon stays down
     bool shotTask = false;                   // shot_task=1: an aiming copy fires its own weapon (weapon task), not our bullet
     int aimExtrapMs = 80;                    // aim_extrap_ms: ahead along the last two aim points (0: as received)
-    // Players on the map (blips.h).
-    bool playerBlips = true;                 // player_blips=0: no blip of our own on other players (a resource may add them)
     // Where a copy is drawn between its poses (interp.h).
     bool interpHermite = true;               // interp=hermite (default): a curve through the poses and their speeds; linear: as before
     // A world with no one but players (population.h).
@@ -915,7 +912,6 @@ void loadSettings() {
     g_cfg.meleeNpc = iniString("melee_npc", "1") != "0";
     g_cfg.respawnMs = std::clamp(std::atoi(iniString("respawn_ms", "400").c_str()), 0, 1500);
     g_cfg.copyHealthFloor = std::clamp(std::atoi(iniString("copy_health_floor", "100").c_str()), 0, 200);
-    g_cfg.playerBlips = iniString("player_blips", "1") != "0";
     g_cfg.personalDir = iniString("personal_dir", "");
     g_cfg.personalPages = iniString("personal_pages", "1") != "0";
     g_cfg.theme = iniString("theme", "");
@@ -1065,7 +1061,6 @@ void loadSettings() {
     g_cfg.aimSync = iniString("aim_sync", "1") != "0";
     g_cfg.aimExtrapMs = std::clamp(std::atoi(iniString("aim_extrap_ms", "80").c_str()), 0, 250);
     g_cfg.shotTask = iniString("shot_task", "0") == "1";
-    g_cfg.tags = iniString("tags", "1") != "0";
     g_cfg.tagHeight = static_cast<float>(std::atof(iniString("tag_height", "1.0").c_str()));
     g_cfg.delayMs = std::atoi(iniString("delay_ms", "70").c_str());
     g_cfg.adaptiveDelay = iniString("adaptive_delay", "1") != "0";
@@ -1381,7 +1376,7 @@ struct Remote {
     jitter::Delay delay;
     bool stale = false;                // no news for 5 s: its copy is gone, its record kept until news comes again
     uint64_t staleSince = 0;
-    // player_blips (blips.h): the map blip on its copy, and the copy it is on.
+    // blips.h: the map blip on its copy, and the copy it is on.
     int blip = 0;
     Ped blipPed;
 };
@@ -1560,7 +1555,7 @@ serverui::Off g_srvUi;
 void applyServerUi() {
     serverui::Off o = serverui::read([](const char* name) { return scripts::serverConvar(name); });
     if (o == g_srvUi) return;
-    if (o.any()) logf("ui: this server turned off: %s (its vimp_builtin_ui / vimp_ui_* convars)", o.list().c_str());
+    if (o.any()) logf("ui: off on this server: %s (resources it does not run, or its vimp_builtin_ui / vimp_ui_* convars)", o.list().c_str());
     else logf("ui: every part of the interface is back (no server turns one off)");
     g_srvUi = o;
 }
@@ -7849,7 +7844,7 @@ void scriptMain() {
         env.pauseMenu = []() { return pausekeep::menuUp(); };
         // Convars the client sets for its resources (vimp_client_*): what it already does itself.
         env.clientConvar = [](const std::string& name) -> std::string {
-            if (name == "vimp_client_player_blips") return g_cfg.playerBlips ? "1" : "0";
+            (void)name;  // none now (vimp_client_player_blips went with the playerblips script)
             return std::string();
         };
         env.enabled = g_cfg.scripts;

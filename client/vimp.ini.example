@@ -22,8 +22,8 @@ model=auto
 fallback_model=32EDCFD0174003E8
 ; lead: walk orders aimed further ahead and a faster walk animation while behind (best in the game autotest: 1.0 m avg, never placed). blend: also a velocity (broke the gait in game). task: walk orders only. set: placed every frame.
 move=lead
-; Name tags over remote players (1/0) and how high above their position.
-tags=1
+; How high above a remote player's position their name tag is drawn (the server's playernames resource turns the
+; tags on for everyone; there is no switch here).
 tag_height=1.0
 ; How far behind real time remote players are shown, to smooth them out (with adaptive_delay: the least). 70 since
 ; 0.2.7-beta.5, with servers that send poses on as they come (vimp_relay instant); 120 before.
@@ -149,12 +149,9 @@ tag_range=150
 ; Name tag timing in ms (-200 to 200). Turning the camera, tags that trail their players need more, tags that
 ; run ahead less; 0 draws them with the camera as the game reports it. The settings menu changes it live.
 tag_lead_ms=33
-; The player list, top right (1/0), and the key that shows and hides it.
-players_list=1
+; The key that shows and hides the player list, top right (the list is there while the server runs its playerlist
+; resource).
 players_key=F3
-; Corner notices when the connection drops or comes back, and for /car and dropped weapons (1/0). Who joins and
-; who leaves the server is in the chat; a player going out of range is still in the list, as far.
-notices=1
 ; Everything bigger or smaller (0.5 to 3).
 ui_scale=1
 ; The settings menu (a letter or F1-F24). It and the launcher's Settings write the keys above and below here,
@@ -265,8 +262,8 @@ car_spin_pull=4
 ; car_spin_write=1: also give the copy that spin as its angular velocity (SET_ENTITY_ANGULAR_VELOCITY), as 0.2.9-beta.4
 ; did. Off by default: while it was written on a copy nearby, players could not get out of their own cars.
 car_spin_write=0
-; Text chat (1/0) and the key that opens it: Enter (default), a letter, a digit or F1-F24.
-chat=1
+; The key that opens the text chat: Enter (default), a letter, a digit or F1-F24. The chat is there while the server
+; runs its chat resource: the server decides, there is no switch here.
 ; chat_font_warm=1: the font of what players type is loaded as you join a server, not in the frame the first line of
 ; chat is drawn (that frame stood still 549 ms in a test). 0: as before. [ui: chat font loaded ahead in N ms]
 chat_font_warm=1
@@ -549,11 +546,7 @@ respawn_ms=400
 ; the same. 0: the copy gets their own health, as before. [death: ... copy_health_floor]
 copy_health_floor=100
 
-; player_blips=1: every other player near enough to have a copy here (vimp_range, 300 m by default) has a blip on the
-; minimap and the pause map, on their copy (it follows them and goes when they leave). The blip has no name (this game
-; names blips after its own players only); the tag over the copy does. The playerblips resource adds none while this
-; is on. 0: none of our own (the playerblips resource, if the server runs it, adds them). [blips:]
-player_blips=1
+; Player blips (minimap and pause map) are on while the server runs its playerblips resource: no switch here. [blips:]
 
 ; Your own resources from resources.vimp.app (docs/RESOURCES.md, "Your own pages and theme"). The launcher says
 ; where it installs them (VIMP_PERSONAL_DIR); personal_dir= points at another folder. personal_pages=0: none of your

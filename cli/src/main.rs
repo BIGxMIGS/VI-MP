@@ -99,7 +99,7 @@ play options:
                        opens) put back on every start; your story is never touched)
   --new-game           freeroam from a new game instead of the base save (the prologue: no pause map)
   --set KEY=VALUE      any variable for the game (LARP_PERF_OVERLAY=1...)
-  --vimp key=value     any client setting of vimp.ini for this start (debug=0, tags=0...)
+  --vimp key=value     any client setting of vimp.ini for this start (debug=0, ui_scale=1.25...)
   --log FILE           the layer's output (default: <folder>\\vimp-play-<name>.log; -2, -3... if in use)
   --wait               stay until the game ends (a launcher can then stop it by stopping vimp)
   --no-install         start without copying the client (nor taking it out after)

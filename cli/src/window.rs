@@ -786,15 +786,12 @@ fn settings_json(ctx: &Ctx) -> String {
     format!("{{{}}}", fields.join(","))
 }
 
-/// The client's settings the in-game menu (F2) has too, with the client's defaults. The launcher writes them
+/// The client's settings the in-game menu (F2) has too, with the client's defaults (chat, the player list, name
+/// tags and blips are not here: the server's resources decide them). The launcher writes them
 /// to larp\mods\vimp.ini, and a running game picks the change up within a second.
-const GAME_SETTINGS: [(&str, &str); 13] = [
+const GAME_SETTINGS: [(&str, &str); 9] = [
     ("debug", "0"),
-    ("tags", "1"),
     ("tag_range", "150"),
-    ("players_list", "1"),
-    ("notices", "1"),
-    ("chat", "1"),
     ("ui_scale", "1"),
     ("voice", "1"),
     ("voice_mode", "ptt"),
@@ -817,8 +814,8 @@ fn check_game_setting(key: &str, value: &str) -> Result<String, String> {
         _ => Err(format!("{key}: {v} is not a number from {lo} to {hi}")),
     };
     match key {
-        "debug" | "tags" | "players_list" | "notices" | "chat" | "voice" if v == "0" || v == "1" => Ok(v.to_string()),
-        "debug" | "tags" | "players_list" | "notices" | "chat" | "voice" => Err(format!("{key}: {v} is not 0 or 1")),
+        "debug" | "voice" if v == "0" || v == "1" => Ok(v.to_string()),
+        "debug" | "voice" => Err(format!("{key}: {v} is not 0 or 1")),
         "voice_mode" if v == "ptt" || v == "open" => Ok(v.to_string()),
         "voice_mode" => Err(format!("voice_mode: {v} is not ptt or open")),
         "tag_range" => range(10.0, 2000.0),

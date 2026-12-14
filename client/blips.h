@@ -1,13 +1,12 @@
-// player_blips=1 (default): every other player whose copy is here has a blip on the minimap and the pause map, the
-// game's own companion blip attached to the copy (it follows the copy by itself). A copy made again (death, a new
-// model, coming back into range) is another ped and gets a new blip; a copy that goes takes its blip with it
-// (deletePed calls dropBlip). A player out of range (vimp_range, 300 m by default) has no copy here, so no blip.
+// While the server runs its playerblips resource (serverui.h: vimp_features), every other player whose copy is
+// here has a blip on the minimap and the pause map, the game's own companion blip attached to the copy (it follows
+// the copy by itself). A copy made again (death, a new model, coming back into range) is another ped and gets a new
+// blip; a copy that goes takes its blip with it (deletePed calls dropBlip). A player out of range (vimp_range, 300 m
+// by default) has no copy here, so no blip. The server decides: a player has no switch for it, and the resource has
+// no script of its own, so nobody ever has two blips.
 //
 // The blip carries no name: this game names a blip only after one of its own players (SET_BLIP_NAME_TO_PLAYER_NAME),
 // and a copy is a ped, not a player of the game. The name tag over the copy (ui.h) says who it is.
-//
-// The playerblips resource does the same from Lua; it reads the client convar vimp_client_player_blips and adds
-// nothing while this is on, so a player never has two blips.
 //
 // Taken from vimp (gecko-vimp), https://github.com/Geckomacabre/vimp, commit c4a47fe,
 // crates/vimp-asi/src/game.rs (`blip_entity`, `remove_blip`: BLIP_ADD_FOR_ENTITY with the style and arguments the
@@ -43,28 +42,20 @@ bool guardedExists(int blip, bool& out) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
+// The server's word (its playerblips resource, or setr vimp_ui_blips off), checked at every step: it may start or
+// stop the resource while we play. With it off every blip goes.
 bool on() {
-    if (g_on >= 0) return g_on == 1;
-    g_on = 0;
-    if (!g_cfg.playerBlips) {
-        logf("blips: off (player_blips=0)");
-        return false;
+    const bool want = !g_srvUi.part[serverui::kBlips] && nativeExists(kAddForEntity);
+    if (g_on == (want ? 1 : 0)) return want;
+    g_on = want ? 1 : 0;
+    if (want) {
+        logf("blips: on (the server runs playerblips): every other player's copy has a blip on the minimap and the map");
+    } else {
+        logf("blips: off (%s)", g_srvUi.part[serverui::kBlips] ? "the server does not run playerblips" : "BLIP_ADD_FOR_ENTITY is not in this game");
+        for (auto& [id, rm] : g_remotes)
+            if (rm.blip) dropBlip(rm);
     }
-    if (!nativeExists(kAddForEntity)) {
-        logf("blips: off: BLIP_ADD_FOR_ENTITY is not in this game");
-        return false;
-    }
-    g_on = 1;
-    logf("blips: on (player_blips=1): every other player's copy has a blip on the minimap and the map");
-    return true;
-}
-
-// player_blips changed while playing (the settings menu): checked again, and with it off every blip goes.
-void apply() {
-    g_on = -1;
-    if (g_cfg.playerBlips) return;
-    for (auto& [id, rm] : g_remotes)
-        if (rm.blip) dropBlip(rm);
+    return want;
 }
 
 // Twice a second: a blip on every player copy that has none, and none left on a copy that is gone.

@@ -199,8 +199,6 @@ Opt keyRow(const char* key, const char* group, const char* label, const char* hi
 // changing g_cfg here is enough, unless `apply` says what else to do.
 void debugRows(std::vector<Opt>& o) {
     const char* P = "Players and world";
-    o.push_back(dtoggle("player_blips", P, "Player blips", "A blip on every other player's copy (minimap and map).",
-                        &g_cfg.playerBlips, [] { pblips::apply(); }));
     o.push_back(dtoggle("players_only", P, "Players only", "None of the game's own people or traffic.", &g_cfg.playersOnly,
                         [] { if (g_cfg.playersOnly) population::emptyWorld(); }));
     o.push_back(dtoggle("empty_world", P, "Empty world", "No people, traffic or parked cars over the whole map (with players_only=1).",
@@ -299,17 +297,11 @@ std::vector<Opt>& opts() {
     if (!o.empty()) return o;
     o.push_back(toggle("debug", "Interface", "Debug panel", "The network and sync panel, top left, and the world marks.",
                        &g_cfg.debug, [](bool on) { if (on) g_debugShown = true; }));
-    o.push_back(toggle("tags", "Interface", "Name tags", "Names, health and state over other players.", &g_cfg.tags));
     o.push_back(number("tag_range", "Interface", "Name tag distance", "Players further away get no tag.", &ui::s.tagRange,
                        numbers({50, 100, 150, 250, 500}, metresLabel)));
     o.push_back(number("tag_lead_ms", "Interface", "Name tag timing",
                        "Turn the camera: if the tags trail their players, raise it; if they run ahead, lower it.",
                        &ui::s.leadMs, numbers({-100, -67, -33, 0, 17, 33, 50, 67, 100, 133}, msLabel)));
-    o.push_back(toggle("players_list", "Interface", "Player list", "Top right; its key shows and hides it.", &ui::s.list,
-                       [](bool on) { if (on) ui::g_listShown = true; }));
-    o.push_back(toggle("notices", "Interface", "Notices", "When the link drops or comes back, and for drops.",
-                       &ui::s.notices));
-    o.push_back(toggle("chat", "Interface", "Text chat", "Off: no chat lines and Enter does nothing.", &ui::g_chatOn));
     {
         Opt c{"chat_style", "Interface", "Chat look", "New: plates, wrapped lines, times and commands. Classic: as before.",
               {{"new", "New"}, {"classic", "Classic"}}, false, false};

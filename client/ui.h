@@ -22,17 +22,13 @@ namespace ui {
 
 // ---- settings (read once, from vimp.ini or VIMP_*) --------------------------------------------------
 struct UiSettings {
-    bool list = true;            // players_list=0: no list
     int listKey = VK_F3;         // players_key=F3
     float tagRange = 150.0f;     // tag_range: no tag past this many metres
-    bool notices = true;         // notices=0: no toasts
     float scale = 1.0f;          // ui_scale: everything bigger or smaller
     float leadMs = 33.0f;        // tag_lead_ms: the name tags' timing (see "tag timing" below)
 } s;
 
 void load() {
-    s.list = iniString("players_list", "1") != "0";
-    s.notices = iniString("notices", "1") != "0";
     s.tagRange = static_cast<float>(std::atof(iniString("tag_range", "150").c_str()));
     s.scale = static_cast<float>(std::atof(iniString("ui_scale", "1").c_str()));
     if (s.scale < 0.5f || s.scale > 3.0f) s.scale = 1.0f;
@@ -40,8 +36,8 @@ void load() {
     std::string k = iniString("players_key", "F3");
     int fnum = (k.size() > 1 && (k[0] == 'F' || k[0] == 'f')) ? std::atoi(k.c_str() + 1) : 0;
     if (fnum >= 1 && fnum <= 24) s.listKey = VK_F1 + fnum - 1;
-    logf("ui: list %d (key F%d), tag range %.0f m, tag lead %.0f ms, notices %d, scale %.2f", (int)s.list,
-         s.listKey - VK_F1 + 1, s.tagRange, s.leadMs, (int)s.notices, s.scale);
+    logf("ui: list key F%d, tag range %.0f m, tag lead %.0f ms, scale %.2f", s.listKey - VK_F1 + 1, s.tagRange, s.leadMs,
+         s.scale);
 }
 
 // ---- the game window and text width ---------------------------------------------------------------
@@ -103,7 +99,7 @@ uint64_t g_linkSince = 0;
 
 // A notice: `strong` (a name) then the rest, with the colour of its slanted edge. Also in vimp.log.
 void notice(const std::string& strong, const std::string& rest, uint32_t colour) {
-    if (s.notices && !g_srvUi.part[serverui::kNotices]) kit::notify(strong, rest, colour);
+    if (!g_srvUi.part[serverui::kNotices]) kit::notify(strong, rest, colour);
     logf("ui: %s%s%s", strong.c_str(), strong.empty() ? "" : " ", rest.c_str());
 }
 
@@ -508,7 +504,7 @@ void badge(uint64_t now) {
 struct Row { uint16_t id; std::string name; float dist; const Remote* rm; };
 
 void playerList(const std::vector<Row>& rows, bool meValid) {
-    if (!s.list || !g_listShown || g_srvUi.part[serverui::kPlayers]) return;
+    if (!g_listShown || g_srvUi.part[serverui::kPlayers]) return;  // the server's playerlist resource (serverui.h)
     std::vector<kit::RowView> out;
     if (meValid && g_myId >= 0) {
         kit::RowView me;
@@ -581,11 +577,10 @@ wchar_t g_dead = 0;                    // a dead key (´ ¨ ` ^ ~) waiting for i
 int g_chatKey = VK_RETURN;             // chat_key=Enter (Enter, a letter, a digit or F1-F24)
 DWORD g_chatClosingKey = 0;            // the key that sent or closed it, still held: the game must not get it
 int g_chatHoldFrames = 0;              // and a few frames after it is let go
-bool g_chatOn = true;                  // chat=0: no chat at all (the settings menu turns it on and off)
 bool g_menuOpen = false;               // the settings menu (settings.h) has the keyboard
 bool g_consoleOpen = false;            // the F8 console (console.h) has it
-// The chat as it is now: the player's own switch, and the server's (serverui.h, vimp_ui_chat).
-bool chatOn() { return g_chatOn && !g_srvUi.part[serverui::kChat]; }
+// The chat as it is now: the server's to decide (serverui.h: its chat resource, vimp_ui_chat). No switch of the player's.
+bool chatOn() { return !g_srvUi.part[serverui::kChat]; }
 
 size_t utf8Count(const std::string& s) {
     size_t n = 0;
@@ -855,7 +850,6 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
 }
 
 void chatLoad() {
-    g_chatOn = iniString("chat", "1") != "0";
     std::string k = iniString("chat_key", "Enter");
     std::string lower;
     for (char c : k) lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -863,13 +857,13 @@ void chatLoad() {
     else if (k.size() == 1 && std::isalnum(static_cast<unsigned char>(k[0]))) g_chatKey = std::toupper(static_cast<unsigned char>(k[0]));
     else if (k.size() > 1 && (k[0] == 'F' || k[0] == 'f') && std::atoi(k.c_str() + 1) >= 1 && std::atoi(k.c_str() + 1) <= 24)
         g_chatKey = VK_F1 + std::atoi(k.c_str() + 1) - 1;
-    keyboardHandlerRegister(onKey);  // always: the settings menu may turn the chat on later
+    keyboardHandlerRegister(onKey);  // always: the server may start its chat resource later
     g_chatNew = iniString("chat_style", "new") != "classic";
     g_chatLines = std::clamp(std::atoi(iniString("chat_lines", "7").c_str()), 1, 30);
     g_chatLinesTyping = std::clamp(std::atoi(iniString("chat_lines_typing", "12").c_str()), 1, 40);
     g_chatUnknownSend = iniString("chat_unknown_send", "0") == "1";
     g_chatCommands = iniString("chat_commands", "1") != "0";
-    logf("ui: chat %d (key %s), style %s, %d lines (%d typing), commands %d%s", (int)g_chatOn, k.c_str(),
+    logf("ui: chat key %s, style %s, %d lines (%d typing), commands %d%s", k.c_str(),
          g_chatNew ? "new" : "classic", g_chatLines, g_chatLinesTyping, (int)g_chatCommands,
          g_chatUnknownSend ? ", unknown commands sent to the server" : "");
 }
@@ -1015,7 +1009,7 @@ int draw(Ped me, bool meValid, uint64_t now) {
         for (auto& o : order) still = still || o.second == it->first;
         it = still ? std::next(it) : g_heads.erase(it);
     }
-    const bool tagsOn = g_cfg.tags && !g_srvUi.part[serverui::kTags] && !g_pauseHud;  // ours, and the server's (serverui.h)
+    const bool tagsOn = !g_srvUi.part[serverui::kTags] && !g_pauseHud;  // the server's playernames resource (serverui.h)
     if ((tagsOn || (g_extraTags && !g_pauseHud)) && meValid) {
         Cam cam = frameCamera();
         if (g_extraTags && !g_pauseHud) g_extraTags(mePos, cam, now);  // under the player tags
