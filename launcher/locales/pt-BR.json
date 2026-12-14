@@ -456,5 +456,10 @@
   "set.news": "Novidades do VI:MP",
   "set.news.hint": "A aba Novidades, do vimp.app: versões, eventos e manutenções. Desligado: o launcher não as pede.",
   "opt.news.on": "Mostrar",
-  "opt.news.off": "Desligado"
+  "opt.news.off": "Desligado",
+  "set.discord": "Discord",
+  "set.discord.hint": "Seu perfil do Discord mostra o VI:MP enquanto o launcher está aberto, e o servidor em que você joga com um botão Entrar para seus amigos. Privado: só o VI:MP, nunca o servidor.",
+  "opt.discord.on": "Mostrar o servidor",
+  "opt.discord.private": "Privado",
+  "opt.discord.off": "Desligado"
 }

@@ -456,5 +456,10 @@
   "set.news": "VI:MP news",
   "set.news.hint": "The News tab, from vimp.app: releases, events and maintenance. Off: the launcher does not ask for them.",
   "opt.news.on": "Show",
-  "opt.news.off": "Off"
+  "opt.news.off": "Off",
+  "set.discord": "Discord",
+  "set.discord.hint": "Your Discord profile shows VI:MP while the launcher is open, and the server you play on with a Join button for your friends. Private: VI:MP only, never the server.",
+  "opt.discord.on": "Show the server",
+  "opt.discord.private": "Private",
+  "opt.discord.off": "Off"
 }

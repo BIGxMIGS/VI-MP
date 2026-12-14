@@ -456,5 +456,10 @@
   "set.news": "Actualités VI:MP",
   "set.news.hint": "L’onglet Actualités, depuis vimp.app : versions, événements et maintenances. Désactivé : le launcher ne les demande pas.",
   "opt.news.on": "Afficher",
-  "opt.news.off": "Désactivé"
+  "opt.news.off": "Désactivé",
+  "set.discord": "Discord",
+  "set.discord.hint": "Votre profil Discord affiche VI:MP quand le launcher est ouvert, et le serveur où vous jouez avec un bouton Rejoindre pour vos amis. Privé : VI:MP seulement, jamais le serveur.",
+  "opt.discord.on": "Afficher le serveur",
+  "opt.discord.private": "Privé",
+  "opt.discord.off": "Désactivé"
 }

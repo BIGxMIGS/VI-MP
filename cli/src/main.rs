@@ -16,6 +16,8 @@
 #[cfg(windows)]
 mod audio;
 mod client_digest;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod discord;
 mod hostcfg;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod hub;
@@ -441,6 +443,12 @@ fn mods_cleanup() -> Vec<String> {
         Ok(r) => r.lines(),
         Err(e) => vec![e],
     }
+}
+
+/// Whether a game VI:MP started still runs: someone alive (the guard, or a `vimp play` starting) holds the client.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn game_running() -> bool {
+    mods_guard().in_use(&modguard::alive)
 }
 
 /// Ctrl+C or a closed console while `vimp play` holds the client and the guard does not yet: take it out.

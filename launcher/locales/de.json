@@ -456,5 +456,10 @@
   "set.news": "VI:MP-Neuigkeiten",
   "set.news.hint": "Der Tab Neuigkeiten, von vimp.app: Versionen, Events und Wartungen. Aus: Der Launcher fragt nicht danach.",
   "opt.news.on": "Anzeigen",
-  "opt.news.off": "Aus"
+  "opt.news.off": "Aus",
+  "set.discord": "Discord",
+  "set.discord.hint": "Dein Discord-Profil zeigt VI:MP, solange der Launcher offen ist, und den Server, auf dem du spielst, mit einem Beitreten-Knopf für deine Freunde. Privat: nur VI:MP, nie der Server.",
+  "opt.discord.on": "Server zeigen",
+  "opt.discord.private": "Privat",
+  "opt.discord.off": "Aus"
 }

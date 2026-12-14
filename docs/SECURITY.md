@@ -86,6 +86,23 @@ in `server.cfg`); versions without it never contact the masterlist.
   IP address and lists it, with those fields, for anyone to see. `sv_masterUrl` in `server.cfg` sends it to another
   `http(s)://` address instead.
 
+#### Discord presence
+
+- **What it is**: while the launcher is open, `vimp.exe` tells the Discord app on your own PC what to show on your
+  profile, through Discord's local pipe (`\\.\pipe\discord-ipc-0`), not over the network (`cli/src/discord.rs`). It
+  says: that you are in the launcher; or that you play, with the server's name, its players, how long, and a Join
+  button to `https://vimp.app/join/<server address>`; or that you host a server, with its name. Discord then shows
+  this to the people who can see your profile. Discord itself shows buttons to others only, never to you.
+- A server on a private or local address (`192.168.x.x`, `10.x.x.x`, `127.0.0.1`, a name without a dot...) gets no
+  Join button: nobody outside could reach it. Its name still shows.
+- No account, token or password is involved, and nothing is read back from Discord. With Discord closed, the
+  launcher looks for the pipe again every 30 seconds and does nothing else.
+- While you play, the launcher asks the server itself for its name and players every 30 seconds (the same UDP
+  "info" request as the server list).
+- **Settings > Profile > Discord**: "Show the server" (the default), "Private" (VI:MP only, never which server, and
+  no requests to the server for it) or "Off" (the pipe is closed and nothing is sent). In `config.ini`:
+  `discord = private` or `discord = off`.
+
 Nothing else is contacted: no analytics, no telemetry, no crash reporting, no accounts.
 
 ### Mod loading into the game

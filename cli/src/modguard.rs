@@ -191,6 +191,11 @@ impl Guard {
         std::fs::write(&self.manifest, m.text()).map_err(|e| format!("cannot write {}: {e}", self.manifest.display()))
     }
 
+    /// Whether a live session holds the client: a game VI:MP started still runs. Reads only, no lock.
+    pub fn in_use(&self, alive: &dyn Fn(&Session) -> bool) -> bool {
+        self.load().sessions.iter().any(alive)
+    }
+
     /// Whether the manifest lists `dst` (we put it there and it is not out yet).
     pub fn records(&self, dst: &Path) -> bool {
         self.load().records(dst)
@@ -553,6 +558,20 @@ mod tests {
         // The second ends.
         assert_eq!(g.release(B, &|_| true).unwrap().removed, vec![mods.join("vimp.asi")]);
         assert!(!mods.join("vimp.asi").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn in_use_while_a_live_session_holds_the_client() {
+        let d = tmp("inuse");
+        let mods = d.join("mods");
+        let g = Guard::new(d.join("mods-installed.txt"));
+        assert!(!g.in_use(&|_| true), "no manifest: no game");
+        g.prepare(&[Want { dst: mods.join("vimp.asi"), existing_is_ours: true }], A, &|_| true).unwrap();
+        assert!(g.in_use(&|_| true));
+        assert!(!g.in_use(&|s| *s != A), "its process is gone");
+        g.release(A, &|_| true).unwrap();
+        assert!(!g.in_use(&|_| true));
         let _ = std::fs::remove_dir_all(&d);
     }
 
