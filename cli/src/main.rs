@@ -109,7 +109,7 @@ play options:
                        starts the game's own
 Graphics and controls are the layer's own: set them in its menu (larp's F10) or its settings.ini, as when
 it starts by itself. VI:MP passes none of its own; what VODKA's launcher hands the game at each start
-(output resolution, console) is passed as it would. --set passes a layer variable. Intro movies are always
+(output resolution, console, vsync, tearing) is passed as it would. --set passes a layer variable. Intro movies are always
 skipped: larp and its forks get the game's own -skipToIIS as its first argument (a game that ignores it
 plays them).
 ";
@@ -949,7 +949,7 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     let mut env: BTreeMap<String, String> = BTreeMap::new();
     let inherited = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     // Only where the layer keeps its data, and what its own launcher hands it at each start (VODKA's output
-    // resolution): graphics, controls and the rest are its own settings (its F10 menu, settings.ini), never a
+    // resolution, vsync and tearing): graphics, controls and the rest are its own settings (its F10 menu, settings.ini), never a
     // default of VI:MP's.
     let mut defaults: Vec<(&str, String)> = Vec::new();
     if let Some(d) = rt.default_data() {
@@ -958,9 +958,8 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     if let Some(c) = rt.default_cache() {
         defaults.push(("CACHE_DIR", c.display().to_string()));
     }
-    if let Some(r) = &chosen.resolution {
-        defaults.push(("RESOLUTION", r.clone()));
-    }
+    // What VODKA's launcher sets at each start: output resolution, vsync and tearing.
+    defaults.extend(chosen.vars());
     for (k, v) in defaults {
         if let Some(var) = rt.var(k) {
             if inherited(&var).is_none() {

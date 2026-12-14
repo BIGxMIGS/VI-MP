@@ -426,6 +426,10 @@ pub struct LauncherChoices {
     pub resolution: Option<String>,
     /// "s" or "x".
     pub console: Option<String>,
+    /// `launch.vsync`: on is `<PREFIX>VSYNC=1`, as VODKA's launcher passes it.
+    pub vsync: Option<bool>,
+    /// `launch.allowTearing`: off is `<PREFIX>NO_TEARING=1`.
+    pub allow_tearing: Option<bool>,
 }
 
 impl LauncherChoices {
@@ -443,7 +447,36 @@ impl LauncherChoices {
             "series-x" | "x" => Some("x".to_string()),
             _ => None,
         });
-        LauncherChoices { resolution, console }
+        LauncherChoices { resolution, console, vsync: json_bool(launch, "vsync"), allow_tearing: json_bool(launch, "allowTearing") }
+    }
+
+    /// The layer variables (by their common names) these choices become, as VODKA's launcher sets them: only the
+    /// ones it sets, so the layer's default stays for the rest.
+    pub fn vars(&self) -> Vec<(&'static str, String)> {
+        let mut v = Vec::new();
+        if let Some(r) = &self.resolution {
+            v.push(("RESOLUTION", r.clone()));
+        }
+        if self.vsync == Some(true) {
+            v.push(("VSYNC", "1".to_string()));
+        }
+        if self.allow_tearing == Some(false) {
+            v.push(("NO_TEARING", "1".to_string()));
+        }
+        v
+    }
+}
+
+/// The first `"key": true|false` in a JSON text.
+fn json_bool(text: &str, key: &str) -> Option<bool> {
+    let at = text.find(&format!("\"{key}\""))? + key.len() + 2;
+    let rest = text[at..].trim_start().strip_prefix(':')?.trim_start();
+    if rest.starts_with("true") {
+        Some(true)
+    } else if rest.starts_with("false") {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -484,8 +517,15 @@ mod tests {
         let c = LauncherChoices::from_vodka(t);
         assert_eq!(c.resolution.as_deref(), Some("1920x1080"));
         assert_eq!(c.console.as_deref(), Some("s"));
-        let t = r#"{ "launch": { "console": "series-x", "resolution": "default" } }"#;
-        assert_eq!(LauncherChoices::from_vodka(t), LauncherChoices { resolution: None, console: Some("x".into()) });
+        assert_eq!((c.vsync, c.allow_tearing), (None, None));
+        assert_eq!(c.vars(), vec![("RESOLUTION", "1920x1080".to_string())]);
+        let t = r#"{ "launch": { "console": "series-x", "resolution": "default", "allowTearing": false, "vsync": true } }"#;
+        let c = LauncherChoices::from_vodka(t);
+        assert_eq!((c.resolution.as_deref(), c.console.as_deref()), (None, Some("x")));
+        assert_eq!(c.vars(), vec![("VSYNC", "1".to_string()), ("NO_TEARING", "1".to_string())]);
+        let c = LauncherChoices::from_vodka(r#"{ "launch": { "allowTearing": true, "vsync": false } }"#);
+        assert_eq!((c.vsync, c.allow_tearing), (Some(false), Some(true)));
+        assert!(c.vars().is_empty());
         assert_eq!(LauncherChoices::from_vodka(r#"{ "launch": { "resolution": "" } }"#), LauncherChoices::default());
         assert_eq!(LauncherChoices::from_vodka("not json"), LauncherChoices::default());
     }
