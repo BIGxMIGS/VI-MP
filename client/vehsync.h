@@ -73,6 +73,7 @@ struct Copy {
     uint64_t busyUntil = 0, saidAt = 0;
     Entity seats[4] = {};
     bool seatsRead = false, weIn = false;
+    bool wrecked = false;  // blown up here because its driver's blew up (veh_wreck)
 };
 std::map<uint16_t, Copy> g_copies;
 std::map<uint16_t, uint16_t> g_playerCar;  // remote player -> the vehicle its VEHICLE node last named (0: none)
@@ -358,6 +359,24 @@ void forget(uint16_t net) {
     g_copies.erase(net);
 }
 
+// Blown up in its driver's game (IS_ENTITY_DEAD on a vehicle: wrecked, burnt out).
+bool isWreck(Vehicle v, bool& dead) {
+    __try {
+        dead = ENTITY::IS_ENTITY_DEAD(v) != FALSE;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// A copy blown up as its driver's was: loud, or quiet for a copy just made of a wreck (it blew up before we came).
+bool blowUp(Vehicle v, bool quiet) {
+    __try {
+        ENTITY::SET_ENTITY_INVINCIBLE(v, FALSE);
+        vh::invoke<void>(0x13A896288A231261ull, v, quiet ? FALSE : TRUE, quiet ? TRUE : FALSE, Entity{});  // EXPLODE_VEHICLE
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool g_wreckBroken = false;
+
 // We joined again: other entities.
 void reset() {
     g_known.clear();
@@ -422,6 +441,9 @@ void ours(Ped me, uint64_t now) {
             }
         }
         if (g_cfg.vehSiren) st.flags = static_cast<uint8_t>(st.flags | vehstate::kSiren);
+        st.flags2 = 0;
+        bool dead = false;
+        if (g_cfg.vehWreck && !g_wreckBroken && isWreck(mv.veh, dead) && dead) st.flags2 |= vehstate::kWrecked;
         if (!(k.read == mv.veh)) {
             k.read = mv.veh;
             logf("veh state: ours (vehicle %u) first reading: %s, preset 0x%08X", mv.net, partsText(st).c_str(), st.preset);
@@ -618,6 +640,21 @@ void copies(Ped me, uint64_t now) {
             if (!readPaint(c.v, pri, sec) || pri != st.paintPri || sec != st.paintSec) applyPaint(c.v, st.paintPri, st.paintSec);
         }
         if ((st.flags & vehstate::kSiren) && g_cfg.vehSiren && now - c.since >= 1500) applySiren(c.v);
+        bool wreck = (st.flags2 & vehstate::kWrecked) && g_cfg.vehWreck && !g_wreckBroken;
+        if (wreck && !c.wrecked && now - c.since >= 1500) {
+            c.wrecked = true;
+            bool quiet = now - c.since < 3000;  // the copy was made of a wreck
+            Vector3 at = ENTITY::GET_ENTITY_COORDS(c.v, FALSE);
+            boom::theirs(at.x, at.y, at.z, now);  // its explosion here is not ours to tell
+            if (!blowUp(c.v, quiet)) {
+                g_wreckBroken = true;
+                logf("veh state: wrecks off: EXPLODE_VEHICLE failed (guarded)");
+            } else {
+                logf("veh state: vehicle %u blew up in its driver's game: blown up here%s", net, quiet ? " (quietly: a wreck when made)" : "");
+            }
+        }
+        if (!wreck) c.wrecked = false;
+        if (c.wrecked) continue;  // a wreck is left as it is
         repairAndBreak(net, c, k->second.st, now);
         lightUp(net, c, k->second.st.flags, now);
     }

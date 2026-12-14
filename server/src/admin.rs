@@ -4,13 +4,38 @@
 
 use crate::Core;
 
-pub const COMMANDS: &[&str] = &["kick", "ban", "unban", "banlist"];
+pub const COMMANDS: &[&str] = &["kick", "ban", "unban", "banlist", "worldtime", "worldweather", "worldscale"];
 
 /// Runs `words` (the command and its arguments) for `by`; the lines to answer with.
 pub fn run(core: &mut Core, words: &[String], by: &str) -> Vec<String> {
     let args = &words[1.min(words.len())..];
     let player = |core: &Core, a: &String| a.parse::<u16>().ok().filter(|&id| core.known_name(id).is_some());
     match words.first().map(|w| w.to_ascii_lowercase()).as_deref() {
+        // vimp_world: the clock and weather every game shows.
+        Some("worldtime") => {
+            let Some((h, m)) = args.first().and_then(|a| crate::world::Clock::parse_time(a)) else {
+                let (h, m, _) = core.clock.time(core.now());
+                return vec![format!("usage: worldtime HH:MM (it is {h:02}:{m:02})")];
+            };
+            core.set_world_time(h, m);
+            vec![format!("the time is {h:02}:{m:02} in every game")]
+        }
+        Some("worldweather") => {
+            let Some(w) = args.first() else {
+                let now = if core.clock.weather_name.is_empty() { "each game's own".into() } else { core.clock.weather_name.clone() };
+                return vec![format!("usage: worldweather <id, such as am_sunny or am_rain> | none (now: {now})")];
+            };
+            let w = if w.eq_ignore_ascii_case("none") { "" } else { w.as_str() };
+            core.set_world_weather(w);
+            vec![if w.is_empty() { "each game keeps its own weather".into() } else { format!("the weather is {w} in every game") }]
+        }
+        Some("worldscale") => {
+            let Some(ms) = args.first().and_then(|a| a.parse::<u16>().ok()) else {
+                return vec!["usage: worldscale <real ms a game minute lasts; 2000 the game's own, 0 stands still>".into()];
+            };
+            core.set_world_scale(ms);
+            vec![if ms == 0 { "the clock stands still".into() } else { format!("a game minute lasts {ms} ms") }]
+        }
         Some("kick") => {
             let Some(first) = args.first() else { return vec!["usage: kick <id> [reason]".into()] };
             let Some(id) = player(core, first) else { return vec![format!("no player {first}")] };

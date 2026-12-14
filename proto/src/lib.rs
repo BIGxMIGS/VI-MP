@@ -158,6 +158,9 @@ pub const EVENT_SHOOT: u8 = 4;
 pub const EVENT_MELEE: u8 = 5;
 /// Reserved: scenario / emote hash replay on copies (design: docs/EMOTES-SYNC.md). Not sent by clients yet.
 pub const EVENT_SCENARIO: u8 = 6;
+/// On a player, from its owner: an explosion its game had near it (see `explosion`). The others' games show it (fire,
+/// sound, shake) where it was. An older client ignores the kind; an older server passes it on as any event.
+pub const EVENT_EXPLOSION: u8 = 7;
 
 // MOTION node: one exclusive state (the pose flags stay as they were).
 pub const MOTION_IDLE: u8 = 0;
@@ -975,6 +978,21 @@ pub fn shot(target: [f32; 3]) -> Vec<u8> {
 pub fn read_shot(d: &[u8]) -> Option<[f32; 3]> {
     let f = |i: usize| -> Option<f32> { Some(f32::from_le_bytes(d.get(i * 4..i * 4 + 4)?.try_into().ok()?)) };
     Some([f(0)?, f(1)?, f(2)?])
+}
+
+/// EXPLOSION event data: f32 x, y, z where it was, i32 the game's explosion type (-1: not known), u8 flags (bit 0:
+/// a vehicle blew up there).
+pub fn explosion(at: [f32; 3], kind: i32, flags: u8) -> Vec<u8> {
+    let mut v: Vec<u8> = at.iter().flat_map(|v| v.to_le_bytes()).collect();
+    v.extend_from_slice(&kind.to_le_bytes());
+    v.push(flags);
+    v
+}
+
+pub fn read_explosion(d: &[u8]) -> Option<([f32; 3], i32, u8)> {
+    let at = read_shot(d)?;
+    let kind = i32::from_le_bytes(d.get(12..16)?.try_into().ok()?);
+    Some((at, kind, *d.get(16)?))
 }
 
 /// VEHICLE node and ENTER_VEHICLE event data: the vehicle's net id (0: on foot) and the seat

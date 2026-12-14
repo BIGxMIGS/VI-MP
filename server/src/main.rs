@@ -173,6 +173,35 @@ fn config() -> (String, Config, Opts) {
                         _ => log(&format!("server.cfg: vimp_npc_damage {d} is not on or off: keeping {}", if c.npc_damage { "on" } else { "off" })),
                     }
                 }
+                if let Some(v) = cfg.var("vimp_vehicle_keep").filter(|s| !s.trim().is_empty()) {
+                    match v.trim().parse::<u64>() {
+                        Ok(m) if m <= 7 * 24 * 60 => c.vehicle_keep_ms = m * 60_000,
+                        _ => log(&format!("server.cfg: vimp_vehicle_keep {v} is not a number of minutes (0: until the server stops): keeping {}", c.vehicle_keep_ms / 60_000)),
+                    }
+                }
+                if let Some(d) = cfg.var("vimp_world").filter(|s| !s.trim().is_empty()) {
+                    match d.trim().to_ascii_lowercase().as_str() {
+                        "on" | "1" | "true" | "yes" => c.world = true,
+                        "off" | "0" | "false" | "no" => c.world = false,
+                        _ => log(&format!("server.cfg: vimp_world {d} is not on or off: keeping {}", if c.world { "on" } else { "off" })),
+                    }
+                }
+                if let Some(v) = cfg.var("vimp_time").filter(|s| !s.trim().is_empty()) {
+                    match vimp_server::world::Clock::parse_time(&v) {
+                        Some(t) => c.world_time = t,
+                        None => log(&format!("server.cfg: vimp_time {v} is not HH:MM: keeping {:02}:{:02}", c.world_time.0, c.world_time.1)),
+                    }
+                }
+                if let Some(v) = cfg.var("vimp_time_scale").filter(|s| !s.trim().is_empty()) {
+                    match v.trim().parse::<u16>() {
+                        Ok(ms) => c.world_ms_per_minute = ms,
+                        _ => log(&format!("server.cfg: vimp_time_scale {v} is not the real ms a game minute lasts (2000 the game's own, 0 stands still): keeping {}", c.world_ms_per_minute)),
+                    }
+                }
+                if let Some(v) = cfg.var("vimp_weather") {
+                    let v = v.trim();
+                    c.world_weather = if v.eq_ignore_ascii_case("none") { String::new() } else { v.to_string() };
+                }
                 if let Some(v) = cfg.var("vimp_npc_max").filter(|s| !s.trim().is_empty()) {
                     match v.trim().parse::<usize>() {
                         Ok(n) if (1..=vimp_server::MAX_NPC_CLAIMS).contains(&n) => c.npc_max = n,

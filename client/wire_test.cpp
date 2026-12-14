@@ -380,6 +380,20 @@ void vehStateChecks() {
           "veh state: a window back is a repair, one missing on both sides is not");
     check(vehstate::health(1.f) == 250 && vehstate::health(0.f) == 0 && vehstate::health(0.5f) == 125 && vehstate::health(1000.f) == 250,
           "veh state: health 0..1 to 0..250");
+    // Wrecked: one byte after the rest, read back; an older reader (11 or 19 bytes) gets the same state but the flag.
+    vehstate::State wreck, wback;
+    wreck.flags2 = vehstate::kWrecked;
+    std::vector<uint8_t> wd = vehstate::data(wreck);
+    check(wd.size() == vehstate::kSize + 1 && wd.back() == vehstate::kWrecked && vehstate::read(wd, wback) && wback == wreck,
+          "veh state: wrecked, 12 bytes both ways");
+    check(vehstate::differs(whole, wreck) && !vehstate::intact(wreck), "veh state: a wreck is sent and is not intact");
+    wreck.paintPri = 0x11223344u;
+    wreck.flags = vehstate::kPaintKnown;  // as data() sends it
+    wd = vehstate::data(wreck);
+    check(wd.size() == vehstate::kSizePaint + 1 && vehstate::read(wd, wback) && wback == wreck, "veh state: wrecked after the paint");
+    vehstate::State plain;
+    check(vehstate::data(plain).size() == vehstate::kSize && vehstate::read(vehstate::data(plain), wback) && wback.flags2 == 0,
+          "veh state: not wrecked, the 11 bytes as before");
 }
 
 // latent.h alone (the same cases as proto/src/latent.rs): whole, at the rate, and bad pieces dropped.

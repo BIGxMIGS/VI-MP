@@ -1243,6 +1243,68 @@ mod handover {
         assert_eq!(w.core.vehicle_owner(car), Some((idb, 2)));
     }
 
+    /// A leaves its car behind (KIND_PARK): with no one within reach the server keeps it where it stands and
+    /// everyone still sees it; A takes the wheel again later. With someone near, they take it. Not while A drives.
+    #[test]
+    fn a_car_left_parked_stays_in_everyones_game() {
+        let xs = [0.0, 200.0];
+        let (mut w, ids, car) = setup(Conditions::bad(0.10), 21, &xs);
+        let (a, b) = (ids[0], ids[1]);
+        let ida = w.id(a);
+        w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert!(w.cl[a].blobs.iter().any(|(k, body)| *k == blob::KIND_HELLO_VEHICLES && body.first() == Some(&blob::VEHICLES_PARK)), "the server says it takes PARK");
+        // Parking while at the wheel does nothing.
+        w.cl[a].send_blob(blob::KIND_PARK, &blob::park(car));
+        w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car), Some((ida, 0)));
+        // A gets out and walks off: it parks the car, and the server keeps it.
+        w.cl[a].set_node(ida, NODE_VEHICLE, vehicle(0, 0));
+        w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        w.cl[a].send_blob(blob::KIND_PARK, &blob::park(car));
+        w.run(1500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car), Some((0, 1)), "{:?}", w.core.log);
+        assert_eq!(w.cl[a].owners.get(&car), Some(&(0, 1)), "A is told");
+        assert!(w.cl[b].remotes.contains_key(&car), "B still sees it");
+        assert!(w.core.log.iter().any(|l| l.contains("left it parked")));
+        // Much later (within vimp_vehicle_keep) it is still there; A takes the wheel again.
+        w.run(60_000, |w| tick(w, &ids, &xs, car, 1.0, &[a]));
+        assert_eq!(w.core.vehicle_owner(car), Some((0, 1)));
+        w.cl[a].request_seat(car, -1, true);
+        w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car), Some((ida, 2)));
+
+        // Someone within reach: they take it.
+        let xs = [0.0, 60.0];
+        let (mut w, ids, car) = setup(Conditions::PERFECT, 22, &xs);
+        let (a, b) = (ids[0], ids[1]);
+        let (ida, idb) = (w.id(a), w.id(b));
+        w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        w.cl[a].set_node(ida, NODE_VEHICLE, vehicle(0, 0));
+        w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        w.cl[a].send_blob(blob::KIND_PARK, &blob::park(car));
+        w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb));
+    }
+
+    /// A kept vehicle goes after vimp_vehicle_keep, for everyone.
+    #[test]
+    fn a_kept_car_goes_after_vimp_vehicle_keep() {
+        let xs = [0.0, 200.0];
+        let (mut w, ids, car) = setup(Conditions::PERFECT, 23, &xs);
+        w.core.cfg.vehicle_keep_ms = 10_000;
+        let (a, b) = (ids[0], ids[1]);
+        let ida = w.id(a);
+        w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        w.cl[a].set_node(ida, NODE_VEHICLE, vehicle(0, 0));
+        w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        w.cl[a].send_blob(blob::KIND_PARK, &blob::park(car));
+        w.run(5_000, |w| tick(w, &ids, &xs, car, 1.0, &[a]));
+        assert_eq!(w.core.vehicle_owner(car), Some((0, 1)));
+        w.run(7_000, |w| tick(w, &ids, &xs, car, 1.0, &[a]));
+        assert_eq!(w.core.vehicle_owner(car), None, "{:?}", w.core.log);
+        assert!(!w.cl[b].remotes.contains_key(&car), "gone for B too");
+    }
+
     /// A drives its car; its game dies and comes back (same install key, same name, a new port). The old session
     /// goes at once ("reconnecting"); its seat goes free and its car goes as when a player leaves (the nearest
     /// within reach, else the server keeps it); the new session hears of vehicles, sees the car and takes the wheel
@@ -2797,4 +2859,63 @@ fn sealed_files_for_the_cache() {
     w.cl[a].send_blob(blob::KIND_FILE_WANT, &blob::file_want("hud", "a.lua", &sha));
     w.run(5_000, |_| {});
     assert_eq!(w.cl[a].blobs, vec![(blob::KIND_FILE, blob::file("hud", "a.lua", b"secret = 1"))]);
+}
+
+// ---- the world every game shows the same (server/src/world.rs) -------------------------------------------------
+
+/// An explosion one game reports reaches the others once; the same one from a second game, or one far from its
+/// reporter, does not.
+#[test]
+fn an_explosion_reaches_the_others_once() {
+    use vimp_proto::{explosion, read_explosion, EVENT_EXPLOSION};
+    let mut w = World::new(Conditions::bad(0.10), 31);
+    let a = w.add("Ana");
+    let b = w.add("Bea");
+    w.run(1500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    let (ida, idb) = (w.id(a), w.id(b));
+    let boom = |w: &mut World, i: usize, net: u16, x: f32| {
+        let l = w.local(i);
+        w.cl[i].event(net, EVENT_EXPLOSION, explosion([x, 0.0, 0.0], 7, 1), l);
+    };
+    boom(&mut w, a, ida, 10.0);
+    w.run(300, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    boom(&mut w, b, idb, 11.0); // Bea's game had the same one
+    boom(&mut w, a, ida, 900.0); // far from Ana
+    w.run(3000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    let got: Vec<_> = w.cl[b].events.iter().filter(|e| e.2 == EVENT_EXPLOSION).filter_map(|e| read_explosion(&e.3)).collect();
+    assert_eq!(got, vec![([10.0, 0.0, 0.0], 7, 1)]);
+    assert!(!w.cl[a].events.iter().any(|e| e.2 == EVENT_EXPLOSION), "Bea's report of the same one is not passed on");
+    assert_eq!((w.core.explosions.told, w.core.explosions.same, w.core.explosions.refused), (1, 1, 1));
+}
+
+/// A game that says HELLO_WORLD is told the server's clock and weather at once, and again on each change.
+#[test]
+fn games_are_told_the_servers_clock_and_weather() {
+    use vimp_proto::blob;
+    let mut w = World::new(Conditions::PERFECT, 32);
+    let a = w.add("Ana");
+    w.run(500, |w| w.walk(a, at(0.0)));
+    w.cl[a].send_blob(blob::KIND_HELLO_WORLD, &[]);
+    w.run(500, |w| w.walk(a, at(0.0)));
+    let worlds = |w: &World| -> Vec<blob::World> {
+        w.cl[a].blobs.iter().filter(|(k, _)| *k == blob::KIND_WORLD).filter_map(|(_, b)| blob::read_world(b)).collect()
+    };
+    let first = worlds(&w);
+    assert_eq!(first.len(), 1);
+    assert_eq!((first[0].hour, first[0].ms_per_minute), (12, 2000));
+    assert_eq!(first[0].weather, vimp_server::script::joaat("am_sunny"));
+    w.core.set_world_time(21, 30);
+    w.core.set_world_weather("am_rain");
+    w.run(500, |w| w.walk(a, at(0.0)));
+    let last = *worlds(&w).last().unwrap();
+    assert_eq!((last.hour, last.minute, last.weather), (21, 30, vimp_server::script::joaat("am_rain")));
 }

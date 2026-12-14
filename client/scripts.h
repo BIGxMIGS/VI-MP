@@ -102,5 +102,8 @@ struct JoinProgress {
 JoinProgress joinProgress();
 // Still receiving or starting server resources (after WELCOME).
 bool joinBusy();
+// How long ago (ms) a resource script last set the game's clock or weather (SetClockTime, PauseClock,
+// SetWeatherType, ...); UINT64_MAX if none did. The server's clock (worldsync.h) waits while one does.
+uint64_t worldTouchedAgoMs();
 
 }  // namespace scripts

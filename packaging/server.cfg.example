@@ -70,6 +70,18 @@
 #set vimp_npc_max 24
 # Hits on a shared person's copy go to its owner, whose game hurts it (on by default; off: copies are invincible).
 #set vimp_npc_damage "on"
+# Minutes a vehicle no one drives stays in everyone's game, kept by the server (left parked, or its owner left).
+# 0: until the server stops (256 at most). Default: 30.
+#set vimp_vehicle_keep 30
+# The world's clock and weather, the same in every game (on by default; off: each game keeps its own, as before).
+# A resource that sets them (vimp-timeweather, a trainer) wins in the games while it does.
+# vimp_time: the time of day at the start (HH:MM). vimp_time_scale: real ms a game minute lasts (2000 the game's
+# own pace; 0: the clock stands still). vimp_weather: a weather id (am_sunny, am_rain, ...), or none.
+# Console: worldtime 21:30, worldweather am_rain, worldscale 0.
+#set vimp_world "on"
+#set vimp_time "12:00"
+#set vimp_time_scale 2000
+#set vimp_weather "am_sunny"
 # Where freeroam players start: x,y,z or x,y,z,heading. Default: the game's own start.
 #set vimp_spawn "0.0,0.0,0.0,0.0"
 # Metres within which players see each other. 50 to 1000. Default: 300.

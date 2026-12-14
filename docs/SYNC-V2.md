@@ -123,3 +123,14 @@ MetaPed category per item; see [`docs/KEROSENE-SYNC.md`](KEROSENE-SYNC.md).
 
 **Later:** handing a car to a new driver; giving the weapon for real (find the native); emotes (`EVENT_SCENARIO`,
 [`docs/EMOTES-SYNC.md`](EMOTES-SYNC.md)); a pass on driving the ped, measured with the mirror.
+
+**World pass 1 (0.3.0, tests without the game; needs checking in game):** what one player sees, the others see.
+- Parked cars stay: a car left behind is given to the server (blob PARK) instead of going from the others' games; it
+  stays where it stands for `vimp_vehicle_keep` minutes (`car_park`; `cargo test`: `a_car_left_parked_stays_in_everyones_game`).
+- Explosions: each game finds the explosions near it and tells them once (EVENT_EXPLOSION); the others show them
+  (`explosion_sync`; `an_explosion_reaches_the_others_once`).
+- Wrecks: a car that blew up says so in VEHSTATE (flags2); its copies blow up too (`veh_wreck`; wire_test).
+- The clock and weather from the server (`vimp_world`, `world_sync`; `games_are_told_the_servers_clock_and_weather`).
+- Not yet: horn, indicators and the siren itself. This build's native table has no START_VEHICLE_HORN,
+  IS_HORN_ACTIVE, SET_VEHICLE_SIREN or GET_VEHICLE_INDICATOR_LIGHTS, so a copy cannot be made to sound or blink
+  with a known native; that needs reverse engineering first.
