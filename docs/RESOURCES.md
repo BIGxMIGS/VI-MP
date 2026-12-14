@@ -234,9 +234,9 @@ VI:MP's own, not FiveM's.
 decide PvP themselves: the rule stays what `vimp_pvp` says, and those words are free for a resource to register.
 
 The commands the server answers (those three, the admin ones and every RegisterCommand) are listed in its
-`/info.json` as `"vimpChat":{"commands":[...],"tp":false}`: VI:MP clients send them to the server, list them in
-`/help` and complete them with Tab. `set vimp_chat_tp on` lets players use the client's `/tp` (to a player or to
-coordinates); it is off by default. A resource can also allow it with `setr vimp_chat_tp 1`.
+`/info.json` as `"vimpChat":{"commands":[...]}`: VI:MP clients send them to the server, list them in `/help` and
+complete them with Tab. VI:MP gives players no teleport or car of its own: a server that wants them adds a resource
+(the default `admin` has `/tp` and `/bring` for admins).
 
 ### A server with its own interface
 

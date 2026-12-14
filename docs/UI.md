@@ -35,8 +35,7 @@ UI, and images, so `ui_kit.h` draws each string in Barlow Condensed into a textu
   back through the last 200, Ctrl+Up/Down pick one and Ctrl+C copies it. A line that starts with `/` shows the
   commands that fit, ours in aqua and the server's in orange. `chat_style=classic` draws it as before.
 - **Chat commands** (client/chatcmd.h): `/help [command]`, `/clear`, `/me <action>`, `/players`, `/id`, `/pos`
-  (also copied to the clipboard), `/tp <id | name | x y z>` (only if the server allows it: `vimp_chat_tp on`),
-  `/time [hh[:mm] | day | night]` (only in your game), `/kill`, `/ping`, `/fps` (again: a counter, top centre).
+  (also copied to the clipboard), `/time [hh[:mm] | day | night]` (only in your game), `/kill`, `/ping`, `/fps` (again: a counter, top centre).
   A server lists the commands it answers in its info.json (`"vimpChat"`: /passive, /pvp, /team, the admin ones and
   the resources' RegisterCommand); those go to it, even with the name of one of ours, and `/help` lists them. A
   command neither we nor the server have stays here with a note (`chat_unknown_send=1`: sent anyway). An older
@@ -69,7 +68,7 @@ without a native that is not tested yet.
 | `chat_style` | new | `classic`: the chat as it was before (the keys of the entry line stay) |
 | `chat_lines` | 7 | lines shown while not typing (1 to 30) |
 | `chat_lines_typing` | 12 | lines shown while typing (1 to 40) |
-| `chat_commands` | 1 | 0: none of our commands (/help, /tp...): every line goes to the server as before |
+| `chat_commands` | 1 | 0: none of our commands (/help, /players...): every line goes to the server as before |
 | `chat_unknown_send` | 0 | 1: a command neither we nor the server have goes to the server anyway (as before) |
 | `disable_phone` | 1 | 1: `phone_action` is disabled every frame and the game never sees `phone_key`, so the phone does not open (F2: Game phone off). 2: also puts the phone away if it comes out anyway; untested. 0: off |
 | `phone_key` | T | Keys kept from the game, comma separated (letters, digits, F1-F24, UP DOWN LEFT RIGHT; `none`). Under larp T is the pad's d-pad up (controls.ini `dpad_up = UP, T`). The chat still gets them |

@@ -331,8 +331,7 @@ void askServerVersion(bool version = true) {
         if (!version) return;
         logf("versions: this client %s, server %s", VIMP_VERSION_STR, ver.empty() ? "(did not say)" : ver.c_str());
         logf("chat: the server %s", !chat.listed ? "does not list its commands (an older one): every other /command goes to it"
-                                                  : ("lists " + std::to_string(chat.commands.size()) + " commands" +
-                                                     (chat.tp ? ", /tp allowed" : ", no /tp")).c_str());
+                                                  : ("lists " + std::to_string(chat.commands.size()) + " commands").c_str());
         std::lock_guard<std::mutex> lk(g_serverVerMu);
         g_serverVer = ver;
     }).detach();
@@ -570,7 +569,7 @@ std::string g_entry;                   // UTF-8: g_line.text as the frame last d
 bool g_chatNew = true;                 // chat_style=new (default) or classic
 int g_chatLines = 7, g_chatLinesTyping = 12;  // chat_lines, chat_lines_typing
 bool g_chatUnknownSend = false;        // chat_unknown_send=1: a command the server does not list goes to it anyway
-bool g_chatCommands = true;            // chat_commands=0: no /help, /tp... of ours: every line goes out as before
+bool g_chatCommands = true;            // chat_commands=0: no /help, /players... of ours: every line goes out as before
 int g_chatScroll = 0, g_chatPick = -1; // lines back from the newest; the picked one (-1: none)
 uint64_t g_lastEdit = 0;
 std::string g_flash;                   // "COPIED" a moment in the bar

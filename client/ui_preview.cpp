@@ -236,7 +236,7 @@ int wmain(int argc, wchar_t** argv) {
                 chatLine("Mateo", "/me waves from the pier", kSunset);
                 chatLine("Tomas R.", "on my way, I am in Ocean Beach. Somebody bring the fast car, the long bridge "
                                      "is closed and we go around by the highway past the stadium", kFlamingo);
-                chatNote("tp", "to Lucia (#4), 312 m");
+                chatNote("ping", "48 ms to 203.0.113.10:7788");
                 chatNote("pos", "1204.5 -3311.2 21.0 · heading 92 (copied)");
                 chatLine("Alex", "give me 2 min", kSun);
                 for (size_t i = 0; i < g_chat.size(); ++i) g_chat[i].born = g_now - 1000 * (g_chat.size() - i);

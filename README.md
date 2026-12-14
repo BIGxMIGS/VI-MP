@@ -301,7 +301,6 @@ The main `vimp_*` convars (`set` in `server.cfg`; the `setr` ones are also sent 
 |---|---|---|
 | `vimp_pvp` | `on` | Who may hurt whom: `on`, `opt-in` (players who typed `/pvp`), `teams` (`/team N`, no friendly fire) or `off`. |
 | `vimp_pvp_commands` | `on` | Players may type `/passive`, `/pvp` and `/team`. |
-| `vimp_chat_tp` | `off` | Players may `/tp` to another player or to coordinates (their own game moves them). |
 | `vimp_jacking` | `on` | A player may pull another out of a car seat; off: sent to a free seat. |
 | `vimp_weapon_drops` | `on` | Dropped weapons lie on the ground for everyone; the first to pick one up gets it. |
 | `vimp_death_messages` | `on` | A chat line when a player dies ("Ana killed Beto", "Ana ran over Beto", "Beto died"). |

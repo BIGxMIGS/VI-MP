@@ -29,9 +29,8 @@ pub struct Info {
     pub resources: Vec<String>,
     /// The convars set with `sets` (public by definition), in order.
     pub vars: Vec<(String, String)>,
-    /// The chat commands the server answers (Core::chat_commands) and whether /tp is allowed: "vimpChat".
+    /// The chat commands the server answers (Core::chat_commands): "vimpChat".
     pub chat_commands: Vec<String>,
-    pub chat_tp: bool,
     /// The client files (Core::file_index), for `/vimp/files.json` and `/vimp/file/<sha256>`.
     pub files: Arc<FileIndex>,
     /// sv_password: the client files are given only to a request that says it (`X-VIMP-Password`).
@@ -85,12 +84,11 @@ impl Info {
                 let cmds: Vec<String> = self.chat_commands.iter().map(|c| esc(c)).collect();
                 // FXServer's fields, then VI:MP's chat: the clients' /help lists these commands and sends them here.
                 Some(format!(
-                    "{{\"enhancedHostSupport\":false,\"resources\":[{}],\"server\":{},\"vars\":{{{}}},\"version\":0,\"vimpChat\":{{\"commands\":[{}],\"tp\":{}}}}}",
+                    "{{\"enhancedHostSupport\":false,\"resources\":[{}],\"server\":{},\"vars\":{{{}}},\"version\":0,\"vimpChat\":{{\"commands\":[{}]}}}}",
                     res.join(","),
                     esc(&format!("VI:MP {}", self.version)),
                     vars.join(","),
-                    cmds.join(","),
-                    self.chat_tp
+                    cmds.join(",")
                 ))
             }
             // The players' addresses are not given out: FXServer also answers a fixed one.
@@ -335,12 +333,11 @@ mod tests {
             resources: vec!["pma-voice".into(), "hello".into()],
             vars: vec![("sv_hostname".into(), "My server".into()), ("tags".into(), "rp, en".into())],
             chat_commands: vec!["passive".into(), "kick".into(), "car".into()],
-            chat_tp: true,
             ..Default::default()
         };
         assert_eq!(
             i.respond("/info.json").unwrap(),
-            r#"{"enhancedHostSupport":false,"resources":["pma-voice","hello"],"server":"VI:MP 0.1.0","vars":{"sv_hostname":"My server","tags":"rp, en","sv_maxClients":"32"},"version":0,"vimpChat":{"commands":["passive","kick","car"],"tp":true}}"#
+            r#"{"enhancedHostSupport":false,"resources":["pma-voice","hello"],"server":"VI:MP 0.1.0","vars":{"sv_hostname":"My server","tags":"rp, en","sv_maxClients":"32"},"version":0,"vimpChat":{"commands":["passive","kick","car"]}}"#
         );
         assert_eq!(
             i.respond("/players.json?x=1").unwrap(),

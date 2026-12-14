@@ -116,7 +116,6 @@ The settings most servers touch (all of them, with defaults, are in
 | `sets tags` | none | Shown next to the name in the list |
 | `vimp_pvp` | `on` | `on`, `opt-in` (`/pvp`), `teams` (`/team N`) or `off` |
 | `vimp_world_mode` | `empty` | `empty`: players only; `local`: each game keeps its own people and traffic |
-| `vimp_chat_tp` | `off` | `on`: every player may `/tp` to a player or to coordinates (admins have it from `admin` anyway) |
 | `vimp_spawn` | the game's start | Where players start: `x,y,z[,heading]` |
 | `vimp_range` | `300` | Metres within which players see each other (50 to 1000) |
 | `vimp_tick_hz` | `20` | Snapshots a second (10 to 60) |
@@ -124,8 +123,9 @@ The settings most servers touch (all of them, with defaults, are in
 | `vimp_server_log` | `off` | Keep the console in `server-logs/`, one file per start |
 | `vimp_db` | `vimp.db` | Where resources keep their data (SQLite) |
 
-VI:MP itself gives players no way to make cars, and the `empty` world has no traffic: a freeroam server that
-wants cars adds a resource that makes them (`CreateVehicle`), for example the trainer, `vimp-trainer`.
+VI:MP itself gives players no commands to make cars or teleport, and the `empty` world has no traffic: a freeroam
+server that wants them adds a resource (`CreateVehicle`, `SetEntityCoords`), for example the trainer, `vimp-trainer`.
+The default `admin` resource has `/tp` and `/bring`, for admins only.
 
 Your own resources read their own convars: `set` is server-only, `setr` also reaches the players' games, `sets` is
 also shown in the server list.

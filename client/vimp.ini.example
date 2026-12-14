@@ -271,7 +271,7 @@ chat_style=new
 ; Lines shown while not typing, and while typing.
 chat_lines=7
 chat_lines_typing=12
-; Our chat commands: /help, /clear, /me, /players, /id, /pos, /tp (if the server allows it), /time, /kill, /ping,
+; Our chat commands: /help, /clear, /me, /players, /id, /pos, /time, /kill, /ping,
 ; /fps. The server's (/passive, /pvp, /team, admin and resource commands) go to it; /help lists both. 0: none of
 ; ours, every line goes to the server as before.
 chat_commands=1

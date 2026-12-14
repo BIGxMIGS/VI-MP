@@ -5,7 +5,7 @@
 // - A line is a command: the console's own (help, clear, resmon, settings, cmdlist, say, quit), a setting of this game
 //   (debug, fps, tags...: the name alone says or turns it over, with a value sets it, until the game closes), a test
 //   command (ents, mark, clearworld, tasks, scripts, controls: with debug on; they were the chat's until 2026-12-14),
-//   one of the chat's (players, tp, time...: as /players in the chat), a command of a client resource
+//   one of the chat's (players, time, ping...: as /players in the chat), a command of a client resource
 //   (RegisterCommand), else the server's (sent as /<line> in the chat, as FiveM's console does).
 // - Tab completes the command; Up/Down: the lines typed before; the line edits as the chat's does (chatedit.h).
 // - resmon: a panel with what each resource takes: in this game, ms of its Lua per frame and memory; on the server
@@ -311,7 +311,7 @@ void run(const std::string& raw, uint64_t now) {
         return;
     }
     if (Setting* s = findSetting(cmd)) { setting(*s, w); return; }
-    // The chat's own (/players, /tp...): their answers go to the chat and vimp.log, so here too.
+    // The chat's own (/players, /time...): their answers go to the chat and vimp.log, so here too.
     if (const chatcmd::Spec* s = chatcmd::find(cmd); s && s->where == chatcmd::LOCAL && !chatcmd::has(ui::serverChat().commands, cmd)) {
         if (chatcmds::line("/" + line, now)) return;
     }

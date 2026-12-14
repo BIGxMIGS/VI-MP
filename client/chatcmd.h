@@ -1,4 +1,4 @@
-// chatcmd.h: the chat's commands ("/help", "/tp 3", "/time 14:30"), without the game.
+// chatcmd.h: the chat's commands ("/help", "/players", "/time 14:30"), without the game.
 //
 // What each command is called and does, the words of a line, coordinates and clock times, the commands a server
 // lists in its info.json ("vimpChat"), completion with Tab and /me lines. vimp.cpp runs the commands (they need
@@ -32,7 +32,6 @@ inline const std::vector<Spec>& specs() {
         {"players", "", "who is in the server, with ids and distances", LOCAL},
         {"id", "", "your id and name in this server", LOCAL},
         {"pos", "", "where you are (copied to the clipboard)", LOCAL},
-        {"tp", "<id | name | x y z>", "to a player or a place, if the server allows it", LOCAL},
         {"time", "[hh[:mm] | day | night]", "the clock, or set it (only in your game)", LOCAL},
         {"kill", "", "your character dies (to respawn)", LOCAL},
         {"ping", "", "your ping to the server", LOCAL},
@@ -67,7 +66,7 @@ inline std::string lower(std::string s) {
     return s;
 }
 
-// "/Tp 3" -> "tp"; "" for a line that is not a command (no "/" first, or only "/").
+// "/Help me" -> "help"; "" for a line that is not a command (no "/" first, or only "/").
 inline std::string word(const std::string& line) {
     if (line.empty() || line[0] != '/') return "";
     size_t end = line.find(' ', 1);
@@ -98,21 +97,6 @@ inline std::vector<std::string> args(const std::string& line) {
     return out;
 }
 
-inline bool number(const std::string& s, float& out) {
-    if (s.empty()) return false;
-    char* end = nullptr;
-    out = std::strtof(s.c_str(), &end);
-    return end && *end == 0;
-}
-
-// "/tp 120.5 -340 21" (or "120.5, -340, 21"): three numbers.
-inline bool coords(const std::vector<std::string>& a, float out[3]) {
-    if (a.size() != 3) return false;
-    for (int i = 0; i < 3; ++i)
-        if (!number(a[i], out[i])) return false;
-    return true;
-}
-
 // "14", "14:30", "7:05", "day" (12:00), "night" (0:00), "dawn" (6:00), "dusk" (19:00).
 inline bool clock(const std::string& raw, int& h, int& m) {
     std::string s = lower(raw);
@@ -131,37 +115,12 @@ inline bool clock(const std::string& raw, int& h, int& m) {
     return h >= 0 && h <= 23 && m >= 0 && m <= 59;
 }
 
-// A player by id ("3") or by name (whole, else the start, else a part; case aside). The id, or -1 (nobody) or
-// -2 (more than one name fits).
-inline int player(const std::string& arg, const std::map<uint16_t, std::string>& players) {
-    if (arg.empty()) return -1;
-    bool digits = true;
-    for (char c : arg) digits = digits && std::isdigit(static_cast<unsigned char>(c));
-    if (digits && arg.size() <= 5) {
-        int id = std::atoi(arg.c_str());
-        return players.count(static_cast<uint16_t>(id)) ? id : -1;
-    }
-    std::string a = lower(arg);
-    for (int pass = 0; pass < 3; ++pass) {
-        int found = -1, n = 0;
-        for (auto& [id, name] : players) {
-            std::string l = lower(name);
-            bool fits = pass == 0 ? l == a : pass == 1 ? l.rfind(a, 0) == 0 : l.find(a) != std::string::npos;
-            if (fits) { found = id; ++n; }
-        }
-        if (n == 1) return found;
-        if (n > 1) return -2;
-    }
-    return -1;
-}
-
 // What a server says about its chat in info.json (server/src/http.rs):
-//   "vimpChat":{"commands":["passive","pvp","team"],"tp":true}
+//   "vimpChat":{"commands":["passive","pvp","team"]}
 // false: it says nothing (an older server); then every command we do not run goes to it, as before.
 struct ServerChat {
     bool listed = false;
     std::vector<std::string> commands;
-    bool tp = false;
 };
 
 inline ServerChat serverChat(const std::string& json) {
@@ -188,11 +147,6 @@ inline ServerChat serverChat(const std::string& json) {
                 }
             }
         }
-    }
-    size_t t = obj.find("\"tp\"");
-    if (t != std::string::npos) {
-        size_t v = obj.find_first_not_of(" :", t + 4);
-        out.tp = v != std::string::npos && obj.compare(v, 4, "true") == 0;
     }
     return out;
 }

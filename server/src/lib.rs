@@ -114,9 +114,6 @@ pub struct Config {
     /// vimp_jacking: a player may take a seat from another player (blob::SEAT_REQUEST_JACK). Off: such a request
     /// is refused as taken, as before.
     pub jacking: bool,
-    /// vimp_chat_tp: players may use /tp in the chat (to a player or to coordinates; the client moves itself). Off by
-    /// default; info.json says it ("vimpChat") and new clients ask it there.
-    pub chat_tp: bool,
     /// vimp_weapon_drops (on by default): weapons players drop lie on the ground for everyone and can be picked up
     /// (`drops`). Off: the server answers no HELLO_DROPS, so clients drop nothing.
     pub weapon_drops: bool,
@@ -188,7 +185,6 @@ impl Default for Config {
             password: None,
             pvp: pvp::Rule::default(),
             jacking: true,
-            chat_tp: false,
             weapon_drops: true,
             client_logs: false,
             client_logs_dir: "client-logs".into(),
@@ -2006,11 +2002,6 @@ impl Core {
         scripts.sort();
         out.extend(scripts);
         out
-    }
-
-    /// vimp_chat_tp: whether players may /tp.
-    pub fn chat_tp(&self) -> bool {
-        self.cfg.chat_tp
     }
 
     /// The commands the server scripts have registered now.

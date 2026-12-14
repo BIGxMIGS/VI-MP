@@ -5143,7 +5143,7 @@ void markStep(Ped me) {
 #include "gamescripts.h"
 
 // ---- the chat's commands (chatcmd.h says which and how; here they act, on the script thread) -----------------------
-// /help, /clear, /players, /id, /pos, /tp, /time, /kill, /ping, /fps run here. A server command (its info.json lists
+// /help, /clear, /players, /id, /pos, /time, /kill, /ping, /fps run here. A server command (its info.json lists
 // them) goes to the server, even with the name of one of ours; with a server that lists none (an older one) every
 // other /command goes to it, as before. chat_commands=0: none of ours, every line as before.
 namespace chatcmds {
@@ -5233,67 +5233,6 @@ void playersList(Ped me, uint64_t now) {
     }
 }
 
-// /tp: a few tries, as freeroam's spawn learned (one SET_ENTITY_COORDS right after a long move may not take).
-struct Tp { bool on = false; Vector3 to{}; std::string what; int tries = 0; uint64_t next = 0; } g_tp;
-
-bool tpAllowed(const chatcmd::ServerChat& srv) {
-    return srv.tp || scripts::serverConvar("vimp_chat_tp") == "1";
-}
-
-void tp(const std::string& line, Ped me, uint64_t now, const chatcmd::ServerChat& srv) {
-    if (!tpAllowed(srv)) {
-        note("tp", "this server does not allow /tp (its owner can: vimp_chat_tp on in server.cfg)", kit::kWarn);
-        return;
-    }
-    if (!me.valid()) { note("tp", "no character of yours yet", kit::kWarn); return; }
-    std::vector<std::string> a = chatcmd::args(line);
-    float xyz[3];
-    if (chatcmd::coords(a, xyz)) {
-        g_tp = {true, vec(xyz[0], xyz[1], xyz[2]), "to " + chatcmd::rest(line)};
-    } else if (a.size() == 1 || (!a.empty() && !chatcmd::number(a[0], xyz[0]))) {
-        std::string who = chatcmd::rest(line);
-        std::map<uint16_t, std::string> all = players();
-        all.erase(static_cast<uint16_t>(g_myId));
-        int id = chatcmd::player(who, all);
-        if (id == -2) { note("tp", "more than one player fits \"" + who + "\": give the id (/players)", kit::kWarn); return; }
-        if (id < 0) { note("tp", "no player \"" + who + "\" (/players lists them)", kit::kWarn); return; }
-        Vector3 at;
-        if (!playerPos(static_cast<uint16_t>(id), at, now)) {
-            note("tp", all[static_cast<uint16_t>(id)] + " is out of range: where they are is not known here", kit::kWarn);
-            return;
-        }
-        at.x += 1.0f;  // beside them, not inside
-        g_tp = {true, at, "to " + all[static_cast<uint16_t>(id)] + " (#" + std::to_string(id) + ")"};
-    } else {
-        note("tp", "/tp <id | name> or /tp <x> <y> <z>", kit::kWarn);
-        return;
-    }
-    char b[64];
-    snprintf(b, sizeof b, ", %s away", kit::metres(distTo(me, g_tp.to)).c_str());
-    note("tp", g_tp.what + b);
-    logf("tp: %s at %.1f %.1f %.1f", g_tp.what.c_str(), g_tp.to.x, g_tp.to.y, g_tp.to.z);
-}
-
-void tpStep(Ped me, uint64_t now) {
-    if (!g_tp.on || !me.valid() || now < g_tp.next) return;
-    if (g_tp.tries > 0 && distTo(me, g_tp.to) < 4.0f) { g_tp.on = false; return; }
-    if (g_tp.tries >= 6) {
-        g_tp.on = false;
-        note("tp", "could not get there (" + kit::metres(distTo(me, g_tp.to)) + " away)", kit::kWarn);
-        return;
-    }
-    // At the wheel: the car goes too. Else the character, and every other try the game's own teleport.
-    Entity what = me;
-    if (PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) {
-        Vehicle v = vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE);  // GET_VEHICLE_PED_IS_USING
-        if (ENTITY::DOES_ENTITY_EXIST(v) && pedInSeat(v, -1) == me) what = v;
-    }
-    if (g_tp.tries % 2 == 0 || what != me) ENTITY::SET_ENTITY_COORDS_NO_OFFSET(what, g_tp.to, FALSE, FALSE, FALSE, -1.0f);
-    else PLAYER::START_PLAYER_TELEPORT(PLAYER::GET_PLAYER_INDEX(), g_tp.to, ENTITY::GET_ENTITY_HEADING(me), TRUE, TRUE, TRUE, FALSE, FALSE, FALSE);
-    ++g_tp.tries;
-    g_tp.next = now + 1500;
-}
-
 // /time: set, then checked a moment later (the game, or a script of its own, may keep its clock).
 struct TimeAsk { bool on = false; int h = 0, m = 0; uint64_t at = 0; } g_time;
 
@@ -5339,10 +5278,9 @@ bool run(const std::string& w, const std::string& line, const chatcmd::ServerCha
         char xyz[64];
         snprintf(xyz, sizeof xyz, "%.1f %.1f %.1f", at.x, at.y, at.z);
         bool copied = ui::setClipboard(xyz);
-        snprintf(b, sizeof b, "%s · heading %.0f%s", xyz, deg, copied ? " (copied: /tp takes it)" : "");
+        snprintf(b, sizeof b, "%s · heading %.0f%s", xyz, deg, copied ? " (copied)" : "");
         note("pos", b);
-    } else if (w == "tp") tp(line, me, now, srv);
-    else if (w == "time") timeCmd(line, now);
+    } else if (w == "time") timeCmd(line, now);
     else if (w == "kill") {
         if (!me.valid() || ENTITY::IS_ENTITY_DEAD(me)) { note("kill", "nothing to do", kit::kWarn); return true; }
         ENTITY::SET_ENTITY_HEALTH(me, 0, Entity{}, TRUE, TRUE);
@@ -5387,7 +5325,6 @@ bool line(const std::string& l, uint64_t now) {
 }
 
 void step(Ped me, uint64_t now) {
-    tpStep(me, now);
     timeStep(now);
 }
 
@@ -5416,7 +5353,7 @@ void chatQueueStep() {
 // everyone else's copy.
 void runChatLine(const std::string& line) {
     // The test commands (ents, mark, controls, clearworld, tasks, scripts) are the F8 console's since 2026-12-14.
-    if (chatcmds::line(line, nowMs())) return;  // /help, /tp and the rest of ours (chat_commands=0: none)
+    if (chatcmds::line(line, nowMs())) return;  // /help, /players and the rest of ours (chat_commands=0: none)
     sendBlob(8,std::vector<uint8_t>(line.begin(), line.end()));
     logf("chat: sent %zu bytes", line.size());
 }
@@ -7109,7 +7046,7 @@ void tickBody() {
     passenger::step(me, now);  // before the seat is asked for: it starts the getting in
     if (!jackGuard(me, now)) seatStep(me, now);
     markStep(me);
-    chatcmds::step(me, now);  // /tp's tries, /time's check
+    chatcmds::step(me, now);  // /time's check
     diagFrame(me, now);
 
     // Name tags, the player list and the connection badge (ui.h).
