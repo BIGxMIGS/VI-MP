@@ -278,12 +278,29 @@ impl Runtime {
     /// launcher-config.json, else `<sub>` beside that file) when it exists: where VODKA players' saves,
     /// settings.ini and shader caches really are.
     fn vodka_launcher_dir(&self, key: &str, sub: &str) -> Option<PathBuf> {
+        let home = self.vodka_launcher_home()?;
+        let text = std::fs::read_to_string(home.join("launcher-config.json")).unwrap_or_default();
+        json_string(&text, key).map(PathBuf::from).filter(|p| p.is_dir()).or_else(|| Some(home.join(sub)).filter(|p| p.is_dir()))
+    }
+
+    /// %APPDATA%\app.skuza.vodka, for VODKA only.
+    fn vodka_launcher_home(&self) -> Option<PathBuf> {
         if self.variant() != "vodka" {
             return None;
         }
-        let home = PathBuf::from(std::env::var_os("APPDATA")?).join("app.skuza.vodka");
-        let text = std::fs::read_to_string(home.join("launcher-config.json")).unwrap_or_default();
-        json_string(&text, key).map(PathBuf::from).filter(|p| p.is_dir()).or_else(|| Some(home.join(sub)).filter(|p| p.is_dir()))
+        Some(PathBuf::from(std::env::var_os("APPDATA")?).join("app.skuza.vodka"))
+    }
+
+    /// What the player chose in the layer's own launcher that its launcher hands to the program at each start,
+    /// not through settings.ini: VODKA's launcher keeps the output resolution and the console profile in
+    /// launcher-config.json (`launch.resolution`, `launch.console`) and passes them as `LARP_RESOLUTION` and
+    /// `--console`. Started by VI:MP, the program never sees them and falls back to the title's saved output
+    /// size (3840x2160 on Series X), so VI:MP passes them the same way. Empty for every other layer.
+    pub fn launcher_choices(&self) -> LauncherChoices {
+        self.vodka_launcher_home()
+            .and_then(|home| std::fs::read_to_string(home.join("launcher-config.json")).ok())
+            .map(|text| LauncherChoices::from_vodka(&text))
+            .unwrap_or_default()
     }
 
     /// Where the layer keeps its saves and settings when nothing says otherwise.
@@ -388,6 +405,34 @@ pub fn split_command(s: &str) -> Vec<String> {
 }
 
 /// The first `"key": "value"` string in a JSON text, unescaped (enough for a path in a launcher's config).
+/// See [`Runtime::launcher_choices`].
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct LauncherChoices {
+    /// `WIDTHxHEIGHT`, as the layer reads it in `<PREFIX>RESOLUTION`; None for the launcher's "Default".
+    pub resolution: Option<String>,
+    /// "s" or "x".
+    pub console: Option<String>,
+}
+
+impl LauncherChoices {
+    fn from_vodka(text: &str) -> Self {
+        // Only the "launch" object: "paths" holds no such keys today, but a key of the same name elsewhere must
+        // not be taken for it.
+        let launch = text.find("\"launch\"").map(|at| &text[at..]).unwrap_or("");
+        let resolution = json_string(launch, "resolution").map(|r| r.trim().to_ascii_lowercase()).filter(|r| {
+            r.split_once('x').is_some_and(|(w, h)| {
+                !w.is_empty() && !h.is_empty() && w.bytes().all(|b| b.is_ascii_digit()) && h.bytes().all(|b| b.is_ascii_digit())
+            })
+        });
+        let console = json_string(launch, "console").and_then(|c| match c.trim().to_ascii_lowercase().as_str() {
+            "series-s" | "s" => Some("s".to_string()),
+            "series-x" | "x" => Some("x".to_string()),
+            _ => None,
+        });
+        LauncherChoices { resolution, console }
+    }
+}
+
 fn json_string(text: &str, key: &str) -> Option<String> {
     let at = text.find(&format!("\"{key}\""))? + key.len() + 2;
     let rest = text[at..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
@@ -416,6 +461,18 @@ mod tests {
         assert_eq!(json_string(t, "dataDir").as_deref(), Some(r"C:\Users\x\AppData\Roaming\app.skuza.vodka\data"));
         assert_eq!(json_string(t, "bindings"), None);
         assert_eq!(json_string(t, "cacheDir"), None);
+    }
+
+    #[test]
+    fn reads_vodka_launch_choices() {
+        let t = r#"{ "paths": { "dataDir": "C:\\d" }, "launch": { "console": "series-s", "resolution": "1920x1080", "skipIntro": true } }"#;
+        let c = LauncherChoices::from_vodka(t);
+        assert_eq!(c.resolution.as_deref(), Some("1920x1080"));
+        assert_eq!(c.console.as_deref(), Some("s"));
+        let t = r#"{ "launch": { "console": "series-x", "resolution": "default" } }"#;
+        assert_eq!(LauncherChoices::from_vodka(t), LauncherChoices { resolution: None, console: Some("x".into()) });
+        assert_eq!(LauncherChoices::from_vodka(r#"{ "launch": { "resolution": "" } }"#), LauncherChoices::default());
+        assert_eq!(LauncherChoices::from_vodka("not json"), LauncherChoices::default());
     }
 
     fn tmp(tag: &str) -> PathBuf {

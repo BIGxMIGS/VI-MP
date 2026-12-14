@@ -107,7 +107,8 @@ play options:
   -- ARGS              more arguments for the layer's `run` (e.g. --stream-budget 4096); a second `--`
                        starts the game's own
 Graphics, controls and intro movies are the layer's own: set them in its menu (larp's F10) or its
-settings.ini, as when it starts by itself. VI:MP passes none; --set passes a layer variable for one start.
+settings.ini, as when it starts by itself. VI:MP passes none of its own; what VODKA's launcher hands the
+game at each start (output resolution, console) is passed as it would. --set passes a layer variable.
 ";
 
 fn fail(msg: impl AsRef<str>) -> ExitCode {
@@ -878,7 +879,13 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     let name = a.opt("--name").or_else(|| ctx.get("name")).or_else(|| std::env::var("COMPUTERNAME").ok());
     let story = a.flag("--story");
     let freeroam = a.flag("--freeroam") || !story;
-    let console = a.opt("--console").unwrap_or_else(|| ctx.get("console").unwrap_or_else(|| "x".into()));
+    // What the layer's own launcher would pass (VODKA: its resolution and console profile, see
+    // Runtime::launcher_choices): the game must start as when the player opens it from there.
+    let chosen = rt.launcher_choices();
+    let console = a
+        .opt("--console")
+        .or_else(|| chosen.console.clone())
+        .unwrap_or_else(|| ctx.get("console").unwrap_or_else(|| "x".into()));
     // One log per player: a second game on this PC must not fight the first one for it.
     let log = a.opt("--log").map(PathBuf::from).unwrap_or_else(|| rt.root.join(format!("vimp-play-{}.log", file_word(name.as_deref()))));
     let wait = a.flag("--wait");
@@ -932,14 +939,18 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     // no variable for is said and left out.
     let mut env: BTreeMap<String, String> = BTreeMap::new();
     let inherited = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    // Only where the layer keeps its data: graphics, controls and the rest are its own settings (its F10 menu,
-    // settings.ini), never a default of VI:MP's.
+    // Only where the layer keeps its data, and what its own launcher hands it at each start (VODKA's output
+    // resolution): graphics, controls and the rest are its own settings (its F10 menu, settings.ini), never a
+    // default of VI:MP's.
     let mut defaults: Vec<(&str, String)> = Vec::new();
     if let Some(d) = rt.default_data() {
         defaults.insert(0, ("DATA_DIR", d.display().to_string()));
     }
     if let Some(c) = rt.default_cache() {
         defaults.push(("CACHE_DIR", c.display().to_string()));
+    }
+    if let Some(r) = &chosen.resolution {
+        defaults.push(("RESOLUTION", r.clone()));
     }
     for (k, v) in defaults {
         if let Some(var) = rt.var(k) {
