@@ -282,6 +282,9 @@ struct Settings {
     bool npcDamage = true;                   // npc_damage=0: copies of shared people stay invincible, as before
     bool npcOutfit = true;                   // npc_outfit=0: shared people's clothes are not sent or put on, as before
     bool npcOutfitFallback = true;           // npc_outfit_fallback=0: a person's copy left half undressed stays so, as before
+    // npc_outfit_ref (outfitsync.h): a person's copy dressed from the outfit asset its original was dressed from. 0 (for
+    // now, until tested in game): from the items, as before; 1: the asset alone; 2: the asset, then the items on top.
+    int npcOutfitRef = 0;
     bool npcReact = true;                    // npc_react=0: a person hurt in another game does not flinch here, as before
     bool carrySync = true;                   // carry_sync=0: a body someone carries is not shown carried, as before
     int npcMax = 24;                         // npc_max: the most we share at once (the server may allow fewer)
@@ -396,6 +399,7 @@ void reset();
 }
 namespace osync {  // outfitsync.h
 void onNode(uint16_t net, uint8_t node, const std::vector<uint8_t>& d);
+void onRefsNode(uint16_t net, const std::vector<uint8_t>& d);
 void reset();
 }
 namespace csync {  // combatsync.h
@@ -772,6 +776,7 @@ void loadSettings() {
     g_cfg.carrySync = iniString("carry_sync", "1") != "0";
     g_cfg.npcReact = iniString("npc_react", "1") != "0";
     g_cfg.npcOutfitFallback = iniString("npc_outfit_fallback", "1") != "0";
+    g_cfg.npcOutfitRef = std::max(0, std::min(2, std::atoi(iniString("npc_outfit_ref", "0").c_str())));
     g_cfg.npcMax = std::max(1, std::min(64, std::atoi(iniString("npc_max", "24").c_str())));
     g_cfg.npcRadius = std::max(20.0f, std::min(300.0f, static_cast<float>(std::atof(iniString("npc_radius", "120").c_str()))));
     g_cfg.npcRate = std::max(1, std::min(20, std::atoi(iniString("npc_rate", "10").c_str())));
@@ -2117,6 +2122,10 @@ void onItem(const Item& it, uint64_t now) {
         }
         if (outfit::isNode(it.node)) {
             osync::onNode(it.net, it.node, it.data);
+            break;
+        }
+        if (it.node == outfit::NODE_OUTFIT_REF) {
+            osync::onRefsNode(it.net, it.data);
             break;
         }
         if (it.node == carry::kNode) {

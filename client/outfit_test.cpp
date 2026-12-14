@@ -187,6 +187,39 @@ int main() {
         d.released(Dress::kKeep);
         check(d.next(Dress::kKeep) == DONE && d.ok() && d.pass == 1, "a copy that cannot be read back: applied once, left so");
     }
+    {
+        // Outfit asset references (NODE_OUTFIT_REF).
+        Refs r;
+        r.scale = 1.0f;
+        r.refs.push_back({{0x1234ABCDu, 0x00000007u, 0xFF070404u}});
+        r.refs.push_back({{0x0BADF00Du, 0x00000003u, 0xFF030404u}});
+        auto d = packRefs(r);
+        Refs got;
+        check(d.size() == 8 + 24 && readRefs(d, got) && got == r, "asset references: packed and read back");
+        check(got.refs[0].lo() == 0x000000071234ABCDull && got.refs[0].hi() == 0xFF070404ull, "a reference as the two cells IS_LOADED takes");
+        std::vector<uint8_t> bad = d;
+        bad.pop_back();
+        check(!readRefs(bad, got), "a refs node of the wrong size is not read");
+        bad = d;
+        bad[0] = 2;
+        check(!readRefs(bad, got), "another format is not read");
+        bad = d;
+        bad[1] = 0;
+        bad.resize(8);
+        check(!readRefs(bad, got), "a refs node with no reference is not read");
+        check(!isNode(NODE_OUTFIT_REF) && NODE_OUTFIT_REF == 13, "node 13 is not one of the outfit list's");
+        Refs mixed;
+        mixed.refs.push_back({{0, 1, 0xFF070404u}});           // no hash
+        mixed.refs.push_back({{5, 1, 0x00070404u}});           // not 0xFF on top
+        mixed.refs.push_back({{5, 1, 0xFF070405u}});           // another kind
+        mixed.refs.push_back(r.refs[0]);
+        Refs kept = keepPlausible(mixed);
+        check(kept.refs.size() == 1 && kept.refs[0] == r.refs[0], "only plausible references are kept");
+        Refs many;
+        for (int i = 0; i < 9; ++i) many.refs.push_back({{static_cast<uint32_t>(i + 1), 0, 0xFF070404u}});
+        check(keepPlausible(many).refs.size() == static_cast<size_t>(kMaxRefs) && packRefs(many).size() == 8 + 12 * kMaxRefs,
+              "at most 6 references");
+    }
     printf("%s\n", fails ? "outfit_test: FAILED" : "outfit_test: all passed");
     return fails ? 1 : 0;
 }

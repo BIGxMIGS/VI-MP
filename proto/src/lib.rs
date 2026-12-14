@@ -145,6 +145,9 @@ pub const NODE_OUTFIT: u8 = 9;
 /// On a player, from its owner: the person it carries (client/carry.h): u16 its net id (0: nothing), f32 x y z
 /// where it is seen from the carrier, f32 x y z its rotation less the carrier's. The server passes it on as any node.
 pub const NODE_CARRY: u8 = 12;
+/// On a shared person, from its owner: the outfit assets the game dressed it from (client/outfit.h `Refs`): u8 format
+/// (1), u8 n (1..6), u16 0, f32 the capture's float, then n x 12-byte references. The server passes it on as any node.
+pub const NODE_OUTFIT_REF: u8 = 13;
 
 // Event kinds (things that happen at a moment).
 pub const EVENT_JUMP: u8 = 1;

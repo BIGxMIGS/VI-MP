@@ -49,6 +49,7 @@ struct Mine {
     uint16_t version[16] = {};   // each node's own version: our health traffic does not move pushNode's one counter
                                  // (shared by every node of ours; u16, compared with wraparound on the server)
     uint32_t outfitFold = 0;     // the clothes list last sent (0: none yet)
+    std::vector<uint8_t> refsSent;  // the outfit asset references last sent (NODE_OUTFIT_REF; empty: none)
     uint64_t outfitAt = 0;       // when to read its clothes next
     int outfitFails = 0;
 };
@@ -69,7 +70,7 @@ struct State {
     int shields = 0;
     int reacted = 0, reactBroken = 0;
     uint64_t outfitReadAt = 0;
-    int outfitsSent = 0, outfitsFailed = 0;
+    int outfitsSent = 0, outfitsFailed = 0, refsSent = 0;
 } g;
 
 bool active() { return g.active && g_cfg.npcSync; }
@@ -338,14 +339,27 @@ void step(Ped me, uint64_t now) {
             if (!m.net || now < m.outfitAt || m.outfitFails >= 3 || !ENTITY::DOES_ENTITY_EXIST(m.ref)) continue;
             g.outfitReadAt = now;
             outfit::List l;
-            // An empty list counts as unreadable: sent, it would strip the copies (12-12 test of 0.2.8-beta.1).
-            if (!osync::wears(m.ref, l) || l.empty()) {
+            outfit::Refs refs;
+            bool read = osync::wearsRefs(m.ref, l, refs);
+            refs = outfit::keepPlausible(refs);
+            // An empty list counts as unreadable: sent, it would strip the copies (12-12 test of 0.2.8-beta.1). The
+            // assets it was dressed from still go (npc_outfit_ref): they dress a copy whole.
+            if (!read || (l.empty() && refs.empty())) {
                 m.outfitAt = now + 3000;
                 if (++m.outfitFails == 3) ++g.outfitsFailed;
                 break;
             }
             m.outfitFails = 0;
             m.outfitAt = now + 15000;
+            if (!refs.empty()) {
+                std::vector<uint8_t> d = outfit::packRefs(refs);
+                if (d != m.refsSent) {
+                    node(m, outfit::NODE_OUTFIT_REF, d);
+                    m.refsSent = std::move(d);
+                    ++g.refsSent;
+                }
+            }
+            if (l.empty()) break;
             if (l.size() > static_cast<size_t>(outfit::kMax)) l.resize(outfit::kMax);
             uint32_t f = outfit::fold(l);
             if (f != m.outfitFold) {
@@ -363,12 +377,12 @@ void step(Ped me, uint64_t now) {
         int copies = 0, waiting = 0;
         for (auto& [id, rm] : g_remotes)
             if (rm.kind == ENTITY_PED && !rm.left) ++(rm.spawned ? copies : waiting);
-        logf("npcs: we share %zu (%d claimed, %d dropped, %d died in the last %llu s; clothes sent %d, unreadable %d); %d copies "
-             "of others' shown, %d waiting",
-             g.mine.size(), g.claimed, g.dropped, g.deaths, (unsigned long long)((now - g.saidAt) / 1000), g.outfitsSent,
-             g.outfitsFailed, copies, waiting);
+        logf("npcs: we share %zu (%d claimed, %d dropped, %d died in the last %llu s; clothes sent %d, assets sent %d, unreadable "
+             "%d); %d copies of others' shown, %d waiting; copies dressed from assets %d, not %d",
+             g.mine.size(), g.claimed, g.dropped, g.deaths, (unsigned long long)((now - g.saidAt) / 1000), g.outfitsSent, g.refsSent,
+             g.outfitsFailed, copies, waiting, osync::g_refsApplied, osync::g_refsFailed);
         g.saidAt = now;
-        g.claimed = g.dropped = g.deaths = g.outfitsSent = g.outfitsFailed = 0;
+        g.claimed = g.dropped = g.deaths = g.outfitsSent = g.outfitsFailed = g.refsSent = 0;
     }
 }
 

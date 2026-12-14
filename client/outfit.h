@@ -10,8 +10,11 @@
 // gecko-vimp (https://github.com/Geckomacabre/vimp, commit c4a47fe), crates/vimp-asi/src/look.rs, GPL-3.0-or-later,
 // Copyright (c) the vimp contributors.
 // Changed: written in C++ as a state machine fed with what the game says; the list goes in three state nodes of the
-// player (a node holds 200 bytes); ReVIved's extra part of the list (the outfit's asset references, "RVO1") is not
-// sent, and its direct writes into the game's outfit are not done.
+// player (a node holds 200 bytes); ReVIved's direct writes into the game's outfit are not done.
+// The outfit asset references of a shared person (NODE_OUTFIT_REF, `Refs`) are ReVIved's A115 ("RVO1": the outfit
+// assets the game dressed that ped from, 12 bytes each, and the float the capture writes beside them), from the same
+// file (`outfit_refs`, `outfit_pack`, `outfit_unpack`, `preset_stream`, `outfit_preset_mode` 3). Changed: they go in a
+// node of their own instead of after the items, so a client that does not know them never sees them.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -31,6 +34,72 @@ constexpr int kPerPartKeys = 15;  // (200 - 8) / 12
 constexpr size_t kItemBytes1 = 8, kItemBytes2 = 12;
 
 inline bool isNode(uint8_t node) { return node >= NODE_OUTFIT && node < NODE_OUTFIT + kParts; }
+
+// ---- outfit asset references (NODE_OUTFIT_REF) --------------------------------------------------------------------
+// A person the game made was dressed from one or more outfit assets (its body and base clothes): the game's capture
+// keeps their 12-byte references in the outfit beside the items. A copy dressed from the first of them, the way the
+// game dresses a new ped (stream the reference, wait until it is loaded, apply it), wears exactly what its original
+// wears: ReVIved measured 22 of 23 copies (737 of 738 items) that way, against about half from the items. The node:
+// u8 format (1), u8 n (1..6), u16 0, f32 the capture's float (+0x5C), then n x 12 bytes. Node 12 is NODE_CARRY.
+constexpr uint8_t NODE_OUTFIT_REF = 13;
+constexpr int kMaxRefs = 6;
+
+struct AssetRef {
+    uint32_t w[3] = {0, 0, 0};
+    bool operator==(const AssetRef& o) const { return w[0] == o.w[0] && w[1] == o.w[1] && w[2] == o.w[2]; }
+    bool operator!=(const AssetRef& o) const { return !(*this == o); }
+    // Every reference read from a ped so far has a top byte of 0xFF and kind 4 in the low nibble of its third word
+    // (ff070404, ff030404: ReVIved's A115), and a hash in the first.
+    bool plausible() const { return w[0] != 0 && (w[2] >> 24) == 0xFF && (w[2] & 0xF) == 4; }
+    // The 12-byte request the game's IS_LOADED and APPLY take, as two cells.
+    uint64_t lo() const { return static_cast<uint64_t>(w[0]) | (static_cast<uint64_t>(w[1]) << 32); }
+    uint64_t hi() const { return w[2]; }
+};
+
+struct Refs {
+    float scale = 0.f;
+    std::vector<AssetRef> refs;
+    bool empty() const { return refs.empty(); }
+    bool operator==(const Refs& o) const {
+        if (refs.size() != o.refs.size() || std::memcmp(&scale, &o.scale, sizeof scale) != 0) return false;
+        for (size_t i = 0; i < refs.size(); ++i)
+            if (refs[i] != o.refs[i]) return false;
+        return true;
+    }
+};
+
+inline std::vector<uint8_t> packRefs(const Refs& r) {
+    size_t n = r.refs.size() < static_cast<size_t>(kMaxRefs) ? r.refs.size() : static_cast<size_t>(kMaxRefs);
+    std::vector<uint8_t> d(8 + 12 * n, 0);
+    d[0] = 1;
+    d[1] = static_cast<uint8_t>(n);
+    std::memcpy(&d[4], &r.scale, 4);
+    for (size_t i = 0; i < n; ++i) std::memcpy(&d[8 + 12 * i], r.refs[i].w, 12);
+    return d;
+}
+
+// false: not a refs node this build reads (another format, no references, a size that does not add up).
+inline bool readRefs(const std::vector<uint8_t>& d, Refs& out) {
+    if (d.size() < 8 || d[0] != 1 || d[1] == 0 || d[1] > kMaxRefs || d.size() != 8 + 12u * d[1]) return false;
+    Refs r;
+    std::memcpy(&r.scale, &d[4], 4);
+    for (int i = 0; i < d[1]; ++i) {
+        AssetRef a;
+        std::memcpy(a.w, &d[8 + 12 * i], 12);
+        r.refs.push_back(a);
+    }
+    out = std::move(r);
+    return true;
+}
+
+// The references worth sending: the plausible ones, at most kMaxRefs (none: nothing is sent).
+inline Refs keepPlausible(const Refs& in) {
+    Refs out;
+    out.scale = in.scale;
+    for (const AssetRef& a : in.refs)
+        if (a.plausible() && out.refs.size() < static_cast<size_t>(kMaxRefs)) out.refs.push_back(a);
+    return out;
+}
 
 struct Item {
     uint32_t hash = 0, variant = 0, cat = 0;  // cat: MetaPed category (format 2); 0 on the wire in format 1

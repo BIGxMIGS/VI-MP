@@ -233,6 +233,11 @@ npc_react=1
 ; seen half naked: 11 of 23 items refused) is dressed back in what it wore before; it looks like another person, but
 ; dressed. 0: left as it is.
 npc_outfit_fallback=1
+; npc_outfit_ref: the owner of a shared person also sends the outfit asset the game dressed it from (its body and base
+; clothes); with 1 a copy is dressed from that asset alone, the way the game dresses a new ped (ReVIved-MP measured 22
+; of 23 copies exactly like their original, against about half from the items); 2: the asset, then the items on top;
+; 0 (for now, until it is tested in game): from the items, as before. The asset is sent whatever this says.
+npc_outfit_ref=0
 ; carry_sync=1: a body a player picks up from the ground is seen carried in the other games too (before, it stayed
 ; where it lay there until it was put down). 0: as before. [carry:]
 carry_sync=1

@@ -26,6 +26,14 @@
 // outfit_mode (vimp.ini): 0 pool (default), 1 metaped inventory dress (Kerosene), 2 auto — pool then metaped if partial.
 // Shared people (npcsync.h, npc_outfit=1): their owner reads what each wears (`wears`) and sends it on the person's
 // entity in the same nodes; their copies are dressed here the same way, after every player's copy that needs it.
+// Their owner also sends the outfit assets the game dressed each from (`wearsRefs`, NODE_OUTFIT_REF, outfit.h); with
+// npc_outfit_ref=1 a copy is dressed from the first of them the way the game dresses a new ped (`stepRefs`: stream the
+// reference with the game's OutfitRef_Stream, wait until it is loaded, apply it), and the items are not put on after
+// it (2: they are). A copy whose asset does not load in 15 s is dressed from the items. ReVIved-MP's A115 and its mode
+// 3 (`preset_stream` and the dressing in dedicated.rs, commit 60ea182, GPL-3.0-or-later, Copyright (c) the ReVIvedMP
+// contributors), with OutfitRef_Stream's address and first bytes from viper (crates/viper-layout/src/game.rs, commit
+// 0983f67, GPL-3.0-or-later, Copyright (c) the viper contributors). Not done (ReVIved found it crashed the game):
+// writing references into an outfit.
 #pragma once
 #include "outfit_metaped.h"
 
@@ -43,6 +51,13 @@ const GameFn kLockLeave = {
 // OutfitEntry* Outfit_Lookup(u32 outfit), under the outfit pool's lock.
 const GameFn kLookup = {
     0x2772490, {0x0F, 0xB7, 0xC1, 0x3B, 0x05, 0x3B, 0x10, 0x13, 0x05, 0x73, 0x21, 0xC1, 0xE0, 0x07, 0x48, 0x8D}, "outfit lookup"};
+// u8* OutfitRef_Stream(u8 outReq[12], const u8 ref[12], u8 owner, const u8 z16[16], const u8 done[32], const u8 failed[32]):
+// streams the outfit asset behind a 12-byte reference and writes its request (the reference itself when taken).
+const GameFn kRefStream = {
+    0x7A0E80, {0x56, 0x57, 0x48, 0x83, 0xEC, 0x78, 0x4C, 0x89, 0xC8, 0x4C, 0x8B, 0x8C, 0x24, 0xB8, 0x00, 0x00}, "outfit asset stream"};
+// In an outfit pool entry, beside the items: the capture's float, and the asset references (u32 count, pointer to
+// count x 12 bytes) of the body entries the ped was dressed from (ReVIved's A115, fn 0x1AD8E10).
+constexpr uint32_t kRefScale = 0x5C, kRefCount = 0x6C, kRefs = 0x70;
 // `lea rcx, [rip+X]; call Lock_Enter` in an outfit function: X is the outfit pool's lock (+0x7895AB8).
 constexpr uint32_t kLockRead = 0x27724C7, kLock = 0x7895AB8;
 constexpr uint8_t kLockReadHead[7] = {0x48, 0x8D, 0x0D, 0xEA, 0x35, 0x12, 0x05};
@@ -118,6 +133,12 @@ struct Copy {
     int left = 0;      // items left off by the body step
     bool metapedPath = false;  // dress through ometa::dressPed instead of the outfit pool
     bool metapedTried = false; // auto mode: already tried metaped after a partial pool dress
+    // npc_outfit_ref: a person's copy dressed from its original's outfit asset (`stepRefs`).
+    outfit::Refs refs;          // as its owner sent them
+    enum RefState : uint8_t { REF_NONE, REF_STREAMING, REF_APPLIED, REF_FAILED } refState = REF_NONE;
+    outfit::AssetRef refUsed;   // the reference streamed or applied
+    uint64_t refReq[2] = {0, 0};
+    uint64_t refSince = 0;
 };
 std::map<uint16_t, Copy> g_copies;
 uint16_t g_active = 0;  // the copy being dressed (0: none)
@@ -281,6 +302,74 @@ bool wears(Ped p, outfit::List& out) {
     return ok;
 }
 
+// The asset references of outfit `h` (false: not readable). Under the outfit pool's lock, every read guarded.
+bool entryRefs(uint32_t h, outfit::Refs& out) {
+    out = {};
+    if (!lockCall(kLockEnter.rva)) return false;
+    uint64_t e = lookup(h), p = 0;
+    uint32_t n = 0, scale = 0;
+    bool ok = e && readU32(static_cast<uintptr_t>(e) + kRefCount, n) && readU64(static_cast<uintptr_t>(e) + kRefs, p) &&
+              readU32(static_cast<uintptr_t>(e) + kRefScale, scale);
+    if (ok) std::memcpy(&out.scale, &scale, 4);
+    if (ok && n && p > 0x10000 && p < 0x7FFFFFFFFFFFull) {
+        n = std::min<uint32_t>(n, outfit::kMaxRefs);
+        for (uint32_t i = 0; i < n && ok; ++i) {
+            outfit::AssetRef a;
+            ok = readU32(static_cast<uintptr_t>(p) + 12 * i, a.w[0]) && readU32(static_cast<uintptr_t>(p) + 12 * i + 4, a.w[1]) &&
+                 readU32(static_cast<uintptr_t>(p) + 12 * i + 8, a.w[2]);
+            if (ok) out.refs.push_back(a);
+        }
+    }
+    lockCall(kLockLeave.rva);
+    return ok;
+}
+
+// What `p` wears now and the assets it was dressed from, from one capture. false: not read.
+bool wearsRefs(Ped p, outfit::List& out, outfit::Refs& refs) {
+    refs = {};
+    if (!hasClothes(p)) return false;
+    uint32_t h = 0;
+    if (!nCreate(h)) return false;
+    bool ok = nCapture(p, h) && items(h, out);
+    if (ok) entryRefs(h, refs);
+    nRelease(h);
+    return ok;
+}
+
+// OutfitRef_Stream is what the dump has there (checked once).
+int g_refStream = -1;
+bool refStreamOk() {
+    if (g_refStream < 0) {
+        g_refStream = headMatches(g_base, kRefStream) ? 1 : 0;
+        if (!g_refStream)
+            logf("outfit: assets off: the %s at +0x%X is not what the dump has (%s)", kRefStream.what, kRefStream.rva,
+                 headText(g_base, kRefStream.rva).c_str());
+    }
+    return g_refStream == 1;
+}
+
+// Starts streaming the asset behind `r`, as the game's script outfit request does for its own reference (owner 6, the
+// scripts'; zero functors). `req`: the request to poll and apply. false: the game did not take it.
+bool streamRef(const outfit::AssetRef& r, uint64_t req[2]) {
+    if (!refStreamOk()) return false;
+    alignas(16) uint8_t out[16] = {}, z16[16] = {};
+    alignas(16) uint64_t done[4] = {0, 0, 0, 0}, failed[4] = {0, 0, 0, 0};
+    alignas(16) uint8_t ref[16] = {};
+    std::memcpy(ref, r.w, 12);
+    __try {
+        using Fn = uint8_t* (*)(uint8_t*, const uint8_t*, uint8_t, const uint8_t*, const uint64_t*, const uint64_t*);
+        reinterpret_cast<Fn>(g_base + kRefStream.rva)(out, ref, static_cast<uint8_t>(kOwnerScript), z16, done, failed);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    uint32_t w[3];
+    std::memcpy(w, out, 12);
+    if (!w[0] && !w[1] && !w[2]) return false;
+    req[0] = static_cast<uint64_t>(w[0]) | (static_cast<uint64_t>(w[1]) << 32);
+    req[1] = w[2];
+    return true;
+}
+
 std::string text(const outfit::List& l, size_t max = 12) {
     std::string s;
     char b[32];
@@ -338,6 +427,84 @@ void onNode(uint16_t net, uint8_t node, const std::vector<uint8_t>& d) {
     if (g_rate.ok(nowMs(), "outfit:"))
         logf("outfit: %s %u (%s) wears %zu items: %s", person ? "person" : "player", net,
              f != g_remotes.end() ? f->second.name.c_str() : "?", l.size(), text(l).c_str());
+}
+
+void onRefsNode(uint16_t net, const std::vector<uint8_t>& d) {
+    if (g_on == 0) return;
+    outfit::Refs r;
+    if (!outfit::readRefs(d, r)) return;
+    Copy& c = g_copies[net];
+    if (r == c.refs) return;
+    c.refs = r;
+    // Another asset than the one applied or under way: dressed again from it.
+    if (c.refState != Copy::REF_NONE && (c.refs.empty() || c.refs.refs[0] != c.refUsed)) c.refState = Copy::REF_NONE;
+}
+
+int g_refsApplied = 0, g_refsFailed = 0, g_refsStreaming = 0;
+
+// npc_outfit_ref: the copies of shared people whose owner sent an asset reference, a few at a time: stream the first
+// reference, wait until it is loaded (15 s at most), apply it. Apart from the item dressing (one copy at a time), as
+// streaming takes the game a moment for each.
+void stepRefs(uint64_t now) {
+    if (!g_cfg.npcOutfitRef || !g_cfg.npcOutfit || !refStreamOk()) return;
+    constexpr int kAtOnce = 4;
+    constexpr uint64_t kGiveUp = 15000;
+    g_refsStreaming = 0;
+    for (auto& [id, c] : g_copies)
+        if (c.refState == Copy::REF_STREAMING) ++g_refsStreaming;
+    for (auto& [id, c] : g_copies) {
+        auto r = g_remotes.find(id);
+        if (r == g_remotes.end() || r->second.kind != ENTITY_PED || !r->second.spawned || !c.ped.valid()) continue;
+        Remote& rm = r->second;
+        if (c.refs.empty() || !c.refs.refs[0].plausible()) continue;
+        if (c.refState == Copy::REF_NONE) {
+            if (g_refsStreaming >= kAtOnce || now - c.pedSince < 1000 || c.busy) continue;
+            if (!rm.model || rm.spawnedModel != rm.model || !pedOrdersOk(rm.ped) || !hasClothes(rm.ped)) continue;
+            c.refUsed = c.refs.refs[0];
+            c.refSince = now;
+            if (streamRef(c.refUsed, c.refReq)) {
+                c.refState = Copy::REF_STREAMING;
+                ++g_refsStreaming;
+            } else {
+                c.refState = Copy::REF_FAILED;
+                ++g_refsFailed;
+                if (g_rate.ok(now, "outfit:")) logf("outfit: person %u: the game did not take its outfit asset %08X.%08X.%08X: dressed from the items", id, c.refUsed.w[0], c.refUsed.w[1], c.refUsed.w[2]);
+            }
+            continue;
+        }
+        if (c.refState != Copy::REF_STREAMING) continue;
+        if (!pedOrdersOk(rm.ped) || !hasClothes(rm.ped)) continue;
+        if (nIsLoaded(c.refReq)) {
+            bool ok = nApply(rm.ped, c.refReq);
+            c.refState = ok ? Copy::REF_APPLIED : Copy::REF_FAILED;
+            --g_refsStreaming;
+            ++(ok ? g_refsApplied : g_refsFailed);
+            // The asset alone (1): the items are not put on after it (ReVIved: they made 7 of 18 copies exact where the
+            // asset alone made 22 of 23). With 2 they are.
+            if (ok && g_cfg.npcOutfitRef == 1 && c.fold) c.dressedFold = c.fold;
+            if (g_rate.ok(now, "outfit:"))
+                logf("outfit: person %u: %s its outfit asset %08X.%08X.%08X after %llu ms (%d applied, %d not, so far)", id,
+                     ok ? "dressed from" : "the game refused", c.refUsed.w[0], c.refUsed.w[1], c.refUsed.w[2],
+                     (unsigned long long)(now - c.refSince), g_refsApplied, g_refsFailed);
+        } else if (now - c.refSince > kGiveUp) {
+            c.refState = Copy::REF_FAILED;
+            --g_refsStreaming;
+            ++g_refsFailed;
+            if (g_rate.ok(now, "outfit:")) logf("outfit: person %u: its outfit asset did not load in %llu s: dressed from the items", id, (unsigned long long)(kGiveUp / 1000));
+        }
+    }
+}
+
+// A person's copy that its asset dresses (npc_outfit_ref): no item dressing before the asset is applied or given up
+// (it would be undone), nor after it with npc_outfit_ref=1.
+bool refsDress(const Copy& c) {
+    if (!g_cfg.npcOutfitRef || !g_cfg.npcOutfit || g_refStream != 1) return false;
+    switch (c.refState) {
+    case Copy::REF_NONE: return !c.refs.empty() && c.refs.refs[0].plausible();
+    case Copy::REF_STREAMING: return true;
+    case Copy::REF_APPLIED: return g_cfg.npcOutfitRef == 1;
+    default: return false;
+    }
 }
 
 void releaseJob(Copy& c) {
@@ -677,9 +844,11 @@ void step(Ped me, uint64_t now) {
             c.modelSaid = 0;
             c.own.clear();
             c.ownRead = c.ownTried = c.useOwn = false;
+            c.refState = Copy::REF_NONE;  // a new ped: dressed from its asset again
         }
         ++it;
     }
+    stepRefs(now);
     if (g_remotes.count(kMirrorId) && !g_copies.count(kMirrorId)) g_copies[kMirrorId];
     // The copy being dressed.
     if (g_activeSet) {
@@ -714,6 +883,8 @@ void step(Ped me, uint64_t now) {
             // A shared person sent with no items (12-12 test: the game's capture gave none for most people, and their
             // copies were stripped to nothing): left in what its model picked.
             if (kind == ENTITY_PED && l->empty()) continue;
+            // Its asset dresses it (npc_outfit_ref): the items wait for it, or are not put on after it.
+            if (kind == ENTITY_PED && refsDress(c)) continue;
             if (!rm.model || rm.spawnedModel != rm.model) {
                 if (c.modelSaid != rm.spawnedModel + 1) {
                     c.modelSaid = rm.spawnedModel + 1;

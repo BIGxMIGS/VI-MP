@@ -80,6 +80,7 @@ Nodes:
 | 7 | CONTROLS | i8 steering (-127..127), u8 throttle, u8 brake, u8 handbrake (0..255) | a vehicle's owner while driving it, when they change (at most 10 times a second) and once a second besides; versioned per vehicle (`car_controls_send`; what a receiver does with them: `car_controls`) |
 | 8 | VEHSTATE | u8 doors open, u8 doors broken, u8 tyres burst, u8 windows gone (bit = index), u8 body health x 250, u8 engine health x 250, u8 flags (see below), u32 preset (0: not known) | a vehicle's owner, when it changes (`veh_state`) |
 | 9, 10, 11 | OUTFIT | u8 format (1 or 2), u8 parts (1 to 3), u8 items in all (at most 64), u8 0 or item byte size (12 for format 2), u32 fold; then items: format 1 — up to 24× (u32 hash, u32 variant); format 2 — up to 15× (hash, variant, u32 MetaPed category) per part | a player, about itself, when what it wears changes (`outfit_sync`); see below |
+| 13 | OUTFIT_REF | u8 format (1), u8 n (1 to 6), u16 0, f32 the capture's float, then n × 12-byte outfit asset references | a shared person's owner, when they change (see "The game's own people") |
 
 Event data: JUMP none; ENTER_VEHICLE u16 vehicle net, i8 seat; LEAVE_VEHICLE u16 vehicle net;
 SHOOT f32 x, y, z (where the shot went: the copy fires a bullet of 0 damage there, `shot_sync`, and keeps its weapon up at it for a moment, `aim_sync`; damage goes as HIT and HURT, see PvP); MELEE u8 phase (1 fights or changes
@@ -243,6 +244,14 @@ counts them (`on people N dropped M`).
 Clothes: the owner sends what a person wears in the OUTFIT nodes (9 to 11) of the person's entity, as a player does
 of itself (`npc_outfit`); the server keeps and passes them as any node, and a copy is dressed in them as a player's
 copy is.
+Its outfit assets (0.3.0+): the owner also sends, in node 13 (OUTFIT_REF) of the person's entity, the outfit assets the
+game dressed it from, as the game's capture keeps them beside the items: u8 format (1), u8 n (1 to 6), u16 0, f32 the
+capture's float, then n × 12 bytes (each a reference: its third word has 0xFF on top and 4 in its low nibble; others are
+not sent). With `npc_outfit_ref=1` a copy is dressed from the first of them the way the game dresses a new ped (streamed,
+loaded, applied) and the items are not put on after it (2: they are; 0, for now the default: the items alone, as
+before); an asset that does not load in 15 s leaves the copy to the items. ReVIved-MP measured 22 of 23 copies exactly
+like their original this way, against about half from the items. Older clients ignore the node; the server passes it
+as any node.
 
 ## PvP
 
