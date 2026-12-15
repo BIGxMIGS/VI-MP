@@ -187,6 +187,10 @@ target_compile_options(pausecalc_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(gfx_test gfx_test.cpp)
 target_compile_options(gfx_test PRIVATE /W4 /EHsc /utf-8)
 
+# screenproj_test: when the game's own screen projection is trusted for the name tags (screenproj.h), no game.
+add_executable(screenproj_test screenproj_test.cpp)
+target_compile_options(screenproj_test PRIVATE /W4 /EHsc /utf-8)
+
 # pads_test: the one-controller-per-game filter (pads.h) on this program's own XInput imports, no game.
 add_executable(pads_test pads_test.cpp)
 target_compile_options(pads_test PRIVATE /W4 /EHsc /utf-8)
