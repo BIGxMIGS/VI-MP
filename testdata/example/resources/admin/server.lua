@@ -120,13 +120,23 @@ local function chat_moderation(src, args, muted)
     if not ok then return reply(src, err) end
 end
 
-RegisterCommand('mute', function(src, args)
-    chat_moderation(src, args, true)
-end, true)
+local occupied = {}
+for _, command in ipairs(GetRegisteredCommands()) do
+    if command.name == 'mute' or command.name == 'unmute' then
+        occupied[#occupied + 1] = ('/%s (%s)'):format(command.name, command.resource)
+    end
+end
+if #occupied > 0 then
+    print(('chat moderation commands not registered: already in use: %s'):format(table.concat(occupied, ', ')))
+else
+    RegisterCommand('mute', function(src, args)
+        chat_moderation(src, args, true)
+    end, true)
 
-RegisterCommand('unmute', function(src, args)
-    chat_moderation(src, args, false)
-end, true)
+    RegisterCommand('unmute', function(src, args)
+        chat_moderation(src, args, false)
+    end, true)
+end
 
 RegisterCommand('announce', function(src, args)
     local text = table.concat(args, ' ')

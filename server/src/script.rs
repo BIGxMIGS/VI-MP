@@ -1604,6 +1604,44 @@ mod tests {
     }
 
     #[test]
+    fn chat_moderation_does_not_replace_preexisting_commands() {
+        for existing_command in ["mute", "unmute"] {
+            let root = std::env::temp_dir().join(format!("vimp-chat-command-conflicts-{}-{existing_command}", std::process::id()));
+            let source = format!("RegisterCommand('{existing_command}', function() print('existing {existing_command}') end, false)\n");
+            let existing = res(&root, "existing", &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
+                ("s.lua", &source),
+            ]);
+            let driver = res(&root, "driver", &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
+                ("s.lua", "RegisterCommand('modon', function() SetConvar('vimp_admin_chat_moderation', '1') end, true)\n"),
+            ]);
+            let admin_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources/admin");
+            let admin = Resource::load("admin", &admin_dir).unwrap();
+            let mut rt = Runtime::new(HashMap::new());
+            rt.start(&existing).unwrap();
+            rt.start(&driver).unwrap();
+            rt.start(&admin).unwrap();
+            assert!(prints(&mut rt).iter().any(|s| s.contains("chat moderation commands not registered") && s.contains(&format!("/{existing_command} (existing)"))));
+            assert!(rt.command(&format!("{existing_command} 2"), 0));
+            assert!(prints(&mut rt).iter().any(|s| s.contains(&format!("existing {existing_command}"))));
+            let other = if existing_command == "mute" { "unmute" } else { "mute" };
+            assert!(!rt.command(&format!("{other} 2"), 0), "both moderation commands must remain unregistered");
+            assert!(rt.command("modon", 0));
+            assert!(rt.command(&format!("{existing_command} 2"), 0));
+            assert!(prints(&mut rt).iter().any(|s| s.contains(&format!("existing {existing_command}"))));
+            assert!(!rt.command(&format!("{other} 2"), 0));
+            assert!(!rt.take_out().iter().any(|o| matches!(o, Out::ChatMuted { .. })));
+            for resource in ["existing", "driver"] {
+                std::fs::remove_file(root.join(resource).join("s.lua")).unwrap();
+                std::fs::remove_file(root.join(resource).join("fxmanifest.lua")).unwrap();
+                std::fs::remove_dir(root.join(resource)).unwrap();
+            }
+            std::fs::remove_dir(root).unwrap();
+        }
+    }
+
+    #[test]
     fn chat_moderation_honors_cross_principal_denies() {
         let admin_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources/admin");
         let admin = Resource::load("admin", &admin_dir).unwrap();

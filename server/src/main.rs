@@ -598,7 +598,12 @@ fn resmon_lines(rows: &[blob::ResUsage]) -> Vec<String> {
 /// What players did, to the scripts.
 fn handle_in(scripts: Option<&mut Scripts>, core: &mut Core) {
     let ins = core.take_script_in();
-    // IDs can be reused within one receive batch. Never apply a request to a replacement connection.
+    handle_in_batch(scripts, core, ins);
+}
+
+fn handle_in_batch(scripts: Option<&mut Scripts>, core: &mut Core, ins: Vec<ScriptIn>) {
+    // IDs can be reused within one receive batch. Events carrying a dropped ID cannot safely be
+    // attributed to either connection without a generation number.
     let dropped: HashSet<u16> = ins.iter().filter_map(|i| match i {
         ScriptIn::Dropped { id, .. } => Some(*id),
         _ => None,
@@ -611,7 +616,7 @@ fn handle_in(scripts: Option<&mut Scripts>, core: &mut Core) {
                 ScriptIn::Command { from, .. } => core.tell(from, "Access denied: this server has no admins."),
                 ScriptIn::Resmon { from } => core.send_blob(from as i32, blob::KIND_RESMON, &blob::resmon(blob::RESMON_NO_SCRIPTS, &[])),
                 ScriptIn::WeaponDamage { from, target, damage, weapon } => core.deliver_hurt(from, target, damage, weapon),
-                ScriptIn::Chat { from, name, line } => core.deliver_chat(from, &name, &line),
+                ScriptIn::Chat { from, name, line } if !dropped.contains(&from) => core.deliver_chat(from, &name, &line),
                 _ => {}
             }
         }
@@ -659,7 +664,7 @@ fn handle_in(scripts: Option<&mut Scripts>, core: &mut Core) {
                 }
             }
             ScriptIn::Chat { from, name, line } => {
-                if !core.reject_muted_chat(from) && !rt.chat_message_event(from, &name, &line) {
+                if !dropped.contains(&from) && !core.reject_muted_chat(from) && !rt.chat_message_event(from, &name, &line) {
                     core.deliver_chat(from, &name, &line);
                 }
             }
@@ -1236,6 +1241,60 @@ mod chat_moderation_tests {
     use super::*;
     use vimp_proto::{Item, Msg};
     use vimp_server::resources::Resource;
+
+    #[test]
+    fn queued_chat_is_not_attributed_to_a_replacement_connection() {
+        let root = std::env::temp_dir().join(format!("vimp-chat-reused-id-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let manifest = root.join("fxmanifest.lua");
+        let script = root.join("server.lua");
+        std::fs::write(&manifest, "fx_version 'cerulean'\nserver_script 'server.lua'\n").unwrap();
+        std::fs::write(&script, "AddEventHandler('chatMessage', function(_, _, line) SetConvar('test_chat_seen', GetConvar('test_chat_seen', '') .. ',' .. line) end)\n").unwrap();
+        let spy = Resource::load("spy", &root).unwrap();
+        let mut rt = Runtime::new(Default::default());
+        rt.start(&spy).unwrap();
+        let mut scripts = Scripts { rt, mgr: Manager::new(root.clone(), vec![spy]) };
+        let mut core = Core::new(Config::default());
+        core.script_chat = true;
+        let addr = "127.0.0.1:10001".parse().unwrap();
+        let hello = |name: &str| Msg::Hello { version: VERSION, name: name.into() }.encode();
+        let chat = |seq, line: &str| Msg::Rel {
+            seq,
+            item: Item::Blob { kind: blob::KIND_CHAT, more: false, data: line.as_bytes().to_vec() },
+        }.encode();
+        core.on_datagram(addr, &hello("Original"), 0);
+        handle_in(Some(&mut scripts), &mut core);
+        core.on_datagram(addr, &chat(1, "stale"), 1);
+        assert!(core.set_chat_muted(1, true));
+        core.drop_player(1, "left");
+        let mut batch = core.take_script_in();
+        assert!(batch.iter().any(|i| matches!(i, ScriptIn::Chat { from: 1, line, .. } if line == "stale")));
+        assert!(batch.iter().any(|i| matches!(i, ScriptIn::Dropped { id: 1, .. })));
+
+        // Force the normal allocator to wrap while retaining the original pending events.
+        for id in 2..vimp_server::deferral::TEMP_IDS {
+            core.on_datagram(addr, &hello("Transient"), 2);
+            assert_eq!(core.player_name(id), Some("Transient"));
+            core.drop_player(id, "left");
+            core.take_script_in();
+            core.take_out();
+        }
+        core.on_datagram(addr, &hello("Replacement"), 3);
+        assert_eq!(core.player_name(1), Some("Replacement"));
+        let other = "127.0.0.1:10002".parse().unwrap();
+        core.on_datagram(other, &hello("Other"), 3);
+        core.on_datagram(other, &chat(1, "unrelated"), 3);
+        batch.extend(core.take_script_in());
+        handle_in_batch(Some(&mut scripts), &mut core, batch);
+        assert_eq!(scripts.rt.convar("test_chat_seen").as_deref(), Some(",unrelated"));
+
+        core.on_datagram(addr, &chat(1, "current"), 4);
+        handle_in(Some(&mut scripts), &mut core);
+        assert_eq!(scripts.rt.convar("test_chat_seen").as_deref(), Some(",unrelated,current"));
+        std::fs::remove_file(script).unwrap();
+        std::fs::remove_file(manifest).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn chat_mute_stops_chat_already_queued_behind_the_command() {
