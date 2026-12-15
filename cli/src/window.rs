@@ -9,7 +9,7 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1136,6 +1136,53 @@ struct Host {
     link: Mutex<Option<String>>,
     /// The game this window started, while it runs (Discord's presence, discord.rs).
     playing: Mutex<Option<Playing>>,
+    /// How far the game Connect started is (STAGE_*), for the page: it tells the player, and Connect waits.
+    stage: AtomicU8,
+    /// Counts the games started: a newer one takes the page's session line from the watch of an older one.
+    session_gen: AtomicU64,
+    /// The page's session as last sent (`window.vimp.session`), again when the page loads anew.
+    session: Mutex<String>,
+}
+
+/// No game of ours, or one we stopped following.
+const STAGE_NONE: u8 = 0;
+/// Connect was pressed: resources, the client, `vimp play`.
+const STAGE_LAUNCHING: u8 = 1;
+/// The game runs and has not reached the server yet.
+const STAGE_STARTING: u8 = 2;
+/// The player is on the server.
+const STAGE_INGAME: u8 = 3;
+/// The game runs, and whether it reached the server cannot be told (the server lists no players, or took long).
+const STAGE_RUNNING: u8 = 4;
+
+/// How long a game may take to reach the server before the page stops saying it is starting.
+const START_LIMIT: Duration = Duration::from_secs(300);
+/// How long the game is taken to run whatever the guard says (as the presence does).
+const START_GRACE: Duration = Duration::from_secs(120);
+
+/// What the watch of a started game does next, from what it sees. `held`: the guard was seen holding the client
+/// (only then does "nothing holds it" mean the game closed). `listed`: the server answered with its players.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Watch {
+    Stay,
+    To(u8),
+    /// The game is gone; `early`: before it was seen on a server that does list its players.
+    Closed { early: bool },
+}
+
+fn watch_step(stage: u8, elapsed: Duration, running: bool, held: bool, listed: bool, seen: bool) -> Watch {
+    if !running && (held || elapsed > START_GRACE) {
+        return Watch::Closed { early: held && listed && stage == STAGE_STARTING };
+    }
+    if stage == STAGE_STARTING {
+        if seen {
+            return Watch::To(STAGE_INGAME);
+        }
+        if elapsed > START_LIMIT {
+            return Watch::To(STAGE_RUNNING);
+        }
+    }
+    Watch::Stay
 }
 
 /// The played server as it last answered, for the presence: when, its address, players and room, its name.
@@ -1251,6 +1298,10 @@ impl Host {
         match cmd.as_str() {
             "ready" => {
                 let _ = self.refresh.send(());
+                let s = self.session.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if !s.is_empty() {
+                    self.eval(format!("window.vimp.session&&window.vimp.session({s})"));
+                }
                 let u = self.update.lock().unwrap().clone();
                 if !u.is_empty() {
                     self.eval(format!("window.vimp.update&&window.vimp.update({u})"));
@@ -1287,6 +1338,11 @@ impl Host {
                 let addr = addr.trim().to_string();
                 if resolve(&addr).is_none() {
                     return self.notice("bad", &format!("{addr} is not an address (IP or name, and :port)"));
+                }
+                // One game at a time until it is in (or gone): a second Connect while it starts is not a second game.
+                let free = |s| s != STAGE_LAUNCHING && s != STAGE_STARTING;
+                if self.stage.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |s| free(s).then_some(STAGE_LAUNCHING)).is_err() {
+                    return self.notice("info", "The game is starting already: it takes a minute or two.");
                 }
                 let addr = if addr.contains(':') { addr } else { format!("{addr}:{DEFAULT_PORT}") };
                 let label = field(msg, "serverName").filter(|s| !s.is_empty());
@@ -2208,6 +2264,9 @@ impl Host {
             let _ = ctx.save();
             let name = profile_name(&ctx);
             let label = server_label.as_deref().unwrap_or(&addr);
+            let my_gen = me.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
+            // Someone of this name plays there already (or we do, in another game): seeing the name says nothing.
+            let there_before = me.listed_on(&addr, &name).unwrap_or(false);
             let mut log = vec![format!("Connecting to {addr}"), format!("Profile: {name}")];
             me.join_progress("Preparing client", "Checking client files beside vimp.exe…", 0.06, &log);
             me.prefetch(&addr, password.as_deref(), &mut log);
@@ -2227,8 +2286,13 @@ impl Host {
                     *me.playing.lock().unwrap_or_else(|e| e.into_inner()) =
                         Some(Playing { addr: addr.clone(), name: server_label.clone(), since: now_ms() / 1000, started: Instant::now() });
                     me.join_progress("Starting game", "The in-game load screen takes over from here.", 0.96, &log);
+                    me.stage.store(STAGE_STARTING, Ordering::SeqCst);
+                    me.set_session(STAGE_STARTING, &addr, label);
                     me.notice("ok", "The game is starting: it takes a minute or two to reach the street.");
                     me.eval("window.vimp.join&&window.vimp.join({active:false})".into());
+                    let _ = me.refresh.send(());
+                    me.watch_game(my_gen, &addr, label, &name, there_before);
+                    return;
                 }
                 Ok(o) => {
                     let err = String::from_utf8_lossy(&o.stderr);
@@ -2237,8 +2301,78 @@ impl Host {
                 }
                 Err(e) => me.notice("bad", &format!("cannot run vimp play: {e}")),
             }
+            me.stage.store(STAGE_NONE, Ordering::SeqCst);
+            me.set_session(STAGE_NONE, "", "");
             let _ = me.refresh.send(());
         });
+    }
+
+    /// Whether the server lists a player of this name now (None: it does not answer with its players).
+    fn listed_on(&self, addr: &str, player: &str) -> Option<bool> {
+        let sa = resolve(addr)?;
+        let who = server_players(&[sa]).remove(&sa)?;
+        let me = clean(player, 32);
+        Some(who.iter().any(|(n, _)| n.eq_ignore_ascii_case(&me)))
+    }
+
+    /// The page's session line: the stage of the game we started, on which server. STAGE_NONE: none.
+    fn set_session(&self, stage: u8, addr: &str, name: &str) {
+        let word = match stage {
+            STAGE_STARTING => "starting",
+            STAGE_INGAME => "ingame",
+            STAGE_RUNNING => "running",
+            _ => "",
+        };
+        let js = if word.is_empty() { "null".to_string() } else { format!("{{stage:{},addr:{},name:{}}}", jstr(word), jstr(addr), jstr(name)) };
+        *self.session.lock().unwrap_or_else(|e| e.into_inner()) = js.clone();
+        self.eval(format!("window.vimp.session&&window.vimp.session({js})"));
+    }
+
+    /// Follows the game `vimp play` just started until it closes, and tells the page how far it is: starting,
+    /// then in game once the server lists the player, and nothing again when the game is gone. A game that
+    /// closes before it got there is said so. Ends early when a newer game takes over (`session_gen`).
+    fn watch_game(&self, my_gen: u64, addr: &str, label: &str, player: &str, there_before: bool) {
+        let started = Instant::now();
+        let (mut stage, mut held, mut listed) = (STAGE_STARTING, false, false);
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            if self.session_gen.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
+            let running = crate::game_running();
+            held |= running;
+            let mut seen = false;
+            if running && stage == STAGE_STARTING && !there_before {
+                let on = self.listed_on(addr, player);
+                listed |= on.is_some();
+                seen = on == Some(true);
+            }
+            match watch_step(stage, started.elapsed(), running, held, listed, seen) {
+                Watch::Stay => continue,
+                Watch::To(next) => {
+                    stage = next;
+                    // Not over a newer Connect that is on its way (it waits for nothing of ours).
+                    if self.stage.compare_exchange(STAGE_STARTING, next, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                        self.set_session(next, addr, label);
+                        if next == STAGE_INGAME {
+                            self.notice("ok", &format!("You are in {label}."));
+                        }
+                    }
+                }
+                Watch::Closed { early } => {
+                    if self.session_gen.load(Ordering::SeqCst) != my_gen {
+                        return;
+                    }
+                    let _ = self.stage.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |s| (s != STAGE_LAUNCHING).then_some(STAGE_NONE));
+                    self.set_session(STAGE_NONE, "", "");
+                    if early {
+                        self.notice("bad", &format!("The game closed before it reached {label}."));
+                    }
+                    let _ = self.refresh.send(());
+                    return;
+                }
+            }
+        }
     }
 
     /// Starts vimp-server with the Host server screen's server.cfg (stopping the one we started before).
@@ -2683,6 +2817,9 @@ pub fn run(from_explorer: bool, link: Option<String>) -> Result<(), String> {
         news: Mutex::new(NewsFeed::default()),
         link: Mutex::new(link),
         playing: Mutex::new(None),
+        stage: AtomicU8::new(STAGE_NONE),
+        session_gen: AtomicU64::new(0),
+        session: Mutex::new(String::new()),
     });
 
     // vimp:// opens this copy (link.rs); Settings > Apps shows the version an update put in.
@@ -2800,6 +2937,25 @@ pub fn run(from_explorer: bool, link: Option<String>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_started_game_is_followed_to_the_server_or_to_its_end() {
+        let s = Duration::from_secs;
+        // Starting until the server lists the player; then in game.
+        assert_eq!(watch_step(STAGE_STARTING, s(30), true, true, true, false), Watch::Stay);
+        assert_eq!(watch_step(STAGE_STARTING, s(90), true, true, true, true), Watch::To(STAGE_INGAME));
+        assert_eq!(watch_step(STAGE_INGAME, s(900), true, true, true, false), Watch::Stay);
+        // A server that never shows the player: "starting" does not stay forever.
+        assert_eq!(watch_step(STAGE_STARTING, s(301), true, true, false, false), Watch::To(STAGE_RUNNING));
+        // Closed before the server saw the player: an error, but only where the server lists its players.
+        assert_eq!(watch_step(STAGE_STARTING, s(40), false, true, true, false), Watch::Closed { early: true });
+        assert_eq!(watch_step(STAGE_STARTING, s(40), false, true, false, false), Watch::Closed { early: false });
+        assert_eq!(watch_step(STAGE_INGAME, s(4000), false, true, true, false), Watch::Closed { early: false });
+        assert_eq!(watch_step(STAGE_RUNNING, s(4000), false, true, false, false), Watch::Closed { early: false });
+        // No guard was ever seen (Windows refused it): two minutes of doubt, then the line goes without an error.
+        assert_eq!(watch_step(STAGE_STARTING, s(60), false, false, true, false), Watch::Stay);
+        assert_eq!(watch_step(STAGE_STARTING, s(121), false, false, true, false), Watch::Closed { early: false });
+    }
 
     #[test]
     fn fields_of_page_messages() {

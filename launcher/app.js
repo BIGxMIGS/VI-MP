@@ -33,6 +33,10 @@
 //   Microphone and speakers (Settings): { cmd: 'audio_devices' } -> window.vimp.audio({ inputs, outputs: [{ id, name, default }] })
 //                    { cmd: 'mic_test', on, input, output, monitor, gain } -> window.vimp.level(0..1) 25 times a second (-1: failed)
 //                    { cmd: 'sound_test', output }   a two-note chime on those speakers
+//   The game Connect started -> window.vimp.session({ stage, addr, name }) or (null) once it is gone.
+//                    stage: starting (it runs and is not on the server yet: Connect waits) | ingame (the server
+//                    lists the player) | running (it runs; the server does not say). A game that closes before
+//                    it got there comes as a `bad` notice.
 //   Updates (GitHub releases): { cmd: 'update_check' } | { cmd: 'update_install' } | { cmd: 'update_restart' }
 //                    | { cmd: 'update_resume' }   (a pinned version: the pin goes and updates are back on)
 //                    -> window.vimp.update({ status, current, latest, beta, page, notes, progress, error, mode, channel })
@@ -209,7 +213,7 @@
   const MINE = ['favorites', 'recent'];
   let savedSrc = null;
   try { savedSrc = localStorage.getItem('vimp.source'); } catch (_) { /* no storage */ }
-  const st = { servers: [], sel: null, view: 'all', src: SOURCES.some((x) => x[0] === savedSrc) ? savedSrc : null, filter: 'all', q: '', info: {}, update: null, updHidden: false, confirm: null, versions: null, verAsked: false, verPick: null, verConfirm: null, gone: { manual: new Set(), recent: new Set() }, join: null, joinTick: null, news: null, newsFresh: new Set() };
+  const st = { servers: [], sel: null, view: 'all', src: SOURCES.some((x) => x[0] === savedSrc) ? savedSrc : null, filter: 'all', q: '', info: {}, update: null, updHidden: false, confirm: null, versions: null, verAsked: false, verPick: null, verConfirm: null, gone: { manual: new Set(), recent: new Set() }, join: null, joinTick: null, session: null, news: null, newsFresh: new Set() };
   // The made-up steps of the join screen until the host says how far it is: join.step<n> and join.step<n>.sub.
   const JOIN_STEPS = [1, 2, 3, 4];
   const JOIN_PHASE = ['client', 'client', 'launch', 'network'];
@@ -348,6 +352,31 @@
     drawList();
   };
 
+  // The game Connect started, as the host follows it (window.vimp.session): starting (no second Connect until it
+  // is in or gone), ingame, running (it runs, and the server does not say whether the player got there).
+  const starting = () => !!st.session && st.session.stage === 'starting';
+  const playingOn = (s) => !!st.session && st.session.stage === 'ingame' && !!s && st.session.addr === s.addr;
+  // Connect: while the game starts it says so and waits, with a bar that moves; on the server you play on, "In game".
+  function connectButton(s, can) {
+    if (starting()) return `<div class="connect no busy" id="connect" title="${esc(t('session.starting.hint'))}"><span>${esc(t('session.starting.btn'))}</span></div>`;
+    if (playingOn(s)) return `<div class="connect no in" id="connect"><span>${esc(t('session.ingame.btn'))}</span></div>`;
+    return `<div class="connect ${can ? '' : 'no'}" id="connect"><span>${esc(t(!alive(s) ? 'detail.connect.noanswer' : can ? 'detail.connect' : 'detail.connect.full'))}</span><small>${can ? esc(t('key.enter')) : ''}</small></div>`;
+  }
+  // The footer's first words while a game of ours runs: what it is doing, and on which server.
+  function sessionFooter() {
+    const x = st.session;
+    if (!x || !['starting', 'ingame', 'running'].includes(x.stage)) return '';
+    const name = x.name || x.addr || '';
+    return `<span class="sess ${x.stage}" title="${esc(t(`session.${x.stage}.hint`))}"><i class="p"></i>${th(`session.${x.stage}`, { name })}</span>`;
+  }
+  // A Connect that must wait says why, once, instead of starting a second game.
+  const waitForGame = (s) => {
+    if (st.join && st.join.active && !st.join.error) return true;
+    if (!starting() && !playingOn(s)) return false;
+    window.vimp.notice({ kind: 'info', text: t(starting() ? 'session.starting.hint' : 'session.ingame.hint') });
+    return true;
+  };
+
   function drawDetail() {
     const s = st.servers.find((x) => x.id === st.sel);
     const d = $('#detail');
@@ -376,7 +405,7 @@
       </div>
       <div class="enter">
         ${s.locked && can ? `<label class="field pw"><input id="join-pw" type="password" placeholder="${esc(t('detail.password'))}" spellcheck="false"></label>` : ''}
-        <div class="connect ${can ? '' : 'no'}" id="connect"><span>${esc(t(!alive(s) ? 'detail.connect.noanswer' : can ? 'detail.connect' : 'detail.connect.full'))}</span><small>${can ? esc(t('key.enter')) : ''}</small></div>
+        ${connectButton(s, can)}
         <div class="btn2" id="copy">${esc(t('detail.copy'))}</div>
         ${inRecent() && s.recent ? `<div class="btn2 rm" id="rm-one" title="${esc(t('list.rm.recent'))}">${esc(t('detail.forget'))}</div>`
           : s.manual ? `<div class="btn2 rm" id="rm-one" title="${esc(t('detail.remove.title'))}">${esc(t('common.remove'))}</div>` : ''}
@@ -944,7 +973,7 @@
     // One line: the game, the client in a word (the long lines in its tooltip), the version, the links and the
     // fan notice. What does not fit ends in "…" and shows whole on hover.
     $('#footer').innerHTML = `
-      <span class="game" title="${esc(i.game ? `${t('foot.game.title')}: ${i.game}` : t('foot.nogame.title'))}"><i class="p" style="${i.game ? '' : 'background:var(--danger)'}"></i>${i.game ? th('foot.game.short', { game: i.game }) : t('foot.nogame', { setup: `<a class="upd" id="f-setup">${esc(t('foot.nogame.link'))}</a>` })}</span>
+      ${sessionFooter()}<span class="game" title="${esc(i.game ? `${t('foot.game.title')}: ${i.game}` : t('foot.nogame.title'))}"><i class="p" style="${i.game ? '' : 'background:var(--danger)'}"></i>${i.game ? th('foot.game.short', { game: i.game }) : t('foot.nogame', { setup: `<a class="upd" id="f-setup">${esc(t('foot.nogame.link'))}</a>` })}</span>
       ${clientFooter(i)}
       ${updFooter()}<span class="links">${LINKS.map(([k, label, addr]) => `<a data-open="${k}" title="${addr}">${label}</a>`).join('')}</span>
       <span class="end" title="${esc(t('foot.fan'))}">${esc(t('foot.fan'))}</span>`;
@@ -1140,12 +1169,13 @@
     }
     if (st.join) {
       st.join.progress = 1;
-      st.join.step = t('join.ingame'); st.join.phase = 'launch';
-      st.join.sub = t('join.ingame.sub');
+      st.join.step = t('join.started'); st.join.phase = 'launch';
+      st.join.sub = t('join.started.sub');
       st.join.log = [...(st.join.log || []), t('join.handoff')];
       drawJoin();
     }
-    setTimeout(() => { st.join = null; drawJoin(); }, 5000);
+    // The panel goes; the Connect button and the footer say the game is starting until it is in (st.session).
+    setTimeout(() => { st.join = null; drawJoin(); }, 3000);
   };
   const startJoin = (s) => {
     const res = (s.resources || []).filter(Boolean);
@@ -1184,7 +1214,7 @@
   };
   const connect = () => {
     const s = st.servers.find((x) => x.id === st.sel);
-    if (!s || !alive(s) || s.players >= s.slots) return;
+    if (!s || !alive(s) || s.players >= s.slots || waitForGame(s)) return;
     const pw = s.locked ? ($('#join-pw') || {}).value || '' : '';
     if (s.locked && !pw) { $('#join-pw').focus(); return window.vimp.notice({ kind: 'info', text: t('toast.password', { name: s.name }) }); }
     startJoin(s);
@@ -1251,7 +1281,7 @@
   };
   const direct = () => {
     const a = $('#direct').value.trim();
-    if (!a) return;
+    if (!a || waitForGame(null)) return;
     startJoin({ name: a, addr: a, resources: [] });
     send({ cmd: 'direct', addr: a, serverName: a });
   };
@@ -1300,7 +1330,7 @@
       if (tg.closest('#h-save')) return saveHost(false);
       if (tg.closest('#h-start')) return saveHost(true);
       if (tg.closest('#h-stop')) return send({ cmd: 'host_stop' });
-      if (tg.closest('#h-play')) { const h = st.info.hosting; return send({ cmd: 'play', id: `127.0.0.1:${h.port}`, password: f.password || '' }); }
+      if (tg.closest('#h-play')) { const h = st.info.hosting; if (waitForGame(null)) return; return send({ cmd: 'play', id: `127.0.0.1:${h.port}`, password: f.password || '' }); }
       if (tg.closest('#h-showpw')) { const i = $('#h-password'); i.type = i.type === 'password' ? 'text' : 'password'; tg.closest('#h-showpw').textContent = t(i.type === 'password' ? 'host.password.show' : 'host.password.hide'); return; }
       if (tg.closest('#h-adv')) { readHost(); f.errors = {}; f.advOpen = st.advOpen = !f.advOpen; return drawHost(); }
       if (tg.closest('#h-advreset')) { const a = f.advanced || { tickHz: [10, 20, 30], range: [50, 300, 1000] }; $('#h-hz').value = a.tickHz[1]; $('#h-range').value = a.range[1]; return; }
@@ -1475,6 +1505,11 @@
       }
       if (p.what === 'resources') { const i = $('#h-res'); if (i) { i.value = p.path; st.hf.resources = p.path; } return; }
       const i = $(`#s-${p.what}`); if (i) i.value = p.path;
+    },
+    // The game Connect started: { stage: starting|ingame|running, addr, name }, or null once it is gone.
+    session(x) {
+      st.session = x && x.stage ? x : null;
+      drawDetail(); drawFooter();
     },
     join(j) {
       if (!st.join) return;
@@ -1727,6 +1762,15 @@
   }
   // What the host would do with a message, on the sample data.
   function sample(m) {
+    // Connect in the browser: the join panel, then a game that "starts" for ten seconds and is "in" for ten more.
+    if (m.cmd === 'play' || m.cmd === 'direct') {
+      const x = st.sample && st.sample.servers.find((v) => v.id === m.id);
+      const sess = { addr: x ? x.addr : m.addr || m.id, name: m.serverName || (x && x.name) || m.addr };
+      setTimeout(() => { window.vimp.join({ active: false }); window.vimp.session({ ...sess, stage: 'starting' }); }, 2600);
+      setTimeout(() => { window.vimp.session({ ...sess, stage: 'ingame' }); window.vimp.notice({ kind: 'ok', text: `You are in ${sess.name}.` }); }, 12600);
+      setTimeout(() => window.vimp.session(null), 22600);
+      return;
+    }
     console.log('to host:', m);
     if (m.cmd === 'open') { const l = LINKS.find((x) => x[0] === m.link); if (l) window.open(`https://${l[2]}`, '_blank', 'noopener'); return; }
     if (sampleSetup(m)) return;
