@@ -124,6 +124,8 @@ extern "system" {
 }
 
 const GW_HWNDNEXT: u32 = 2;
+const GW_OWNER: u32 = 4;
+const WS_EX_TOOLWINDOW: i32 = 0x0000_0080;
 const DWMWA_CLOAKED: u32 = 14;
 const GWL_EXSTYLE: i32 = -20;
 const WS_EX_NOACTIVATE: i32 = 0x0800_0000;
@@ -169,6 +171,63 @@ fn game_in_use(game: isize, game_pid: u32) -> Option<(bool, &'static str)> {
     }
 }
 
+/// How good a top-level window of the game's process is as "the game's window": `None` for one that never is,
+/// otherwise higher is better. The game draws in a visible, unowned window that can be activated. Not in
+/// ViceHook's overlay, the console, nor larp's `larp-backdrop`: a monitor-sized popup (no-activate, hidden most
+/// of the time) that used to win as "the largest window", so the pages covered the whole monitor instead of a
+/// windowed game. larp's own window class wins outright; otherwise the largest client area does.
+fn game_window_rank(class: &str, visible: bool, ex_style: i32, owned: bool, area: i64) -> Option<i64> {
+    if !visible || owned || area <= 0 || ex_style & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) != 0 {
+        return None;
+    }
+    if matches!(class, "ViceHookOverlay" | "ConsoleWindowClass" | "larp-backdrop") {
+        return None;
+    }
+    Some(if class == "sgaWindowClass" { area + (1 << 40) } else { area })
+}
+
+fn class_name(hwnd: isize) -> String {
+    let mut cls = [0u16; 64];
+    let len = unsafe { GetClassNameW(hwnd, cls.as_mut_ptr(), 64) }.max(0) as usize;
+    String::from_utf16_lossy(&cls[..len])
+}
+
+/// The game's window among the top-level windows of its process (see `game_window_rank`), or 0.
+fn find_game_window(game_pid: u32) -> isize {
+    if game_pid == 0 {
+        return 0;
+    }
+    let mut best = (0isize, 0i64);
+    unsafe {
+        let mut h = GetTopWindow(0);
+        let mut n = 0;
+        while h != 0 && n < 4096 {
+            n += 1;
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, &mut pid);
+            if pid == game_pid {
+                let mut r = Rect::default();
+                GetClientRect(h, &mut r);
+                let area = (r.right - r.left) as i64 * (r.bottom - r.top) as i64;
+                let rank = game_window_rank(
+                    &class_name(h),
+                    IsWindowVisible(h) != 0,
+                    GetWindowLongW(h, GWL_EXSTYLE),
+                    GetWindow(h, GW_OWNER) != 0,
+                    area,
+                );
+                if let Some(rank) = rank {
+                    if rank > best.1 {
+                        best = (h, rank);
+                    }
+                }
+            }
+            h = GetWindow(h, GW_HWNDNEXT);
+        }
+    }
+    best.0
+}
+
 /// Another program's window above this one that hides part of it: a topmost window made after it (a scaler's
 /// picture, an overlay). The desktop, the taskbar, cloaked and invisible windows don't count, nor the game's
 /// process (ViceHook's own topmost overlay: raising over it every tick would fight it) or this one.
@@ -194,9 +253,7 @@ fn covered_above(me: isize, game_pid: u32) -> bool {
                 h = next;
                 continue;
             }
-            let mut cls = [0u16; 64];
-            let len = GetClassNameW(h, cls.as_mut_ptr(), 64).max(0) as usize;
-            let cls = String::from_utf16_lossy(&cls[..len]);
+            let cls = class_name(h);
             if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
                 h = next;
                 continue;
@@ -370,7 +427,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
     };
     let port: u16 = arg("--port").and_then(|p| p.parse().ok()).ok_or("nui: --port is needed")?;
-    let game: isize = arg("--hwnd").and_then(|h| h.parse::<u64>().ok()).unwrap_or(0) as isize;
+    // The window vimp.asi saw first; the one followed is looked for again while running (see `Ev::Tick`).
+    let mut game: isize = arg("--hwnd").and_then(|h| h.parse::<u64>().ok()).unwrap_or(0) as isize;
     let pid: u32 = arg("--pid").and_then(|p| p.parse().ok()).unwrap_or(0);
 
     let stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("nui: cannot reach the game: {e}"))?;
@@ -495,6 +553,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     } else {
         pid
     };
+    let mut looked_at: Option<std::time::Instant> = None;
     let mut shown = true;
     let mut shown_why: &'static str = "";
     let mut raised_at = std::time::Instant::now();
@@ -504,7 +563,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut pages: HashSet<String> = HashSet::new();
     let mut personal_pages: HashSet<String> = HashSet::new();
 
-    let apply_focus = move |window: &tao::window::Window, webview: &wry::WebView, eff: &FocusEffect| {
+    let apply_focus = move |window: &tao::window::Window, webview: &wry::WebView, eff: &FocusEffect, game: isize| {
         if !eff.changed {
             return;
         }
@@ -543,6 +602,25 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 send(&writer, FROM_LOG, &[b"root", msg.as_bytes()]);
             }
             Ev::Tick => {
+                // Which window is the game's is asked again once a second: the one vimp.asi passed can be
+                // another window of the game (larp's monitor-sized backdrop), or the game can remake its own.
+                if looked_at.map_or(true, |t| t.elapsed() >= Duration::from_secs(1)) {
+                    looked_at = Some(std::time::Instant::now());
+                    let found = find_game_window(game_pid);
+                    if found != 0 && found != game {
+                        game = found;
+                        let mut r = Rect::default();
+                        unsafe { GetClientRect(game, &mut r) };
+                        let msg = format!(
+                            "following the game's window {game} ({}, {}x{})",
+                            class_name(game),
+                            r.right - r.left,
+                            r.bottom - r.top
+                        );
+                        eprintln!("vimp nui: {msg}");
+                        send(&writer, FROM_LOG, &[b"window", msg.as_bytes()]);
+                    }
+                }
                 if game == 0 {
                     return;
                 }
@@ -649,7 +727,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         pages.remove(&res);
                         files.lock().unwrap().remove(&res.to_ascii_lowercase());
                         if let Some(eff) = focus.drop_resource(&res) {
-                            apply_focus(&window, &webview, &eff);
+                            apply_focus(&window, &webview, &eff, game);
                         }
                         emit(RootMsg::plain(format!(r#"{{"t":"drop","res":{}}}"#, js_str(&res))));
                     }
@@ -666,7 +744,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                             cursor
                         )));
                         let eff = focus.apply(&res, kb, cursor, keep_input);
-                        apply_focus(&window, &webview, &eff);
+                        apply_focus(&window, &webview, &eff, game);
                     }
                     TO_PFILE => {
                         if let (Some(name), Some(path), Some(bytes)) = (f.first(), f.get(1), f.get(2)) {
@@ -1877,6 +1955,27 @@ mod tests {
         assert_eq!(parse_ipc(r#"{"t":"root_ready"}"#), Some(IpcMsg::RootReady));
         assert_eq!(parse_ipc(r#"{"t":"unknown"}"#), None);
         assert_eq!(parse_ipc("not json"), None);
+    }
+
+    #[test]
+    fn the_game_window_is_not_the_backdrop_nor_an_overlay() {
+        let full = 2560 * 1080;
+        let windowed = 1818 * 993;
+        // larp's backdrop: monitor-sized, no-activate (and hidden most of the time).
+        assert_eq!(game_window_rank("larp-backdrop", true, WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, false, full), None);
+        assert_eq!(game_window_rank("larp-backdrop", true, 0, false, full), None);
+        assert_eq!(game_window_rank("ViceHookOverlay", true, 0, true, windowed), None);
+        assert_eq!(game_window_rank("ConsoleWindowClass", true, 0, false, full), None);
+        // Hidden, owned, no-activate or empty windows never are the game.
+        assert_eq!(game_window_rank("sgaWindowClass", false, 0, false, windowed), None);
+        assert_eq!(game_window_rank("Other", true, 0, true, windowed), None);
+        assert_eq!(game_window_rank("Other", true, WS_EX_NOACTIVATE, false, full), None);
+        assert_eq!(game_window_rank("Other", true, 0, false, 0), None);
+        // larp's window wins over a larger unknown one; among unknown ones the largest wins.
+        let game = game_window_rank("sgaWindowClass", true, 0x100, false, windowed).unwrap();
+        let other = game_window_rank("Other", true, 0, false, full).unwrap();
+        assert!(game > other);
+        assert!(other > game_window_rank("Other", true, 0, false, windowed).unwrap());
     }
 
     #[test]
