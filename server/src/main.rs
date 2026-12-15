@@ -1277,9 +1277,13 @@ mod communication_moderation_tests {
         }.encode();
         core.on_datagram(a, &chat(2, "/mute 2"), 1000);
         core.on_datagram(b, &chat(1, "queued"), 1000);
+        core.on_datagram(b, &Msg::Voice {
+            seq: 1, flags: 0, range: 15.0, channels: vec![], players: vec![1], data: vec![0xFC; 20],
+        }.encode(), 1000);
         handle_in(Some(&mut scripts), &mut core);
         assert_eq!(scripts.rt.convar("test_chat_seen"), None);
         assert!(core.reject_muted_chat(2));
+        assert!(!core.take_out().iter().any(|(_, bytes)| matches!(Msg::decode(bytes), Some(Msg::VoiceFrom { from: 2, .. }))));
         assert!(scripts.rt.stop("admin"));
         scripts.rt.start(&admin).unwrap();
         assert!(core.reject_muted_chat(2));

@@ -1226,6 +1226,14 @@ fn communication_mute_blocks_all_routed_voice_modes_for_multiple_players() {
             assert_eq!(heard, want);
         }
     }
+    let pending = Msg::Voice {
+        seq: 10, flags: 0, range: 15.0, channels: vec![], players: vec![ids[1]], data: vec![0xFC; 20],
+    }.encode();
+    core.on_datagram(addr(1), &pending, 14000);
+    assert!(core.set_communication_muted(ids[0], true));
+    let out = core.take_out();
+    assert!(!out.iter().any(|(_, b)| matches!(Msg::decode(b), Some(Msg::VoiceFrom { from, .. }) if from == ids[0])));
+    assert!(!out.iter().any(|(to, b)| *to == addr(1) && matches!(Msg::decode(b), Some(Msg::VoiceAck { .. }))));
 }
 
 // ---- vehicles handed over by the server, and seats it checks (blob::KIND_OWNER, KIND_SEAT) ---------------

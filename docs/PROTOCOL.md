@@ -407,7 +407,8 @@ not shown to anyone, and needs ACE `command.<name>` unless the command is not re
 
 The optional communication mute drops ordinary incoming chat and routed VOICE for the current connection.
 It uses the existing chat and VOICE_ACK messages, including the existing muted flag; no message layout or
-capability changes. Commands and custom resource messages are outside this mute.
+capability changes. When the mute is applied, unsent voice frames and acknowledgments for that speaker are
+discarded; packets already sent cannot be recalled. Commands and custom resource messages are outside this mute.
 
 ## Per-server keys
 

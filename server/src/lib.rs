@@ -1636,6 +1636,12 @@ impl Core {
     pub fn set_communication_muted(&mut self, id: u16, muted: bool) -> bool {
         let Some(p) = self.players.get_mut(&id) else { return false };
         p.communication_muted = muted;
+        if muted {
+            let speaker = p.addr;
+            self.out.retain(|(to, bytes)| !matches!(Msg::decode(bytes),
+                Some(Msg::VoiceFrom { from, .. }) if from == id)
+                && !(*to == speaker && matches!(Msg::decode(bytes), Some(Msg::VoiceAck { .. }))));
+        }
         true
     }
 
