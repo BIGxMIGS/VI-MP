@@ -245,6 +245,9 @@ struct Settings {
     int outfitBody = 1;                      // outfit_body: 1 the copy's body first, items with a slot; 2 also fit; 0 all
     bool outfitAllow = true;                 // outfit_allow=0: the game's list of allowed bodies is left alone
     int outfitMode = 0;                      // outfit_mode: 0 pool, 1 metaped (Kerosene), 2 auto pool then metaped
+    // outfit_ref (outfitsync.h): a player's copy dressed from the outfit asset its player's ped was dressed from, as
+    // npc_outfit_ref does for shared people. 0: from the items, as before; 1: the asset alone; 2: the asset, then the items.
+    int outfitRef = 0;
     // PvP (combatsync.h).
     bool copyTarget = true;                  // copy_target=0: copies stay invincible and in their own group
     bool damageSync = true;                  // damage_sync=0: no hits sent, no hurts taken
@@ -1056,6 +1059,7 @@ void loadSettings() {
     g_cfg.outfitBody = std::clamp(std::atoi(iniString("outfit_body", "1").c_str()), 0, 2);
     g_cfg.outfitAllow = iniString("outfit_allow", "1") != "0";
     g_cfg.outfitMode = std::clamp(std::atoi(iniString("outfit_mode", "0").c_str()), 0, 2);
+    g_cfg.outfitRef = std::clamp(std::atoi(iniString("outfit_ref", "0").c_str()), 0, 2);
     g_cfg.copyTarget = iniString("copy_target", "1") != "0";
     g_cfg.damageSync = iniString("damage_sync", "1") != "0";
     g_cfg.damageByMe = std::clamp(std::atoi(iniString("damage_by_me", "1").c_str()), 0, 2);
@@ -1699,7 +1703,7 @@ void serverFloat(const char* name, float lo, float hi, float& value, float& ini)
 
 // Saved vimp.ini values while a server's replicated sync/net convars are in force (-1: none).
 struct ServerSyncIni {
-    int delayMaxMs = -1, maxDgramBytes = -1, npcOutfitRef = -1;
+    int delayMaxMs = -1, maxDgramBytes = -1, npcOutfitRef = -1, outfitRef = -1;
     float trafficRadius = -1.0f;
     int playersOnly = -1, emptyWorld = -1;
     int netRto = -1, netFastRetransmit = -1;
@@ -1835,6 +1839,7 @@ void applyServerSync(uint64_t now) {
     g_relSend.fastRetransmit = g_cfg.netFastRetransmit;
     // Phases 1-6 sync plan switches (replicated automatically from server.cfg so vimp.ini edits are not required).
     serverInt("vimp_npc_outfit_ref", 0, 2, g_cfg.npcOutfitRef, g_srvIni.npcOutfitRef);
+    serverInt("vimp_player_outfit_ref", 0, 2, g_cfg.outfitRef, g_srvIni.outfitRef);
     serverBool("vimp_ped_activity_sync", g_cfg.pedActivitySync, g_srvIni.pedActivitySync);
     serverBool("vimp_veh_horn", g_cfg.vehHorn, g_srvIni.vehHorn);
     serverBool("vimp_veh_indicators", g_cfg.vehIndicators, g_srvIni.vehIndicators);

@@ -34,6 +34,11 @@
 // contributors), with OutfitRef_Stream's address and first bytes from viper (crates/viper-layout/src/game.rs, commit
 // 0983f67, GPL-3.0-or-later, Copyright (c) the viper contributors). Not done (ReVIved found it crashed the game):
 // writing references into an outfit.
+// Players (outfit_ref, the server's vimp_player_outfit_ref; 0 by default): we send the outfit assets our own ped was
+// dressed from in the same node (one empty reference when it has none), and a player's copy is dressed from the first
+// of them the same way before any item is put on. For players on people's models (SetPlayerModel), whose copies the
+// item dressing leaves short of a third of their list. When that player's item list changes afterwards (they changed
+// clothes), the items are put on as before. Compile-checked by reading only: not built, not tried in a game.
 #pragma once
 #include "outfit_metaped.h"
 
@@ -104,6 +109,7 @@ uint32_t g_mineFold = 0, g_sentFold = 0;
 bool g_haveMine = false;
 uint64_t g_lastRead = 0;
 int g_readFails = 0;
+std::vector<uint8_t> g_mineRefsSent;  // outfit_ref: our asset references as last sent (empty: none sent yet)
 // For GetPlayerOutfit (scripts.h): our clothes as last read.
 const outfit::List& mine() { return g_mine; }
 
@@ -139,6 +145,8 @@ struct Copy {
     outfit::AssetRef refUsed;   // the reference streamed or applied
     uint64_t refReq[2] = {0, 0};
     uint64_t refSince = 0;
+    uint32_t refFold = 0;       // a player's copy: the item list that went with the asset applied (0: none seen yet)
+    uint64_t refAppliedAt = 0;  // when the asset was applied
 };
 std::map<uint16_t, Copy> g_copies;
 uint16_t g_active = 0;  // the copy being dressed (0: none)
@@ -393,10 +401,28 @@ void readMine(Ped me, uint64_t now) {
     if (now - g_lastRead < 1000) return;
     g_lastRead = now;
     outfit::List l;
-    if (!wears(me, l)) {
+    outfit::Refs refs;
+    const bool withRefs = g_cfg.outfitRef != 0;
+    if (!(withRefs ? wearsRefs(me, l, refs) : wears(me, l))) {
         if (++g_readFails == 1 || g_readFails % 60 == 0)
             logf("outfit: our own clothes could not be read (%d times so far)", g_readFails);
         return;
+    }
+    // outfit_ref: the assets our ped was dressed from, when they change. A ped with none (or after a model with some)
+    // sends one empty reference, which no game takes for an asset: its copies go back to the items.
+    if (withRefs && g_myId >= 0) {
+        refs = outfit::keepPlausible(refs);
+        const bool none = refs.empty();
+        if (none) refs.refs.push_back(outfit::AssetRef{});
+        std::vector<uint8_t> d = outfit::packRefs(refs);
+        if (d != g_mineRefsSent && !(none && g_mineRefsSent.empty())) {
+            pushNode(static_cast<uint16_t>(g_myId), outfit::NODE_OUTFIT_REF, d);
+            if (g_rate.ok(now, "outfit:")) {
+                if (none) logf("outfit: our ped has no outfit asset now: told the others");
+                else logf("outfit: sent our outfit asset %08X.%08X.%08X (%zu in all)", refs.refs[0].w[0], refs.refs[0].w[1], refs.refs[0].w[2], refs.refs.size());
+            }
+            g_mineRefsSent = std::move(d);
+        }
     }
     if (l.size() > static_cast<size_t>(outfit::kMax)) l.resize(outfit::kMax);
     uint32_t f = outfit::fold(l);
@@ -422,6 +448,9 @@ void onNode(uint16_t net, uint8_t node, const std::vector<uint8_t>& d) {
     c.list = l;
     c.fold = outfit::fold(l);
     c.useOwn = c.ownTried = false;  // a new list: tried as it is first
+    // A list within 5 s of its asset being applied is that same outfit still settling on its player's ped (items
+    // stream in there too), not a change of clothes: the asset stands for it (refsDress).
+    if (c.refState == Copy::REF_APPLIED && nowMs() - c.refAppliedAt < 5000) c.refFold = c.fold;
     auto f = g_remotes.find(net);
     bool person = f != g_remotes.end() && f->second.kind == ENTITY_PED;
     if (g_rate.ok(nowMs(), "outfit:"))
@@ -437,7 +466,10 @@ void onRefsNode(uint16_t net, const std::vector<uint8_t>& d) {
     if (r == c.refs) return;
     c.refs = r;
     // Another asset than the one applied or under way: dressed again from it.
-    if (c.refState != Copy::REF_NONE && (c.refs.empty() || c.refs.refs[0] != c.refUsed)) c.refState = Copy::REF_NONE;
+    if (c.refState != Copy::REF_NONE && (c.refs.empty() || c.refs.refs[0] != c.refUsed)) {
+        c.refState = Copy::REF_NONE;
+        c.refFold = 0;
+    }
 }
 
 int g_refsApplied = 0, g_refsFailed = 0, g_refsStreaming = 0;
@@ -445,8 +477,17 @@ int g_refsApplied = 0, g_refsFailed = 0, g_refsStreaming = 0;
 // npc_outfit_ref: the copies of shared people whose owner sent an asset reference, a few at a time: stream the first
 // reference, wait until it is loaded (15 s at most), apply it. Apart from the item dressing (one copy at a time), as
 // streaming takes the game a moment for each.
+// Which way a copy of that kind is dressed from its asset: 0 not, 1 the asset alone, 2 the asset then the items.
+// Shared people: npc_outfit_ref; players: outfit_ref.
+int refMode(uint8_t kind) {
+    if (kind == ENTITY_PED) return g_cfg.npcOutfit ? g_cfg.npcOutfitRef : 0;
+    if (kind == ENTITY_PLAYER) return g_cfg.outfitRef;
+    return 0;
+}
+
 void stepRefs(uint64_t now) {
-    if (!g_cfg.npcOutfitRef || !g_cfg.npcOutfit || !refStreamOk()) return;
+    if (!refMode(ENTITY_PED) && !refMode(ENTITY_PLAYER)) return;
+    if (!refStreamOk()) return;
     constexpr int kAtOnce = 4;
     constexpr uint64_t kGiveUp = 15000;
     g_refsStreaming = 0;
@@ -454,8 +495,11 @@ void stepRefs(uint64_t now) {
         if (c.refState == Copy::REF_STREAMING) ++g_refsStreaming;
     for (auto& [id, c] : g_copies) {
         auto r = g_remotes.find(id);
-        if (r == g_remotes.end() || r->second.kind != ENTITY_PED || !r->second.spawned || !c.ped.valid()) continue;
+        if (r == g_remotes.end() || id == kMirrorId || !r->second.spawned || !c.ped.valid()) continue;
         Remote& rm = r->second;
+        const int mode = refMode(rm.kind);
+        if (!mode) continue;
+        const char* who = rm.kind == ENTITY_PED ? "person" : "player";
         if (c.refs.empty() || !c.refs.refs[0].plausible()) continue;
         if (c.refState == Copy::REF_NONE) {
             if (g_refsStreaming >= kAtOnce || now - c.pedSince < 1000 || c.busy) continue;
@@ -468,7 +512,7 @@ void stepRefs(uint64_t now) {
             } else {
                 c.refState = Copy::REF_FAILED;
                 ++g_refsFailed;
-                if (g_rate.ok(now, "outfit:")) logf("outfit: person %u: the game did not take its outfit asset %08X.%08X.%08X: dressed from the items", id, c.refUsed.w[0], c.refUsed.w[1], c.refUsed.w[2]);
+                if (g_rate.ok(now, "outfit:")) logf("outfit: %s %u: the game did not take its outfit asset %08X.%08X.%08X: dressed from the items", who, id, c.refUsed.w[0], c.refUsed.w[1], c.refUsed.w[2]);
             }
             continue;
         }
@@ -481,28 +525,39 @@ void stepRefs(uint64_t now) {
             ++(ok ? g_refsApplied : g_refsFailed);
             // The asset alone (1): the items are not put on after it (ReVIved: they made 7 of 18 copies exact where the
             // asset alone made 22 of 23). With 2 they are.
-            if (ok && g_cfg.npcOutfitRef == 1 && c.fold) c.dressedFold = c.fold;
+            if (ok && mode == 1 && c.fold) c.dressedFold = c.fold;
+            if (ok) {
+                c.refFold = c.fold;  // a player's copy: the list that goes with this asset (0: not here yet)
+                c.refAppliedAt = now;
+            }
             if (g_rate.ok(now, "outfit:"))
-                logf("outfit: person %u: %s its outfit asset %08X.%08X.%08X after %llu ms (%d applied, %d not, so far)", id,
+                logf("outfit: %s %u: %s its outfit asset %08X.%08X.%08X after %llu ms (%d applied, %d not, so far)", who, id,
                      ok ? "dressed from" : "the game refused", c.refUsed.w[0], c.refUsed.w[1], c.refUsed.w[2],
                      (unsigned long long)(now - c.refSince), g_refsApplied, g_refsFailed);
         } else if (now - c.refSince > kGiveUp) {
             c.refState = Copy::REF_FAILED;
             --g_refsStreaming;
             ++g_refsFailed;
-            if (g_rate.ok(now, "outfit:")) logf("outfit: person %u: its outfit asset did not load in %llu s: dressed from the items", id, (unsigned long long)(kGiveUp / 1000));
+            if (g_rate.ok(now, "outfit:")) logf("outfit: %s %u: its outfit asset did not load in %llu s: dressed from the items", who, id, (unsigned long long)(kGiveUp / 1000));
         }
     }
 }
 
 // A person's copy that its asset dresses (npc_outfit_ref): no item dressing before the asset is applied or given up
 // (it would be undone), nor after it with npc_outfit_ref=1.
-bool refsDress(const Copy& c) {
-    if (!g_cfg.npcOutfitRef || !g_cfg.npcOutfit || g_refStream != 1) return false;
+// A player's copy (outfit_ref=1): the asset stands for the item list that came with it. A list that changes after
+// that is its player changing clothes, which the asset does not know: the items are put on then, as without outfit_ref.
+bool refsDress(Copy& c, uint8_t kind) {
+    const int mode = refMode(kind);
+    if (!mode || g_refStream != 1) return false;
     switch (c.refState) {
     case Copy::REF_NONE: return !c.refs.empty() && c.refs.refs[0].plausible();
     case Copy::REF_STREAMING: return true;
-    case Copy::REF_APPLIED: return g_cfg.npcOutfitRef == 1;
+    case Copy::REF_APPLIED:
+        if (mode != 1) return false;
+        if (kind != ENTITY_PLAYER) return true;
+        if (!c.refFold) c.refFold = c.fold;  // the list arrived after the asset was applied: it is that outfit's
+        return c.refFold == c.fold;
     default: return false;
     }
 }
@@ -543,6 +598,7 @@ void reset() {
     forgetAll();
     g_allowSeen.clear();  // the game keeps its list; its add skips what it has
     g_sentFold = 0;
+    g_mineRefsSent.clear();
 }
 
 // The list a copy should wear (the mirror wears ours), or null.
@@ -845,6 +901,7 @@ void step(Ped me, uint64_t now) {
             c.own.clear();
             c.ownRead = c.ownTried = c.useOwn = false;
             c.refState = Copy::REF_NONE;  // a new ped: dressed from its asset again
+            c.refFold = 0;
         }
         ++it;
     }
@@ -884,7 +941,7 @@ void step(Ped me, uint64_t now) {
             // copies were stripped to nothing): left in what its model picked.
             if (kind == ENTITY_PED && l->empty()) continue;
             // Its asset dresses it (npc_outfit_ref): the items wait for it, or are not put on after it.
-            if (kind == ENTITY_PED && refsDress(c)) continue;
+            if (id != kMirrorId && refsDress(c, kind)) continue;
             if (!rm.model || rm.spawnedModel != rm.model) {
                 if (c.modelSaid != rm.spawnedModel + 1) {
                     c.modelSaid = rm.spawnedModel + 1;

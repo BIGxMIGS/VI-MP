@@ -167,6 +167,7 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 #
 # Phase 1 — World objects, ped activities, vehicle polish and NPC outfit refs:
 #set vimp_npc_outfit_ref 1
+#set vimp_player_outfit_ref 1   # players' copies dressed from their outfit asset too (players on people's models)
 #set vimp_object_sync "on"
 #set vimp_ped_activity_sync "on"
 #set vimp_veh_horn "on"
