@@ -5,6 +5,7 @@
 //!
 //! Std only, one thread, no game: runs on the host's PC or on a VPS.
 
+use std::collections::HashSet;
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
@@ -475,6 +476,10 @@ fn sync_features(s: &mut Scripts, core: &mut Core, first: bool) {
 
 /// What scripts asked for: to the console, to clients; resources to start or stop.
 fn handle_out(s: &mut Scripts, core: &mut Core) {
+    handle_out_with_dropped(s, core, &HashSet::new());
+}
+
+fn handle_out_with_dropped(s: &mut Scripts, core: &mut Core, dropped: &HashSet<u16>) {
     // A resource that restarts another from its onResourceStart could go on forever.
     for _ in 0..16 {
         let mut manage = Vec::new();
@@ -518,6 +523,33 @@ fn handle_out(s: &mut Scripts, core: &mut Core) {
                     }
                 }
                 Out::VoiceMuted { id, muted } => core.set_voice_muted(id, muted),
+                Out::CommunicationMuted { id, muted, actor } => {
+                    if actor.is_some_and(|src| src != 0 && (dropped.contains(&src) || core.player_name(src).is_none())) {
+                        log(&format!("communication moderation: actor disconnected before request for player {id}"));
+                    } else if dropped.contains(&id) || !core.set_communication_muted(id, muted) {
+                        let error = format!("communication moderation: player {id} disconnected before the request was applied");
+                        log(&error);
+                        if let Some(src) = actor.filter(|src| *src != 0) {
+                            core.tell(src, &error);
+                        }
+                    } else if let Some(src) = actor {
+                        let action = if muted { "muted" } else { "unmuted" };
+                        log(&format!("communication moderation: actor={src} target={id} action={action}"));
+                        if src != 0 {
+                            let message = if muted {
+                                format!("[admin] muted chat and voice for player {id}")
+                            } else {
+                                format!("[admin] removed the communication mute for player {id}; other voice mutes may still apply")
+                            };
+                            core.tell(src, &message);
+                        }
+                        core.tell(id, if muted {
+                            "[admin] your chat and voice were muted by an administrator"
+                        } else {
+                            "[admin] your communication mute was removed; other voice mutes may still apply"
+                        });
+                    }
+                }
                 Out::Pvp { id, line } => core.pvp_command(id, &line),
                 Out::PlayerBucket { id, bucket } => {
                     if !core.set_player_routing_bucket(id, bucket) {
@@ -566,6 +598,11 @@ fn resmon_lines(rows: &[blob::ResUsage]) -> Vec<String> {
 /// What players did, to the scripts.
 fn handle_in(scripts: Option<&mut Scripts>, core: &mut Core) {
     let ins = core.take_script_in();
+    // IDs can be reused within one receive batch. Never apply a request to a replacement connection.
+    let dropped: HashSet<u16> = ins.iter().filter_map(|i| match i {
+        ScriptIn::Dropped { id, .. } => Some(*id),
+        _ => None,
+    }).collect();
     let Some(s) = scripts else {
         for i in ins {
             match i {
@@ -622,7 +659,7 @@ fn handle_in(scripts: Option<&mut Scripts>, core: &mut Core) {
                 }
             }
             ScriptIn::Chat { from, name, line } => {
-                if !rt.chat_message_event(from, &name, &line) {
+                if !core.reject_muted_chat(from) && !rt.chat_message_event(from, &name, &line) {
                     core.deliver_chat(from, &name, &line);
                 }
             }
@@ -634,7 +671,7 @@ fn handle_in(scripts: Option<&mut Scripts>, core: &mut Core) {
             ScriptIn::EntityCreated { net, owner, kind } => rt.entity_created(net, owner, kind),
             ScriptIn::Life { id, dead, killer, weapon } => rt.player_life(id, dead, killer, weapon),
         }
-        handle_out(s, core);
+        handle_out_with_dropped(s, core, &dropped);
     }
 }
 
@@ -1191,6 +1228,83 @@ fn main() {
             next_stats = now + STATS_EVERY;
         }
         pass_max = pass_max.max(pass_start.elapsed());
+    }
+}
+
+#[cfg(test)]
+mod communication_moderation_tests {
+    use super::*;
+    use vimp_proto::{Item, Msg};
+    use vimp_server::resources::Resource;
+
+    #[test]
+    fn communication_mute_stops_chat_already_queued_behind_the_command() {
+        let root = std::env::temp_dir().join(format!("vimp-moderation-race-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let manifest = root.join("fxmanifest.lua");
+        let script = root.join("server.lua");
+        std::fs::write(&manifest, "fx_version 'cerulean'\nserver_script 'server.lua'\n").unwrap();
+        std::fs::write(&script, "AddEventHandler('chatMessage', function() SetConvar('test_chat_seen', '1') end)\n").unwrap();
+        let spy = Resource::load("spy", &root).unwrap();
+        let admin_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources/admin");
+        let admin = Resource::load("admin", &admin_root).unwrap();
+        let mut rt = Runtime::new([("vimp_admin_moderation".into(), ("1".into(), false))].into_iter().collect());
+        rt.start(&spy).unwrap();
+        rt.start(&admin).unwrap();
+        assert!(rt.command("add_ace player.1 command.mute allow", 0));
+        assert!(rt.command("add_ace player.1 command.unmute allow", 0));
+        let mut scripts = Scripts { rt, mgr: Manager::new(root.clone(), vec![spy, admin.clone()]) };
+        let mut core = Core::new(Config::default());
+        core.script_chat = true;
+        core.set_script_commands(scripts.rt.command_names());
+        let a = "127.0.0.1:10001".parse().unwrap();
+        let b = "127.0.0.1:10002".parse().unwrap();
+        for (addr, name) in [(a, "Ana"), (b, "Bo")] {
+            core.on_datagram(addr, &Msg::Hello { version: VERSION, name: name.into() }.encode(), 0);
+        }
+        handle_in(Some(&mut scripts), &mut core);
+        let hello_chat = Msg::Rel {
+            seq: 1,
+            item: Item::Blob { kind: blob::KIND_HELLO_CHAT, more: false, data: vec![] },
+        }.encode();
+        core.on_datagram(a, &hello_chat, 1);
+        assert!(scripts.rt.command("mute 2", 1));
+        handle_out_with_dropped(&mut scripts, &mut core, &HashSet::from([2]));
+        assert!(!core.reject_muted_chat(2));
+        let chat = |seq, line: &str| Msg::Rel {
+            seq,
+            item: Item::Blob { kind: blob::KIND_CHAT, more: false, data: line.as_bytes().to_vec() },
+        }.encode();
+        core.on_datagram(a, &chat(2, "/mute 2"), 1000);
+        core.on_datagram(b, &chat(1, "queued"), 1000);
+        handle_in(Some(&mut scripts), &mut core);
+        assert_eq!(scripts.rt.convar("test_chat_seen"), None);
+        assert!(core.reject_muted_chat(2));
+        assert!(scripts.rt.stop("admin"));
+        scripts.rt.start(&admin).unwrap();
+        assert!(core.reject_muted_chat(2));
+        assert!(scripts.rt.command("unmute 2", 1));
+        handle_out(&mut scripts, &mut core);
+        assert!(!core.reject_muted_chat(2));
+        let next = Msg::Rel {
+            seq: 2,
+            item: Item::Blob { kind: blob::KIND_CHAT, more: false, data: b"allowed".to_vec() },
+        }.encode();
+        core.on_datagram(b, &next, 2000);
+        handle_in(Some(&mut scripts), &mut core);
+        assert_eq!(scripts.rt.convar("test_chat_seen").as_deref(), Some("1"));
+        assert!(scripts.rt.command("mute 2", 1));
+        core.drop_player(2, "left");
+        handle_out(&mut scripts, &mut core);
+        core.step(4000);
+        assert!(core.take_out().iter().any(|(to, bytes)| {
+            *to == a && matches!(Msg::decode(bytes),
+                Some(Msg::Rel { item: Item::Blob { kind: blob::KIND_CHAT, data, .. }, .. })
+                    if blob::read_chat(&data).is_some_and(|(_, _, line)| line.contains("player 2 disconnected before the request was applied")))
+        }));
+        std::fs::remove_file(script).unwrap();
+        std::fs::remove_file(manifest).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
 }
 

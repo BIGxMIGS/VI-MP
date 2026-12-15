@@ -104,6 +104,25 @@ RegisterCommand('bring', function(src, args)
     end
 end, true)
 
+local function communication_moderation(src, args, muted)
+    if muted and GetConvarInt('vimp_admin_moderation', 0) ~= 1 then
+        return reply(src, 'communication moderation is disabled')
+    end
+    if #args == 0 then return reply(src, muted and 'usage: /mute <id|name>' or 'usage: /unmute <id|name>') end
+    local id, why = find(table.concat(args, ' '))
+    if not id then return reply(src, why) end
+    local ok, err = VimpModeratePlayerCommunication(src, id, muted)
+    if not ok then return reply(src, err) end
+end
+
+RegisterCommand('mute', function(src, args)
+    communication_moderation(src, args, true)
+end, true)
+
+RegisterCommand('unmute', function(src, args)
+    communication_moderation(src, args, false)
+end, true)
+
 RegisterCommand('announce', function(src, args)
     local text = table.concat(args, ' ')
     if text == '' then return reply(src, 'usage: /announce <text>') end

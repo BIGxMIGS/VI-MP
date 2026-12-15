@@ -1040,6 +1040,43 @@ fn chat_goes_to_the_scripts_first_and_pvp_commands_are_a_resources() {
 }
 
 #[test]
+fn communication_mute_preserves_commands_and_does_not_survive_disconnect() {
+    use vimp_proto::blob;
+    use vimp_server::ScriptIn;
+    let mut w = World::new(Conditions::PERFECT, 33);
+    let a = w.add("Ana");
+    let b = w.add("Bo");
+    let old = w.add("Old");
+    for i in [a, b] {
+        w.cl[i].send_blob(blob::KIND_HELLO_CHAT, &[]);
+    }
+    w.run(1_000, |_| {});
+    let id = w.id(a);
+    w.core.set_script_commands(["players".to_string()]);
+    w.core.script_chat = true;
+    w.core.take_script_in();
+    assert!(w.core.set_communication_muted(id, true));
+    assert!(!w.core.set_communication_muted(u16::MAX, true));
+    w.cl[a].send_blob(blob::KIND_CHAT, b"blocked");
+    w.cl[a].send_blob(blob::KIND_CHAT, b"/players");
+    w.run(1_000, |_| {});
+    let inbound = w.core.take_script_in();
+    assert!(inbound.iter().any(|i| matches!(i, ScriptIn::Command { from, line } if *from == id && line == "/players")));
+    assert!(!inbound.iter().any(|i| matches!(i, ScriptIn::Chat { from, line, .. } if *from == id && line == "blocked")));
+    assert!(!w.cl[b].blobs.iter().filter_map(|(k, body)| (*k == blob::KIND_CHAT).then(|| blob::read_chat(body)).flatten()).any(|(_, _, line)| line == "blocked"));
+    assert!(w.cl[old].blobs.is_empty());
+    assert!(w.core.set_communication_muted(id, false));
+    w.cl[a].send_blob(blob::KIND_CHAT, b"allowed");
+    w.run(1_000, |_| {});
+    assert!(w.core.take_script_in().iter().any(|i| matches!(i, ScriptIn::Chat { from, line, .. } if *from == id && line == "allowed")));
+    assert!(w.core.set_communication_muted(id, true));
+    w.core.drop_player(id, "left");
+    w.dead[a] = true;
+    let again = w.add("Ana");
+    assert!(!w.core.reject_muted_chat(w.id(again)));
+}
+
+#[test]
 fn chat_reaches_everyone_who_shows_it_in_order_with_30_percent_loss() {
     use vimp_proto::blob;
     let mut w = World::new(Conditions::bad(0.30), 23);
@@ -1132,6 +1169,63 @@ fn a_speaker_learns_who_hears_them() {
         _ => None,
     }).collect();
     assert_eq!(muted, vec![vimp_proto::VA_MUTED]);
+    assert!(core.set_communication_muted(ana, true));
+    core.set_voice_muted(ana, false);
+    core.on_datagram(addr(1), &frame(62, vec![bea]), 5000);
+    let out = core.take_out();
+    assert!(!out.iter().any(|(a, b)| *a == addr(2) && matches!(Msg::decode(b), Some(Msg::VoiceFrom { .. }))));
+    assert!(out.iter().any(|(_, b)| matches!(Msg::decode(b), Some(Msg::VoiceAck { heard_by: 0, flags, .. }) if flags == vimp_proto::VA_MUTED)));
+    core.set_voice_muted(ana, true);
+    assert!(core.set_communication_muted(ana, false));
+    core.on_datagram(addr(1), &frame(63, vec![bea]), 6000);
+    assert!(!core.take_out().iter().any(|(a, b)| *a == addr(2) && matches!(Msg::decode(b), Some(Msg::VoiceFrom { .. }))));
+    core.set_voice_muted(ana, false);
+    core.on_datagram(addr(1), &frame(64, vec![bea]), 7000);
+    assert!(core.take_out().iter().any(|(a, b)| *a == addr(2) && matches!(Msg::decode(b), Some(Msg::VoiceFrom { .. }))));
+}
+
+#[test]
+fn communication_mute_blocks_all_routed_voice_modes_for_multiple_players() {
+    let mut core = Core::new(Config::default());
+    let mut ids = Vec::new();
+    for (node, name) in [(1, "Ana"), (2, "Bea"), (3, "Cara")] {
+        core.on_datagram(addr(node), &Msg::Hello { version: vimp_proto::VERSION, name: name.into() }.encode(), 0);
+        ids.push(core.take_out().iter().find_map(|(_, b)| match Msg::decode(b) {
+            Some(Msg::Welcome { id, .. }) => Some(id),
+            _ => None,
+        }).unwrap());
+    }
+    for (node, x) in [(1, 0.0), (2, 2.0), (3, 100.0)] {
+        core.on_datagram(addr(node), &Msg::Move { net: ids[node - 1], seq: 1, t: 10, pose: at(x) }.encode(), 10);
+    }
+    core.on_datagram(addr(3), &Msg::VoiceState { channel: 7, listens: vec![] }.encode(), 10);
+    core.take_out();
+    let routes = [
+        (vimp_proto::VF_PROXIMITY, vec![], vec![], vec![addr(2)]),
+        (0, vec![7], vec![], vec![addr(3)]),
+        (0, vec![], vec![ids[1], ids[2]], vec![addr(2), addr(3)]),
+    ];
+    for (muted, time) in [(false, 1000), (true, 5000), (false, 9000)] {
+        assert!(core.set_communication_muted(ids[0], muted));
+        for (i, (flags, channels, players, expected)) in routes.iter().enumerate() {
+            let frame = Msg::Voice {
+                seq: i as u16,
+                flags: *flags,
+                range: 15.0,
+                channels: channels.clone(),
+                players: players.clone(),
+                data: vec![0xFC; 20],
+            };
+            core.on_datagram(addr(1), &frame.encode(), time + i as u64 * 300);
+            let mut heard: Vec<_> = core.take_out().into_iter()
+                .filter_map(|(to, b)| matches!(Msg::decode(&b), Some(Msg::VoiceFrom { .. })).then_some(to))
+                .collect();
+            heard.sort();
+            let mut want = if muted { vec![] } else { expected.clone() };
+            want.sort();
+            assert_eq!(heard, want);
+        }
+    }
 }
 
 // ---- vehicles handed over by the server, and seats it checks (blob::KIND_OWNER, KIND_SEAT) ---------------
