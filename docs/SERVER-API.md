@@ -197,7 +197,7 @@ All server KVP and SQL calls share one local SQLite file (`vimp.db` beside `serv
 
 For FiveM resources expecting `oxmysql` / `mysql-async`, ensure the bundled `oxmysql` resource before dependent resources and include `'@oxmysql/lib/MySQL.lua'` in `server_scripts`.
 
-**One database for every resource.** All resources share `vimp.db`, as they would share one MySQL database: a resource can read and change another resource's tables. A query may hold several statements, so a resource's install `.sql` runs whole (`DROP TABLE IF EXISTS ...; CREATE TABLE ...; INSERT ...`, comments included); several statements take no parameters, and the answer is the last one's. MySQL lines with no meaning here are skipped (`SET NAMES`, `SET SQL_MODE`, `USE`, `CREATE DATABASE`, `LOCK TABLES`), `SET FOREIGN_KEY_CHECKS` becomes `PRAGMA foreign_keys`, and `START TRANSACTION` becomes `BEGIN`. PRAGMAs work.
+**One database for every resource.** All resources share `vimp.db`, as they would share one MySQL database: a resource can read and change another resource's tables. A query may hold several statements, so a resource's install `.sql` runs whole (`DROP TABLE IF EXISTS ...; CREATE TABLE ...; INSERT ...`, comments included); several statements take no parameters, and the answer is the last one's. MySQL lines with no meaning here are skipped (`SET NAMES`, `SET SQL_MODE`, `USE`, `CREATE DATABASE`, `LOCK TABLES`), `SET FOREIGN_KEY_CHECKS` becomes `PRAGMA foreign_keys`, and `START TRANSACTION` becomes `BEGIN`. PRAGMAs work. A trigger in SQLite's form (`CREATE TRIGGER ... BEGIN ...; END`) is one statement, `;` inside included; MySQL's `DELIMITER` is not supported.
 
 Which resources run, and what their SQL does, is the server owner's call. A resource that pastes a player's text into its SQL is open to SQL injection, as on FiveM: pass a player's text as a parameter (`?` or `@name`), never pasted into the SQL.
 
@@ -205,7 +205,7 @@ Which resources run, and what their SQL does, is the server owner's call. A reso
 
 - **No `ATTACH`, `DETACH` or `VACUUM`**: they open or write other files on the machine (`VACUUM INTO` writes a copy anywhere).
 - **No `load_extension`**: it runs code from a file.
-- **No `vimp_kvp`**: that table holds every resource's KVP. Each resource reads its own through the KVP natives. A view or trigger that reaches it fails when it runs. `PRAGMA writable_schema`, which would get around this, is refused too.
+- **No `vimp_kvp`**: that table holds every resource's KVP. Each resource reads its own through the KVP natives. A trigger on it (TEMP included) is refused; a view or trigger that reaches it fails when it runs. `PRAGMA writable_schema`, which would get around this, is refused too.
 
 A refused query raises an error that names `vimp_db_strict`. `set vimp_db_strict 0` in `server.cfg` allows all of it again, for a resource that needs it.
 
