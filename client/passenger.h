@@ -50,7 +50,7 @@ struct State {
     // passenger_stay: the car and seat we got in by G
     Vehicle car;
     int seat = -3;
-    uint64_t since = 0;
+    uint64_t since = 0, leavingUntil = 0;
     bool sat = false, flagSet = false, saidOurs = false, saidKept = false;
     int putBack = 0, driversSeated = 0;
     int jackStops = 0;  // the guard: times we started pulling the driver out from our seat and were put back
@@ -222,11 +222,45 @@ void guard(Ped me, uint64_t now) {
     if (g_guardMode & kGuardClear) TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
     vh::invoke<void>(0x61E3F9C208A4F29Dull, me, g.car, g.seat);  // SET_PED_INTO_VEHICLE: the pull ends, we sit
     ++g.jackStops;
-    if (g.jackStops <= 3 || g.jackStops % 20 == 0)
-        logf("passenger: we started pulling the driver of vehicle %u out from seat %d: stopped, back in our seat (%d so far, guard %d)",
+    if (g.jackStops <= 3 || (driverOther(g.car) ? g.jackStops % 20 == 0 : g.jackStops % 200 == 0))
+        logf("passenger: %s in vehicle %u from seat %d: stopped, back in our seat (%d so far, guard %d)",
+             driverOther(g.car) ? "we started pulling the driver" : "the game tried to move us to the wheel",
              netOfVehicle(g.car), g.seat, g.jackStops, g_guardMode);
     guardCopy(me);
     (void)now;
+}
+
+// Release the passenger guard so the ped can exit cleanly (exit control or seat refusal / jacked).
+void beginLeave(Ped me, uint64_t now, const char* why, bool issueTask) {
+    if (!g.car.valid() || g.leavingUntil > now) return;
+    g.leavingUntil = now + 5000;
+    setFlag(me, false);
+    if (issueTask && PED::IS_PED_IN_VEHICLE(me, g.car, FALSE, FALSE, FALSE)) {
+        if (vh::invoke<bool>(0xE2049E25B51B006Eull, me) || TASK::GET_IS_TASK_ACTIVE(me, 161))
+            TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
+        TASK::TASK_LEAVE_VEHICLE(me, g.car, 0, Entity{}, 0, 0);
+    }
+    logf("passenger: leaving vehicle %u (%s)", netOfVehicle(g.car), why);
+}
+
+void noteLeaving(Ped me, uint64_t now, const char* why) { beginLeave(me, now, why, false); }
+
+// Stop walking to the passenger door when the player cancels (F / Y or pressing G again).
+void cancelEnter(Ped me, const char* why) {
+    if (!g.car.valid() && !g.pendCar.valid()) return;
+    uint16_t net = g.car.valid() ? netOfVehicle(g.car) : netOfVehicle(g.pendCar);
+    TASK::CLEAR_PED_TASKS(me, FALSE, FALSE);
+    setFlag(me, false);
+    g.pendCar = Vehicle{};
+    g.car = Vehicle{};
+    g.seat = -3;
+    g.sat = false;
+    g.leavingUntil = 0;
+    g.jackStops = 0;
+    g.putBack = 0;
+    g.saidOurs = g.saidKept = false;
+    unlockDriverDoor(why);
+    logf("passenger: cancelled getting into vehicle %u (%s)", net, why);
 }
 
 // passenger_stay: while we sit in the car we got in by G, in the seat we asked for.
@@ -260,6 +294,12 @@ void stay(Ped me, uint64_t now) {
                 return;
             }
         }
+        static const Hash kExitInput = static_cast<Hash>(joaatName("INPUT_VEH_EXIT"));
+        if (!g.sat && exists && gameInFront() && !ui::g_typing && !ui::g_menuOpen &&
+            (PAD::IS_CONTROL_JUST_PRESSED(0, kExitInput) || PAD::IS_CONTROL_PRESSED(0, kExitInput))) {
+            cancelEnter(me, "exit control");
+            return;
+        }
         // Not in it yet (still getting in, 12 s at most), or out of it: done.
         if (g.sat || !exists || now - g.since > 12000) {
             setFlag(me, false);
@@ -267,6 +307,7 @@ void stay(Ped me, uint64_t now) {
                 logf("passenger: out of the car; put back in our seat %d time(s), a pull of the driver stopped %d time(s)", g.putBack,
                      g.jackStops);
             g.jackStops = 0;
+            g.leavingUntil = 0;
             g.car = Vehicle{};
             g.seat = -3;
             g.sat = false;
@@ -279,25 +320,36 @@ void stay(Ped me, uint64_t now) {
         g.sat = true;
         logf("passenger: sitting in vehicle %u, seat %d", netOfVehicle(g.car), g.seat);
     }
+    static const Hash kExitInput = static_cast<Hash>(joaatName("INPUT_VEH_EXIT"));
+    if (g.seat >= 0 && g.leavingUntil <= now && gameInFront() && !ui::g_typing && !ui::g_menuOpen &&
+        (PAD::IS_CONTROL_JUST_PRESSED(0, kExitInput) || PAD::IS_CONTROL_PRESSED(0, kExitInput))) {
+        beginLeave(me, now, "exit control", true);
+    }
+    if (g.leavingUntil > now) return;
+    if (g.leavingUntil) {
+        g.leavingUntil = 0;
+        if (g.seat >= 0) setFlag(me, true);
+    }
     if (!g_cfg.passengerStay || g.seat < 0) return;
     guard(me, now);
     uint16_t driver = driverOther(g.car);
     if (pedInSeat(g.car, -1) == me && pedInSeat(g.car, g.seat) != me) {
-        if (!driver) {
-            // An empty car: the game seats a passenger at the wheel, and fighting it was a loop. We drive.
-            logf("passenger: vehicle %u has no driver: the game put us at the wheel, we drive (%d put back before)", netOfVehicle(g.car),
-                 g.putBack);
-            g.seat = -1;
-            return;
-        }
         if (!seatFree(g.car, g.seat) || g.putBack >= 5) {
+            if (!driver) {
+                logf("passenger: vehicle %u has no driver: the game put us at the wheel, we drive (%d put back before)", netOfVehicle(g.car),
+                     g.putBack);
+                g.seat = -1;
+                return;
+            }
             logf("passenger: at #%u's wheel here and seat %d %s: we stay, sending seat %d", driver, g.seat,
                  g.putBack >= 5 ? "was given back 5 times" : "is taken now", g.seat);
             return;  // reportSeat still sends our seat, not the wheel
         }
+        TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
         vh::invoke<void>(0x61E3F9C208A4F29Dull, me, g.car, g.seat);  // SET_PED_INTO_VEHICLE
         ++g.putBack;
-        logf("passenger: the game moved us to #%u's wheel: back in seat %d (%d so far)", driver, g.seat, g.putBack);
+        logf("passenger: the game moved us to %s's wheel: back in seat %d (%d so far)",
+             driver ? ("#" + std::to_string(driver)).c_str() : "an empty car", g.seat, g.putBack);
     }
 }
 
@@ -306,7 +358,7 @@ void stay(Ped me, uint64_t now) {
 void seatDriver(uint64_t now) {
     static uint64_t lastTry = 0;
     if (now - lastTry < 500) return;  // once in half a second at most
-    if (!g_cfg.passengerStay || !g.car.valid() || g.seat < 0 || !ENTITY::DOES_ENTITY_EXIST(g.car)) return;
+    if (!g_cfg.passengerStay || !g.car.valid() || g.seat < 0 || g.leavingUntil > now || !ENTITY::DOES_ENTITY_EXIST(g.car)) return;
     uint16_t driver = driverOther(g.car);
     if (!driver) return;
     auto r = g_remotes.find(driver);
@@ -322,12 +374,7 @@ void seatDriver(uint64_t now) {
 
 // The walk (or warp) into seat `seat` of `v` (G, the bench), with the door lock and the bookkeeping of a getting in.
 void issue(Ped me, Vehicle v, int seat, const EnterOpts& o, uint64_t now) {
-    if (driverOther(v)) lockDriverDoor(v, now);
-    else {  // a player's copy at the wheel the server has not told us of yet
-        Entity d = pedInSeat(v, -1);
-        for (auto& [n, r] : g_remotes)
-            if (d.valid() && r.kind == ENTITY_PLAYER && r.spawned && r.ped == d) lockDriverDoor(v, now);
-    }
+    if (seat >= 0) lockDriverDoor(v, now);
     float carSpeed = ENTITY::GET_ENTITY_SPEED(v);
     bool warp = o.warp || (o.warpAbove >= 0.0f && carSpeed > o.warpAbove);
     if (warp && !o.warp) logf("passenger: vehicle %u moves at %.1f m/s: put in seat %d at once, no walk", netOfVehicle(v), carSpeed, seat);
@@ -336,6 +383,7 @@ void issue(Ped me, Vehicle v, int seat, const EnterOpts& o, uint64_t now) {
     g.car = v;
     g.seat = seat;
     g.since = now;
+    g.leavingUntil = 0;
     g.sat = false;
     g.putBack = 0;
 }
@@ -426,9 +474,15 @@ void step(Ped me, uint64_t now) {
     bool may = gameInFront() && !ui::g_typing && !ui::g_menuOpen && !ENTITY::IS_ENTITY_DEAD(me) &&
                !PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
     bool down = (GetAsyncKeyState(g_cfg.passengerKey) & 0x8000) != 0;
-    bool pressed = may && down && !g.keyDown && now - g.pressedAt > 1000;  // one press, one try (beta.3: two in 0.2 s)
+    bool pressed = may && down && !g.keyDown && now - g.pressedAt > 300;
     g.keyDown = down;
     if (!pressed) return;
+    if (g.car.valid() && !g.sat) {
+        g.pressedAt = now;
+        cancelEnter(me, "passenger key");
+        return;
+    }
+    if (now - g.pressedAt <= 1000) return;  // one press, one try (beta.3: two in 0.2 s)
     g.pressedAt = now;
     enterNearest(me, now, EnterOpts{});
 }

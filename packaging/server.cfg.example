@@ -167,6 +167,7 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 #
 # Phase 1 — World objects, ped activities, vehicle polish and NPC outfit refs:
 #set vimp_npc_outfit_ref 1
+#set vimp_player_outfit_ref 0   # players' copies are dressed from their outfit asset by default (1); 0: from the items, 2: both
 #set vimp_object_sync "on"
 #set vimp_ped_activity_sync "on"
 #set vimp_veh_horn "on"
@@ -265,6 +266,8 @@ ensure admin
 #add_ace group.admin command.tp allow
 #add_ace group.admin command.bring allow
 #add_ace group.admin command.announce allow
+#add_ace group.admin command.mute allow
+#add_ace group.admin command.unmute allow
 #add_ace group.admin command.kick allow
 #add_ace group.admin command.ban allow
 #add_ace group.admin command.unban allow

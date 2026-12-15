@@ -1,5 +1,5 @@
 //! `--jumptest`: one bot that jumps in front of a player, for the `jumptest` resource
-//! (testdata/example/resources/jumptest). It stands 5 m in front of the first player who is not a bot,
+//! (server-data/resources/jumptest). It stands 5 m in front of the first player who is not a bot,
 //! facing them, and waits. Each time the server sends it the script event `jumptest:go` it does one round:
 //! jumps standing still, walking and running across in front of that player (JUMPS_EACH of each), and before
 //! each jump it tells the server `jumptest:jump` (kind, number, height in metres) so the player's game can
