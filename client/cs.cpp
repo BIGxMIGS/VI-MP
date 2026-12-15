@@ -197,7 +197,7 @@ void __cdecl hostError(const wchar_t* message) {
 std::string boot(const std::string& dir) {
     std::filesystem::path root;
     const std::filesystem::path fxr = findHostfxr(root);
-    if (fxr.empty()) return ".NET not found: put VI:MP's dotnet folder beside vimp.exe, or install the .NET 10 runtime or newer (x64)";
+    if (fxr.empty()) return ".NET not found: extract the release's VI-MP-runtimes zip into VI:MP's folder (its dotnet folder goes beside vimp.exe), or install the .NET 10 runtime or newer (x64)";
     HMODULE lib = LoadLibraryExW(fxr.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     if (!lib) return "cannot load " + fxr.string();
     auto init = reinterpret_cast<hostfxr_initialize_for_runtime_config_fn>(GetProcAddress(lib, "hostfxr_initialize_for_runtime_config"));

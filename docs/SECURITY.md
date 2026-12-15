@@ -172,7 +172,7 @@ Server resources can send Lua scripts and HTML pages to the players' games, as i
   `HELLO_CS` only to those servers, and the others are never sent it ([CSHARP.md](CSHARP.md)). The game
   does not rely on that: before it loads a resource's C# it checks the server it is playing on against `cs` itself,
   so a server that sends `.net.dll` files anyway gets nothing run (the log says they were left out).
-- Node.js, the .NET runtime and V8 come with VI:MP as their makers publish them: `tools\fetch-node.ps1`,
+- Node.js, the .NET runtime and V8 are in the release's runtimes zip as their makers publish them: `tools\fetch-node.ps1`,
   `tools\fetch-dotnet.ps1` and `tools\fetch-v8.ps1` download them when VI:MP is built, and check each against the
   SHA-256 or SHA-512 that nodejs.org, Microsoft and nuget.org publish for it.
 

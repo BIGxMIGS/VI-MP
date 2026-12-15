@@ -405,8 +405,9 @@ player download again. More in [docs/HOSTING.md](docs/HOSTING.md#6-resources-and
 - Only for C# (`-DVIMP_CSHARP=ON`, as the release builds it): the .NET 10 SDK. `tools\build.cmd` then builds the
   server's C# host into `target\release\cs`, and a client built with C# gets its API in a `cs` folder
   ([docs/CSHARP.md](docs/CSHARP.md)).
-- For a release: Node.js and the .NET runtime that come with it, with `tools\fetch-node.ps1` and
-  `tools\fetch-dotnet.ps1`. Players and servers install neither.
+- For a release: Node.js and the .NET runtime, with `tools\fetch-node.ps1` and `tools\fetch-dotnet.ps1`. They and
+  V8 go into the release's runtimes zip (`VI-MP-runtimes-v<version>-x64.zip`), apart from the main zip, so updates
+  stay small; whoever turns JavaScript or C# on extracts it once into the VI:MP folder.
 
 ### Build and install
 

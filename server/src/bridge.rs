@@ -116,7 +116,7 @@ impl Bridge {
         std::fs::write(&file, HOST_JS).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
         let mut cmd = Command::new(node);
         cmd.arg(&file);
-        let r = self.launch(cmd, format!("Node.js not found ({node}): put VI:MP's node folder beside vimp-server, install Node.js {MIN_NODE} or newer, or set vimp_js_node"));
+        let r = self.launch(cmd, format!("Node.js not found ({node}): extract the release's VI-MP-runtimes zip into VI:MP's folder (its node folder goes beside vimp-server), install Node.js {MIN_NODE} or newer, or set vimp_js_node"));
         let _ = std::fs::remove_file(&file);
         let r = r.and_then(|version| {
             let major: u32 = version.trim_start_matches('v').split('.').next().and_then(|m| m.parse().ok()).unwrap_or(0);
@@ -141,7 +141,7 @@ impl Bridge {
         }
         let mut cmd = Command::new(dotnet);
         cmd.arg(host);
-        let not_found = format!(".NET not found ({dotnet}): put VI:MP's dotnet folder beside vimp-server, install the .NET {MIN_DOTNET} runtime or newer, or set vimp_dotnet");
+        let not_found = format!(".NET not found ({dotnet}): extract the release's VI-MP-runtimes zip into VI:MP's folder (its dotnet folder goes beside vimp-server), install the .NET {MIN_DOTNET} runtime or newer, or set vimp_dotnet");
         let r = self.launch(cmd, not_found);
         self.started(r)
     }

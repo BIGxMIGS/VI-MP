@@ -5,18 +5,26 @@ in V8 inside the players' games. Both get FiveM's JS API and sit next to the res
 sides share one implementation of that API (`server/src/js_api.js`). Both are **off by default** until they have been
 tested with real resources and, for the client, in the game.
 
-- [Server JavaScript](#server-javascript-nodejs): `set vimp_js 1` in `server.cfg`. Node.js comes with VI:MP.
-- [Client JavaScript](#client-javascript-v8-in-the-game): `js=1` in the player's `vimp.ini`. V8 comes with VI:MP.
+- [Server JavaScript](#server-javascript-nodejs): `set vimp_js 1` in `server.cfg`. Node.js is in the runtimes zip.
+- [Client JavaScript](#client-javascript-v8-in-the-game): `js=1` in the player's `vimp.ini`. V8 is in the runtimes zip.
 
-Nothing has to be installed, on the server or in the game: VI:MP's release carries Node.js, V8 and the `vimp.asi`
-built for them.
+The main zip carries the `vimp.asi` built for JavaScript. The runtimes themselves are in a zip of their own:
+
+### The runtimes zip
+
+Each release publishes `VI-MP-runtimes-v<version>-x64.zip` next to the main zip: V8 (`v8`), Node.js (`node`) and the
+.NET 10 runtime for [C#](CSHARP.md) (`dotnet`), about 88 MB. They are not in the main zip so that every update does
+not download them for players who never use them. Whoever turns JavaScript or C# on, on a server or in the game,
+extracts that zip once into the VI:MP folder (beside `vimp.exe` and `vimp-server`). Updates add and replace files but
+never remove them, so the folders stay; take the zip again only when a release's notes say the runtimes changed.
+`SHA256SUMS.txt` on the release page lists the zip and every file in it.
 
 ## Server JavaScript (Node.js)
 
 ### Turning it on
 
-1. Nothing to install. VI:MP's release has Node.js 26 in a `node` folder beside `vimp-server`
-   (`tools\fetch-node.ps1` downloads it, checked against nodejs.org's SHA-256). Without that folder, `vimp-server`
+1. Extract the [runtimes zip](#the-runtimes-zip) into the server's VI:MP folder: Node.js 26 goes into a `node`
+   folder beside `vimp-server` (`tools\fetch-node.ps1` downloads it, checked against nodejs.org's SHA-256). Without that folder, `vimp-server`
    takes `node` from the PATH, 18 or newer. Players need nothing for server JS.
 2. In `server.cfg`, before the `ensure` lines:
 
@@ -30,7 +38,7 @@ built for them.
 
 When the first JS resource starts, the console says `[js] Node.js v26.15.0 runs the resources' server JavaScript (vimp_js)`.
 Without `vimp_js`, a resource's JS is skipped with a line that says how to turn it on. When Node cannot start, the line
-says why (`Node.js not found (node): put VI:MP's node folder beside vimp-server, install Node.js 18 or newer, or set
+says why (`Node.js not found (node): extract the release's VI-MP-runtimes zip into VI:MP's folder (its node folder goes beside vimp-server), install Node.js 18 or newer, or set
 vimp_js_node`).
 
 | Convar | Default | What it does |
@@ -91,8 +99,9 @@ FiveM's server JS API, plus Node.
 
 ### Turning it on
 
-1. **VI:MP's release** has it: its `vimp.asi` is built with `-DVIMP_JS=ON`, and V8 is in a `v8` folder beside
-   `vimp.exe` (about 50 MB). To build it yourself:
+1. **VI:MP's release** has it: its `vimp.asi` is built with `-DVIMP_JS=ON`. V8 comes in the
+   [runtimes zip](#the-runtimes-zip): extracted into the VI:MP folder, it is a `v8` folder beside `vimp.exe` (about
+   50 MB). To build it yourself:
 
    ```
    tools\fetch-v8.ps1
@@ -162,7 +171,7 @@ FiveM's client JS API.
   export in another resource.
 - **resmon** counts a JS resource's time with its Lua. Its memory column is still the Lua state's only.
 - **Tested** with `scripts_test` (below), where the natives are stubbed, and in the game, with the same demo resource.
-- **Size and updates.** V8 adds about 50 MB beside `vimp.exe`. The build is pmed/v8-nuget's newest listed build,
+- **Size and updates.** V8 is about 50 MB beside `vimp.exe` (17 MB of the runtimes zip). The build is pmed/v8-nuget's newest listed build,
   13.0.245.25; take newer ones as they come, as browsers do.
 
 ## Both sides

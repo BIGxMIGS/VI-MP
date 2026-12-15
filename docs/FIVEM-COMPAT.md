@@ -115,14 +115,14 @@ for them, as untrusted.
 
 ### JavaScript
 
-**Server: exists, off by default.** With `set vimp_js 1` (Node.js comes with VI:MP), a resource's server
+**Server: exists, off by default.** With `set vimp_js 1` (Node.js is in the release's runtimes zip), a resource's server
 JS runs in one Node process, with FiveM's server JS API and Node's modules, next to its Lua (option 1 below). The API
 is the resource's Lua state underneath, so JS and Lua share events, exports, commands and state bags. A call into the
 server costs about 40 µs. [JAVASCRIPT.md](JAVASCRIPT.md) has the details and limits. Without `vimp_js`, `.js` scripts
 are skipped with a warning that says how to turn it on.
 
 **Client: exists, off by default.** As in FiveM, the client runs V8 without Node (option 2). VI:MP's `vimp.asi` has
-it, and V8 comes with VI:MP; it runs when the player sets `js=1` in `vimp.ini`. It has FiveM's
+it, and V8 is in the release's runtimes zip; it runs when the player sets `js=1` in `vimp.ini`. It has FiveM's
 client JS API, shared with the server's, and the client's natives by their FiveM names, through the resource's Lua. A
 native call costs about 2 µs. The server sends `.js` client scripts only to games that run them (`HELLO_JS`); any other
 game gets only the Lua, as before.
@@ -141,13 +141,13 @@ Option 3 came first (VI:MP's own `oxmysql`); option 1 is what `vimp_js` is.
 
 ### C#
 
-**Server: exists, off by default.** With `set vimp_csharp 1` (.NET 10 comes with VI:MP), a resource's
+**Server: exists, off by default.** With `set vimp_csharp 1` (.NET 10 is in the release's runtimes zip), a resource's
 `.net.dll` assemblies run in one .NET process, with FiveM's server C# API (`CitizenFX.Core`: `BaseScript`, events,
 exports, ticks, commands, `API.*`). Each resource has its own load context, as each FiveM resource has its own
 AppDomain. As for JavaScript, the API is the resource's Lua state underneath, so C#, Lua and JS share events, exports,
 commands and state bags. A native call costs about 36 µs. [CSHARP.md](CSHARP.md) has the details and limits.
 
-**Client: exists, off by default.** VI:MP's `vimp.asi` starts the .NET 10 runtime that comes with VI:MP (through hostfxr, on a thread of its own that hands every native back to the script fiber), and runs a
+**Client: exists, off by default.** VI:MP's `vimp.asi` starts the .NET 10 runtime of the release's runtimes zip (through hostfxr, on a thread of its own that hands every native back to the script fiber), and runs a
 resource's `.net.dll` client scripts with FiveM's client C# API: every native of the game by its FiveM name
 (generated from `client/natives_fivem.inc`), `Game`, `World.CreateVehicle`, `Player`, `Entity`, `Ped`, `Vehicle`.
 Unlike Lua and JS it has no sandbox, so a player turns it on per server (`cs` in `vimp.ini`), and the server sends the

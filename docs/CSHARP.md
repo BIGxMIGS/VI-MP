@@ -8,14 +8,16 @@ default** until they have been tested with real resources:
 - the server's with `vimp_csharp` in `server.cfg` ([Server C#](#server-c));
 - the game's with `cs` in `vimp.ini` ([Client C#](#client-c)).
 
-Nothing has to be installed, on the server or in the game: VI:MP's release carries the .NET 10 runtime (a `dotnet`
-folder), the C# API (a `cs` folder) and the `vimp.asi` built for them.
+VI:MP's main zip carries the C# API (a `cs` folder) and the `vimp.asi` built for it. The .NET 10 runtime (a
+`dotnet` folder) is in the release's [runtimes zip](JAVASCRIPT.md#the-runtimes-zip): extract it once into the VI:MP
+folder, on the server and on each player's PC that runs C#.
 
 ## Server C#
 
 ### Turning it on
 
-1. Nothing to install. VI:MP's release has the .NET 10 runtime in a `dotnet` folder beside `vimp-server`
+1. Extract the [runtimes zip](JAVASCRIPT.md#the-runtimes-zip) into the server's VI:MP folder: the .NET 10 runtime
+   goes into a `dotnet` folder beside `vimp-server`
    (`tools\fetch-dotnet.ps1` downloads it, checked against Microsoft's SHA-512), and the C# host in a `cs` folder.
    Without the `dotnet` folder, `vimp-server` takes `dotnet` from the PATH (the .NET 10 runtime or newer). Players
    need nothing.
@@ -40,7 +42,7 @@ When the first C# resource starts, the console says `[cs] .NET 10.0.16 runs the 
 
 - Without `vimp_csharp`, a resource's assemblies are skipped, and a line says how to turn it on.
 - When .NET cannot start, the line says why. Two examples:
-  - `.NET not found (dotnet): put VI:MP's dotnet folder beside vimp-server, install the .NET 10 runtime or newer, or
+  - `.NET not found (dotnet): extract the release's VI-MP-runtimes zip into VI:MP's folder (its dotnet folder goes beside vimp-server), install the .NET 10 runtime or newer, or
     set vimp_dotnet`;
   - `the C# host is not there (...)`.
 
@@ -190,9 +192,9 @@ trust ([SECURITY.md](SECURITY.md)).
 
 ### Turning it on
 
-1. **VI:MP's release** has it: its `vimp.asi` is built with `-DVIMP_CSHARP=ON`, and beside `vimp.exe` are the
-   .NET 10 runtime (`dotnet`) and the C# API (`cs`: `CitizenFX.Core.Client.dll` and its `runtimeconfig.json`). The
-   player installs nothing. To build it yourself (no .NET files are needed to build `vimp.asi`; the .NET SDK builds
+1. **VI:MP's release** has it: its `vimp.asi` is built with `-DVIMP_CSHARP=ON`, and beside `vimp.exe` is the C#
+   API (`cs`: `CitizenFX.Core.Client.dll` and its `runtimeconfig.json`). The .NET 10 runtime (`dotnet`) comes in the
+   [runtimes zip](JAVASCRIPT.md#the-runtimes-zip), extracted once into the VI:MP folder. To build it yourself (no .NET files are needed to build `vimp.asi`; the .NET SDK builds
    the API beside it when it is found):
 
    ```
@@ -294,7 +296,7 @@ What the server's has ([above](#what-a-script-has)), and the game's side of it:
 - **`API.CreateVehicle`** cannot come back at once here: it says to use `await World.CreateVehicle(...)`.
 - The classes are FiveM's common part (above). Missing, for example: `Entity.State`, `Ped.Weapons`, `World.GetAllPeds`,
   cameras, the HUD classes.
-- **Size**: the .NET runtime adds about 80 MB beside `vimp.exe`, and the C# API about 2 MB.
+- **Size**: the .NET runtime is about 80 MB beside `vimp.exe` (34 MB of the runtimes zip), and the C# API about 2 MB.
 - Tried with `scripts_test`, where the natives are stubbed, and in the game, with the same demo resource.
 
 ### Tests

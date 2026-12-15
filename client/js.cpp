@@ -283,6 +283,8 @@ bool init(const std::string& dir, const Env& env, std::string& why) {
         if (!LoadLibraryExW(wide(dir + dll).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH)) {
             const DWORD e = GetLastError();
             why = std::string(dll) + " did not load from " + dir + " (error " + std::to_string(e) + ")";
+            if (GetFileAttributesW(wide(dir).c_str()) == INVALID_FILE_ATTRIBUTES)
+                why += ": no v8 folder; extract the release's VI-MP-runtimes zip into VI:MP's folder";
             if (e == ERROR_MOD_NOT_FOUND)
                 why += ": the v8 folder needs all its files, and Windows the Visual C++ 2015-2022 x64 runtime";
             return false;

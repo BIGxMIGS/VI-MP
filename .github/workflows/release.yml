@@ -233,6 +233,8 @@ jobs:
           $ver = '${{ steps.ver.outputs.version }}'
           $zip = "dist/VI-MP-v$ver-windows-x64.zip"
           $setup = "dist/VI-MP-Setup-v$ver-windows-x64.exe"
+          # JavaScript and C#'s runtimes (V8, Node.js, .NET): a zip of their own, so updates stay small.
+          $runtimes = "dist/VI-MP-runtimes-v$ver-x64.zip"
           $sumsFile = 'dist/SHA256SUMS.txt'
           $notes = Join-Path $env:RUNNER_TEMP 'notes.md'
           $own = "docs/releases/$tag.md"
@@ -250,12 +252,12 @@ jobs:
 
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            Write-Host "Release $tag already exists: replacing its zip, Setup and SHA256SUMS.txt only."
-            gh release upload $tag $zip $setup $sumsFile --clobber
+            Write-Host "Release $tag already exists: replacing its zips, Setup and SHA256SUMS.txt only."
+            gh release upload $tag $zip $setup $runtimes $sumsFile --clobber
           } else {
             $flags = @('--title', "VI:MP v$ver", '--notes-file', $notes)
             if ('${{ github.ref_type }}' -eq 'tag') { $flags += '--verify-tag' } else { $flags += @('--target', '${{ github.sha }}') }
             if ('${{ steps.ver.outputs.prerelease }}' -eq 'true') { $flags += @('--prerelease', '--latest=false') } else { $flags += '--latest' }
-            gh release create $tag $zip $setup $sumsFile @flags
+            gh release create $tag $zip $setup $runtimes $sumsFile @flags
           }
           if ($LASTEXITCODE) { throw 'publishing the release failed' }
