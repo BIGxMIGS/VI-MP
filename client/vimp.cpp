@@ -285,6 +285,10 @@ struct Settings {
     // are deleted around us (clearworld.h), quietly, so every player sees the same world: players and their cars.
     int worldSweep = 2;
     float worldSweepRadius = 300.0f;         // world_sweep_radius: metres around us
+    // world_sweep_new (clearworld.h), with players_only=1 and empty_world=1: every frame, a person the game has just
+    // made (a pointer new in its ped pool) is deleted at once, wherever it is, before it is seen walking about.
+    // The server's vimp_world_sweep_new sets it for everyone.
+    bool worldSweepNew = true;
     // npc_sync=1 (npcsync.h), with a server that says HELLO_NPCS: the game's own people near us are shared, and the
     // others' shown. 0: each game keeps its people, as before.
     bool npcSync = true;
@@ -1003,6 +1007,7 @@ void loadSettings() {
     g_cfg.pauseHideHud = iniString("pause_hide_hud", "1") != "0";
     g_cfg.worldSweep = std::max(0, std::atoi(iniString("world_sweep", "2").c_str()));
     g_cfg.worldSweepRadius = std::max(50.0f, std::min(1000.0f, static_cast<float>(std::atof(iniString("world_sweep_radius", "300").c_str()))));
+    g_cfg.worldSweepNew = iniString("world_sweep_new", "1") != "0";
     g_cfg.weaponDropOnDeath = iniString("weapon_drop_on_death", "1") != "0";
     g_cfg.weaponDropKey = keyByName(iniString("weapon_drop_key", "none"));
     g_cfg.weaponPickupKey = keyByName(iniString("weapon_pickup_key", "E"));
@@ -1701,7 +1706,7 @@ void serverFloat(const char* name, float lo, float hi, float& value, float& ini)
 struct ServerSyncIni {
     int delayMaxMs = -1, maxDgramBytes = -1, npcOutfitRef = -1;
     float trafficRadius = -1.0f;
-    int playersOnly = -1, emptyWorld = -1;
+    int playersOnly = -1, emptyWorld = -1, worldSweepNew = -1;
     int netRto = -1, netFastRetransmit = -1;
     int pedActivitySync = -1, vehHorn = -1, vehIndicators = -1, vehEngine = -1, vehSiren = -1, vehRadio = -1, vehLocks = -1;
     int npcReactions = -1, npcDedup = -1, npcInVehicles = -1;
@@ -1824,6 +1829,7 @@ void applyServerSync(uint64_t now) {
     // World mode (vimp_world_mode -> players_only / empty_world).
     bool worldChanged = serverBool("players_only", g_cfg.playersOnly, g_srvIni.playersOnly);
     worldChanged |= serverBool("empty_world", g_cfg.emptyWorld, g_srvIni.emptyWorld);
+    serverBool("vimp_world_sweep_new", g_cfg.worldSweepNew, g_srvIni.worldSweepNew);
     if (worldChanged && g_cfg.playersOnly) population::emptyWorld();
     // Phase 0 (client-side transport tuning from server.cfg).
     serverInt("vimp_delay_max_ms", 100, 2000, g_cfg.delayMaxMs, g_srvIni.delayMaxMs);

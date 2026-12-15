@@ -511,6 +511,7 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     "vimp_jump_style",
     "players_only",
     "empty_world",
+    "vimp_world_sweep_new",
     // Phase 0 (client-side transport tuning)
     "vimp_net_rto",
     "vimp_net_fast_retransmit",
