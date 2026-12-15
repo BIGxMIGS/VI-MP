@@ -1,6 +1,12 @@
 html, body { height: 100%; }
 body { min-width: 1100px; overflow: hidden; user-select: none; cursor: default; display: grid; grid-template-rows: 40px 1fr 34px; background: var(--night-0); font-size: 14px; }
 
+/* Every scroll in the launcher looks like the server list's: a thin night-3 bar, no track. */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--night-3); }
+::-webkit-scrollbar-thumb:hover { background: var(--line); }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+
 /* custom title bar */
 .titlebar { display: flex; align-items: center; padding: 0 0 0 18px; background: var(--night-0); border-bottom: 1px solid var(--night-2); }
 .titlebar .vimp { font-size: 22px; }
