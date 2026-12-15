@@ -1034,6 +1034,23 @@ fn main() {
     let max = cfg_max;
     let mut public: Vec<(String, String)> = Vec::new();
     let mut rt = load_resources(&opts, &mut core, &mut public);
+    // load_server_icon: the picture the server lists show beside the name.
+    // load_server_banner: the wide one a list shows over the server's details.
+    let picture = |what: &str, path: Option<&std::path::PathBuf>, max: usize, check: fn(&[u8]) -> Result<(), String>| {
+        path.and_then(|p| match vimp_server::http::Picture::load(p, max, check) {
+            Ok(pic) => {
+                log(&format!("server.cfg: load_server_{what} {}: {} bytes, version {}", p.display(), pic.png.len(), pic.version));
+                Some(std::sync::Arc::new(pic))
+            }
+            Err(e) => {
+                log(&format!("server.cfg: load_server_{what} {}: {e}: no {what}", p.display()));
+                None
+            }
+        })
+    };
+    let cfg = opts.cfg.as_ref();
+    let icon = picture("icon", cfg.and_then(|c| c.icon.as_ref()), vimp_server::http::ICON_MAX_BYTES, vimp_server::http::check_icon);
+    let banner = picture("banner", cfg.and_then(|c| c.banner.as_ref()), vimp_server::http::BANNER_MAX_BYTES, vimp_server::http::check_banner);
     // FXServer's info.json, players.json and dynamic.json, on the TCP port of the same number.
     let mut http = match vimp_server::http::Http::bind(&bind) {
         Ok(h) => Some(h),
@@ -1123,6 +1140,8 @@ fn main() {
                 players: core.player_ids().into_iter().map(|id| (id, core.player_shown_name(id).unwrap_or("").to_string())).collect(),
                 resources: rt.as_ref().map(|s| s.rt.resource_names()).unwrap_or_default(),
                 vars: public.clone(),
+                icon: icon.clone(),
+                banner: banner.clone(),
                 chat_commands: core.chat_commands(),
                 files: core.file_index(),
                 password: core.password(),
