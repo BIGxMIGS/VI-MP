@@ -1506,17 +1506,11 @@ mod tests {
     }
 
     #[test]
-    fn chat_moderation_commands_and_api_handle_toggle_and_errors() {
+    fn chat_moderation_commands_and_api_handle_permissions_and_errors() {
         let root = std::env::temp_dir().join(format!("vimp-script-chat-moderation-{}", std::process::id()));
         let driver = res(&root, "driver", &[
             ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
             ("s.lua", r#"
-                RegisterCommand('modon', function() SetConvar('vimp_admin_chat_moderation', '1') end, true)
-                RegisterCommand('modoff', function() SetConvar('vimp_admin_chat_moderation', '0') end, true)
-                RegisterCommand('apioff', function()
-                    local ok, err = SetPlayerChatMuted(2, true)
-                    print(('api disabled %s %s'):format(tostring(ok), tostring(err)))
-                end, true)
                 RegisterCommand('apimute', function() assert(SetPlayerChatMuted(2, true)) end, true)
                 RegisterCommand('apiunmute', function() assert(SetPlayerChatMuted(2, false)) end, true)
                 RegisterCommand('apitest', function()
@@ -1548,17 +1542,12 @@ mod tests {
         rt.player_joined(5, "Bonnie Jr", "127.0.0.1:5", Some("ee"));
         rt.take_out();
 
-        assert!(rt.command("mute 2", 1));
-        let out = rt.take_out();
-        assert!(!out.iter().any(|o| matches!(o, Out::ChatMuted { .. })));
-        assert!(out.iter().any(|o| matches!(o, Out::ClientEvent { args, .. } if String::from_utf8_lossy(args).contains("chat moderation is disabled"))));
-        assert!(rt.command("apioff", 0));
-        assert!(prints(&mut rt).iter().any(|s| s.contains("api disabled false chat moderation is disabled")));
-        assert!(rt.command("modon", 0));
-        assert!(rt.command("mute 1", 2));
-        let out = rt.take_out();
-        assert!(!out.iter().any(|o| matches!(o, Out::ChatMuted { .. })));
-        assert!(out.iter().any(|o| matches!(o, Out::Chat { target: 2, line } if line.contains("Access denied"))));
+        for cmd in ["mute", "unmute"] {
+            assert!(rt.command(&format!("{cmd} 1"), 2));
+            let out = rt.take_out();
+            assert!(!out.iter().any(|o| matches!(o, Out::ChatMuted { .. })));
+            assert!(out.iter().any(|o| matches!(o, Out::Chat { target: 2, line } if line.contains("Access denied"))));
+        }
         assert!(rt.command("mute 2", 1));
         assert!(rt.take_out().iter().any(|o| matches!(o, Out::ChatMuted { id: 2, muted: true, actor: Some(1) })));
         assert!(rt.command("mute bo", 1));
@@ -1575,14 +1564,10 @@ mod tests {
         assert!(rt.take_out().iter().any(|o| matches!(o, Out::ChatMuted { id: 5, muted: true, actor: Some(1) })));
         assert!(rt.command("apimute", 0));
         assert!(rt.take_out().iter().any(|o| matches!(o, Out::ChatMuted { id: 2, muted: true, actor: None })));
-        assert!(rt.command("modoff", 0));
-        assert!(rt.command("mute 2", 1));
-        assert!(!rt.take_out().iter().any(|o| matches!(o, Out::ChatMuted { .. })));
         assert!(rt.command("unmute 2", 1));
         assert!(rt.take_out().iter().any(|o| matches!(o, Out::ChatMuted { id: 2, muted: false, actor: Some(1) })));
         assert!(rt.command("apiunmute", 0));
         assert!(rt.take_out().iter().any(|o| matches!(o, Out::ChatMuted { id: 2, muted: false, actor: None })));
-        assert!(rt.command("modon", 0));
         assert!(rt.command("apitest", 0));
         let p = prints(&mut rt);
         for expected in ["api not-an-id false invalid player id", "api 0 false invalid player id",
@@ -1612,27 +1597,18 @@ mod tests {
                 ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
                 ("s.lua", &source),
             ]);
-            let driver = res(&root, "driver", &[
-                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
-                ("s.lua", "RegisterCommand('modon', function() SetConvar('vimp_admin_chat_moderation', '1') end, true)\n"),
-            ]);
             let admin_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources/admin");
             let admin = Resource::load("admin", &admin_dir).unwrap();
             let mut rt = Runtime::new(HashMap::new());
             rt.start(&existing).unwrap();
-            rt.start(&driver).unwrap();
             rt.start(&admin).unwrap();
             assert!(prints(&mut rt).iter().any(|s| s.contains("chat moderation commands not registered") && s.contains(&format!("/{existing_command} (existing)"))));
             assert!(rt.command(&format!("{existing_command} 2"), 0));
             assert!(prints(&mut rt).iter().any(|s| s.contains(&format!("existing {existing_command}"))));
             let other = if existing_command == "mute" { "unmute" } else { "mute" };
             assert!(!rt.command(&format!("{other} 2"), 0), "both moderation commands must remain unregistered");
-            assert!(rt.command("modon", 0));
-            assert!(rt.command(&format!("{existing_command} 2"), 0));
-            assert!(prints(&mut rt).iter().any(|s| s.contains(&format!("existing {existing_command}"))));
-            assert!(!rt.command(&format!("{other} 2"), 0));
             assert!(!rt.take_out().iter().any(|o| matches!(o, Out::ChatMuted { .. })));
-            for resource in ["existing", "driver"] {
+            for resource in ["existing"] {
                 std::fs::remove_file(root.join(resource).join("s.lua")).unwrap();
                 std::fs::remove_file(root.join(resource).join("fxmanifest.lua")).unwrap();
                 std::fs::remove_dir(root.join(resource)).unwrap();
@@ -1645,7 +1621,7 @@ mod tests {
     fn chat_moderation_honors_cross_principal_denies() {
         let admin_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources/admin");
         let admin = Resource::load("admin", &admin_dir).unwrap();
-        let mut rt = Runtime::new([("vimp_admin_chat_moderation".into(), ("1".into(), false))].into_iter().collect());
+        let mut rt = Runtime::new(HashMap::new());
         rt.start(&admin).unwrap();
         rt.player_joined(1, "Ana", "127.0.0.1:1", Some("aa"));
         rt.player_joined(2, "Bo", "127.0.0.1:2", Some("bb"));

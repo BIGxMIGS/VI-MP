@@ -1250,13 +1250,12 @@ mod chat_moderation_tests {
         let script = root.join("server.lua");
         std::fs::write(&manifest, "fx_version 'cerulean'\nserver_script 'server.lua'\n").unwrap();
         std::fs::write(&script, "\
-            RegisterCommand('unmute', function() SetConvar('test_conflict_seen', '1') end, false)\n\
-            RegisterCommand('modoff', function() SetConvar('vimp_admin_chat_moderation', '0') end, true)\n"
+            RegisterCommand('unmute', function() SetConvar('test_conflict_seen', '1') end, false)\n"
         ).unwrap();
         let conflict = Resource::load("conflict", &root).unwrap();
         let resources_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources");
         let admin = Resource::load("admin", &resources_root.join("admin")).unwrap();
-        let mut rt = Runtime::new([("vimp_admin_chat_moderation".into(), ("1".into(), false))].into_iter().collect());
+        let mut rt = Runtime::new(Default::default());
         rt.start(&admin).unwrap();
         let mut core = Core::new(Config::default());
         let addr = "127.0.0.1:10001".parse().unwrap();
@@ -1273,10 +1272,6 @@ mod chat_moderation_tests {
         handle_out(&mut scripts, &mut core);
         assert_eq!(scripts.rt.convar("test_conflict_seen").as_deref(), Some("1"));
         assert!(core.reject_muted_chat(1));
-        assert!(scripts.rt.command("modoff", 0));
-        handle_out(&mut scripts, &mut core);
-        assert_eq!(scripts.rt.convar("vimp_admin_chat_moderation").as_deref(), Some("0"));
-
         assert!(scripts.rt.command("stop conflict", 0));
         handle_out(&mut scripts, &mut core);
         assert!(!scripts.rt.is_started("conflict"));
@@ -1318,7 +1313,6 @@ mod chat_moderation_tests {
         core.on_datagram(addr, &hello("Original"), 0);
         handle_in(Some(&mut scripts), &mut core);
         core.on_datagram(addr, &chat(1, "stale"), 1);
-        assert!(core.set_chat_muted(1, true));
         core.drop_player(1, "left");
         let mut batch = core.take_script_in();
         assert!(batch.iter().any(|i| matches!(i, ScriptIn::Chat { from: 1, line, .. } if line == "stale")));
@@ -1360,7 +1354,7 @@ mod chat_moderation_tests {
         let spy = Resource::load("spy", &root).unwrap();
         let admin_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources/admin");
         let admin = Resource::load("admin", &admin_root).unwrap();
-        let mut rt = Runtime::new([("vimp_admin_chat_moderation".into(), ("1".into(), false))].into_iter().collect());
+        let mut rt = Runtime::new(Default::default());
         rt.start(&spy).unwrap();
         rt.start(&admin).unwrap();
         assert!(rt.command("add_ace player.1 command.mute allow", 0));

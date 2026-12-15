@@ -496,9 +496,6 @@ if IS_SERVER then
 		id = n and math.tointeger(n)
 		if not id or id < 1 or id > 65535 then return false, 'invalid player id' end
 		if type(m) ~= 'boolean' then return false, 'muted must be a boolean' end
-		if m and GetConvarInt('vimp_admin_chat_moderation', 0) ~= 1 then
-			return false, 'chat moderation is disabled'
-		end
 		if not host.chat_mute(id, m, actor) then return false, 'player is not connected' end
 		return true
 	end

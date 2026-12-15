@@ -110,9 +110,6 @@ RegisterCommand('bring', function(src, args)
 end, true)
 
 local function chat_moderation(src, args, muted)
-    if muted and GetConvarInt('vimp_admin_chat_moderation', 0) ~= 1 then
-        return reply(src, 'chat moderation is disabled')
-    end
     if #args == 0 then return reply(src, muted and 'usage: /mute <id|name>' or 'usage: /unmute <id|name>') end
     local id, why = find(table.concat(args, ' '), true)
     if not id then return reply(src, why) end

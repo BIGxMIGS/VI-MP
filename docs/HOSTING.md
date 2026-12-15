@@ -170,28 +170,14 @@ the last second and its memory. Admins see the same in the game: F8, then `resmo
 `unban <identifier|#n>`, `banlist`. A ban covers the player's install (`license:`) and network address (`ip:`).
 Bans are kept in `bans.json` beside `server.cfg`.
 
-**Chat moderation.** With the `admin` resource running, grant `command.mute` and `command.unmute`
-to moderators. Set `vimp_admin_chat_moderation 1` to enable `/mute <id|name>`; it blocks ordinary VI:MP chat
-for that connection, not commands, voice or custom resource communications. `/unmute <id|name>`
-restores ordinary chat. Both commands are restricted and are also available from the server console.
-Moderation is off by default; changing the convar
-through `SetConvar` takes effect without restarting the resource. Turning it off prevents new mute requests but keeps
-existing ones until `/unmute` or disconnect. A resource restart does not clear them. Actions are logged with
-actor and target IDs. The admin resource registers both command names even while moderation is off.
-If several connected players have the same case-insensitive name, use the numeric player ID.
-If another resource already registered either `/mute` or `/unmute` when `admin` starts, `admin` logs a
-conflict and registers neither command; resolve the conflict and restart `admin` to use these commands.
-The command registry also permits a resource started later to replace these commands, including `/unmute`;
-avoid registering either name from another resource while chat moderation is in use. If this happens, stop the
-conflicting resource from the server console (`stop <resource>`), then, if `admin` is still running,
-`restart admin` and use `unmute <id>`. Stopping a resource can also stop its dependents. Restarting `admin`
-preserves connected players' chat mutes, even when moderation has since been disabled. Make sure no other
-resource registers either name, including dependents restarted with `admin`, and confirm the admin's unmute
-feedback. A later registration can replace a command silently, so this does not guarantee continuous access
-to `/unmute`.
-**Do not enable moderation until the server includes and has verified the ACE fix from
-[VI-MP/VI-MP#106](https://github.com/VI-MP/VI-MP/pull/106).** Without that fix, an allow on one
-player principal can override a deny on another; stable 0.3.1 has this bug.
+**Chat moderation.** With the `admin` resource running, `/mute <id|name>` blocks ordinary chat and
+`/unmute <id|name>` restores it. Mutes do not affect commands or voice and are cleared on disconnect.
+Grant moderators these ACE permissions:
+
+```
+add_ace group.admin command.mute allow
+add_ace group.admin command.unmute allow
+```
 
 **Per-server keys.** Players who use them keep their `license:`, and a key taken from another server cannot be used
 to be them on yours. There is nothing to set up. `license_links`, `license_link` and `license_unlink` help a player

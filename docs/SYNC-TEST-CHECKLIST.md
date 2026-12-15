@@ -4,11 +4,10 @@ Every new feature in Phases 0–6 ships **OFF by default** in `server.cfg` (and 
 
 ## Chat moderation
 
-With two players, the `admin` and `chat` resources, and ACE rights for a moderator, set
-`vimp_admin_chat_moderation 1`. Verify `/mute` blocks the target's ordinary chat while commands, voice and
-another player's chat still work. Verify `/unmute` restores chat. Disable the convar through a resource and verify
-an existing mute can still be cleared. Reconnect the target and verify its chat mute is gone. Repeat with an older
-compatible client. Custom resource communication is not covered.
+With two players, the `admin` and `chat` resources, and ACE rights for a moderator, verify `/mute` blocks the
+target's ordinary chat while commands, voice and another player's chat still work. Verify `/unmute` restores chat.
+Reconnect the target and verify its chat mute is gone. Repeat with an older compatible client. Custom resource
+communication is not covered.
 
 ## Phase 0 — Network Transport & Scheduling (N1–N12)
 

@@ -157,7 +157,7 @@ export 'openMenu'
 | `TempBanPlayer(id, reason)` | `id`, `reason: string` | — | Bans player for **10 minutes** (saved to `bans.json`). |
 | `MumbleSetPlayerMuted(id, muted)` | `id`, `muted: boolean` | — | Server-mutes player's Opus voice routing. |
 | `MumbleIsPlayerMuted(id)` | `id` | `boolean` | True if server-muted. |
-| `SetPlayerChatMuted(id, muted)` | `id: integer`, `muted: boolean` | `boolean, error?` | VI:MP: queues a mute of ordinary chat until unmuted or disconnect. Setting a mute requires `vimp_admin_chat_moderation 1`; clearing one remains available when off. Returns false and an error for an invalid or disconnected player, invalid boolean, or disabled moderation. A queued request may later fail if the player leaves; the server logs that failure. Does not affect voice or custom resource communication. |
+| `SetPlayerChatMuted(id, muted)` | `id: integer`, `muted: boolean` | `boolean, error?` | VI:MP: queues a mute of ordinary chat until unmuted or disconnect. Returns false and an error for an invalid or disconnected player or invalid boolean. A queued request may later fail if the player leaves; the server logs that failure. Does not affect voice or custom resource communication. |
 | `VimpModeratePlayerChat(actor, id, muted)` | `actor: integer`, `id: integer`, `muted: boolean` | `boolean, error?` | VI:MP: queues the same operation with admin feedback and logging when it is applied; actor 0 is the console. The bundled admin resource uses this. |
 
 ### Commands, ACE & convars
