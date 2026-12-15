@@ -169,7 +169,9 @@ Server resources can send Lua scripts and HTML pages to the players' games, as i
 - **Client C# is not sandboxed.** A server's `.net.dll` runs in .NET with the game's rights: it can read and write
   your files, reach the network and start programs. So it runs only for the servers `cs` in `vimp.ini` names (`0`,
   none, by default; `1`, every server). The client says
-  `HELLO_CS` only to those servers, and the others are never sent it ([CSHARP.md](CSHARP.md)).
+  `HELLO_CS` only to those servers, and the others are never sent it ([CSHARP.md](CSHARP.md)). The game
+  does not rely on that: before it loads a resource's C# it checks the server it is playing on against `cs` itself,
+  so a server that sends `.net.dll` files anyway gets nothing run (the log says they were left out).
 - Node.js, the .NET runtime and V8 come with VI:MP as their makers publish them: `tools\fetch-node.ps1`,
   `tools\fetch-dotnet.ps1` and `tools\fetch-v8.ps1` download them when VI:MP is built, and check each against the
   SHA-256 or SHA-512 that nodejs.org, Microsoft and nuget.org publish for it.

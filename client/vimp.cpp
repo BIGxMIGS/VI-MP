@@ -8107,7 +8107,10 @@ void scriptMain() {
         env.enabled = g_cfg.scripts;
         env.js = g_cfg.js;
         env.jsDir = runtimeDir("v8");
-        env.cs = g_cfg.cs != "0" && !g_cfg.cs.empty();
+        // .NET starts only when this session's server is one `cs` allows; each resource's C# is checked again
+        // before it loads (scripts.cpp), so a server cannot get C# run by sending it without HELLO_CS.
+        env.cs = g_cfg.cs != "0" && !g_cfg.cs.empty() && csharpFor(g_cfg.cs, g_cfg.server);
+        env.csAllowed = []() { return g_cfg.cs != "0" && !g_cfg.cs.empty() && csharpFor(g_cfg.cs, g_cfg.server); };
         env.csDir = runtimeDir("cs");
         env.dotnetDir = runtimeDir("dotnet");
         scripts::init(env, g_dir);

@@ -16,6 +16,9 @@ pub const MIN_DOTNET: u32 = 10;
 const CALL: u8 = 1;
 const REPLY: u8 = 2;
 const FAIL: u8 = 3;
+/// The largest frame taken from Node or .NET (64 MiB). A length past it is not a frame: a resource that writes to
+/// the host's stdout itself would otherwise have the server allocate up to 4 GiB; the host is then taken as gone.
+const MAX_FRAME: usize = 64 << 20;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
@@ -181,7 +184,11 @@ impl Bridge {
                 if stdout.read_exact(&mut len).is_err() {
                     break;
                 }
-                let mut body = vec![0u8; u32::from_le_bytes(len) as usize];
+                let n = u32::from_le_bytes(len) as usize;
+                if n > MAX_FRAME {
+                    break;
+                }
+                let mut body = vec![0u8; n];
                 if stdout.read_exact(&mut body).is_err() {
                     break;
                 }
