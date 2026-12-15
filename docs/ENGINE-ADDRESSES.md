@@ -191,3 +191,34 @@ bytes of each function below before any of them is used; a mismatch keeps both p
 | `UI_APP_MANAGER` | `0x0999ABD8` | global (`.data`): the UIAppManager pointer; apps at `+0x20` (16-byte entries, hash first), count `u16` at `+0x28`. Checked non-null | — |
 | `FOW_VOLUMES_CAP` | `0x0AB5D228` | global (`.data`): capacity of the loaded map-volume table, a power of two | — |
 | `FOW_VOLUMES` | `0x0AB5D230` | global (`.data`): the table, 16-byte entries, the volume id at `+0` (0: empty); each id goes to native `0xD914996C71387FF6(id, 0x36548962)` after `_SET_MINIMAP_FOW_SHOULD_UPDATE` (`0x0815AC2C9CD55EF4`) | — |
+
+## The player's Interface settings (`client/gamehud.h`)
+
+Used by the `vimp_game_*` convars (`docs/RESOURCES.md`, "A server with a HUD of its own"). No script native hides
+these displays. The player's own Interface options (Settings > UI) do, so VI:MP sets them while the server asks
+and gives the player's own back afterwards. It only changes them in memory, every frame while held, and writes a
+byte only when it differs.
+
+Source: the public decompilation [q8j-dev/gta-6-decompile](https://github.com/q8j-dev/gta-6-decompile) of the
+1.0.2.1 executable, `frontend_140b83ec0.cpp`: the minimap reads its display mode from `+0x330` and is not drawn
+when it is 2. The other offsets were found in the game: VI:MP logged every byte of the settings block that changed
+while each Interface option was switched in the game's menu, one at a time, top to bottom. Status: *seen*
+(2026-12-15, in the game on 1.0.2.1: every listed option but `+0x3F1` held Off together read Off in the menu
+and the displays were gone; a written value applies at once).
+
+| Name | RVA | What |
+|---|---|---|
+| profile holder | `0x0AAD3CE0` | Global pointer; `+8` is the object that owns the player's settings. |
+| settings getter | `0x05073A10` | Slot 9 of that object's vtable; returns `this + 0x848`, the settings block. Checked, never called. |
+
+**Settings:** `gamehud::kSettings` lists each option's offset in the block, its Off value and its pack. The
+toggles are bytes, 1 On and 0 Off. Minimap `+0x330`, compass `+0x334`, GPS directions `+0x340`, in-world markers
+`+0x348` and doors `+0x3F4` are u32 values from 0 to 2, 0 On; VI:MP writes their low byte. `+0x37C` is the master
+switch of the progression notifications: off, the game greys out the options under it.
+
+**Check:** the PE timestamp; the holder and the object not null; slot 9 of the object's vtable equal to
+game+`0x05073A10`; every listed byte at most 3. A failed check or a fault turns the feature off for the session,
+with one `gamehud:` line in `vimp.log`.
+
+**Not known yet:** whether the game writes the held values into the player's saved profile (for example if they
+save their settings while on such a server).

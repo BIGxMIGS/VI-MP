@@ -240,6 +240,9 @@ target_compile_options(gfx_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(screenproj_test screenproj_test.cpp)
 target_compile_options(screenproj_test PRIVATE /W4 /EHsc /utf-8)
 
+add_executable(gamehud_test gamehud_test.cpp)
+target_compile_options(gamehud_test PRIVATE /W4 /EHsc /utf-8)
+
 # pads_test: the one-controller-per-game filter (pads.h) on this program's own XInput imports, no game.
 add_executable(pads_test pads_test.cpp)
 target_compile_options(pads_test PRIVATE /W4 /EHsc /utf-8)

@@ -364,6 +364,11 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 | `vimp_ui_voice` | `setr` | `on` | `on` \| `off` | Built-in voice HUD chip. |
 | `vimp_ui_badge` | `setr` | `on` | `on` \| `off` | Built-in connection badge. |
 | `vimp_ui_drops` | `setr` | `on` | `on` \| `off` | Built-in ground weapon drop labels. |
+| `vimp_game_hud` | `setr` | `on` | `on` \| `off` | `off`: GTA's own player vitals, wanted stars, alerts, money, vehicle, weapon, ammo, threat and damage displays are hidden. The player's Interface settings read Off on this server and come back when they leave. Game build 1.0.2.1 only. |
+| `vimp_game_navigation` | `setr` | `on` | `on` \| `off` | `off`: GTA's minimap, compass, GPS directions, in-world markers, door and interaction indicators are hidden (same way). |
+| `vimp_game_notifications` | `setr` | `on` | `on` \| `off` | `off`: GTA's HUD notifications are hidden: area and street names, news feed, criminal profile, relationship, help, tips, objective, missions, phone (same way). |
+| `vimp_game_progress` | `setr` | `on` | `on` \| `off` | `off`: GTA's progression notifications and the activities' scoreboard, center messages and timer are hidden (same way). |
+| `vimp_game_controls` | `setr` | `on` | `on` \| `off` | `off`: GTA's on-screen control prompts are hidden: in-game, mini-game, bottom-right and persistent (same way). |
 | `vimp_personal` | `setr` | `1` | `1` \| `0` | Allow or disallow players' personal HUD pages (`resources.vimp.app`). |
 
 ### Entity synchronization
