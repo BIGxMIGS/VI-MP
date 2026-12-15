@@ -182,7 +182,13 @@ If several connected players have the same case-insensitive name, use the numeri
 If another resource already registered either `/mute` or `/unmute` when `admin` starts, `admin` logs a
 conflict and registers neither command; resolve the conflict and restart `admin` to use these commands.
 The command registry also permits a resource started later to replace these commands, including `/unmute`;
-avoid registering either name from another resource while chat moderation is in use.
+avoid registering either name from another resource while chat moderation is in use. If this happens, stop the
+conflicting resource from the server console (`stop <resource>`), then, if `admin` is still running,
+`restart admin` and use `unmute <id>`. Stopping a resource can also stop its dependents. Restarting `admin`
+preserves connected players' chat mutes, even when moderation has since been disabled. Make sure no other
+resource registers either name, including dependents restarted with `admin`, and confirm the admin's unmute
+feedback. A later registration can replace a command silently, so this does not guarantee continuous access
+to `/unmute`.
 **Do not enable moderation until the server includes and has verified the ACE fix from
 [VI-MP/VI-MP#106](https://github.com/VI-MP/VI-MP/pull/106).** Without that fix, an allow on one
 player principal can override a deny on another; stable 0.3.1 has this bug.

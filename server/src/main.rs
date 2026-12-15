@@ -1243,6 +1243,59 @@ mod chat_moderation_tests {
     use vimp_server::resources::Resource;
 
     #[test]
+    fn operator_can_recover_unmute_after_a_later_command_conflict() {
+        let root = std::env::temp_dir().join(format!("vimp-chat-command-recovery-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let manifest = root.join("fxmanifest.lua");
+        let script = root.join("server.lua");
+        std::fs::write(&manifest, "fx_version 'cerulean'\nserver_script 'server.lua'\n").unwrap();
+        std::fs::write(&script, "\
+            RegisterCommand('unmute', function() SetConvar('test_conflict_seen', '1') end, false)\n\
+            RegisterCommand('modoff', function() SetConvar('vimp_admin_chat_moderation', '0') end, true)\n"
+        ).unwrap();
+        let conflict = Resource::load("conflict", &root).unwrap();
+        let resources_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources");
+        let admin = Resource::load("admin", &resources_root.join("admin")).unwrap();
+        let mut rt = Runtime::new([("vimp_admin_chat_moderation".into(), ("1".into(), false))].into_iter().collect());
+        rt.start(&admin).unwrap();
+        let mut core = Core::new(Config::default());
+        let addr = "127.0.0.1:10001".parse().unwrap();
+        core.on_datagram(addr, &Msg::Hello { version: VERSION, name: "Ana".into() }.encode(), 0);
+        let mut scripts = Scripts { rt, mgr: Manager::new(resources_root.clone(), vec![admin.clone()]) };
+        handle_in(Some(&mut scripts), &mut core);
+        assert!(scripts.rt.command("mute 1", 0));
+        handle_out(&mut scripts, &mut core);
+        assert!(core.reject_muted_chat(1));
+
+        scripts.rt.start(&conflict).unwrap();
+        scripts.mgr = Manager::new(resources_root, vec![admin, conflict]);
+        assert!(scripts.rt.command("unmute 1", 0));
+        handle_out(&mut scripts, &mut core);
+        assert_eq!(scripts.rt.convar("test_conflict_seen").as_deref(), Some("1"));
+        assert!(core.reject_muted_chat(1));
+        assert!(scripts.rt.command("modoff", 0));
+        handle_out(&mut scripts, &mut core);
+        assert_eq!(scripts.rt.convar("vimp_admin_chat_moderation").as_deref(), Some("0"));
+
+        assert!(scripts.rt.command("stop conflict", 0));
+        handle_out(&mut scripts, &mut core);
+        assert!(!scripts.rt.is_started("conflict"));
+        assert!(!scripts.rt.command("unmute 1", 0));
+        assert!(core.reject_muted_chat(1));
+        assert!(scripts.rt.command("restart admin", 0));
+        handle_out(&mut scripts, &mut core);
+        assert!(scripts.rt.is_started("admin"));
+        assert!(core.reject_muted_chat(1));
+        assert!(scripts.rt.command("unmute 1", 0));
+        handle_out(&mut scripts, &mut core);
+        assert!(!core.reject_muted_chat(1));
+
+        std::fs::remove_file(script).unwrap();
+        std::fs::remove_file(manifest).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
     fn queued_chat_is_not_attributed_to_a_replacement_connection() {
         let root = std::env::temp_dir().join(format!("vimp-chat-reused-id-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
