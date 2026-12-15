@@ -21,7 +21,9 @@ struct Run {
     int n = 10;
     passenger::EnterOpts o;
     bool lock = true, stay = true, phone = true;
-    int guard = 3;
+    int guard = 7;
+    int copy = 0;
+    int holdMs = 10000;  // OK: this long in our seat with the copy at the wheel
 };
 
 struct State {
@@ -45,7 +47,9 @@ struct State {
     std::map<std::string, int> tally;
     // the settings the run changes, as they were
     bool lockWas = true, stayWas = true, phoneWas = true;
-    int guardWas = 3;
+    int guardWas = 7, copyWas = 0;
+    bool gotoOn = false;  // "paxgoto x y z": us there (out of any car), before the bot sets its car beside us
+    float gotoAt[3] = {0, 0, 0};
 } g;
 
 Run parse(const std::string& line) {
@@ -72,6 +76,9 @@ Run parse(const std::string& line) {
         else if (k == "stay") r.stay = v != "0";
         else if (k == "phone") r.phone = v != "0";
         else if (k == "guard") r.guard = std::atoi(v.c_str());
+        else if (k == "hold") r.holdMs = std::clamp(std::atoi(v.c_str()), 1000, 60000);
+        else if (k == "copy") r.copy = std::atoi(v.c_str());
+        else if (k == "warp_above") r.o.warpAbove = static_cast<float>(std::atof(v.c_str()));
     }
     if (r.name.empty()) r.name = "unnamed";
     return r;
@@ -111,6 +118,11 @@ void readFile(uint64_t now) {
         at = nl + 1;
         while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
         if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF) line.erase(0, 3);
+        if (line.rfind("paxgoto ", 0) == 0) {
+            if (std::sscanf(line.c_str() + 8, "%f %f %f", &g.gotoAt[0], &g.gotoAt[1], &g.gotoAt[2]) == 3) g.gotoOn = true;
+            logf("paxtest: queued: %s", line.c_str());
+            continue;
+        }
         if (line.rfind("paxtest", 0) != 0) continue;
         g.queue.push_back(parse(line));
         logf("paxtest: queued: %s", line.c_str());
@@ -147,9 +159,12 @@ void startRun() {
     g.tally.clear();
     g.lockWas = g_cfg.enterLockDoor, g.stayWas = g_cfg.passengerStay, g.phoneWas = g_phoneOff, g.guardWas = passenger::g_guardMode;
     passenger::g_guardMode = g.run.guard;
+    g.copyWas = passenger::g_copyMode;
+    passenger::g_copyMode = g.run.copy;
     g_cfg.enterLockDoor = g.run.lock;
     g_cfg.passengerStay = g.run.stay;
     g_phoneOff = g.run.phone;
+    logf("paxtest: %s: copy %d warp_above %.1f", g.run.name.c_str(), g.run.copy, g.run.o.warpAbove);
     logf("paxtest: %s: guard %d, %d tries, %s flags %d speed %.1f timeout %d wait_driver %d lock %d stay %d phone %d", g.run.name.c_str(), g.run.guard, g.run.n,
          g.run.o.warp ? "warp" : "walk", g.run.o.flags, g.run.o.speed, g.run.o.timeoutMs, (int)g.run.o.waitDriver, (int)g.run.lock,
          (int)g.run.stay, (int)g.run.phone);
@@ -173,6 +188,7 @@ void endTry(Ped me, uint64_t now, const char* what, const std::string& detail) {
         logf("paxtest: %s done %d/%d (%s)", g.run.name.c_str(), g.ok, g.run.n, t.c_str());
         g_cfg.enterLockDoor = g.lockWas, g_cfg.passengerStay = g.stayWas, g_phoneOff = g.phoneWas;
         passenger::g_guardMode = g.guardWas;
+        passenger::g_copyMode = g.copyWas;
         g.on = false;
     }
     (void)me;
@@ -181,6 +197,12 @@ void endTry(Ped me, uint64_t now, const char* what, const std::string& detail) {
 void step(Ped me, uint64_t now) {
     if (!g_cfg.dev || !me.valid()) return;
     readFile(now);
+    if (g.gotoOn && !g.on) {
+        g.gotoOn = false;
+        if (PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
+        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(me, vec(g.gotoAt[0], g.gotoAt[1], g.gotoAt[2]), FALSE, FALSE, FALSE, -1.0f);
+        logf("paxtest: moved to %.1f %.1f %.1f", g.gotoAt[0], g.gotoAt[1], g.gotoAt[2]);
+    }
     if (!g.on) {
         if (g.queue.empty()) return;
         startRun();
@@ -296,8 +318,8 @@ void step(Ped me, uint64_t now) {
         if (s == g.seat) {
             g.wheelAt = 0;
             if (!g.seatedAt) g.seatedAt = now;
-            if (now - g.seatedAt >= 10000)
-                return endTry(me, now, "OK", "in seat " + std::to_string(s) + " 10 s, the copy at the wheel (pulls started " +
+            if (now - g.seatedAt >= static_cast<uint64_t>(g.run.holdMs))
+                return endTry(me, now, "OK", "in seat " + std::to_string(s) + " " + std::to_string(g.run.holdMs / 1000) + " s, the copy at the wheel (pulls started " +
                                                  std::to_string(g.jackSeen) + ", stopped by the guard " + std::to_string(passenger::g.jackStops) + ")");
         } else {
             g.seatedAt = 0;
@@ -312,7 +334,7 @@ void step(Ped me, uint64_t now) {
                now - g.stillSince > 600) {
         return endTry(me, now, "CANCEL", "on foot, not getting in");
     }
-    if (now - g.fired > static_cast<uint64_t>(g.run.o.timeoutMs) + 5000)
+    if (now - g.fired > static_cast<uint64_t>(g.run.o.timeoutMs) + static_cast<uint64_t>(g.run.holdMs) + 5000)
         endTry(me, now, "TIMEOUT", entering ? "still getting in" : (in ? "in seat " + std::to_string(s) : "on foot"));
 }
 

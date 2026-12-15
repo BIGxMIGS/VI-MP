@@ -38,6 +38,9 @@ struct EnterOpts {
     float speed = 1.0f;
     int timeoutMs = 10000;
     bool waitDriver = false;
+    // A car moving faster than this (m/s) is put into at once, not walked to (-1: never). 12-15 bench in VODKA, the bot's
+    // car going back and forth at 1.5 m/s: walking to it, the car left our ped behind and it gave up (CANCEL).
+    float warpAbove = 1.0f;
 };
 
 struct State {
@@ -157,8 +160,46 @@ void setFlag(Ped me, bool on) {
 // 1+2 5/5. What did not keep the pull from starting, 0 of 5 or 3 each: the copy in our ped group, our seat as seat
 // preference (AITRANSPORT), the seat shuffle, enter or driving controls disabled (none of them is down when it
 // starts: the game starts it by itself). The copy in our relationship group changed nothing (5/5 with 1+2).
-constexpr int kGuardBack = 1, kGuardClear = 2;
-int g_guardMode = kGuardBack | kGuardClear;
+constexpr int kGuardBack = 1, kGuardClear = 2, kGuardTask161 = 4;
+int g_guardMode = kGuardBack | kGuardClear | kGuardTask161;
+// What the guard does to the driver's copy while we sit (the dev bench tries others): 1 the copy's flag 26
+// (DontDragMeOutCar in GTA V) each frame; 2 its being-pulled-out task cleared softly (CLEAR_PED_TASKS) when it starts;
+// 4 the copy, pulled or off the wheel, cleared at once and put back at the wheel in the same frame as we sit back.
+constexpr int kCopyFlag = 1, kCopySoft = 2, kCopyHard = 4;
+int g_copyMode = 0;
+int g_copyFixes = 0;
+
+// The driver's copy in the car we ride (a player the server says holds the wheel), or none.
+Ped driverCopy(Vehicle v) {
+    uint16_t d = driverOther(v);
+    if (!d) return Ped{};
+    auto r = g_remotes.find(d);
+    if (r == g_remotes.end() || r->second.kind != ENTITY_PLAYER || !r->second.spawned || !ENTITY::DOES_ENTITY_EXIST(r->second.ped)) return Ped{};
+    return r->second.ped;
+}
+
+void guardCopy(Ped me) {
+    if (!g_copyMode) return;
+    Ped copy = driverCopy(g.car);
+    if (!copy.valid() || copy == me) return;
+    if (g_copyMode & kCopyFlag) PED::SET_PED_CONFIG_FLAG(copy, 26, TRUE);
+    bool pulled = vh::invoke<BOOL>(0x20E676EC65B6801Dull, copy);  // IS_PED_BEING_JACKED
+    bool atWheel = pedInSeat(g.car, -1) == copy;
+    if (!pulled && atWheel) return;
+    if (pedInSeat(g.car, -1).valid() && !atWheel) return;  // someone else at the wheel: seatPed / stay decide
+    if (g_copyMode & kCopyHard) {
+        TASK::CLEAR_PED_TASKS_IMMEDIATELY(copy, FALSE, FALSE);
+        vh::invoke<void>(0x61E3F9C208A4F29Dull, copy, g.car, -1);  // SET_PED_INTO_VEHICLE: back at the wheel
+    } else if ((g_copyMode & kCopySoft) && pulled) {
+        TASK::CLEAR_PED_TASKS(copy, FALSE, FALSE);
+    } else {
+        return;
+    }
+    ++g_copyFixes;
+    if (g_copyFixes <= 3 || g_copyFixes % 20 == 0)
+        logf("passenger: the driver's copy in vehicle %u %s: %s (%d so far, copy %d)", netOfVehicle(g.car), pulled ? "was being pulled out" : "was off the wheel",
+             (g_copyMode & kCopyHard) ? "cleared and back at the wheel" : "its task cleared", g_copyFixes, g_copyMode);
+}
 
 // passenger_stay, every frame while we sit in the car we got in by G: 1.6 s after
 // sitting down our ped starts pulling the driver's copy out from our seat to take the wheel; our code seats the
@@ -170,7 +211,12 @@ void guard(Ped me, uint64_t now) {
     // stays on after the pull is stopped, so it is no sign of one). It starts again about every frame while we sit:
     // each time it is ended at once.
     bool jacking = vh::invoke<bool>(0xE2049E25B51B006Eull, me);  // IS_PED_JACKING
-    if (!jacking || !(g_guardMode & (kGuardBack | kGuardClear))) return;
+    // 4: the game's task 161 on us is stopped too. 12-15 trace: it starts a moment before the driver's copy leaves the
+    // wheel (7-10 s after sitting, IS_PED_JACKING false then); seatPed / seatDriver put the copy back at the wheel and
+    // that threw us out 0.7 s later. Bench (VODKA, 20 s seated with the copy at the wheel): without it 0/4 in a moving
+    // car; with it 2/2 moving and 2/2 parked.
+    if (!jacking && (g_guardMode & kGuardTask161) && TASK::GET_IS_TASK_ACTIVE(me, 161)) jacking = true;
+    if (!jacking || !(g_guardMode & (kGuardBack | kGuardClear))) return guardCopy(me);
     Entity at = pedInSeat(g.car, g.seat);
     if (at.valid() && at != me) return;  // our seat is someone else's now: stay() decides
     if (g_guardMode & kGuardClear) TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
@@ -179,6 +225,7 @@ void guard(Ped me, uint64_t now) {
     if (g.jackStops <= 3 || g.jackStops % 20 == 0)
         logf("passenger: we started pulling the driver of vehicle %u out from seat %d: stopped, back in our seat (%d so far, guard %d)",
              netOfVehicle(g.car), g.seat, g.jackStops, g_guardMode);
+    guardCopy(me);
     (void)now;
 }
 
@@ -281,7 +328,10 @@ void issue(Ped me, Vehicle v, int seat, const EnterOpts& o, uint64_t now) {
         for (auto& [n, r] : g_remotes)
             if (d.valid() && r.kind == ENTITY_PLAYER && r.spawned && r.ped == d) lockDriverDoor(v, now);
     }
-    if (o.warp) vh::invoke<void>(0x61E3F9C208A4F29Dull, me, v, seat);  // SET_PED_INTO_VEHICLE
+    float carSpeed = ENTITY::GET_ENTITY_SPEED(v);
+    bool warp = o.warp || (o.warpAbove >= 0.0f && carSpeed > o.warpAbove);
+    if (warp && !o.warp) logf("passenger: vehicle %u moves at %.1f m/s: put in seat %d at once, no walk", netOfVehicle(v), carSpeed, seat);
+    if (warp) vh::invoke<void>(0x61E3F9C208A4F29Dull, me, v, seat);  // SET_PED_INTO_VEHICLE
     else TASK::TASK_ENTER_VEHICLE(me, v, o.timeoutMs, seat, o.speed, o.flags);
     g.car = v;
     g.seat = seat;

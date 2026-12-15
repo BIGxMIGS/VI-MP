@@ -29,6 +29,8 @@ param(
     [int]$WelcomeMinutes = 15,
     [int]$RunMinutes = 8,
     [ValidateSet('larp', 'vodka')][string]$Runtime = 'larp',  # vodka: C:\Vodka\vodka-win64 (its mods backed up and put back)
+    [int]$Rounds = 0,
+    [string]$Goto = '',  # 'x y z': the player moved there before the bot starts (an open place: the line runs 20 m east)   # >0: each variant one try per line (n=1), up to -Rounds lines, stopping at its first failure
     [string]$Env = ''   # more VIMP_ settings for the game, 'VIMP_FREEROAM_KILL=CBC14F15;VIMP_X=1'
 )
 $ErrorActionPreference = 'Stop'
@@ -56,6 +58,19 @@ $Variants = [ordered]@{
     'speed2'      = 'warp=0 flags=1 speed=2.0 timeout=10000'
     'wait_driver' = 'warp=0 flags=1 speed=1.0 timeout=10000 wait_driver=1'
     'phone0'      = 'warp=0 flags=1 speed=1.0 timeout=10000 phone=0'
+    # 12-15, the moving car: warp_above (a car faster than that is warped into, no walk), copy (the driver's copy kept at
+    # the wheel: 1 its flag 26, 2 its being-pulled task cleared, 4 cleared at once and back at the wheel); 15 s held.
+    'final'       = 'hold=20000'                                       # G as it ships: guard 7, warp_above 1.0, copy 0
+    'h15'         = 'warp=0 flags=1 speed=1.0 timeout=10000 hold=20000'
+    'wa'          = 'warp=0 flags=1 speed=1.0 timeout=10000 hold=20000 warp_above=1.0'
+    'wa-c1'       = 'warp=0 flags=1 speed=1.0 timeout=10000 hold=20000 warp_above=1.0 copy=1'
+    'wa-c2'       = 'warp=0 flags=1 speed=1.0 timeout=10000 hold=20000 warp_above=1.0 copy=2'
+    'wa-c4'       = 'warp=0 flags=1 speed=1.0 timeout=10000 hold=20000 warp_above=1.0 copy=4'
+    'wa-c5'       = 'warp=0 flags=1 speed=1.0 timeout=10000 hold=20000 warp_above=1.0 copy=5'
+    'wa-t'        = 'warp=0 flags=1 speed=1.0 timeout=10000 hold=20000 warp_above=1.0 guard=7'
+    'wa-t-c4'     = 'warp=0 flags=1 speed=1.0 timeout=10000 hold=20000 warp_above=1.0 guard=7 copy=4'
+    't'           = 'warp=0 flags=1 speed=1.0 timeout=10000 hold=20000 guard=7'
+    'wa-c6'       = 'warp=0 flags=1 speed=1.0 timeout=10000 hold=20000 warp_above=1.0 copy=6'
 }
 $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $Paths = @($Paths | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
@@ -175,31 +190,39 @@ try {
     if ($Runtime -eq 'vodka') { $left = 160 - ((Get-Date) - $launchedAt).TotalSeconds; if ($left -gt 0) { Say "the input script presses A until 150 s: $([int]$left) s more"; Start-Sleep ([int]$left) } }
     # 5. Per path, the bot and the variants.
     foreach ($path in $Paths) {
+        if ($Goto) { Add-Content -Encoding ascii $benchFile "paxgoto $Goto"; Say "goto: $Goto"; Start-Sleep 15 }
         $botOut = "$Out\bot-$path.log"
         $bot = Start-Process "$Kit\vimp-bot.exe" -ArgumentList "--server 127.0.0.1:$port --scenario car --for $Player --path $path --speed $Speed --drive 7200 --wait 120" `
             -PassThru -WindowStyle Hidden -RedirectStandardOutput $botOut -RedirectStandardError "$Out\bot-$path-err.log"
         Say "bot: pid $($bot.Id), path $path"
         Start-Sleep 12  # the car, its copy here and the driver's
         foreach ($name in $Variants.Keys) {
-            $v = "$path-$name"
-            $line = "paxtest name=$v n=$N $($Variants[$name])"
-            Add-Content -Encoding ascii $benchFile $line
-            Say "bench: $line"
-            Start-Sleep 12
-            Say "screenshot: $(Shot) ($v, first try)"
-            $until = (Get-Date).AddMinutes($RunMinutes)
-            $done = $null
-            while (-not $done -and (Get-Date) -lt $until) {
-                Start-Sleep 3
-                if (-not (Alive)) { throw "the game closed during $v" }
-                if ($bot.HasExited) { Say "the bot ended during $v (see $botOut)"; break }
-                $done = (GameLog) | Select-String "paxtest: $([regex]::Escape($v)) done (\d+)/(\d+) \((.*)\)" | Select-Object -Last 1
+            $tries = if ($Rounds -gt 0) { $Rounds } else { 1 }
+            $okSum = 0; $ran = 0; $what = @()
+            for ($r = 1; $r -le $tries; $r++) {
+                $v = if ($Rounds -gt 0) { "$path-$name-r$r" } else { "$path-$name" }
+                $n1 = if ($Rounds -gt 0) { 1 } else { $N }
+                $line = "paxtest name=$v n=$n1 $($Variants[$name])"
+                Add-Content -Encoding ascii $benchFile $line
+                Say "bench: $line"
+                Start-Sleep 12
+                if ($r -eq 1) { Say "screenshot: $(Shot) ($v, first try)" }
+                $until = (Get-Date).AddMinutes($RunMinutes)
+                $done = $null
+                while (-not $done -and (Get-Date) -lt $until) {
+                    Start-Sleep 3
+                    if (-not (Alive)) { throw "the game closed during $v" }
+                    if ($bot.HasExited) { Say "the bot ended during $v (see $botOut)"; break }
+                    $done = (GameLog) | Select-String "paxtest: $([regex]::Escape($v)) done (\d+)/(\d+) \((.*)\)" | Select-Object -Last 1
+                }
+                if (-not $table.Contains($name)) { $table[$name] = [ordered]@{} }
+                if (-not $done) { Say "$v : no result in $RunMinutes min"; $table[$name][$path] = 'sin resultado'; break }
+                $g = $done.Matches[0].Groups
+                $okSum += [int]$g[1].Value; $ran += [int]$g[2].Value; $what += $g[3].Value
+                $table[$name][$path] = "$okSum/$ran ($($what -join '; '))"
+                Say "$v : $($g[1].Value)/$($g[2].Value) ($($g[3].Value))"
+                if ($Rounds -gt 0 -and [int]$g[1].Value -lt [int]$g[2].Value) { break }  # a failure ends this variant
             }
-            if (-not $done) { Say "$v : no result in $RunMinutes min"; if (-not $table.Contains($name)) { $table[$name] = [ordered]@{} }; $table[$name][$path] = 'sin resultado'; break }
-            $g = $done.Matches[0].Groups
-            if (-not $table.Contains($name)) { $table[$name] = [ordered]@{} }
-            $table[$name][$path] = "$($g[1].Value)/$($g[2].Value) ($($g[3].Value))"
-            Say "$v : $($g[1].Value)/$($g[2].Value) ($($g[3].Value))"
         }
         if (-not $bot.HasExited) { Stop-Process -Id $bot.Id -Force }
         $bot = $null
