@@ -525,11 +525,14 @@ pub fn translate(sql: &str) -> Vec<(String, bool)> {
 }
 
 fn word_at(s: &str, i: usize, w: &str) -> bool {
-    let Some(candidate) = s.get(i..).and_then(|tail| tail.get(..w.len())) else { return false };
+    let Some(candidate) = s.get(i..).and_then(|tail| tail.get(..w.len())) else {
+        return false;
+    };
     let b = s.as_bytes();
     candidate.eq_ignore_ascii_case(w)
         && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'))
-        && b.get(i + w.len()).is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
+        && b.get(i + w.len())
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
 }
 
 fn find_word(s: &str, w: &str, from: usize) -> Option<usize> {
@@ -1059,8 +1062,16 @@ mod tests {
             &Params::default(),
         )
         .unwrap();
-        let Outcome::Rows(rows) = db.query("SELECT label FROM jobs", &Params::default()).unwrap() else { panic!() };
-        assert_eq!(rows[0][0], ("label".into(), Cell::Text("Élève".as_bytes().to_vec())));
+        let Outcome::Rows(rows) = db
+            .query("SELECT label FROM jobs", &Params::default())
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            rows[0][0],
+            ("label".into(), Cell::Text("Élève".as_bytes().to_vec()))
+        );
     }
 
     #[test]
