@@ -3,10 +3,11 @@
 -- and 3 running jumps in front of the player who typed it; that player's game measures each jump of the bot's
 -- copy (client.lua) and prints PASS/FAIL per jump and a summary per style.
 
--- The ways compared by default (client/vimp.cpp kJumpWays): 16 the default now, TASK_JUMP and, when no jump
--- animation comes, the sender's height; 5 only the height (before); 15 only TASK_JUMP. Others: 6 TASK_CLIMB,
--- 9 TASK_CLIMB and the height, 8 _TASK_JUMP_2 and the height (jumptest 12-15: none better than 5 or 15).
-local DEFAULT_STYLES = { 16, 5, 15 }
+-- The ways compared by default (client/vimp.cpp kJumpWays): 18 the default now, TASK_JUMP and, when no jump
+-- animation comes in 400 ms, the sender's height; 5 only the height (before); 15 only TASK_JUMP. Others: 16 as 18
+-- after 150 ms, 17 clearing a standing copy first, 6 TASK_CLIMB, 9 TASK_CLIMB and the height, 8 _TASK_JUMP_2 and
+-- the height (jumptest 12-15: none better).
+local DEFAULT_STYLES = { 18, 5, 15 }
 
 local run = nil -- { tester, bot, styles, i }
 local lastTester = nil -- the summary comes after the run ends
