@@ -390,8 +390,8 @@ A kind's own convar wins over `vimp_sync_hz`.
 | `vimp_controls_hz` | `10` | `1..60` | The steering, throttle and brake of the car the player drives |
 | `vimp_motion_hz` | `10` | `1..60` | At most this many changes of motion (jump, climb, getting in) |
 
-`vimp_jump_style <0..18>` (replicated, for tests): how each player's game plays the others' jumps, one of the
-client's jump ways (`jump test:` lines in `vimp.log` name them). Empty (the default) leaves each player's own setting.
+`vimp_jump_style <0..20>` (replicated, for tests): how each player's game plays the others' jumps, one of the
+client's jump ways (`jump test:` lines in `vimp.log` name them; 19 and 20 also change how a standing copy is held). Empty (the default) leaves each player's own setting.
 The `jumptest` resource (`server-data/resources/jumptest`) goes through several and measures each.
 
 - Never more than one of each a frame: a game at 60 fps sends 60 even when the server asks 128.
