@@ -9,6 +9,7 @@
 pub mod ace;
 pub mod admin;
 pub mod bans;
+pub mod bridge;
 pub mod combat;
 pub mod crime;
 pub mod db;
@@ -298,6 +299,8 @@ impl Config {
 struct Player {
     addr: SocketAddr,
     name: String,
+    /// The name a script gave it to be shown by (SetPlayerDisplayName); None: `name`, what HELLO said.
+    shown: Option<String>,
     last_seen: u64,
     tx: RelSend,
     rx: RelRecv,
@@ -313,6 +316,8 @@ struct Player {
     scripts: bool,
     /// It said it keeps resource files on disk (HELLO_CACHE): it is sent KIND_FILE_REF, and the files it asks for.
     cache: bool,
+    js: bool,
+    cs: bool,
     /// It was sent the key the cached files are sealed with (KIND_FILE_KEY).
     key_sent: bool,
     /// The hashes it was offered (KIND_FILE_REF) and has not asked for yet: it is sent only those, each once.
@@ -520,7 +525,13 @@ fn push_resource(p: &mut Player, cr: &ClientResource, key: Option<&[u8; 32]>) {
             p.tx.push(it);
         }
     }
-    for it in blob::split(blob::KIND_START, &blob::start(&cr.name, &cr.scripts)) {
+    let scripts: Vec<String> = cr
+        .scripts
+        .iter()
+        .filter(|s| (p.js || !s.ends_with(".js")) && (p.cs || !manager::is_net_dll(s)))
+        .cloned()
+        .collect();
+    for it in blob::split(blob::KIND_START, &blob::start(&cr.name, &scripts)) {
         p.tx.push(it);
     }
 }
@@ -1156,6 +1167,37 @@ impl Core {
         self.players.get(&id).map(|p| p.name.as_str())
     }
 
+    /// The name a player is shown by: the one a script gave it (SetPlayerDisplayName), else its own.
+    pub fn player_shown_name(&self, id: u16) -> Option<&str> {
+        self.players.get(&id).map(|p| p.shown.as_deref().unwrap_or(p.name.as_str()))
+    }
+
+    /// SetPlayerDisplayName: the name the others see on that player (its name tag, the player list, players.json),
+    /// e.g. a roleplay character's. Control characters go, it is cut to the protocol's `MAX_NAME`; an empty one
+    /// gives the player's own name back. Its own name (what HELLO said) stays what `player_name`, the log, the
+    /// identifiers and bans go by. False: no such player. Told at once to whoever sees the player, and to
+    /// whoever sees it later with the rest of its nodes.
+    pub fn set_shown_name(&mut self, id: u16, name: &str) -> bool {
+        let clean: String = name.chars().filter(|c| !c.is_control()).collect();
+        let clean = vimp_proto::clip(clean.trim()).trim_end().to_string();
+        let Some(p) = self.players.get_mut(&id) else { return false };
+        let shown = if clean.is_empty() || clean == p.name { None } else { Some(clean) };
+        if p.shown == shown {
+            return true;
+        }
+        p.shown = shown;
+        let text = p.shown.clone().unwrap_or_else(|| p.name.clone());
+        self.log.push(format!("name: {} (id {id}) is shown as {text}", p.name));
+        // The in-game player list has everyone, far or near: the whole list again, as on a join.
+        self.roster_news();
+        let Some(e) = self.entities.get_mut(&id) else { return true };
+        let version = e.nodes.get(&NODE_IDENTITY).map_or(1, |(v, _)| v.wrapping_add(1));
+        let data = text.into_bytes();
+        e.nodes.insert(NODE_IDENTITY, (version, data.clone()));
+        self.to_seers(id, Item::Node { net: id, node: NODE_IDENTITY, version, data });
+        true
+    }
+
     /// What goes after `license:` in a player's identifiers (None: its client sent no key).
     pub fn player_license(&self, id: u16) -> Option<&str> {
         self.players.get(&id).and_then(|p| p.license.as_deref())
@@ -1736,6 +1778,7 @@ impl Core {
             Player {
                 addr: from,
                 name: name.clone(),
+                shown: None,
                 last_seen: now,
                 tx,
                 rx: RelRecv::default(),
@@ -1746,6 +1789,8 @@ impl Core {
                 latent_in: latent::Inbox::default(),
                 scripts: false,
                 cache: false,
+                js: false,
+                cs: false,
                 key_sent: false,
                 offered: HashSet::new(),
                 chat: false,
@@ -1930,6 +1975,8 @@ impl Core {
                         self.script_in.push(ScriptIn::ScriptsReady { id });
                     }
                     blob::KIND_HELLO_CACHE if !p.scripts => p.cache = true,
+                    blob::KIND_HELLO_JS if !p.scripts => p.js = true,
+                    blob::KIND_HELLO_CS if !p.scripts => p.cs = true,
                     blob::KIND_FILE_WANT => {
                         // Only a file it was offered, once: a client cannot have the server send it the same
                         // files over and over.
@@ -2563,7 +2610,7 @@ impl Core {
 
     /// Every player in the server, as KIND_PLAYERS carries them: the in-game list shows the far ones too.
     fn roster(&self) -> Vec<u8> {
-        blob::players(self.players.iter().map(|(&id, p)| (id, p.name.as_str())))
+        blob::players(self.players.iter().map(|(&id, p)| (id, p.shown.as_deref().unwrap_or(p.name.as_str()))))
     }
 
     /// Someone joined or left: the whole list again to every player that lists them (HELLO_PLAYERS). A name is

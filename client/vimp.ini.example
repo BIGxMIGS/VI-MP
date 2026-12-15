@@ -255,6 +255,12 @@ npc_outfit_fallback=1
 ; of 23 copies exactly like their original, against about half from the items); 2: the asset, then the items on top;
 ; 0 (for now, until it is tested in game): from the items, as before. The asset is sent whatever this says.
 npc_outfit_ref=0
+; outfit_ref: the same for players. We send the outfit asset our own ped was dressed from, and a player's copy is dressed
+; from it before any item is put on (1: the asset alone, until that player changes clothes; 2: the asset, then the items
+; on top). For servers that give players people's models (SetPlayerModel): from the items alone such a copy was left
+; short of a third of its clothes. A ped with no asset is dressed from the items, as before. 0: always from the items.
+; A server sets it for everyone with vimp_player_outfit_ref. [outfit:]
+outfit_ref=1
 ; carry_sync=1: a body a player picks up from the ground is seen carried in the other games too (before, it stayed
 ; where it lay there until it was put down). 0: as before. [carry:]
 carry_sync=1

@@ -17,6 +17,8 @@
 #include "native_prompts.h"
 #include "voice.h"
 #include "filecache.h"
+#include "cs.h"
+#include "js.h"
 
 #include <algorithm>
 #include <cmath>
@@ -39,6 +41,7 @@ extern "C" {
 #include "main.h"
 #include "prelude_lua.h"  // kPreludeLua: server/src/prelude.lua, made by CMake
 #include "prelude_compat_lua.h"  // kPreludeCompatLua: server/src/prelude_compat.lua
+#include "prelude_runtimes_lua.h"
 #include "latent.h"
 
 namespace scripts {
@@ -67,6 +70,8 @@ struct Vm {
     lua_State* L = nullptr;
     std::map<std::string, std::string> kvp;
     bool kvpDirty = false;
+    bool js = false;
+    bool cs = false;
     // resmon (the F8 console): the time its Lua took in the second being counted, and in the last whole one.
     int64_t busyTicks = 0, peakTicks = 0;
     float lastMsPerFrame = 0, lastPeakMs = 0;
@@ -1766,6 +1771,61 @@ int h_kvp_set(lua_State* L) {
     return 0;
 }
 
+int h_rt_ref(lua_State* L) {
+    const std::string kind = luaL_checkstring(L, 1), res = luaL_checkstring(L, 2), id = luaL_checkstring(L, 3);
+    if (kind != "js" && kind != "cs") return luaL_error(L, "no %s scripts run in the game", kind.c_str());
+    const std::string src = lua_isnoneornil(L, 4) ? std::string() : std::string(luaL_tolstring(L, 4, nullptr));
+    size_t n = 0;
+    const char* p = luaL_optlstring(L, 5, "", &n);
+    std::string out;
+    const bool ok = kind == "js" ? js::ref(res, id, src, std::string(p, n), out) : cs::ref(res, id, src, std::string(p, n), out);
+    if (!ok) return luaL_error(L, "%s", out.c_str());
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+bool runtimeLua(const std::string& res, const std::string& op, const std::string& a, const std::string& b, const std::string& payload,
+                std::string& out) {
+    Vm* vm = findVm(res);
+    if (!vm || (!vm->js && !vm->cs)) {
+        out = "no JavaScript or C# resource " + res;
+        return false;
+    }
+    lua_State* L = vm->L;
+    const int top = lua_gettop(L);
+    lua_getglobal(L, "__vimp_rt_in");
+    lua_pushlstring(L, op.data(), op.size());
+    lua_pushlstring(L, a.data(), a.size());
+    lua_pushlstring(L, b.data(), b.size());
+    lua_pushlstring(L, payload.data(), payload.size());
+    const bool ok = lua_pcall(L, 4, 1, 0) == LUA_OK;
+    size_t n = 0;
+    const char* r = lua_tolstring(L, -1, &n);
+    out.assign(r ? r : (ok ? "" : "?"), r ? n : (ok ? 0 : 1));
+    lua_settop(L, top);
+    return ok;
+}
+
+bool isJsFile(const std::string& path) { return path.size() > 3 && _stricmp(path.c_str() + path.size() - 3, ".js") == 0; }
+bool isCsFile(const std::string& path) { return path.size() > 8 && _stricmp(path.c_str() + path.size() - 8, ".net.dll") == 0; }
+
+bool csFile(const std::string& res, const std::string& name, std::string& out) {
+    auto r = g_files.find(res);
+    if (r == g_files.end()) return false;
+    auto f = r->second.find(name);
+    if (f == r->second.end()) {
+        const size_t slash = name.find_last_of("/\\");
+        const std::string base = slash == std::string::npos ? name : name.substr(slash + 1);
+        f = std::find_if(r->second.begin(), r->second.end(), [&](const auto& kv) {
+            const size_t s = kv.first.find_last_of("/\\");
+            return _stricmp((s == std::string::npos ? kv.first : kv.first.substr(s + 1)).c_str(), base.c_str()) == 0;
+        });
+        if (f == r->second.end()) return false;
+    }
+    out = f->second;
+    return true;
+}
+
 void stopResource(const std::string& name);
 
 bool startResource(const std::string& name, const std::vector<std::string>& scriptsList) {
@@ -1819,7 +1879,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"nui_cursor_pos", h_nui_cursor_pos}, {"nui_set_cursor", h_nui_set_cursor}, {"nui_reply", h_nui_reply},
         {"nui_has_page", h_nui_has_page}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"set_player_outfit", h_set_player_outfit}, {"get_player_outfit", h_get_player_outfit}, {"spawn_result", h_spawn_result},
         {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model},
-        {"set_player_model", h_set_player_model}, {"player_model_state", h_player_model_state},
+        {"set_player_model", h_set_player_model}, {"player_model_state", h_player_model_state}, {"rt_ref", h_rt_ref},
     };
     lua_newtable(L);
     for (auto& f : fns) {
@@ -1837,12 +1897,34 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
     }
     lua_rawgeti(L, LUA_REGISTRYINDEX, hostRef);
     lua_setglobal(L, "__host");
-    luaL_unref(L, LUA_REGISTRYINDEX, hostRef);
     if (luaL_loadbuffer(L, kPreludeCompatLua, strlen(kPreludeCompatLua), "@vimp/prelude_compat.lua") != LUA_OK || lua_pcall(L, 0, 0, 0) != LUA_OK) {
         reportError(name, std::string("prelude_compat: ") + (lua_tostring(L, -1) ? lua_tostring(L, -1) : "?"));
         lua_close(L);
         return false;
     }
+    const bool hasJs = std::any_of(scriptsList.begin(), scriptsList.end(), isJsFile);
+    const bool hasCs = std::any_of(scriptsList.begin(), scriptsList.end(), isCsFile);
+    if (hasJs && !js::ready()) logLine("scripts: " + name + ": its JavaScript files are left out (JavaScript is off here)");
+    // Client C# has no sandbox: it runs only for a server the player named in `cs`, checked here on the client,
+    // not trusted from the server (which could send .net.dll files to a game that never said HELLO_CS).
+    const bool csHere = hasCs && cs::ready() && g_env.csAllowed && g_env.csAllowed();
+    if (hasCs && !cs::ready()) logLine("scripts: " + name + ": its C# assemblies are left out (C# is off here)");
+    else if (hasCs && !csHere) logLine("scripts: " + name + ": its C# assemblies are left out (this server is not in cs= of vimp.ini)");
+    if ((hasJs && js::ready()) || csHere) {
+        lua_rawgeti(L, LUA_REGISTRYINDEX, hostRef);
+        lua_setglobal(L, "__host");
+        if (luaL_loadbuffer(L, kPreludeRuntimesLua, strlen(kPreludeRuntimesLua), "@vimp/prelude_runtimes.lua") != LUA_OK ||
+            lua_pcall(L, 0, 0, 0) != LUA_OK) {
+            reportError(name, std::string("prelude_runtimes: ") + (lua_tostring(L, -1) ? lua_tostring(L, -1) : "?"));
+            lua_pop(L, 1);
+            lua_pushnil(L);
+            lua_setglobal(L, "__host");
+        } else {
+            raw->js = hasJs && js::ready();
+            raw->cs = csHere;
+        }
+    }
+    luaL_unref(L, LUA_REGISTRYINDEX, hostRef);
     // Citizen.InvokeNative and its result markers.
     lua_getglobal(L, "Citizen");
     lua_pushcfunction(L, l_invoke);
@@ -1876,11 +1958,41 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
     lua_pop(L, 1);
     kvpLoad(raw);
     g_vms.push_back(std::move(vm));
+    if (raw->js) {
+        const std::string e = js::start(name);
+        if (!e.empty()) {
+            raw->js = false;
+            reportError(name, "its JavaScript did not start: " + e);
+        }
+    }
+    if (raw->cs) {
+        const std::string e = cs::start(name);
+        if (!e.empty()) {
+            raw->cs = false;
+            reportError(name, "its C# did not start: " + e);
+        }
+    }
     const auto& files = g_files[name];
     for (const auto& path : scriptsList) {
         auto f = files.find(path);
         if (f == files.end()) {
             reportError(name, path + ": not received");
+            continue;
+        }
+        if (isJsFile(path)) {
+            if (!raw->js) continue;
+            const int64_t t0 = qpcNow();
+            const std::string e = js::run(name, path, f->second);
+            charge(raw, t0);
+            if (!e.empty()) reportError(name, e);
+            continue;
+        }
+        if (isCsFile(path)) {
+            if (!raw->cs) continue;
+            const int64_t t0 = qpcNow();
+            const std::string e = cs::load(name, path, f->second);
+            charge(raw, t0);
+            if (!e.empty()) reportError(name, path + ": " + e);
             continue;
         }
         std::string chunkName = "@" + name + "/" + path;
@@ -1927,6 +2039,8 @@ void stopResource(const std::string& nameIn) {
     if ((*it)->kvpDirty) kvpSave(it->get());
     nui::drop(name);
     deletePrompts(name);
+    if ((*it)->js) js::stop(name);
+    if ((*it)->cs) cs::stop(name);
     lua_close((*it)->L);
     g_vms.erase(it);
     for (auto c = g_commands.begin(); c != g_commands.end();) c = c->second == name ? g_commands.erase(c) : std::next(c);
@@ -2022,12 +2136,36 @@ void init(const Env& env, const std::string& dataDir) {
     g_dataDir = dataDir;
     g_enabled = env.enabled;
     nui::init(env.nuiHost, env.log);
+    if (g_enabled && env.js) {
+        js::Env je;
+        je.lua = runtimeLua;
+        je.print = [](const std::string& res, const std::string& line) { logLine("[" + res + "] " + line); };
+        je.log = [](const std::string& line) { logLine(line); };
+        std::string why;
+        if (js::init(env.jsDir, je, why)) logLine("scripts: JavaScript ready (V8 " + js::version() + ")");
+        else logLine("scripts: no JavaScript: " + why);
+    }
+    if (g_enabled && env.cs) {
+        cs::Env ce;
+        ce.lua = runtimeLua;
+        ce.file = csFile;
+        ce.print = [](const std::string& res, const std::string& line) { logLine("[" + res + "] " + line); };
+        ce.log = [](const std::string& line) { logLine(line); };
+        ce.dotnet = env.dotnetDir;
+        std::string why;
+        if (cs::init(env.csDir, ce, why)) logLine("scripts: C# ready (.NET " + cs::version() + ")");
+        else logLine("scripts: no C#: " + why);
+    }
     wchar_t buf[1024];
     DWORD got = GetEnvironmentVariableW(L"VIMP_CACHE_DIR", buf, sizeof buf / sizeof buf[0]);
     g_cacheDir = got > 0 && got < sizeof buf / sizeof buf[0] ? std::filesystem::path(std::wstring(buf, got)) : std::filesystem::path();
 }
 
 bool caching() { return g_enabled && !g_cacheDir.empty(); }
+
+bool javascript() { return g_enabled && js::ready(); }
+
+bool csharp() { return g_enabled && cs::ready(); }
 
 void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {
     if (!script_guard::acceptBlob(kind, g_enabled)) return;
@@ -2205,6 +2343,22 @@ void tick() {
     std::vector<Vm*> vms;
     for (auto& v : g_vms) vms.push_back(v.get());
     for (Vm* vm : vms) callIn(vm, "__vimp_tick", [](lua_State*) { return 0; });
+    std::vector<std::string> rtRes;
+    for (auto& v : g_vms)
+        if (v->js || v->cs) rtRes.push_back(v->name);
+    for (const auto& name : rtRes) {
+        Vm* vm = findVm(name);
+        if (vm && vm->js) {
+            const int64_t t0 = qpcNow();
+            js::tick(name);
+            if ((vm = findVm(name)) != nullptr) charge(vm, t0);
+        }
+        if (vm && vm->cs) {
+            const int64_t t0 = qpcNow();
+            cs::tick(name);
+            if ((vm = findVm(name)) != nullptr) charge(vm, t0);
+        }
+    }
     // SetGameKeyboardBlocked: ViceHook's block lapses each frame, so it is asked for every frame while one is set.
     for (auto& v : g_vms)
         if (v->blockKeys) {

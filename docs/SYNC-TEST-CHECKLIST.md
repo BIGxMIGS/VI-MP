@@ -21,6 +21,7 @@ Every new feature in Phases 0–6 ships **OFF by default** in `server.cfg` (and 
 | Id | `server.cfg` convar | Default | 60 s log prefix | In-game test |
 | --- | --- | --- | --- | --- |
 | S1 | `set vimp_npc_outfit_ref 1` | `0` | `npcs:` | Already in develop; verify NPC copies match original clothes |
+| S1b | `set vimp_player_outfit_ref 1` (the default; `0` turns it off) | `1` | `outfit:` | Two players on NPC models (`SetPlayerModel`): each sees the other fully dressed, `outfit: player N: dressed from its outfit asset`; change clothes and the copy follows |
 | S2/S3 | `set vimp_world on` | `on` | `world:` | Already in develop; verify `worldtime` and `worldweather` sync |
 | S4 | `set vimp_object_sync on` | `off` | `objects:` | Break a street object; second player joins late and sees it broken |
 | S5 | `set vimp_ped_activity_sync on` | `off` | `activity:` | Trigger a scenario on ped/player; remote copy replays it |

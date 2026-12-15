@@ -290,6 +290,39 @@ fn a_late_joiner_gets_the_name_and_model_with_30_percent_loss() {
 }
 
 #[test]
+fn a_display_name_reaches_who_sees_the_player_and_who_joins_later() {
+    let mut w = World::new(Conditions::bad(0.10), 3);
+    let a = w.add("Ana");
+    let b = w.add("Beto");
+    w.run(3000, |w| { w.walk(a, at(1.0)); w.walk(b, at(2.0)); });
+    let ida = w.id(a);
+    assert_eq!(w.cl[b].remotes[&ida].nodes[&NODE_IDENTITY].1, b"Ana".to_vec());
+    // A script names her: control characters go, the name is cut to 32 bytes.
+    assert!(w.core.set_shown_name(ida, "  Maria\u{7} Delgado  "));
+    assert!(!w.core.set_shown_name(9999, "Nobody"));
+    w.run(3000, |w| { w.walk(a, at(1.0)); w.walk(b, at(2.0)); });
+    assert_eq!(w.cl[b].remotes[&ida].nodes[&NODE_IDENTITY].1, b"Maria Delgado".to_vec());
+    assert_eq!(w.core.player_shown_name(ida), Some("Maria Delgado"));
+    // Her own name is what the server still goes by.
+    assert_eq!(w.core.player_name(ida), Some("Ana"));
+    // Who joins later gets the shown name with the rest.
+    let c = w.add("Caro");
+    w.run(4000, |w| { w.walk(a, at(1.0)); w.walk(c, at(3.0)); });
+    assert_eq!(w.cl[c].remotes[&ida].nodes[&NODE_IDENTITY].1, b"Maria Delgado".to_vec());
+    // The player cannot change it itself: the name is the server's.
+    w.cl[a].set_node(ida, NODE_IDENTITY, b"Hacker".to_vec());
+    w.run(2000, |w| { w.walk(a, at(1.0)); w.walk(b, at(2.0)); });
+    assert_eq!(w.cl[b].remotes[&ida].nodes[&NODE_IDENTITY].1, b"Maria Delgado".to_vec());
+    // An empty name gives her own back; a long one is cut.
+    assert!(w.core.set_shown_name(ida, ""));
+    assert_eq!(w.core.player_shown_name(ida), Some("Ana"));
+    assert!(w.core.set_shown_name(ida, &"x".repeat(80)));
+    assert_eq!(w.core.player_shown_name(ida).map(str::len), Some(32));
+    w.run(3000, |w| { w.walk(a, at(1.0)); w.walk(b, at(2.0)); });
+    assert_eq!(w.cl[b].remotes[&ida].nodes[&NODE_IDENTITY].1.len(), 32);
+}
+
+#[test]
 fn a_vehicles_state_node_reaches_whoever_joins_later() {
     let mut w = World::new(Conditions::bad(0.10), 7);
     let a = w.add("A");
@@ -943,6 +976,42 @@ fn resources_and_script_events_over_a_lossy_network() {
     w.run(5_000, |_| {});
     assert_eq!(w.cl[a].blobs, vec![(blob::KIND_EVENT, blob::event("pma-voice:syncRadioData", &[0x90]))]);
     assert!(w.cl[old].blobs.is_empty());
+}
+
+#[test]
+fn javascript_and_csharp_client_scripts_are_listed_only_to_clients_that_run_them() {
+    use vimp_proto::blob;
+    let mut w = World::new(Conditions::bad(0.20), 9);
+    w.core.set_client_resources(vec![vimp_server::ClientResource {
+        name: "hud".into(),
+        files: vec![
+            ("hud".into(), "a.lua".into(), b"x".to_vec().into()),
+            ("hud".into(), "b.js".into(), b"y".to_vec().into()),
+            ("hud".into(), "Hud.Client.net.dll".into(), b"z".to_vec().into()),
+        ],
+        scripts: vec!["a.lua".into(), "b.js".into(), "Hud.Client.net.dll".into()],
+        ..Default::default()
+    }]);
+    let js = w.add("Js");
+    let cs = w.add("Cs");
+    let lua = w.add("Lua");
+    w.cl[js].send_blob(blob::KIND_HELLO_JS, &[]);
+    w.cl[cs].send_blob(blob::KIND_HELLO_CS, &[]);
+    for c in [js, cs, lua] {
+        w.cl[c].send_blob(blob::KIND_HELLO_SCRIPTS, &[]);
+    }
+    w.run(3_000, |_| {});
+    w.core.take_script_in();
+    for c in [js, cs, lua] {
+        let id = w.id(c);
+        w.core.send_resources(id);
+    }
+    w.run(10_000, |_| {});
+    let start = |c: usize| w.cl[c].blobs.iter().find(|b| b.0 == blob::KIND_START).and_then(|b| blob::read_start(&b.1));
+    assert_eq!(start(js), Some(("hud".into(), vec!["a.lua".into(), "b.js".into()])));
+    assert_eq!(start(cs), Some(("hud".into(), vec!["a.lua".into(), "Hud.Client.net.dll".into()])));
+    assert_eq!(start(lua), Some(("hud".into(), vec!["a.lua".into()])));
+    assert_eq!(w.cl[lua].blobs.iter().filter(|b| b.0 == blob::KIND_FILE).count(), 3);
 }
 
 /// A resource restarted while players are in: those who run scripts get STOP, the new files and
