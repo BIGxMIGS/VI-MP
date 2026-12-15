@@ -232,9 +232,9 @@ ensure playernames
 ensure playerblips
 # /passive, /pvp and /team for the players.
 ensure pvp
-# Communication moderation is OFF by default. It requires the ACE fix in VI-MP/VI-MP#106
+# Chat moderation is OFF by default. It requires the ACE fix in VI-MP/VI-MP#106
 # to be integrated and verified before enabling; stable 0.3.1 has the cross-principal deny bug.
-#set vimp_admin_moderation 1
+#set vimp_admin_chat_moderation 1
 ensure admin
 #ensure hello
 

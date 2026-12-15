@@ -27,7 +27,7 @@ microphone's level, and under it what the server says became of your voice (`VOI
 |---|---|
 | HEARD BY 2 PLAYERS | Your voice reaches the server, and it passes it on to that many players |
 | NOBODY IN RANGE HEARS YOU | It reaches the server, but nobody is in range (or in your channel) |
-| THE SERVER MUTED YOU | A server script muted you (`MumbleSetPlayerMuted` or `SetPlayerCommunicationMuted`) |
+| THE SERVER MUTED YOU | A server script muted you (`MumbleSetPlayerMuted`) |
 | NO REPLY FROM THE SERVER | This server answered before, and now does not: your voice may not arrive |
 | SENDING TO THE SERVER | A server too old to answer |
 

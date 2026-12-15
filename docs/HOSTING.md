@@ -170,11 +170,11 @@ the last second and its memory. Admins see the same in the game: F8, then `resmo
 `unban <identifier|#n>`, `banlist`. A ban covers the player's install (`license:`) and network address (`ip:`).
 Bans are kept in `bans.json` beside `server.cfg`.
 
-**Communication moderation.** With the `admin` resource running, grant `command.mute` and `command.unmute`
-to moderators. Set `vimp_admin_moderation 1` to enable `/mute <id|name>`; it blocks ordinary VI:MP chat and
-server-routed voice for that connection, but not commands or custom resource communications. `/unmute <id|name>`
-restores communication without clearing an independent `MumbleSetPlayerMuted` voice mute. Both commands are
-restricted and are also available from the server console. Moderation is off by default; changing the convar
+**Chat moderation.** With the `admin` resource running, grant `command.mute` and `command.unmute`
+to moderators. Set `vimp_admin_chat_moderation 1` to enable `/mute <id|name>`; it blocks ordinary VI:MP chat
+for that connection, not commands, voice or custom resource communications. `/unmute <id|name>`
+restores ordinary chat. Both commands are restricted and are also available from the server console.
+Moderation is off by default; changing the convar
 through `SetConvar` takes effect without restarting the resource. Turning it off prevents new mute requests but keeps
 existing ones until `/unmute` or disconnect. A resource restart does not clear them. Actions are logged with
 actor and target IDs. The admin resource registers both command names even while moderation is off.

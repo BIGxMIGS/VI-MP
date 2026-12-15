@@ -405,10 +405,8 @@ older client reads (32 bytes); the whole one follows it. A chat line that starts
 `/banlist`, `/license_links`, `/license_link`, `/license_unlink` or the name of a command a server script registered (`RegisterCommand`) is a command, not chat: it is
 not shown to anyone, and needs ACE `command.<name>` unless the command is not restricted.
 
-The optional communication mute drops ordinary incoming chat and routed VOICE for the current connection.
-It uses the existing chat and VOICE_ACK messages, including the existing muted flag; no message layout or
-capability changes. When the mute is applied, unsent voice frames and acknowledgments for that speaker are
-discarded; packets already sent cannot be recalled. Commands and custom resource messages are outside this mute.
+The optional chat mute drops ordinary incoming chat for the current connection, using existing messages without
+changing their layout or capabilities. Commands, voice and custom resource messages are outside this mute.
 
 ## Per-server keys
 

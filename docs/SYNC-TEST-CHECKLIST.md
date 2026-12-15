@@ -2,13 +2,12 @@
 
 Every new feature in Phases 0–6 ships **OFF by default** in `server.cfg` (and `vimp.ini`) until tested in-game and verified via its 60-second `vimp.log` counter line. Editing **`server.cfg` alone is enough** — all client sync/transport convars below replicate automatically (both `set` and `setr` work) and all `HELLO_*` capabilities are negotiated by the server without touching `vimp.ini`. Once a feature passes its two-player test with zero errors, flip its default to `on` in the next beta.
 
-## Communication moderation
+## Chat moderation
 
 With two players, the `admin` and `chat` resources, and ACE rights for a moderator, set
-`vimp_admin_moderation 1`. Verify `/mute` blocks the target's ordinary chat and proximity, channel and directed
-voice, while commands and another player's communication still work. Verify `/unmute` restores both; repeat with
-an independent `MumbleSetPlayerMuted` voice mute. Disable the convar through a resource and verify an existing
-mute can still be cleared. Reconnect the target and verify its communication mute is gone. Repeat with an older
+`vimp_admin_chat_moderation 1`. Verify `/mute` blocks the target's ordinary chat while commands, voice and
+another player's chat still work. Verify `/unmute` restores chat. Disable the convar through a resource and verify
+an existing mute can still be cleared. Reconnect the target and verify its chat mute is gone. Repeat with an older
 compatible client. Custom resource communication is not covered.
 
 ## Phase 0 — Network Transport & Scheduling (N1–N12)

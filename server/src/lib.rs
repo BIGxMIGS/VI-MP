@@ -330,8 +330,8 @@ struct Player {
     voice_window: (u64, u32),
     /// Muted by a server script (MumbleSetPlayerMuted): their voice goes to no one.
     voice_muted: bool,
-    /// Blocks ordinary chat and routed voice for this connection.
-    communication_muted: bool,
+    /// Blocks ordinary chat for this connection.
+    chat_muted: bool,
     /// When this player was last told what became of its voice (VOICE_ACK).
     voice_ack_at: u64,
     /// What goes after `license:` in its identifiers, if its HELLO had an install's key.
@@ -1581,7 +1581,7 @@ impl Core {
         if p.voice_window.1 > MAX_VOICE_PER_S || data.is_empty() {
             return;
         }
-        if p.voice_muted || p.communication_muted {
+        if p.voice_muted {
             self.voice_ack(id, now, seq, 0, VA_MUTED);
             return;
         }
@@ -1632,22 +1632,16 @@ impl Core {
         }
     }
 
-    /// Set the independent communication mute for a connected player.
-    pub fn set_communication_muted(&mut self, id: u16, muted: bool) -> bool {
+    /// Set the chat mute for a connected player.
+    pub fn set_chat_muted(&mut self, id: u16, muted: bool) -> bool {
         let Some(p) = self.players.get_mut(&id) else { return false };
-        p.communication_muted = muted;
-        if muted {
-            let speaker = p.addr;
-            self.out.retain(|(to, bytes)| !matches!(Msg::decode(bytes),
-                Some(Msg::VoiceFrom { from, .. }) if from == id)
-                && !(*to == speaker && matches!(Msg::decode(bytes), Some(Msg::VoiceAck { .. }))));
-        }
+        p.chat_muted = muted;
         true
     }
 
     /// Reject ordinary chat from a muted player, including a line queued before the mute.
     pub fn reject_muted_chat(&mut self, id: u16) -> bool {
-        if self.players.get(&id).is_some_and(|p| p.communication_muted) {
+        if self.players.get(&id).is_some_and(|p| p.chat_muted) {
             self.chat_to(id, 0, "", "Your chat is muted.");
             true
         } else {
@@ -1780,7 +1774,7 @@ impl Core {
                 voice_listens: HashSet::new(),
                 voice_window: (0, 0),
                 voice_muted: false,
-                communication_muted: false,
+                chat_muted: false,
                 voice_ack_at: 0,
                 license,
                 vehicles: false,

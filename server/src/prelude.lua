@@ -491,24 +491,24 @@ if IS_SERVER then
 	-- VI:MP: the PvP commands of a player (the pvp resource): '/passive', '/pvp', '/team 2', '/pvp status'.
 	function VimpPvpCommand(id, line) host.pvp_command(tonumber(id) or 0, tostring(line or '')) end
 	function MumbleIsPlayerMuted(id) return muted[tonumber(id) or 0] == true end
-	local function communication_mute(id, m, actor)
+	local function chat_mute(id, m, actor)
 		local n = (type(id) == 'number' or type(id) == 'string') and tonumber(id)
 		id = n and math.tointeger(n)
 		if not id or id < 1 or id > 65535 then return false, 'invalid player id' end
 		if type(m) ~= 'boolean' then return false, 'muted must be a boolean' end
-		if m and GetConvarInt('vimp_admin_moderation', 0) ~= 1 then
-			return false, 'communication moderation is disabled'
+		if m and GetConvarInt('vimp_admin_chat_moderation', 0) ~= 1 then
+			return false, 'chat moderation is disabled'
 		end
-		if not host.communication_mute(id, m, actor) then return false, 'player is not connected' end
+		if not host.chat_mute(id, m, actor) then return false, 'player is not connected' end
 		return true
 	end
-	function SetPlayerCommunicationMuted(id, m) return communication_mute(id, m, nil) end
+	function SetPlayerChatMuted(id, m) return chat_mute(id, m, nil) end
 	-- The bundled admin resource asks the server to report the result after it applies the request.
-	function VimpModeratePlayerCommunication(actor, id, m)
+	function VimpModeratePlayerChat(actor, id, m)
 		local n = (type(actor) == 'number' or type(actor) == 'string') and tonumber(actor)
 		actor = n and math.tointeger(n)
 		if not actor or actor < 0 or actor > 65535 then return false, 'invalid actor id' end
-		return communication_mute(id, m, actor)
+		return chat_mute(id, m, actor)
 	end
 end
 
