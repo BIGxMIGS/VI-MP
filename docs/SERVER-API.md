@@ -298,6 +298,9 @@ add_principal identifier.license:0123456789abcdef group.admin
 
 Directives supported: `add_ace <principal> <object> allow|deny`, `remove_ace`, `add_principal <child> <parent>`, `remove_principal`.
 
+A player is checked against all their principals, including `player.<id>` and their identifiers. A matching
+deny on any principal or inherited group overrides all matching allows, including allows on a parent object.
+
 ---
 
 ## `server.cfg` convars reference
@@ -388,6 +391,10 @@ A kind's own convar wins over `vimp_sync_hz`.
 | `vimp_aim_hz` | `5` | `1..60` | The aim point while aiming |
 | `vimp_controls_hz` | `10` | `1..60` | The steering, throttle and brake of the car the player drives |
 | `vimp_motion_hz` | `10` | `1..60` | At most this many changes of motion (jump, climb, getting in) |
+
+`vimp_jump_style <0..18>` (replicated, for tests): how each player's game plays the others' jumps, one of the
+client's jump ways (`jump test:` lines in `vimp.log` name them). Empty (the default) leaves each player's own setting.
+The `jumptest` resource (`testdata/example/resources/jumptest`) goes through several and measures each.
 
 - Never more than one of each a frame: a game at 60 fps sends 60 even when the server asks 128.
 - Poses are sent once (a lost one is not sent again); aim, controls and motion are nodes, sent reliably, so they stop

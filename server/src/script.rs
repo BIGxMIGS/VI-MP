@@ -1604,7 +1604,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires ACE deny precedence fix from VI-MP/VI-MP#106; enable after it is merged"]
     fn communication_moderation_honors_cross_principal_denies() {
         let admin_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources/admin");
         let admin = Resource::load("admin", &admin_dir).unwrap();
