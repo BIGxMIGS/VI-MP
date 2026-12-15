@@ -133,6 +133,8 @@ The settings most servers touch (all of them, with defaults, are in
 | `vimp_db` | `vimp.db` | Where resources keep their data (SQLite) |
 | `vimp_db_strict` | `1` | Keeps a resource's SQL inside the database: no other files (`ATTACH`, `VACUUM`), no `load_extension`, no `vimp_kvp`. Resources still share all their tables. `0` only for a resource that needs it |
 | `vimp_server_keys` | `1` | Players with per-server keys keep their license and cannot be impersonated with a key taken elsewhere ([SERVER-KEYS.md](SERVER-KEYS.md)) |
+| `vimp_js` | `0` | `1` runs the resources' server JavaScript, in the Node.js of the `node` folder beside `vimp-server` ([JAVASCRIPT.md](JAVASCRIPT.md)) |
+| `vimp_csharp` | `0` | `1` runs the resources' server C#, in the .NET of the `dotnet` folder beside `vimp-server`, with the C# host of its `cs` folder ([CSHARP.md](CSHARP.md)) |
 
 VI:MP itself gives players no commands to make cars or teleport, and the `empty` world has no traffic: a freeroam
 server that wants them adds a resource (`CreateVehicle`, `SetEntityCoords`), for example the trainer, `vimp-trainer`.

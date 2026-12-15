@@ -39,6 +39,16 @@ Copy-Need "$ViceHook\build\Release\xinput1_4.dll" "$dir\loader"
 # The base save freeroam starts from (past the prologue, so the pause map opens): cli/src/main.rs put_base_save.
 if (-not (Get-ChildItem "$root\assets\base-save" -Directory -Filter 'SARC*' -ErrorAction SilentlyContinue)) { throw "missing: $root\assets\base-save\SARC*" }
 Copy-Item "$root\assets\base-save" "$dir\base-save" -Recurse
+foreach ($need in "$root\build\client\Release\v8\v8.dll", "$root\build\client\Release\cs\CitizenFX.Core.Client.dll",
+                  "$root\target\release\cs\CitizenFX.Core.Server.dll", "$root\third_party\node\node.exe", "$root\third_party\dotnet\dotnet.exe") {
+  if (-not (Test-Path $need)) { throw "missing: $need" }
+}
+Copy-Item "$root\build\client\Release\v8" "$dir\v8" -Recurse
+Copy-Item "$root\build\client\Release\cs" "$dir\cs" -Recurse
+Copy-Item "$root\target\release\cs\CitizenFX.Core.Server.*" "$dir\cs"
+New-Item -ItemType Directory -Force "$dir\node" | Out-Null
+Copy-Item "$root\third_party\node\node.exe" "$dir\node"
+Copy-Item "$root\third_party\dotnet" "$dir\dotnet" -Recurse
 
 # Settings and docs (text files with Windows line endings, as people open them in Notepad)
 function Write-Crlf($from, $to, [hashtable]$replace = @{}) {
@@ -60,6 +70,10 @@ $minhook = Get-ChildItem "$ViceHook\build\_deps" -Recurse -Filter LICENSE.txt -E
 if (-not $minhook) { throw "MinHook's LICENSE.txt not found under $ViceHook\build\_deps" }
 Write-Crlf $minhook.FullName "$dir\licenses\LICENSE-MinHook.txt"
 Write-Crlf "$root\third_party\opus\COPYING" "$dir\licenses\LICENSE-opus.txt"
+Write-Crlf "$root\third_party\node\LICENSE" "$dir\licenses\LICENSE-Node.js.txt"
+Write-Crlf "$root\third_party\dotnet\LICENSE.txt" "$dir\licenses\LICENSE-dotnet.txt"
+Write-Crlf "$root\third_party\dotnet\ThirdPartyNotices.txt" "$dir\licenses\NOTICE-dotnet.txt"
+Write-Crlf "$root\packaging\NOTICE-V8.txt" "$dir\licenses\NOTICE-V8.txt"
 foreach ($f in 'OFL-Barlow.txt', 'OFL-BarlowCondensed.txt', 'OFL-MrDafoe.txt') {
   Write-Crlf "$root\assets\fonts\$f" "$dir\licenses\$f"
 }

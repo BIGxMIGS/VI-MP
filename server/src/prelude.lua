@@ -159,6 +159,17 @@ function Citizen.Await(p)
 	return p.value
 end
 
+local function settle(...)
+	local first = ...
+	if select('#', ...) ~= 1 or type(first) ~= 'table' or rawget(first, '__cfx_async_retval') == nil then return ... end
+	if not current or coroutine.running() ~= current.co or not coroutine.isyieldable() then return ... end
+	local p = promise.new()
+	first.__cfx_async_retval(function(r, e)
+		if r then p:resolve(r) elseif e then p:reject(e) end
+	end)
+	return table.unpack(Citizen.Await(p))
+end
+
 -- ---- function references -------------------------------------------------------------------------
 -- A function passed to another resource (or over the network) travels as "resource:id".
 local refs, nextRef = {}, 0
@@ -174,7 +185,7 @@ function __vimp_callref(id, payload)
 end
 local ref_mt = {
 	__call = function(self, ...)
-		return msgpack.unpack_args(host.call_ref(self.__cfx_functionReference, msgpack.pack_args(...)))
+		return settle(msgpack.unpack_args(host.call_ref(self.__cfx_functionReference, msgpack.pack_args(...))))
 	end,
 }
 function __vimp_makeref(r)
@@ -344,9 +355,9 @@ exports = setmetatable({}, {
 					if res == RES then
 						local fn = myExports[fname]
 						if not fn then error(('no such export %s in resource %s'):format(fname, res), 2) end
-						return fn(table.unpack(args, 1, args.n))
+						return settle(fn(table.unpack(args, 1, args.n)))
 					end
-					return msgpack.unpack_args(host.call_export(res, fname, msgpack.pack_args(table.unpack(args, 1, args.n))))
+					return settle(msgpack.unpack_args(host.call_export(res, fname, msgpack.pack_args(table.unpack(args, 1, args.n)))))
 				end
 			end,
 		})

@@ -93,6 +93,19 @@ jobs:
         if: steps.ver.outputs.skip != 'true'
         run: ./tools/fetch-opus.ps1
 
+      - name: Fetch V8, Node.js and the .NET runtime
+        if: steps.ver.outputs.skip != 'true'
+        run: |
+          ./tools/fetch-v8.ps1
+          ./tools/fetch-node.ps1
+          ./tools/fetch-dotnet.ps1
+
+      - name: Set up the .NET SDK
+        if: steps.ver.outputs.skip != 'true'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
       - name: Build ViceHook and its loader (with VI:MP's overlay patch)
         if: steps.ver.outputs.skip != 'true'
         run: |
@@ -127,10 +140,13 @@ jobs:
       - name: Build vimp.asi
         if: steps.ver.outputs.skip != 'true'
         run: |
-          cmake -S client -B build/client -A x64 "-DVICEHOOK_DIR=$env:VICEHOOK_DIR"
+          cmake -S client -B build/client -A x64 "-DVICEHOOK_DIR=$env:VICEHOOK_DIR" -DVIMP_JS=ON -DVIMP_CSHARP=ON
           if ($LASTEXITCODE) { throw 'vimp.asi configure failed' }
           cmake --build build/client --config Release --target vimp
           if ($LASTEXITCODE) { throw 'vimp.asi build failed' }
+          if (-not (Test-Path build/client/Release/cs/CitizenFX.Core.Client.dll)) { throw 'the client C# API was not built' }
+          dotnet build dotnet/CitizenFX.Core.Server -c Release -nologo -v q -o target/release/cs
+          if ($LASTEXITCODE) { throw 'the server C# host build failed' }
 
       # Code signing: OFF. VI:MP's programs are not signed yet; that is the main reason SmartScreen says "unknown
       # publisher" (docs/SECURITY.md). To turn it on: pick a provider (an OV/EV certificate, Azure Trusted Signing,
@@ -195,6 +211,7 @@ jobs:
             dist/VI-MP-*/*.asi
             dist/VI-MP-*/*.dll
             dist/VI-MP-*/loader/*.dll
+            dist/VI-MP-*/cs/*.dll
 
       - uses: actions/upload-artifact@v4
         if: steps.ver.outputs.skip != 'true'

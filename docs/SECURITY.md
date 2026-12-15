@@ -119,7 +119,9 @@ Nothing else is contacted: no analytics, no telemetry, no crash reporting, no ac
   text into its SQL (`'; DROP TABLE users; --`) is open to injection, as on FiveM. Parameters (`?`, `@name`) are
   never read as SQL. Which resources to trust is the server owner's call.
 - **A resource is code with the server's rights**, as in FiveM: its Lua can read and write files and start
-  programs on the machine. Install resources from people you trust, and read what a new one does.
+  programs on the machine, and so can its JavaScript when `vimp_js` is on (it runs in Node.js, with all of Node) and
+  its C# when `vimp_csharp` is on (it runs in .NET, with all of .NET).
+  Install resources from people you trust, and read what a new one does.
 - **Admin rights by name or address**: `identifier.vimp:<name>` is whatever name a player types, and
   `identifier.ip:<address>` is shared by everyone behind one router. The console warns when either is given a right.
   Use `identifier.license:<license>`.
@@ -162,6 +164,15 @@ Server resources can send Lua scripts and HTML pages to the players' games, as i
   game's `mods` folder, and the client checks that the final path is inside that folder.
 - Natives called from scripts get copies of the strings they are given and only their own result buffers, and a
   native that returns text is read only from readable memory.
+- Client JavaScript (`js=1`) runs in V8, which has no files, network or programs:
+  only what the Lua sandbox gives it ([JAVASCRIPT.md](JAVASCRIPT.md)).
+- **Client C# is not sandboxed.** A server's `.net.dll` runs in .NET with the game's rights: it can read and write
+  your files, reach the network and start programs. So it runs only for the servers `cs` in `vimp.ini` names (`0`,
+  none, by default; `1`, every server). The client says
+  `HELLO_CS` only to those servers, and the others are never sent it ([CSHARP.md](CSHARP.md)).
+- Node.js, the .NET runtime and V8 come with VI:MP as their makers publish them: `tools\fetch-node.ps1`,
+  `tools\fetch-dotnet.ps1` and `tools\fetch-v8.ps1` download them when VI:MP is built, and check each against the
+  SHA-256 or SHA-512 that nodejs.org, Microsoft and nuget.org publish for it.
 
 Pages run in WebView2 (`cli/src/nui.rs`), which also checks resource names and page paths. Even so, only join
 servers you trust, as with any game that runs server-provided scripts. Server-side resources are code the server's

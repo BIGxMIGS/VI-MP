@@ -129,6 +129,8 @@ struct Settings {
     bool voiceHud = true;                    // voice_hud=0: no voice chip and talkers, bottom right
     bool voiceTestTone = false;              // voice_test_tone=1 (dev): a tone instead of the microphone, talking 3 s of 5
     bool scripts = true;                     // scripts=0: do not run the server's resources (no HELLO_SCRIPTS)
+    bool js = false;
+    std::string cs;
     bool serverKeys = true;                  // server_keys=0: the install's key to every server, as before 0.3.1-beta.5 (serverkeys.h)
     bool observe =
 #ifdef VIMP_TEST_BUILD
@@ -627,6 +629,30 @@ void loadServerKeySecret() {
     }
 }
 
+std::string runtimeDir(const char* name) {
+    char buf[MAX_PATH];
+    DWORD got = GetEnvironmentVariableA("VIMP_NUI_HOST", buf, sizeof buf);
+    if (got > 0 && got < sizeof buf) {
+        std::string host(buf, got);
+        std::string dir = host.substr(0, host.find_last_of("\\/") + 1) + name + "\\";
+        if (GetFileAttributesA(dir.c_str()) != INVALID_FILE_ATTRIBUTES) return dir;
+    }
+    return g_dir + name + "\\";
+}
+
+bool csharpFor(const std::string& list, const std::string& server) {
+    if (list == "1") return true;
+    const std::string want = serverkeys::normalize(server);
+    size_t at = 0;
+    while (at <= list.size() && !want.empty()) {
+        size_t comma = list.find(',', at);
+        if (comma == std::string::npos) comma = list.size();
+        if (serverkeys::normalize(list.substr(at, comma - at)) == want) return true;
+        at = comma + 1;
+    }
+    return false;
+}
+
 // What HELLO says about keys for g_cfg.server, worked out once per server.
 const serverkeys::Choice& helloKeys() {
     static std::string forServer;
@@ -786,6 +812,8 @@ void loadSettings() {
     }
     g_cfg.promptDebug = iniString("prompt_debug", "0") == "1";
     g_cfg.scripts = iniString("scripts", "1") != "0";
+    g_cfg.js = iniString("js", "0") == "1";
+    g_cfg.cs = iniString("cs", "0");
     g_cfg.serverKeys = iniString("server_keys", "1") != "0";
     g_cfg.voice = iniString("voice", "1") != "0";
     {
@@ -2986,6 +3014,8 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             if (g_cfg.scripts) {
                 sendBlob(14, {});                 // KIND_HELLO_LATENT: before the scripts, so none is sent whole
                 if (scripts::caching()) sendBlob(32, {});  // KIND_HELLO_CACHE: the files' hashes, not the files
+                if (scripts::javascript()) sendBlob(50, {});
+                if (scripts::csharp() && csharpFor(g_cfg.cs, g_cfg.server)) sendBlob(51, {});
                 sendBlob(1, {});                  // KIND_HELLO_SCRIPTS
             }
             sendBlob(9, {});                     // KIND_HELLO_CHAT: send us chat lines
@@ -7989,6 +8019,11 @@ void scriptMain() {
             return std::string();
         };
         env.enabled = g_cfg.scripts;
+        env.js = g_cfg.js;
+        env.jsDir = runtimeDir("v8");
+        env.cs = g_cfg.cs != "0" && !g_cfg.cs.empty();
+        env.csDir = runtimeDir("cs");
+        env.dotnetDir = runtimeDir("dotnet");
         scripts::init(env, g_dir);
     }
     voiceStart();

@@ -114,6 +114,8 @@ void receive() {
                 g_id = got;
                 printf("welcome, id %d\n", g_id);
                 sendBlob(14, {});  // HELLO_LATENT
+                if (scripts::javascript()) sendBlob(50, {});
+                if (scripts::csharp()) sendBlob(51, {});
                 sendBlob(1, {});   // HELLO_SCRIPTS
             }
             break;
@@ -156,6 +158,7 @@ void receive() {
 }  // namespace
 
 int main(int argc, char** argv) {
+    setvbuf(stdout, nullptr, _IONBF, 0);
     std::string addr = argc > 1 ? argv[1] : "127.0.0.1:7799";
     int seconds = argc > 2 ? atoi(argv[2]) : 12;
     WSADATA wsa;
@@ -197,6 +200,21 @@ int main(int argc, char** argv) {
     };
     char tmp[MAX_PATH];
     GetTempPathA(MAX_PATH, tmp);
+    if (getenv("VIMP_TEST_JS")) {
+        char exe[MAX_PATH];
+        GetModuleFileNameA(nullptr, exe, MAX_PATH);
+        std::string dir = exe;
+        env.js = true;
+        env.jsDir = dir.substr(0, dir.find_last_of("\\/") + 1) + "v8\\";
+    }
+    if (getenv("VIMP_TEST_CS")) {
+        char exe[MAX_PATH];
+        GetModuleFileNameA(nullptr, exe, MAX_PATH);
+        std::string dir = exe;
+        env.cs = true;
+        env.csDir = dir.substr(0, dir.find_last_of("\\/") + 1) + "cs\\";
+        if (const char* root = getenv("VIMP_TEST_DOTNET")) env.dotnetDir = root;
+    }
     scripts::init(env, tmp);
 
     uint64_t start = GetTickCount64(), lastHello = 0, lastPing = 0;
