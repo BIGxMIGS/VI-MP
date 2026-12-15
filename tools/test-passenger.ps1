@@ -87,6 +87,21 @@ function GameLog {
     $fs = [IO.File]::Open($logFile, 'Open', 'Read', 'ReadWrite')
     try { if ($fs.Length -lt $script:logFrom) { $script:logFrom = 0 }; $fs.Seek($script:logFrom, 'Begin') | Out-Null; return (New-Object IO.StreamReader($fs)).ReadToEnd() -split "`r?`n" } finally { $fs.Close() }
 }
+# A screenshot of the whole screen as runN.png in -Out, not looked at here (the player reviews them).
+$script:shot = 0
+function Shot {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+        $b = [Windows.Forms.SystemInformation]::VirtualScreen
+        $bmp = New-Object Drawing.Bitmap $b.Width, $b.Height
+        $g = [Drawing.Graphics]::FromImage($bmp)
+        $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+        $script:shot++
+        $bmp.Save("$Out\run$($script:shot).png", [Drawing.Imaging.ImageFormat]::Png)
+        $g.Dispose(); $bmp.Dispose()
+        return "run$($script:shot).png"
+    } catch { return "no screenshot ($($_.Exception.Message))" }
+}
 function Alive { $gamePid -and (Get-Process -Id $gamePid -ErrorAction SilentlyContinue) }
 $table = [ordered]@{}
 try {
@@ -175,6 +190,8 @@ try {
             $line = "paxtest name=$v n=$N $($Variants[$name])"
             Add-Content -Encoding ascii $benchFile $line
             Say "bench: $line"
+            Start-Sleep 12
+            Say "screenshot: $(Shot) ($v, first try)"
             $until = (Get-Date).AddMinutes($RunMinutes)
             $done = $null
             while (-not $done -and (Get-Date) -lt $until) {
