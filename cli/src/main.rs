@@ -937,8 +937,11 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     // intro movies. larp and its forks (VODKA too) hand what follows `--` to the game; a game build that does not
     // know the switch just plays them. No option turns it off (--no-skip-intro is an old flag, taken and left out).
     let mut extra = a.rest_after_dashes();
-    if rt.family == Family::Larp {
+    if matches!(rt.family, Family::Larp | Family::Bogdy) {
         extra = runtime::with_skip_intro(extra);
+    }
+    if rt.family == Family::Bogdy && std::env::var("VICTORY_SKIP_INTRO").ok().filter(|v| !v.is_empty()).is_none() {
+        set.push(("VICTORY_SKIP_INTRO".into(), "1".into()));
     }
     let server = server_address(ctx, a.next());
     a.done();
@@ -1035,6 +1038,20 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
             env.insert(var("DLSS_PATH"), own.display().to_string());
         } else if let Some(sl) = std::env::var("VIMP_STREAMLINE").ok().filter(|p| Path::new(p).is_dir()) {
             env.insert(var("DLSS_PATH"), sl);
+        }
+    }
+    if rt.family == Family::Bogdy {
+        let bin = rt.exe.parent().map(Path::to_path_buf).unwrap_or_default();
+        if get("BOGDY_FSR_PATH", &env).is_empty() {
+            let fsr = bin.join("fsr");
+            if fsr.is_dir() {
+                env.insert("BOGDY_FSR_PATH".into(), fsr.display().to_string());
+            }
+        }
+        if get("BOGDY_GAME_DIR", &env).is_empty() {
+            if let Some(dir) = game.parent().filter(|d| d.is_dir()) {
+                env.insert("BOGDY_GAME_DIR".into(), dir.display().to_string());
+            }
         }
     }
     if rt.family == Family::Larp && get("LARP_CONTROLS_INI", &env).is_empty() && rt.root.join("controls.ini").is_file() {

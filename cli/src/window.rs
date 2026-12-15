@@ -1055,7 +1055,7 @@ fn check_setting(key: &str, value: &str) -> Result<Option<String>, String> {
         "language" => crate::locales::check(v).map(Some),
         "name" => Ok(Some(clean_name(v)).filter(|n| !n.is_empty())),
         "larp" if crate::is_layer(std::path::Path::new(v)) => Ok(Some(v.to_string())),
-        "larp" => Err(format!("{v} is not a game folder VI:MP knows: no larp (or a fork of it), VIctory or Darner in it")),
+        "larp" => Err(format!("{v} is not a game folder VI:MP knows: no larp (or a fork of it), VIctory, VIctory Bogdy or Darner in it")),
         "runtime" => crate::Family::parse(v).map(|f| f.map(|f| f.word().to_string())),
         "game" if std::path::Path::new(v).is_file() => Ok(Some(v.to_string())),
         "game" => Err(format!("{v} is not a file")),
@@ -1100,6 +1100,7 @@ fn family_name(f: crate::runtime::Family) -> &'static str {
     match f {
         Family::Larp => "larp",
         Family::Victory => "VIctory",
+        Family::Bogdy => "VIctory Bogdy",
         Family::Darner => "Darner",
         Family::Custom => "a custom layer",
     }
@@ -1207,10 +1208,10 @@ extern "system" {
 }
 
 /// Game layers already on this PC, for the quick setup to offer: folders named like one (larp, VODKA, minixs, VIctory,
-/// Raptor, Darner) at the top of each local disk and in its Games folder, and on the desktop, in Downloads and in
-/// Documents. Local disks only: a network drive that is gone would hang the look.
+/// VIctory Bogdy, Raptor, Darner) at the top of each local disk and in its Games folder, and on the desktop, in Downloads and
+/// in Documents (plus VIctory Bogdy's launcher folder). Local disks only: a network drive that is gone would hang the look.
 fn find_layers() -> Vec<crate::runtime::Runtime> {
-    const WORDS: [&str; 6] = ["larp", "vodka", "minixs", "victory", "raptor", "darner"];
+    const WORDS: [&str; 7] = ["larp", "vodka", "minixs", "victory", "bogdy", "raptor", "darner"];
     const DRIVE_FIXED: u32 = 3;
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mask = unsafe { GetLogicalDrives() };
@@ -1235,6 +1236,17 @@ fn find_layers() -> Vec<crate::runtime::Runtime> {
     };
     if let Some(p) = std::env::var_os("VIMP_LARP") {
         add(Path::new(&p));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        let vb = local.join("VIctoryBogdy");
+        add(&vb);
+        if let Ok(entries) = std::fs::read_dir(vb.join("versions")) {
+            for e in entries.flatten() {
+                if e.path().is_dir() {
+                    add(&e.path());
+                }
+            }
+        }
     }
     for dir in dirs {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
@@ -1795,10 +1807,11 @@ impl Host {
                         "Pick larp.exe (in larp's bin folder) or your fork's program (vodka.exe, minixs.exe...)",
                     ),
                     Some("victory") => ("VIctory or a fork (victory.exe)\0victory.exe\0\0", "Pick victory.exe (VIctory, or a fork such as Raptor)"),
+                    Some("bogdy") => ("VIctory Bogdy (victory-amd.exe, bogdy.exe)\0victory-amd.exe;bogdy.exe\0All programs\0*.exe\0\0", "Pick victory-amd.exe (VIctory Bogdy)"),
                     Some("darner") => ("Darner (darner.exe)\0darner.exe\0\0", "Pick darner.exe (in Darner's bin folder)"),
                     _ => (
-                        "Game layer (larp and its forks, VIctory, Darner)\0*.exe\0\0",
-                        "Pick the game layer's program: larp.exe or a fork's (vodka.exe, minixs.exe...), victory.exe or darner.exe",
+                        "Game layer (larp and its forks, VIctory, VIctory Bogdy, Darner)\0*.exe\0\0",
+                        "Pick the game layer's program: larp.exe or a fork's (vodka.exe, minixs.exe...), victory.exe, victory-amd.exe or darner.exe",
                     ),
                 };
                 let picked = match what.as_str() {

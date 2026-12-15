@@ -477,7 +477,7 @@
   // ---- settings ----
   // Functions, not lists: their labels follow the language.
   const OPTS = () => ({
-    runtime: [['', t('opt.runtime.auto')], ['larp', t('opt.runtime.larp')], ['victory', t('opt.runtime.victory')], ['darner', 'Darner'], ['custom', t('opt.runtime.custom')]],
+    runtime: [['', t('opt.runtime.auto')], ['larp', t('opt.runtime.larp')], ['victory', t('opt.runtime.victory')], ['bogdy', t('opt.runtime.bogdy')], ['darner', 'Darner'], ['custom', t('opt.runtime.custom')]],
     base_save: [['off', t('opt.base_save.off')], ['on', t('opt.base_save.on')]],
     auto_update: [['auto', t('opt.update.auto')], ['notify', t('opt.update.notify')], ['off', t('opt.update.off')]],
     update_channel: [['stable', t('opt.channel.stable')], ['beta', t('opt.channel.beta')]],
@@ -1000,6 +1000,7 @@
   const BUILDS = () => [
     ['larp', 'larp', t('su.build.larp'), 'bin\\larp.exe · vodka.exe · minixs.exe · ' + t('su.build.anyfork')],
     ['victory', 'VIctory', t('su.build.victory'), 'victory.exe'],
+    ['bogdy', 'VIctory Bogdy', t('su.build.bogdy'), 'victory-amd.exe · bogdy.exe'],
     ['darner', 'Darner', t('su.build.darner'), 'bin\\darner.exe'],
     ['', t('su.build.unsure.name'), t('su.build.unsure'), t('su.build.any')],
   ];
@@ -1078,7 +1079,7 @@
         <div class="su-found">${f == null ? `<h3>${esc(t('su.scan'))}</h3>`
           : f.length ? `<h3>${esc(t('su.scan.found'))}</h3>${f.map((x, i) => `<div class="su-hit"><div><b>${esc(x.label)}</b><small>${esc(x.root)}</small></div><div class="btn2" data-su-use="${i}">${esc(t('su.scan.use'))}</div></div>`).join('')}` : ''}</div>`;
     }
-    if (s.step === 1) return `${head(s.runtime ? th('su.q2', { build: buildName(s.runtime) }) : esc(t('su.q2.any')), t(`su.folder.${['larp', 'victory', 'darner'].includes(s.runtime) ? s.runtime : 'unsure'}`))}
+    if (s.step === 1) return `${head(s.runtime ? th('su.q2', { build: buildName(s.runtime) }) : esc(t('su.q2.any')), t(`su.folder.${['larp', 'victory', 'bogdy', 'darner'].includes(s.runtime) ? s.runtime : 'unsure'}`))}
       ${suField('larp', 'C:\\Games\\larp', true)}<div id="su-live">${suLive()}</div>`;
     if (s.step === 2) return `${head(esc(t('su.q3')), t('su.q3.lead'))}
       ${suField('game', (c.game || {}).auto ? t('su.game.auto') : 'D:\\GTA VI\\game_scarlett_master.exe', true)}<div id="su-live">${suLive()}</div>`;
