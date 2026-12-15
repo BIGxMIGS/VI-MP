@@ -35,6 +35,7 @@
 #include "interp.h"
 #include "netlost.h"
 #include "roster.h"
+#include "gamehud.h"
 #include "screenproj.h"
 #include "serverui.h"
 #include "chatedit.h"
@@ -1648,7 +1649,12 @@ int convarInt(const char* name, int lo, int hi) {
 // The parts of our own interface this server turned off (serverui.h: setr vimp_builtin_ui / vimp_ui_*), read with
 // the values above; nothing off once we leave (the convars go with the server).
 serverui::Off g_srvUi;
+uint8_t g_gamePacksOff = 0;
 void applyServerUi() {
+    uint8_t packs = 0;
+    for (int p = 0; p < gamehud::kPackCount; ++p)
+        if (serverui::says(scripts::serverConvar(gamehud::kPackConvar[p])) == 0) packs |= static_cast<uint8_t>(1u << p);
+    g_gamePacksOff = packs;
     serverui::Off o = serverui::read([](const char* name) { return scripts::serverConvar(name); });
     if (o == g_srvUi) return;
     if (o.any()) logf("ui: off on this server: %s (resources it does not run, or its vimp_builtin_ui / vimp_ui_* convars)", o.list().c_str());
@@ -7639,6 +7645,57 @@ void observeStep(Ped me, uint64_t now) {
 #include "clearworld.h"
 #include "mapreveal.h"
 #include "pausekeep.h"
+
+gamehud::Hold g_gameHud;
+bool g_gameHudFault = false;
+uint8_t g_gameHudShown = 0;
+uintptr_t g_gameHudGetter = 0;
+
+int guardedGameHud(uint8_t packsOff) {
+    __try {
+        uintptr_t base = reinterpret_cast<uintptr_t>(getGameBase());
+        uintptr_t holder = *reinterpret_cast<uintptr_t*>(base + gamehud::kProfileHolder);
+        if (!holder) return 0;
+        uintptr_t settings = *reinterpret_cast<uintptr_t*>(holder + 8);
+        if (!settings) return 0;
+        uintptr_t vt = *reinterpret_cast<uintptr_t*>(settings);
+        if (!vt) return -1;
+        g_gameHudGetter = *reinterpret_cast<uintptr_t*>(vt + gamehud::kGetterSlot * sizeof(uintptr_t)) - base;
+        if (g_gameHudGetter != gamehud::kSettingsGetter) return -1;
+        return g_gameHud.apply(reinterpret_cast<uint8_t*>(settings + gamehud::kSettingsAt), packsOff) ? 1 : -1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+void gameHudStep() {
+    const uint8_t off = g_gamePacksOff;
+    if (g_gameHudFault || (!off && !g_gameHudShown)) return;
+    if (getGameVersion() != gamehud::kBuild) {
+        g_gameHudFault = true;
+        logf("gamehud: vimp_game_*: only game build 1.0.2.1 is known, the game's own displays stay");
+        return;
+    }
+    const int r = guardedGameHud(off);
+    if (r < 0) {
+        g_gameHudFault = true;
+        logf("gamehud: vimp_game_*: the game's settings are not where build 1.0.2.1 has them (getter +0x%llX), the game's own displays stay",
+             static_cast<unsigned long long>(g_gameHudGetter));
+        return;
+    }
+    if (r == 0 || off == g_gameHudShown) return;
+    g_gameHudShown = off;
+    if (!off) {
+        logf("gamehud: the player's own interface settings are back");
+        return;
+    }
+    std::string names;
+    for (int p = 0; p < gamehud::kPackCount; ++p)
+        if (off & (1u << p)) names += std::string(names.empty() ? "" : ", ") + gamehud::kPackConvar[p];
+    logf("gamehud: off on this server: %s (%zu of the player's interface settings)", names.c_str(), gamehud::countOff(off));
+}
+
+void gameHudRestore() {
+    if (g_gameHud.any() && !g_gameHudFault) guardedGameHud(0);
+}
 // The entity of a vehicle of this game that the others see too (ours, shared traffic, a remote's copy). shared: it
 // is one of those; 0 with shared: its CLAIM has no answer yet. Defined after trafficsync.h.
 uint16_t sharedVehicleNet(Vehicle v, bool& shared);
@@ -7838,6 +7895,7 @@ void tickBody() {
     console::step(now);  // and in the F8 console
     g_step = "freeroam";
     freeroam::step(me, now);
+    gameHudStep();
     phone::step(me, now);
     playerModelKeep(me, now);
     population::step(me, now);
@@ -8369,6 +8427,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         }
         scriptUnregister(module);
         if (g_sock != INVALID_SOCKET) closesocket(g_sock);
+        if (!reserved) gameHudRestore();
         if (!reserved) pads::restore();  // unloaded while the game goes on: its imports point back at XInput
         if (!reserved) keyfilter::restore();  // and GetAsyncKeyState's at user32 (phone_key)
         if (!reserved) nui::shutdown();  // and the page window goes (ViceHook's reload: else two of each page)

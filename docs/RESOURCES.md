@@ -325,6 +325,33 @@ run ("The server decides" above). With the chat off its key does nothing and VI:
 commands (`/help`, `/tp`...) are not there: a chat resource carries the lines and the commands (above). The join
 screen, the connection-lost box and the settings menu always stay. Clients older than this ignore the convars.
 
+### A server with a HUD of its own
+
+GTA's HUD is the game's, not VI:MP's, so `vimp_builtin_ui` leaves it. A server that draws a HUD or a minimap of its
+own (a resource's page) can turn the game's off for its players, in five packs, one replicated convar each:
+
+| Convar | What `off` hides |
+|---|---|
+| `vimp_game_hud` | Player vitals, wanted stars, alert indicators, money, vehicle name and state, weapon preview, ammo, threat indicators, damage zone highlights |
+| `vimp_game_navigation` | Minimap, compass, GPS direction indicators, in-world markers, door and interaction indicators |
+| `vimp_game_notifications` | Area discovery, area and street names, news feed, criminal profile, relationship, help messages, tips and reminders, objective, mission updates, phone notifications |
+| `vimp_game_progress` | Progression notifications, and the activities' mini scoreboard, center messages, timer and stats |
+| `vimp_game_controls` | On-screen controls: in-game controls, mini-game interface, bottom-right interactions, persistent controls |
+
+```
+setr vimp_game_hud off
+setr vimp_game_navigation off
+setr vimp_game_notifications off
+setr vimp_game_progress off
+setr vimp_game_controls off
+```
+
+A pack set to `off` turns those options of the player's own Interface settings (Settings > UI) to Off while they
+play on that server. Not set, or `on`: the player's own choice. Their own options come back when the convar says
+`on` again, when they leave, or when VI:MP is unloaded. Only game build 1.0.2.1 is known: on another build, or when
+the game's settings are not where 1.0.2.1 keeps them, nothing is changed and `vimp.log` says why in one `gamehud:`
+line (`docs/ENGINE-ADDRESSES.md`). Clients older than this ignore the convars.
+
 ## Server events from the players' games
 
 The server tells its resources what the players' games say about them. `source` is the player (for an entity, its
