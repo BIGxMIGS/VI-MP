@@ -6,7 +6,7 @@
 //! players' names and positions, and takes what scripts asked for (`Out`).
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,12 +17,56 @@ use crate::db::{self, Db};
 use crate::admin;
 use crate::deferral::{Connect, Deferrals};
 use crate::entities::{self, EntityView};
+use crate::bridge::Bridge;
 use crate::luaval;
 use crate::resources::{Manifest, Resource, Val};
 
 const PRELUDE: &str = include_str!("prelude.lua");
 /// The second layer of the FiveM API (ACE, raw state bags, exports as events, metadata...).
 const PRELUDE_COMPAT: &str = include_str!("prelude_compat.lua");
+const PRELUDE_RUNTIMES: &str = include_str!("prelude_runtimes.lua");
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Lang {
+    Js,
+    Cs,
+}
+
+impl Lang {
+    const ALL: [Lang; 2] = [Lang::Js, Lang::Cs];
+
+    fn tag(self) -> &'static str {
+        match self {
+            Lang::Js => "js",
+            Lang::Cs => "cs",
+        }
+    }
+
+    fn of(tag: &str) -> Option<Lang> {
+        Lang::ALL.into_iter().find(|l| l.tag() == tag)
+    }
+
+    fn owns(self, file: &str) -> bool {
+        match self {
+            Lang::Js => file.ends_with(".js"),
+            Lang::Cs => file.to_ascii_lowercase().ends_with(".net.dll"),
+        }
+    }
+
+    fn convar(self) -> &'static str {
+        match self {
+            Lang::Js => "vimp_js",
+            Lang::Cs => "vimp_csharp",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Lang::Js => "JavaScript",
+            Lang::Cs => "C#",
+        }
+    }
+}
 
 /// What scripts asked the server to do, for main.rs to take.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +83,8 @@ pub enum Out {
     Convar { name: String, value: String },
     /// DropPlayer.
     Drop { id: u16, reason: String },
+    /// SetPlayerDisplayName: the name the others see on that player ("": its own again).
+    ShownName { id: u16, name: String },
     /// kick, ban, unban or banlist (`admin`), by the console (src 0), a player or a resource.
     Admin { words: Vec<String>, by: String, src: u16, allowed: bool },
     /// A line for the chat of a player, or of every player with -1.
@@ -141,6 +187,7 @@ struct Vm {
     dir: PathBuf,
     lua: Lua,
     manifest: Manifest,
+    langs: Vec<Lang>,
 }
 
 /// FiveM's metadata of a manifest: `key 'v'` is an entry of `key`; `keys { 'a', 'b' }` (a table
@@ -216,6 +263,8 @@ pub struct Runtime {
     start: Instant,
     /// What the resources keep (server KVP, VimpDbQuery and oxmysql): in memory until `set_db` gives a file.
     db: Arc<Mutex<Db>>,
+    js: Arc<Bridge>,
+    cs: Arc<Bridge>,
 }
 
 fn lerr(e: impl std::fmt::Display) -> mlua::Error {
@@ -287,6 +336,18 @@ fn outcome_to_lua(lua: &Lua, o: db::Outcome) -> mlua::Result<Value> {
     Ok(Value::Table(t))
 }
 
+fn lua_error_text(e: &mlua::Error) -> String {
+    let s = match e {
+        mlua::Error::RuntimeError(m) => m.clone(),
+        mlua::Error::CallbackError { cause, .. } => return lua_error_text(cause),
+        other => other.to_string(),
+    };
+    match s.find("\nstack traceback:") {
+        Some(i) => s[..i].to_string(),
+        None => s,
+    }
+}
+
 /// GTA's string hash (joaat), lowercased first as the game does.
 pub fn joaat(s: &str) -> u32 {
     let mut h: u32 = 0;
@@ -314,11 +375,27 @@ fn strip_colors(s: &str) -> String {
     out
 }
 
+fn exe_dir() -> PathBuf {
+    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())).unwrap_or_default()
+}
+
+fn bundled(dir: &Path, shipped: &[&str]) -> Option<PathBuf> {
+    let p = shipped.iter().fold(dir.to_path_buf(), |p, part| p.join(part));
+    p.is_file().then_some(p)
+}
+
 impl Runtime {
     pub fn new(convars: HashMap<String, (String, bool)>) -> Runtime {
         let host = Host { convars, ..Default::default() };
         let db = Db::open(None).expect("an SQLite database in memory");
-        Runtime { host: Arc::new(Mutex::new(host)), vms: Arc::new(Mutex::new(Vec::new())), start: Instant::now(), db: Arc::new(Mutex::new(db)) }
+        Runtime {
+            host: Arc::new(Mutex::new(host)),
+            vms: Arc::new(Mutex::new(Vec::new())),
+            start: Instant::now(),
+            db: Arc::new(Mutex::new(db)),
+            js: Arc::new(Bridge::node()),
+            cs: Arc::new(Bridge::dotnet()),
+        }
     }
 
     /// The resources keep their data in `db` from now on (vimp.db beside server.cfg): before any resource starts.
@@ -685,6 +762,14 @@ impl Runtime {
                 Ok(())
             })?,
         )?;
+        let h = host.clone();
+        t.set(
+            "set_player_shown_name",
+            lua.create_function(move |_, (id, name): (u16, String)| {
+                h.lock().unwrap().out.push(Out::ShownName { id, name });
+                Ok(())
+            })?,
+        )?;
         let (h, r) = (host.clone(), res.clone());
         t.set(
             "deferral",
@@ -784,7 +869,142 @@ impl Runtime {
             "entity_nets",
             lua.create_function(move |_, ()| Ok(h.lock().unwrap().entities.nets().collect::<Vec<u16>>()))?,
         )?;
+        let (h, v, j, c) = (host.clone(), vms.clone(), self.js.clone(), self.cs.clone());
+        t.set(
+            "rt_ref",
+            lua.create_function(move |lua, (kind, res, id, src, payload): (String, String, String, Value, mlua::LuaString)| {
+                let bridge = match Lang::of(&kind) {
+                    Some(Lang::Js) => &j,
+                    Some(Lang::Cs) => &c,
+                    None => return Err(lerr(format!("no {kind} scripts here"))),
+                };
+                let src = match src {
+                    Value::Integer(i) => i.to_string(),
+                    Value::Number(n) if n.fract() == 0.0 => (n as i64).to_string(),
+                    Value::String(s) => s.to_str().map(|s| s.to_string()).unwrap_or_default(),
+                    _ => String::new(),
+                };
+                let p = payload.as_bytes();
+                let out = Self::rt_call(&h, &v, bridge, &[b"ref", res.as_bytes(), id.as_bytes(), src.as_bytes(), &p]).map_err(lerr)?;
+                lua.create_string(&out)
+            })?,
+        )?;
         Ok(t)
+    }
+
+    fn bridge(&self, lang: Lang) -> &Arc<Bridge> {
+        match lang {
+            Lang::Js => &self.js,
+            Lang::Cs => &self.cs,
+        }
+    }
+
+    fn wanted(&self, lang: Lang) -> bool {
+        matches!(self.convar(lang.convar()).map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("1" | "true" | "on" | "yes"))
+    }
+
+    fn rt_call(host: &Arc<Mutex<Host>>, vms: &Arc<Mutex<Vec<Vm>>>, bridge: &Bridge, fields: &[&[u8]]) -> Result<Vec<u8>, String> {
+        let mut serve = |op: &str, res: &str, a: &[u8], b: &[u8], p: &[u8]| Self::rt_serve(host, vms, op, res, a, b, p);
+        bridge.call(fields, &mut serve)
+    }
+
+    fn rt_serve(host: &Arc<Mutex<Host>>, vms: &Arc<Mutex<Vec<Vm>>>, op: &str, res: &str, a: &[u8], b: &[u8], payload: &[u8]) -> Result<Vec<u8>, String> {
+        if op == "print" {
+            host.lock().unwrap().out.push(Out::Print(format!("[{res}] {}", strip_colors(&String::from_utf8_lossy(a)))));
+            return Ok(Vec::new());
+        }
+        let lua = Self::lua_of(vms, res).ok_or_else(|| format!("resource {res} is not started"))?;
+        let r = (|| -> mlua::Result<Vec<u8>> {
+            let f: Function = lua.globals().get("__vimp_rt_in")?;
+            let out: mlua::LuaString = f.call((op, lua.create_string(a)?, lua.create_string(b)?, lua.create_string(payload)?))?;
+            Ok(out.as_bytes().to_vec())
+        })();
+        r.map_err(|e| lua_error_text(&e))
+    }
+
+    fn csharp_host(&self) -> PathBuf {
+        if let Some(p) = self.convar("vimp_csharp_host").filter(|s| !s.trim().is_empty()) {
+            return PathBuf::from(p.trim());
+        }
+        exe_dir().join("cs").join("CitizenFX.Core.Server.dll")
+    }
+
+    fn program(&self, convar: &str, shipped: &[&str], fallback: &str) -> String {
+        if let Some(p) = self.convar(convar).filter(|s| !s.trim().is_empty()) {
+            return p.trim().to_string();
+        }
+        bundled(&exe_dir(), shipped).map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| fallback.to_string())
+    }
+
+    fn rt_start(&self, lang: Lang, r: &Resource, lua: &Lua) -> Result<(), String> {
+        let bridge = self.bridge(lang);
+        if !bridge.running() {
+            match lang {
+                Lang::Js => {
+                    let version = bridge.start(&self.program("vimp_js_node", &["node", "node.exe"], "node"))?;
+                    self.print(format!("[js] Node.js {version} runs the resources' server JavaScript (vimp_js)"));
+                }
+                Lang::Cs => {
+                    let version = bridge.start_dotnet(&self.program("vimp_dotnet", &["dotnet", "dotnet.exe"], "dotnet"), &self.csharp_host())?;
+                    self.print(format!("[cs] .NET {version} runs the resources' server C# (vimp_csharp)"));
+                }
+            }
+        }
+        let mut natives = Vec::new();
+        for pair in lua.globals().pairs::<Value, Value>() {
+            let Ok((Value::String(k), Value::Function(_))) = pair else { continue };
+            let Ok(k) = k.to_str() else { continue };
+            if k.starts_with(|c: char| c.is_ascii_uppercase()) {
+                natives.push(k.to_string());
+            }
+        }
+        natives.sort();
+        let dir = std::path::absolute(&r.dir).unwrap_or_else(|_| r.dir.clone()).to_string_lossy().to_string();
+        Self::rt_call(&self.host, &self.vms, bridge, &[b"start", r.name.as_bytes(), dir.as_bytes(), natives.join("\n").as_bytes()]).map(|_| ())
+    }
+
+    fn rt_lines(&self) {
+        for lang in Lang::ALL {
+            let bridge = self.bridge(lang);
+            for l in bridge.take_lines() {
+                self.print(format!("[{}] {l}", lang.tag()));
+            }
+            if let Some(why) = bridge.take_gone() {
+                self.print(format!("[{}] {why}: the resources' {} no longer runs until the server restarts", lang.tag(), lang.name()));
+            }
+        }
+    }
+
+    fn rt_tick(&self) {
+        for lang in Lang::ALL {
+            let bridge = self.bridge(lang);
+            if !bridge.running() {
+                continue;
+            }
+            if let Ok(b) = Self::rt_call(&self.host, &self.vms, bridge, &[b"tick"]) {
+                for line in String::from_utf8_lossy(&b).lines() {
+                    if let Some((res, us)) = line.split_once('\t') {
+                        if let Ok(us) = us.parse::<u64>() {
+                            charge(&self.host, res, Duration::from_micros(us));
+                        }
+                    }
+                }
+            }
+        }
+        self.rt_lines();
+    }
+
+    pub fn pump(&mut self) -> bool {
+        for lang in Lang::ALL {
+            let bridge = self.bridge(lang);
+            if bridge.running() {
+                let (h, v) = (self.host.clone(), self.vms.clone());
+                let mut serve = |op: &str, res: &str, a: &[u8], b: &[u8], p: &[u8]| Self::rt_serve(&h, &v, op, res, a, b, p);
+                bridge.pump(&mut serve, Duration::from_millis(20));
+            }
+        }
+        self.rt_lines();
+        !self.host.lock().unwrap().out.is_empty()
     }
 
     /// The server's KVP (this resource's keys), SQL and SaveResourceFile.
@@ -864,28 +1084,53 @@ impl Runtime {
     }
 
     /// Starts a resource: a new Lua state, the prelude, then its server scripts in order.
-    /// JS scripts are skipped (no JS runtime), with a line in the console.
     pub fn start(&mut self, r: &Resource) -> Result<(), String> {
         // FiveM gives scripts `debug` (tracebacks); mlua leaves it out of the safe set.
         let lua = unsafe { Lua::unsafe_new_with(mlua::StdLib::ALL_SAFE | mlua::StdLib::DEBUG, mlua::LuaOptions::default()) };
         // Known before its prelude runs: the second layer reads the manifest.
-        self.vms.lock().unwrap().push(Vm { name: r.name.clone(), dir: r.dir.clone(), lua: lua.clone(), manifest: r.manifest.clone() });
+        self.vms.lock().unwrap().push(Vm { name: r.name.clone(), dir: r.dir.clone(), lua: lua.clone(), manifest: r.manifest.clone(), langs: Vec::new() });
+        let files = r.server_files();
+        let has: Vec<Lang> = Lang::ALL.into_iter().filter(|l| files.iter().any(|f| l.owns(f))).collect();
+        let on: Vec<Lang> = has.iter().copied().filter(|l| self.wanted(*l)).collect();
         let setup = (|| -> mlua::Result<()> {
             luaval::install(&lua)?;
             let host = self.host_table(&lua, &r.name)?;
             lua.globals().set("__host", host.clone())?;
             lua.load(PRELUDE).set_name("@vimp/prelude.lua").exec()?;
             // The prelude takes `__host` away; the second layer gets it again, and takes it away too.
-            lua.globals().set("__host", host)?;
-            lua.load(PRELUDE_COMPAT).set_name("@vimp/prelude_compat.lua").exec()
+            lua.globals().set("__host", host.clone())?;
+            lua.load(PRELUDE_COMPAT).set_name("@vimp/prelude_compat.lua").exec()?;
+            if !on.is_empty() {
+                lua.globals().set("__host", host)?;
+                lua.load(PRELUDE_RUNTIMES).set_name("@vimp/prelude_runtimes.lua").exec()?;
+            }
+            Ok(())
         })();
         if let Err(e) = setup {
             self.vms.lock().unwrap().retain(|v| v.name != r.name);
             return Err(format!("{}: prelude: {e}", r.name));
         }
-        for f in r.server_files() {
-            if f.ends_with(".js") {
-                self.print(format!("[{}] {f}: JS scripts are not supported yet, skipped", r.name));
+        let mut runs = Vec::new();
+        for lang in has {
+            if !on.contains(&lang) {
+                let what = match lang {
+                    Lang::Js => "JS scripts",
+                    Lang::Cs => "C# assemblies",
+                };
+                self.print(format!("[{}] {what} skipped: they run with `set {} 1` in server.cfg", r.name, lang.convar()));
+                continue;
+            }
+            match self.rt_start(lang, r, &lua) {
+                Ok(()) => runs.push(lang),
+                Err(e) => self.print(format!("[{}] its {} does not run: {e}", r.name, lang.name())),
+            }
+        }
+        if let Some(v) = self.vms.lock().unwrap().iter_mut().find(|v| v.name == r.name) {
+            v.langs = runs.clone();
+        }
+        for f in files {
+            let lang = Lang::ALL.into_iter().find(|l| l.owns(&f));
+            if lang.is_some_and(|l| !runs.contains(&l)) {
                 continue;
             }
             // `@other/lib/x.lua` (how oxmysql's lib is loaded): that resource's file, wherever its folder is.
@@ -910,6 +1155,18 @@ impl Runtime {
                     continue;
                 }
             };
+            if let Some(lang) = lang {
+                let full = path.to_string_lossy().to_string();
+                let t0 = Instant::now();
+                let loaded = Self::rt_call(&self.host, &self.vms, self.bridge(lang), &[b"load", r.name.as_bytes(), f.as_bytes(), full.as_bytes(), &src]);
+                if lang == Lang::Cs {
+                    charge(&self.host, &r.name, t0.elapsed());
+                }
+                if let Err(e) = loaded {
+                    self.print(format!("[{}] {f}: {e}", r.name));
+                }
+                continue;
+            }
             // A script runs as a thread, so its top level may Wait (FiveM allows it).
             let t0 = Instant::now();
             let run = (|| -> mlua::Result<()> {
@@ -957,6 +1214,12 @@ impl Runtime {
             let i = v.iter().position(|v| v.name == name);
             i.map(|i| v.remove(i))
         };
+        for lang in vm.as_ref().map(|v| v.langs.clone()).unwrap_or_default() {
+            let bridge = self.bridge(lang);
+            if bridge.running() {
+                let _ = Self::rt_call(&self.host, &self.vms, bridge, &[b"stop", name.as_bytes()]);
+            }
+        }
         {
             let mut h = self.host.lock().unwrap();
             h.usage.remove(name);
@@ -1296,6 +1559,7 @@ impl Runtime {
     /// Wakes the threads that are due, in every resource.
     pub fn tick(&mut self) {
         Self::broadcast(&self.host, &self.vms, "__vimp_tick", |_| Ok(MultiValue::new()));
+        self.rt_tick();
         self.roll_usage(Instant::now());
     }
 
@@ -1498,7 +1762,7 @@ mod tests {
 
     /// The oxmysql resource that comes with the server, copied into `root`.
     fn oxmysql(root: &std::path::Path) -> Resource {
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources/oxmysql");
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../server-data/resources/oxmysql");
         let m = std::fs::read_to_string(src.join("fxmanifest.lua")).unwrap();
         let lib = std::fs::read_to_string(src.join("lib/MySQL.lua")).unwrap();
         let sv = std::fs::read_to_string(src.join("server.lua")).unwrap();
@@ -1527,7 +1791,7 @@ mod tests {
                 end, true)
             "#),
         ]);
-        let admin_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources/admin");
+        let admin_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../server-data/resources/admin");
         let admin = Resource::load("admin", &admin_dir).unwrap();
         let mut rt = Runtime::new(HashMap::new());
         rt.start(&driver).unwrap();
@@ -1597,7 +1861,7 @@ mod tests {
                 ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
                 ("s.lua", &source),
             ]);
-            let admin_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources/admin");
+            let admin_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../server-data/resources/admin");
             let admin = Resource::load("admin", &admin_dir).unwrap();
             let mut rt = Runtime::new(HashMap::new());
             rt.start(&existing).unwrap();
@@ -1619,7 +1883,7 @@ mod tests {
 
     #[test]
     fn chat_moderation_honors_cross_principal_denies() {
-        let admin_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources/admin");
+        let admin_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../server-data/resources/admin");
         let admin = Resource::load("admin", &admin_dir).unwrap();
         let mut rt = Runtime::new(HashMap::new());
         rt.start(&admin).unwrap();
@@ -1954,7 +2218,7 @@ mod tests {
         assert!(has("[b] read back 30 7.0 nil"), "{p:#?}");
         assert!(has(r#"{"x":[1,2,{"y":true}]}"#) == false);
         assert!(has("true"), "{p:#?}");
-        assert!(has("JS scripts are not supported"), "{p:#?}");
+        assert!(has("[b] JS scripts skipped: they run with `set vimp_js 1`"), "{p:#?}");
         assert!(has("[a] joining 7 Ana"), "{p:#?}");
         assert!(has("[a] net from 7: vec3(3.000000, 4.000000, 0.000000) v 5.0"), "{p:#?}");
         assert!(has("[a] cmd 0 world hello world"), "{p:#?}");
@@ -2325,5 +2589,363 @@ mod tests {
     fn joaat_matches_the_game() {
         assert_eq!(joaat("adder"), 0xB779A091);
         assert_eq!(joaat("ADDER"), 0xB779A091);
+    }
+
+    #[test]
+    fn shipped_programs_come_first() {
+        let dir = std::env::temp_dir().join(format!("vimp-bundled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(bundled(&dir, &["node", "node.exe"]), None);
+        std::fs::create_dir_all(dir.join("node")).unwrap();
+        std::fs::write(dir.join("node").join("node.exe"), b"").unwrap();
+        assert_eq!(bundled(&dir, &["node", "node.exe"]), Some(dir.join("node").join("node.exe")));
+        assert_eq!(bundled(&dir, &["node"]), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn node_here() -> bool {
+        let ok = std::process::Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success());
+        if !ok {
+            eprintln!("Node.js not found: the JavaScript tests are skipped");
+        }
+        ok
+    }
+
+    fn run_until(rt: &mut Runtime, seen: &mut Vec<String>, out: &mut Vec<Out>, done: impl Fn(&[String], &[Out]) -> bool) {
+        let end = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < end && !done(seen, out) {
+            rt.tick();
+            rt.pump();
+            for o in rt.take_out() {
+                if let Out::Print(s) = &o {
+                    seen.push(s.clone());
+                }
+                out.push(o);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn fire(rt: &Runtime, name: &str) {
+        Runtime::dispatch(&rt.host, &rt.vms, name, &[0x90], None, false, None);
+    }
+
+    fn packed(lua_src: &str) -> Vec<u8> {
+        let lua = Lua::new();
+        luaval::install(&lua).unwrap();
+        let v: mlua::LuaString = lua.load(lua_src).eval().unwrap();
+        v.as_bytes().to_vec()
+    }
+
+    #[test]
+    fn javascript_resources_share_events_exports_and_commands_with_lua() {
+        if !node_here() {
+            return;
+        }
+        let root = tmp("js");
+        let a = res(
+            &root,
+            "a",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'a.lua'\n"),
+                (
+                    "a.lua",
+                    r#"
+                    exports('sum', function(x, y) return x + y end)
+                    AddEventHandler('back:lua', function(v) print('lua got ' .. tostring(v)) end)
+                    "#,
+                ),
+            ],
+        );
+        let j = res(
+            &root,
+            "j",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_scripts { 'mixed.lua', 'server.js' }\n"),
+                ("mixed.lua", "exports('fromLua', function() return 'lua side of j' end)\n"),
+                ("lib/helper.js", "module.exports = { hello: () => 'hi' };\n"),
+                ("node_modules/tiny/package.json", r#"{ "name": "tiny", "main": "index.js" }"#),
+                ("node_modules/tiny/index.js", "module.exports = { x: 42 };\n"),
+                (
+                    "server.js",
+                    r#"
+                    console.log(`start ${GetCurrentResourceName()} sum ${exports.a.sum(2, 3)} ${exports.j.fromLua()}`);
+                    console.log(`lib ${require('./lib/helper').hello()} tiny ${require('tiny').x} path ${typeof require('path').join}`);
+                    on('local:ping', (x) => {
+                        console.log(`ping ${x} from ${GetInvokingResource()}`);
+                        emit('back:lua', x + 1);
+                    });
+                    onNet('j:net', (v, t) => {
+                        console.log(`net from ${source}: ${v} ${t.k} ${GetPlayerName(source)}`);
+                        emitNet('j:reply', source, 'hi', [1, 2]);
+                    });
+                    on('j:local', () => console.log(`local source ${source}`));
+                    exports('double', (n) => n * 2);
+                    exports('later', async (n) => {
+                        await new Promise((r) => setTimeout(r, 30));
+                        return n + 1;
+                    });
+                    RegisterCommand('jscmd', (src, args, raw) => console.log(`cmd ${src} ${args.join(',')} ${raw}`), false);
+                    let ticks = 0;
+                    setTick(() => { ticks++; });
+                    setTimeout(() => {
+                        console.log(`timer ticks ${ticks > 0} players ${JSON.stringify(getPlayers())}`);
+                        GlobalState.fromjs = { n: 7 };
+                        Player(7).state.set('job', 'police', true);
+                        console.log(`state ${GlobalState.fromjs.n} ${Player(7).state.job}`);
+                    }, 50);
+                    on('playerConnecting', (name, setKickReason, deferrals) => {
+                        deferrals.defer();
+                        deferrals.update(`checking ${name}`);
+                        setTimeout(() => (name === 'Bad' ? deferrals.done('no entry') : deferrals.done()), 20);
+                    });
+                    "#,
+                ),
+            ],
+        );
+        let b = res(
+            &root,
+            "b",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'b.lua'\n"),
+                (
+                    "b.lua",
+                    r#"
+                    print('js double ' .. exports.j:double(21))
+                    CreateThread(function()
+                        local v = exports.j:later(1)
+                        print('js later ' .. tostring(v))
+                    end)
+                    TriggerEvent('local:ping', 5)
+                    "#,
+                ),
+            ],
+        );
+        let mut conv = HashMap::new();
+        conv.insert("vimp_js".to_string(), ("1".to_string(), false));
+        let mut rt = Runtime::new(conv);
+        rt.start(&a).unwrap();
+        rt.start(&j).unwrap();
+        rt.start(&b).unwrap();
+        rt.player_joined(7, "Ana", "127.0.0.1:1", None);
+        rt.net_event(7, "j:net", &packed("return msgpack.pack_args('v', { k = 'w' })"));
+        rt.net_event(7, "j:local", &packed("return msgpack.pack_args()"));
+        fire(&rt, "j:local");
+        assert!(rt.command("jscmd one two", 0));
+        rt.player_connecting(9, "Bo", "127.0.0.1:2", None);
+        rt.player_connecting(10, "Bad", "127.0.0.1:3", None);
+        let (mut seen, mut out) = (Vec::new(), Vec::new());
+        run_until(&mut rt, &mut seen, &mut out, |p, o| {
+            p.iter().any(|s| s.contains("js later"))
+                && p.iter().any(|s| s.contains("[j] state"))
+                && o.iter().filter(|x| matches!(x, Out::Connect { verdict: Connect::Allow | Connect::Deny(_), .. })).count() == 2
+        });
+        let has = |s: &str| seen.iter().any(|x| x.contains(s));
+        assert!(has("[js] Node.js v"), "{seen:#?}");
+        assert!(has("[j] start j sum 5 lua side of j"), "{seen:#?}");
+        assert!(has("[j] lib hi tiny 42 path function"), "{seen:#?}");
+        assert!(has("[b] js double 42"), "{seen:#?}");
+        assert!(has("[j] ping 5 from b"), "{seen:#?}");
+        assert!(has("[a] lua got 6"), "{seen:#?}");
+        assert!(has("[j] net from 7: v w Ana"), "{seen:#?}");
+        assert!(has("[j] local source undefined"), "{seen:#?}");
+        assert!(!seen.iter().any(|x| x.contains("local source 7")), "{seen:#?}");
+        assert!(has("[j] cmd 0 one,two jscmd one two"), "{seen:#?}");
+        assert!(has("[b] js later 2"), "{seen:#?}");
+        assert!(has(r#"[j] timer ticks true players ["7"]"#), "{seen:#?}");
+        assert!(has("[j] state 7 police"), "{seen:#?}");
+        assert!(out.iter().any(|o| matches!(o, Out::ClientEvent { target: 7, name, .. } if name == "j:reply")), "{out:#?}");
+        assert!(out.iter().any(|o| matches!(o, Out::State { bag, key, .. } if bag == "global" && key == "fromjs")), "{out:#?}");
+        assert!(out.iter().any(|o| matches!(o, Out::Connect { id: 9, verdict: Connect::Wait(m) } if m.contains("checking Bo"))), "{out:#?}");
+        assert!(out.iter().any(|o| matches!(o, Out::Connect { id: 9, verdict: Connect::Allow })), "{out:#?}");
+        assert!(out.iter().any(|o| matches!(o, Out::Connect { id: 10, verdict: Connect::Deny(r) } if r == "no entry")), "{out:#?}");
+
+        assert!(rt.stop("j"));
+        let _ = rt.take_out();
+        fire(&rt, "local:ping");
+        assert!(!rt.command("jscmd x", 0));
+        assert!(!prints(&mut rt).iter().any(|s| s.contains("ping")));
+        rt.start(&j).unwrap();
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|s| s.contains("[j] start j sum 5")), "{p:#?}");
+        assert!(!p.iter().any(|s| s.contains("error")), "{p:#?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn javascript_errors_name_their_file_and_do_not_stop_the_others() {
+        if !node_here() {
+            return;
+        }
+        let root = tmp("jserr");
+        let bad = res(
+            &root,
+            "bad",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_scripts { 'broken.js', 'thrower.js', 'fine.js' }\n"),
+                ("broken.js", "this is not javascript (\n"),
+                ("thrower.js", "on('boom', () => { throw new Error('kaboom'); });\nNoSuchNative();\n"),
+                ("fine.js", "console.log('fine ran');\n"),
+            ],
+        );
+        let mut conv = HashMap::new();
+        conv.insert("vimp_js".to_string(), ("on".to_string(), false));
+        let mut rt = Runtime::new(conv);
+        rt.start(&bad).unwrap();
+        fire(&rt, "boom");
+        let p = prints(&mut rt);
+        let has = |s: &str| p.iter().any(|x| x.contains(s));
+        assert!(has("[bad] broken.js: ") && has("SyntaxError"), "{p:#?}");
+        assert!(has("[bad] thrower.js: ") && has("NoSuchNative is not defined"), "{p:#?}");
+        assert!(has("[bad] fine ran"), "{p:#?}");
+        assert!(has("kaboom"), "{p:#?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn javascript_says_why_it_does_not_run_without_node() {
+        let root = tmp("jsnonode");
+        let r = res(&root, "r", &[("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.js'\n"), ("s.js", "console.log('no');\n")]);
+        let mut conv = HashMap::new();
+        conv.insert("vimp_js".to_string(), ("1".to_string(), false));
+        conv.insert("vimp_js_node".to_string(), ("vimp-no-such-node-here".to_string(), false));
+        let mut rt = Runtime::new(conv);
+        rt.start(&r).unwrap();
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|s| s.contains("[r] its JavaScript does not run: Node.js not found (vimp-no-such-node-here)")), "{p:#?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn csharp_built() -> Option<PathBuf> {
+        static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+        BUILT
+            .get_or_init(|| {
+                let sdks = std::process::Command::new("dotnet").arg("--list-sdks").output().ok();
+                let ok = sdks.is_some_and(|o| {
+                    String::from_utf8_lossy(&o.stdout).lines().any(|l| l.split('.').next().and_then(|m| m.trim().parse::<u32>().ok()).is_some_and(|m| m >= crate::bridge::MIN_DOTNET))
+                });
+                if !ok {
+                    eprintln!(".NET {} SDK not found: the C# tests are skipped", crate::bridge::MIN_DOTNET);
+                    return None;
+                }
+                let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+                let out = repo.join("target").join("dotnet").join("test");
+                let built = std::process::Command::new("dotnet")
+                    .args(["build", "-c", "Release", "-nologo", "-v", "q", "-o"])
+                    .arg(&out)
+                    .arg(repo.join("dotnet").join("tests").join("Demo"))
+                    .output()
+                    .expect("dotnet build");
+                assert!(built.status.success(), "dotnet build of the C# test resource failed:\n{}", String::from_utf8_lossy(&built.stdout));
+                Some(out)
+            })
+            .clone()
+    }
+
+    fn csdemo(root: &std::path::Path, built: &std::path::Path) -> Resource {
+        let r = res(
+            root,
+            "csdemo",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_scripts { 'server.lua', 'csdemo.net.dll' }\n"),
+                (
+                    "server.lua",
+                    r#"
+                    exports('luaDouble', function(x) return x * 2 end)
+                    exports('luaVec', function() return vector3(1.5, 2, 3) end)
+                    AddEventHandler('csdemo:pong', function(s, n) print('lua got pong', s, n) end)
+                    AddEventHandler('csdemo:go', function()
+                        TriggerEvent('csdemo:ping', 'hi', 21)
+                        TriggerEvent('csdemo:fromLua', { name = 'ana', list = { 1, 2, 3 } }, function(x) print('lua got', x) end)
+                        print('lua calls cs export', exports.csdemo:csTriple(5))
+                        TriggerEvent('csdemo:callLua')
+                        TriggerEvent('csdemo:boom')
+                        print('after boom still fine')
+                        CreateThread(function() print('lua waits for cs async export', exports.csdemo:csLater(5)) end)
+                    end)
+                "#,
+                ),
+            ],
+        );
+        for f in ["csdemo.net.dll", "csdemo.net.pdb"] {
+            std::fs::copy(built.join(f), r.dir.join(f)).unwrap();
+        }
+        r
+    }
+
+    fn csharp_on(built: &std::path::Path) -> HashMap<String, (String, bool)> {
+        let mut conv = HashMap::new();
+        conv.insert("vimp_csharp".to_string(), ("1".to_string(), false));
+        let host = built.join("CitizenFX.Core.Server.dll").to_string_lossy().to_string();
+        conv.insert("vimp_csharp_host".to_string(), (host, false));
+        conv
+    }
+
+    #[test]
+    fn csharp_resources_share_events_exports_and_commands_with_lua() {
+        let Some(built) = csharp_built() else { return };
+        let root = tmp("cs");
+        let r = csdemo(&root, &built);
+        let mut rt = Runtime::new(csharp_on(&built));
+        rt.start(&r).unwrap();
+        rt.player_joined(7, "Ana", "127.0.0.1:1", None);
+        fire(&rt, "csdemo:go");
+        rt.net_event(7, "csdemo:net", &packed("return msgpack.pack_args('hello')"));
+        assert!(rt.command("cscmd a b", 0));
+        assert!(rt.command("cscmd2 c d", 0));
+        let (mut seen, mut out) = (Vec::new(), Vec::new());
+        run_until(&mut rt, &mut seen, &mut out, |p, _| {
+            ["ticked True after a delay", "own async export 2", "lua waits for cs async export"].iter().all(|w| p.iter().any(|s| s.contains(w)))
+        });
+        let has = |s: &str| seen.iter().any(|x| x.contains(s));
+        assert!(has("[cs] .NET 1"), "{seen:#?}");
+        assert!(has("[csdemo] cs started in csdemo"), "{seen:#?}");
+        assert!(has("[csdemo] kvp csv"), "{seen:#?}");
+        assert!(has("[csdemo] state hello"), "{seen:#?}");
+        assert!(has("[csdemo] in parts"), "{seen:#?}");
+        assert!(has("[csdemo] cs got ping hi 21"), "{seen:#?}");
+        assert!(has("[csdemo] lua got pong hi 42"), "{seen:#?}");
+        assert!(has("[csdemo] cs got map ana 3 2"), "{seen:#?}");
+        assert!(has("[csdemo] lua got answer from cs"), "{seen:#?}");
+        assert!(has("[csdemo] lua calls cs export 15"), "{seen:#?}");
+        assert!(has("[csdemo] lua waits for cs async export 6"), "{seen:#?}");
+        assert!(has("[csdemo] lua export 42 vec 1.5 2 3"), "{seen:#?}");
+        assert!(has("[csdemo] error: event csdemo:boom: System.InvalidOperationException: kaboom from cs"), "{seen:#?}");
+        assert!(has("[csdemo] after boom still fine"), "{seen:#?}");
+        assert!(has("[csdemo] net from 7 Ana: hello"), "{seen:#?}");
+        assert!(has("[csdemo] cscmd 0 2 cscmd a b"), "{seen:#?}");
+        assert!(has("[csdemo] cscmd2 0 c,d cscmd2 c d"), "{seen:#?}");
+        assert!(out.iter().any(|o| matches!(o, Out::ClientEvent { target: 7, name, .. } if name == "csdemo:reply")), "{out:#?}");
+        assert!(out.iter().any(|o| matches!(o, Out::State { bag, key, .. } if bag == "global" && key == "fromcs")), "{out:#?}");
+
+        assert!(rt.stop("csdemo"));
+        let _ = rt.take_out();
+        assert!(!rt.command("cscmd x", 0));
+        rt.start(&r).unwrap();
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|s| s.contains("[csdemo] cs started in csdemo")), "{p:#?}");
+        assert!(!p.iter().any(|s| s.contains("error")), "{p:#?}");
+        assert!(rt.command("cscmd again", 0));
+        assert!(prints(&mut rt).iter().any(|s| s.contains("cscmd 0 1 cscmd again")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn csharp_says_why_it_does_not_run() {
+        let root = tmp("csno");
+        let r = res(&root, "r", &[("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'r.net.dll'\n"), ("r.net.dll", "not an assembly")]);
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&r).unwrap();
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|s| s.contains("[r] C# assemblies skipped: they run with `set vimp_csharp 1`")), "{p:#?}");
+        rt.stop("r");
+        let mut conv = HashMap::new();
+        conv.insert("vimp_csharp".to_string(), ("1".to_string(), false));
+        conv.insert("vimp_csharp_host".to_string(), (root.join("nothing.dll").to_string_lossy().to_string(), false));
+        let mut rt = Runtime::new(conv);
+        rt.start(&r).unwrap();
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|s| s.contains("[r] its C# does not run: the C# host is not there")), "{p:#?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

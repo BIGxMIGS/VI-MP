@@ -34,9 +34,8 @@
 //                    { cmd: 'mic_test', on, input, output, monitor, gain } -> window.vimp.level(0..1) 25 times a second (-1: failed)
 //                    { cmd: 'sound_test', output }   a two-note chime on those speakers
 //   The game Connect started -> window.vimp.session({ stage, addr, name }) or (null) once it is gone.
-//                    stage: starting (it runs and is not on the server yet: Connect waits) | ingame (the server
-//                    lists the player) | running (it runs; the server does not say). A game that closes before
-//                    it got there comes as a `bad` notice.
+//                    stage: starting (`vimp play` returned, the game's .exe is not open yet: Connect waits) |
+//                    ingame (the game's .exe is open) | running (older hosts: it runs, the server does not say).
 //   Updates (GitHub releases): { cmd: 'update_check' } | { cmd: 'update_install' } | { cmd: 'update_restart' }
 //                    | { cmd: 'update_resume' }   (a pinned version: the pin goes and updates are back on)
 //                    -> window.vimp.update({ status, current, latest, beta, page, notes, progress, error, mode, channel })
@@ -1765,12 +1764,12 @@
   }
   // What the host would do with a message, on the sample data.
   function sample(m) {
-    // Connect in the browser: the join panel, then a game that "starts" for ten seconds and is "in" for ten more.
+    // Connect in the browser: the join panel, then a game that "starts" for three seconds (the .exe opening) and is "in" until 22.6 s.
     if (m.cmd === 'play' || m.cmd === 'direct') {
       const x = st.sample && st.sample.servers.find((v) => v.id === m.id);
       const sess = { addr: x ? x.addr : m.addr || m.id, name: m.serverName || (x && x.name) || m.addr };
       setTimeout(() => { window.vimp.join({ active: false }); window.vimp.session({ ...sess, stage: 'starting' }); }, 2600);
-      setTimeout(() => { window.vimp.session({ ...sess, stage: 'ingame' }); window.vimp.notice({ kind: 'ok', text: `You are in ${sess.name}.` }); }, 12600);
+      setTimeout(() => { window.vimp.session({ ...sess, stage: 'ingame' }); }, 5600);
       setTimeout(() => window.vimp.session(null), 22600);
       return;
     }

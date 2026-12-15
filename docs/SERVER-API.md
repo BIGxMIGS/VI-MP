@@ -26,7 +26,8 @@ Every resource runs in its own isolated **CfxLua (Lua 5.4 + LuaGLM)** state:
 - **Extra FiveM syntax:** compound assignments (`+=`, `-=`, `..=`), safe navigation (`a?.b`), `/* */` block comments, backtick compile-time JOAAT hashes (`` `INPUT_ENTER` ``), and `in` table unpacking.
 - **Native vectors:** `vector2(x, y)`, `vector3(x, y, z)`, `vector4(x, y, z, w)`, and `quat(w, x, y, z)` are first-class Lua types (`type(v) == 'vector3'`, `#v` magnitude in meters, `v.xy` swizzling) serialized natively across `msgpack`, `json`, events, exports, and state bags.
 - **Serialization:** global `msgpack` (`pack`, `unpack`, `pack_args`, `unpack_args`) and `json` (`encode`, `decode`).
-- **JavaScript / C#:** not supported; `.js` scripts are skipped with a warning.
+- **JavaScript:** server scripts run in Node.js with FiveM's server JS API when `set vimp_js 1` is in `server.cfg` (off by default; [JAVASCRIPT.md](JAVASCRIPT.md)). Otherwise `.js` scripts are skipped with a warning.
+- **C#:** server assemblies (`.net.dll`) run in .NET 10 with FiveM's server C# API when `set vimp_csharp 1` is in `server.cfg` (off by default; [CSHARP.md](CSHARP.md)). Otherwise they are skipped with a warning.
 
 ### Resource layout (`fxmanifest.lua`)
 
@@ -154,6 +155,7 @@ export 'openMenu'
 | `SetEntityRoutingBucket(netId, bucket)` | `netId: integer`, `bucket: integer` | — | Isolates synced entity into `bucket`. |
 | `GetEntityRoutingBucket(netId)` | `netId: integer` | `integer` | Entity's current routing bucket. |
 | `DropPlayer(id, reason)` | `id`, `reason: string` | — | Kicks player immediately. |
+| `SetPlayerDisplayName(id, name)` | `id`, `name: string` (at most 32 bytes; `''` resets) | — | The name the others see on that player: name tag, player list, `players.json` (a roleplay character's name). `GetPlayerName`, identifiers, the log and bans keep the name the player connected with. |
 | `TempBanPlayer(id, reason)` | `id`, `reason: string` | — | Bans player for **10 minutes** (saved to `bans.json`). |
 | `MumbleSetPlayerMuted(id, muted)` | `id`, `muted: boolean` | — | Server-mutes player's Opus voice routing. |
 | `MumbleIsPlayerMuted(id)` | `id` | `boolean` | True if server-muted. |
@@ -321,6 +323,11 @@ Directives: `ensure <res>`, `start <res>`, `stop <res>`, `set <k> <v>` (server o
 | `vimp_server_keys` | `1` | `1` \| `0` | Per-server keys ([SERVER-KEYS.md](SERVER-KEYS.md)): `0` ignores the key at the end of HELLO, as an older server does. Read at start. |
 | `vimp_db_strict` | `1` | `1` \| `0` | `0` lets a resource's SQL ATTACH, DETACH and VACUUM files, call `load_extension`, set `PRAGMA writable_schema` and reach `vimp_kvp` ([Storage](#storage-kvp-files--sqlite-vimpdbquery--oxmysql)). Read at start. |
 | `vimp_autoreload` | `0` | `0` \| `1` | Watches started resources and hot-restarts 300 ms after file edits. |
+| `vimp_js` | `0` | `0` \| `1` | `1` runs the resources' server JavaScript in Node.js ([JAVASCRIPT.md](JAVASCRIPT.md)). Read when each resource starts. |
+| `vimp_js_node` | `node\node.exe` beside `vimp-server`, else `node` | path | Another Node.js program (18 or newer). |
+| `vimp_csharp` | `0` | `0` \| `1` | `1` runs the resources' server C# in .NET ([CSHARP.md](CSHARP.md)). Read when each resource starts. |
+| `vimp_dotnet` | `dotnet\dotnet.exe` beside `vimp-server`, else `dotnet` | path | Another .NET program (10 or newer). |
+| `vimp_csharp_host` | `cs\CitizenFX.Core.Server.dll` | path | The C# host, when it is not in a `cs` folder beside `vimp-server`. |
 | `vimp_min_client_version` | `server` | `server` \| `off` \| `x.y.z` | Minimum allowed client version (`server` = require this server's version). |
 
 ### Scope, world, clock & weather
@@ -394,7 +401,7 @@ A kind's own convar wins over `vimp_sync_hz`.
 
 `vimp_jump_style <0..18>` (replicated, for tests): how each player's game plays the others' jumps, one of the
 client's jump ways (`jump test:` lines in `vimp.log` name them). Empty (the default) leaves each player's own setting.
-The `jumptest` resource (`testdata/example/resources/jumptest`) goes through several and measures each.
+The `jumptest` resource (`server-data/resources/jumptest`) goes through several and measures each.
 
 - Never more than one of each a frame: a game at 60 fps sends 60 even when the server asks 128.
 - Poses are sent once (a lost one is not sent again); aim, controls and motion are nodes, sent reliably, so they stop

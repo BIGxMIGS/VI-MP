@@ -159,6 +159,17 @@ function Citizen.Await(p)
 	return p.value
 end
 
+local function settle(...)
+	local first = ...
+	if select('#', ...) ~= 1 or type(first) ~= 'table' or rawget(first, '__cfx_async_retval') == nil then return ... end
+	if not current or coroutine.running() ~= current.co or not coroutine.isyieldable() then return ... end
+	local p = promise.new()
+	first.__cfx_async_retval(function(r, e)
+		if r then p:resolve(r) elseif e then p:reject(e) end
+	end)
+	return table.unpack(Citizen.Await(p))
+end
+
 -- ---- function references -------------------------------------------------------------------------
 -- A function passed to another resource (or over the network) travels as "resource:id".
 local refs, nextRef = {}, 0
@@ -174,7 +185,7 @@ function __vimp_callref(id, payload)
 end
 local ref_mt = {
 	__call = function(self, ...)
-		return msgpack.unpack_args(host.call_ref(self.__cfx_functionReference, msgpack.pack_args(...)))
+		return settle(msgpack.unpack_args(host.call_ref(self.__cfx_functionReference, msgpack.pack_args(...))))
 	end,
 }
 function __vimp_makeref(r)
@@ -344,9 +355,9 @@ exports = setmetatable({}, {
 					if res == RES then
 						local fn = myExports[fname]
 						if not fn then error(('no such export %s in resource %s'):format(fname, res), 2) end
-						return fn(table.unpack(args, 1, args.n))
+						return settle(fn(table.unpack(args, 1, args.n)))
 					end
-					return msgpack.unpack_args(host.call_export(res, fname, msgpack.pack_args(table.unpack(args, 1, args.n))))
+					return settle(msgpack.unpack_args(host.call_export(res, fname, msgpack.pack_args(table.unpack(args, 1, args.n)))))
 				end
 			end,
 		})
@@ -481,6 +492,10 @@ if IS_SERVER then
 	function GetPlayerEndpoint(id) return host.player_endpoint(tonumber(id) or 0) end
 	function GetPlayerPing(id) return 0 end
 	function DropPlayer(id, reason) host.drop_player(tonumber(id) or 0, tostring(reason or '')) end
+	-- The name the others see on a player: its name tag, the player list, players.json (a roleplay character's name,
+	-- say). At most 32 bytes; '' or nil gives the player's own name back. GetPlayerName, the identifiers, the log and
+	-- bans keep going by the name the player connected with.
+	function SetPlayerDisplayName(id, name) host.set_player_shown_name(tonumber(id) or 0, tostring(name or '')) end
 	-- Voice: a muted player's voice reaches no one (docs/VOICE.md).
 	local muted = {}
 	function MumbleSetPlayerMuted(id, m)
@@ -826,6 +841,9 @@ if not IS_SERVER then
 
 	-- Keys: RegisterKeyMapping('+cmd', desc, 'keyboard', 'LMENU') runs +cmd on press and -cmd on release.
 	function RegisterKeyMapping(cmd, desc, mapper, key) host.key_mapping(cmd, tostring(mapper or 'keyboard'), tostring(key or '')) end
+	-- VI:MP: the game reads no keyboard while true (a page that takes only the mouse, so the game window stays in
+	-- front: an inventory, a phone, a chat whose keys come through RegisterRawKeymap). Keys bound by scripts still work.
+	function SetGameKeyboardBlocked(on) host.block_keys(on and true or false) end
 	local rawKeys = {}
 	function RegisterRawKeymap(name, onDown, onUp, vk)
 		rawKeys[name] = { down = onDown, up = onUp }

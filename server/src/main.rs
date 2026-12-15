@@ -37,7 +37,7 @@ fn usage() -> ! {
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
-         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage, vimp_vehicle_keep, vimp_world, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys and vimp_resources); resources come from
+         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage, vimp_vehicle_keep, vimp_world, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys, vimp_js, vimp_js_node, vimp_csharp, vimp_dotnet, vimp_csharp_host and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to).
@@ -500,6 +500,9 @@ fn handle_out_with_dropped(s: &mut Scripts, core: &mut Core, dropped: &HashSet<u
                 }
                 Out::World { name, value } => {
                     core.world_convar(&name, &value);
+                }
+                Out::ShownName { id, name } => {
+                    core.set_shown_name(id, &name);
                 }
                 Out::Drop { id, reason } => {
                     let shown = if reason.trim().is_empty() { "Kicked by the server." } else { reason.trim() };
@@ -1108,11 +1111,16 @@ fn main() {
         }
         let pass_start = Instant::now();
         handle_in(rt.as_mut(), &mut core);
+        if let Some(s) = rt.as_mut() {
+            if s.rt.pump() {
+                handle_out(s, &mut core);
+            }
+        }
         if let Some(h) = &mut http {
             h.poll(|| vimp_server::http::Info {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 max,
-                players: core.player_ids().into_iter().map(|id| (id, core.player_name(id).unwrap_or("").to_string())).collect(),
+                players: core.player_ids().into_iter().map(|id| (id, core.player_shown_name(id).unwrap_or("").to_string())).collect(),
                 resources: rt.as_ref().map(|s| s.rt.resource_names()).unwrap_or_default(),
                 vars: public.clone(),
                 chat_commands: core.chat_commands(),
@@ -1253,7 +1261,7 @@ mod chat_moderation_tests {
             RegisterCommand('unmute', function() SetConvar('test_conflict_seen', '1') end, false)\n"
         ).unwrap();
         let conflict = Resource::load("conflict", &root).unwrap();
-        let resources_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources");
+        let resources_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../server-data/resources");
         let admin = Resource::load("admin", &resources_root.join("admin")).unwrap();
         let mut rt = Runtime::new(Default::default());
         rt.start(&admin).unwrap();
@@ -1352,7 +1360,7 @@ mod chat_moderation_tests {
         std::fs::write(&manifest, "fx_version 'cerulean'\nserver_script 'server.lua'\n").unwrap();
         std::fs::write(&script, "AddEventHandler('chatMessage', function() SetConvar('test_chat_seen', '1') end)\n").unwrap();
         let spy = Resource::load("spy", &root).unwrap();
-        let admin_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources/admin");
+        let admin_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../server-data/resources/admin");
         let admin = Resource::load("admin", &admin_root).unwrap();
         let mut rt = Runtime::new(Default::default());
         rt.start(&spy).unwrap();

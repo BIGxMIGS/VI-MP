@@ -222,6 +222,7 @@ void step(Ped me, uint64_t now) {
             passenger::g.car = Vehicle{};
             passenger::g.pendCar = Vehicle{};
             passenger::g.seat = -3;
+            passenger::g.leavingUntil = 0;
             passenger::g.sat = false;
         }
         Vector3 c = ENTITY::GET_ENTITY_COORDS(v, FALSE);

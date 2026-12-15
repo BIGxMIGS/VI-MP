@@ -116,7 +116,7 @@ The settings most servers touch (all of them, with defaults, are in
 
 | Convar | Default | What it does |
 |---|---|---|
-| `sv_hostname` | `VI:MP` | The name in server lists |
+| `sv_hostname` | `VI:MP` | The name in server lists: up to 64 characters (a launcher from before 0.3.2 shows the first 32 bytes) |
 | `sv_maxclients` | `32` | Most players at once (1 to 255) |
 | `sets region` | none | Where the server is, as a two-letter country code: `sets region "UK"` (`UK` and `GB` are the same; `EU` works too). The launcher shows its flag before the name. Without it, the country of `sets locale "en-GB"` is used |
 | `sets tags` | none | Shown next to the name in the list. `roleplay` (or `rp`), `racing` or `freeroam` among them sets the mode the launcher shows and filters by |
@@ -133,6 +133,8 @@ The settings most servers touch (all of them, with defaults, are in
 | `vimp_db` | `vimp.db` | Where resources keep their data (SQLite) |
 | `vimp_db_strict` | `1` | Keeps a resource's SQL inside the database: no other files (`ATTACH`, `VACUUM`), no `load_extension`, no `vimp_kvp`. Resources still share all their tables. `0` only for a resource that needs it |
 | `vimp_server_keys` | `1` | Players with per-server keys keep their license and cannot be impersonated with a key taken elsewhere ([SERVER-KEYS.md](SERVER-KEYS.md)) |
+| `vimp_js` | `0` | `1` runs the resources' server JavaScript, in the Node.js of the `node` folder beside `vimp-server` ([JAVASCRIPT.md](JAVASCRIPT.md)) |
+| `vimp_csharp` | `0` | `1` runs the resources' server C#, in the .NET of the `dotnet` folder beside `vimp-server`, with the C# host of its `cs` folder ([CSHARP.md](CSHARP.md)) |
 
 VI:MP itself gives players no commands to make cars or teleport, and the `empty` world has no traffic: a freeroam
 server that wants them adds a resource (`CreateVehicle`, `SetEntityCoords`), for example the trainer, `vimp-trainer`.
@@ -267,7 +269,7 @@ same number. Give it 1 GB of RAM and 2 GB of disk for the build.
 To build it by hand on Linux: install Rust and `g++`, then
 
 ```
-git clone https://github.com/VI-MP/VI-MP.git
+git clone --recurse-submodules https://github.com/VI-MP/VI-MP.git
 cd VI-MP
 cargo build --release --locked -p vimp-server
 ./target/release/vimp-server --cfg /path/to/server.cfg --bind 0.0.0.0:7788

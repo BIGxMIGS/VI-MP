@@ -220,6 +220,25 @@ int main() {
         check(keepPlausible(many).refs.size() == static_cast<size_t>(kMaxRefs) && packRefs(many).size() == 8 + 12 * kMaxRefs,
               "at most 6 references");
     }
+    // A later pass with nothing to add is not applied: the copy stays as the pass before left it.
+    {
+        outfit::List want = list(31), worn = list(20), put = list(20);
+        check(outfit::nothingToAdd(put, worn), "a pass of only worn items has nothing to add");
+        check(!outfit::nothingToAdd(want, worn), "a pass with items the copy lacks has something to add");
+        check(!outfit::nothingToAdd(outfit::List{}, worn), "an empty pass is not kept by this rule");
+        outfit::Dress d(0);
+        check(d.next(0) == outfit::BUILD, "pass 1 builds");
+        d.built(true, 0);
+        d.polled(true);
+        d.applied(true, 100);
+        d.verified(11);
+        check(d.again, "11 missing after pass 1: another pass is due");
+        d.released(100 + outfit::Dress::kKeep);
+        check(d.next(100 + outfit::Dress::kKeep) == outfit::BUILD, "pass 2 would build");
+        d.keep();
+        check(d.next(100 + outfit::Dress::kKeep) == outfit::DONE && d.pass == 1 && d.last == 11 && !d.ok(),
+              "kept: done after 1 pass, 11 missing, not counted as whole");
+    }
     printf("%s\n", fails ? "outfit_test: FAILED" : "outfit_test: all passed");
     return fails ? 1 : 0;
 }

@@ -157,9 +157,6 @@ prompt_debug=0
 
 ; Interface (client\ui.h). Name tags show up to tag_range metres away, smaller and fainter further off.
 tag_range=150
-; Name tag timing in ms (-200 to 200). Turning the camera, tags that trail their players need more, tags that
-; run ahead less; 0 draws them with the camera as the game reports it. The settings menu changes it live.
-tag_lead_ms=33
 ; native_tags=1 (a test; also in the launcher's settings, under Advanced, and in the F2 menu): the name tags are drawn
 ; by the game's own interface, inside its picture (client\gfx.h, docs\ENGINE-ADDRESSES.md): name and distance, in
 ; the player's colour. Game build 1.0.2.1 only: on any other, or if anything does not match, the usual tags are
@@ -258,6 +255,12 @@ npc_outfit_fallback=1
 ; of 23 copies exactly like their original, against about half from the items); 2: the asset, then the items on top;
 ; 0 (for now, until it is tested in game): from the items, as before. The asset is sent whatever this says.
 npc_outfit_ref=0
+; outfit_ref: the same for players. We send the outfit asset our own ped was dressed from, and a player's copy is dressed
+; from it before any item is put on (1: the asset alone, until that player changes clothes; 2: the asset, then the items
+; on top). For servers that give players people's models (SetPlayerModel): from the items alone such a copy was left
+; short of a third of its clothes. A ped with no asset is dressed from the items, as before. 0: always from the items.
+; A server sets it for everyone with vimp_player_outfit_ref. [outfit:]
+outfit_ref=1
 ; carry_sync=1: a body a player picks up from the ground is seen carried in the other games too (before, it stayed
 ; where it lay there until it was put down). 0: as before. [carry:]
 carry_sync=1
