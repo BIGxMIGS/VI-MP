@@ -1,6 +1,12 @@
 html, body { height: 100%; }
 body { min-width: 1100px; overflow: hidden; user-select: none; cursor: default; display: grid; grid-template-rows: 40px 1fr 34px; background: var(--night-0); font-size: 14px; }
 
+/* Every scroll in the launcher looks like the server list's: a thin night-3 bar, no track. */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--night-3); }
+::-webkit-scrollbar-thumb:hover { background: var(--line); }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+
 /* custom title bar */
 .titlebar { display: flex; align-items: center; padding: 0 0 0 18px; background: var(--night-0); border-bottom: 1px solid var(--night-2); }
 .titlebar .vimp { font-size: 22px; }
@@ -519,10 +525,6 @@ main.only-res .list, main.only-res .detail { display: none; }
 .resources span.more:hover { background: var(--flamingo); color: var(--night-0); }
 h3.res-h { cursor: pointer; }
 h3.res-h:hover { color: var(--sand); }
-/* The windows scroll like the server list: a thin bar, no track. */
-.hub-modal::-webkit-scrollbar, .res-all::-webkit-scrollbar { width: 8px; } .hub-thumbs::-webkit-scrollbar { height: 6px; }
-.hub-modal::-webkit-scrollbar-thumb, .res-all::-webkit-scrollbar-thumb, .hub-thumbs::-webkit-scrollbar-thumb { background: var(--night-3); }
-.hub-modal::-webkit-scrollbar-track, .res-all::-webkit-scrollbar-track, .hub-thumbs::-webkit-scrollbar-track { background: transparent; }
 .hub-card h3 { color: var(--sand); font-family: var(--display); font-weight: 800; font-size: 22px; text-transform: uppercase; letter-spacing: .02em; line-height: 1.05; }
 .hub-card p { color: var(--mist); font-size: 13px; line-height: 1.45; flex: 1; }
 .hub-tags .tag { margin: 0 6px 0 0; }
