@@ -109,6 +109,7 @@ bool g_latent = false;
 latent::Outbox g_latentOut;
 latent::Inbox g_latentIn;
 std::vector<std::unique_ptr<Vm>> g_vms;
+resource_draw::Frame g_drawFrame;
 // Files that came for each resource, until (and after) it starts: resource -> path -> bytes.
 std::map<std::string, std::map<std::string, std::string>> g_files;
 script_guard::FileBudget g_fileBudget;  // what g_files holds (script_guard.h)
@@ -1240,6 +1241,81 @@ int h_now(lua_State* L) { lua_pushinteger(L, static_cast<lua_Integer>(GetTickCou
 int h_print(lua_State* L) { logLine("[" + vmOf(L)->name + "] " + luaL_checkstring(L, 1)); return 0; }
 int h_error(lua_State* L) { reportError(vmOf(L)->name, luaL_checkstring(L, 1)); return 0; }
 
+double drawNumber(lua_State* L, int index, double min, double max) {
+    const double n = luaL_checknumber(L, index);
+    if (!resource_draw::inRange(n, min, max)) luaL_argerror(L, index, "number out of range or not finite");
+    return n;
+}
+
+const char* drawTextArg(lua_State* L, size_t& n) {
+    const char* text = luaL_checklstring(L, 1, &n);
+    if (n > resource_draw::kMaxTextBytes || std::memchr(text, '\0', n))
+        luaL_argerror(L, 1, "text must be at most 256 bytes without NUL");
+    return text;
+}
+
+void drawFont(lua_State* L, int index) {
+    size_t n;
+    const char* font = luaL_checklstring(L, index, &n);
+    if (n != 5 || std::memcmp(font, "plain", 5) != 0)
+        luaL_argerror(L, index, "only the plain font is supported");
+}
+
+void drawReserve(lua_State* L) {
+    if (!g_env.resourceDrawing) luaL_error(L, "resource drawing is disabled (resource_drawing=0)");
+    if (!g_drawFrame.reserve()) luaL_error(L, "resource drawing frame limit reached");
+}
+
+int l_draw_text(lua_State* L) {
+    size_t n;
+    const char* text = drawTextArg(L, n);
+    const double x = drawNumber(L, 2, -8192, 8192), y = drawNumber(L, 3, -8192, 8192);
+    const double size = drawNumber(L, 4, 6, 200);
+    drawFont(L, 5);
+    const lua_Integer colour = luaL_checkinteger(L, 6);
+    if (colour < 0 || colour > 0xFFFFFF) return luaL_argerror(L, 6, "colour must be 0x000000..0xFFFFFF");
+    const double alpha = drawNumber(L, 7, 0, 1);
+    const lua_Integer align = luaL_checkinteger(L, 8);
+    if (align < 0 || align > 2) return luaL_argerror(L, 8, "alignment must be 0, 1 or 2");
+    drawReserve(L);
+    resource_draw::Command c;
+    c.kind = resource_draw::Command::Text;
+    c.resource = vmOf(L)->name;
+    c.text.assign(text, n);
+    c.x = static_cast<float>(x); c.y = static_cast<float>(y); c.size = static_cast<float>(size);
+    c.colour = static_cast<uint32_t>(colour); c.alpha = static_cast<float>(alpha); c.align = static_cast<int>(align);
+    g_drawFrame.add(std::move(c));
+    return 0;
+}
+
+int l_measure_text(lua_State* L) {
+    size_t n;
+    const char* text = drawTextArg(L, n);
+    const double size = drawNumber(L, 2, 6, 200);
+    drawFont(L, 3);
+    if (!g_env.measureResourceText) return luaL_error(L, "resource text measurement is unavailable");
+    drawReserve(L);
+    lua_pushnumber(L, g_env.measureResourceText(std::string(text, n), static_cast<float>(size)));
+    return 1;
+}
+
+int l_draw_rect(lua_State* L) {
+    const double x = drawNumber(L, 1, -8192, 8192), y = drawNumber(L, 2, -8192, 8192);
+    const double w = drawNumber(L, 3, 0, 8192), h = drawNumber(L, 4, 0, 8192);
+    const lua_Integer colour = luaL_checkinteger(L, 5);
+    if (colour < 0 || colour > 0xFFFFFF) return luaL_argerror(L, 5, "colour must be 0x000000..0xFFFFFF");
+    const double alpha = drawNumber(L, 6, 0, 1);
+    drawReserve(L);
+    resource_draw::Command c;
+    c.kind = resource_draw::Command::Rect;
+    c.resource = vmOf(L)->name;
+    c.x = static_cast<float>(x); c.y = static_cast<float>(y);
+    c.width = static_cast<float>(w); c.height = static_cast<float>(h);
+    c.colour = static_cast<uint32_t>(colour); c.alpha = static_cast<float>(alpha);
+    g_drawFrame.add(std::move(c));
+    return 0;
+}
+
 int h_trigger_local(lua_State* L) {
     size_t n;
     const char* p = luaL_checklstring(L, 2, &n);
@@ -1939,6 +2015,14 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         }
     }
     luaL_unref(L, LUA_REGISTRYINDEX, hostRef);
+    const std::pair<const char*, lua_CFunction> drawFns[] = {
+        {"DrawVimpText", l_draw_text}, {"MeasureVimpText", l_measure_text}, {"DrawVimpRect", l_draw_rect},
+    };
+    for (const auto& f : drawFns) {
+        lua_pushlightuserdata(L, raw);
+        lua_pushcclosure(L, f.second, 1);
+        lua_setglobal(L, f.first);
+    }
     // Citizen.InvokeNative and its result markers.
     lua_getglobal(L, "Citizen");
     lua_pushcfunction(L, l_invoke);
@@ -2050,6 +2134,7 @@ void stopResource(const std::string& nameIn) {
     dispatch("onResourceStop", arg, 0, false, name.c_str());
     it = std::find_if(g_vms.begin(), g_vms.end(), [&](auto& v) { return v->name == name; });
     if (it == g_vms.end()) return;
+    g_drawFrame.remove(name);
     if ((*it)->kvpDirty) kvpSave(it->get());
     nui::drop(name);
     deletePrompts(name);
@@ -2388,8 +2473,12 @@ void tick() {
     }
 }
 
+void beginDrawFrame() { g_drawFrame.begin(); }
+const std::vector<resource_draw::Command>& drawCommands() { return g_drawFrame.commands(); }
+
 void reset() {
     while (!g_vms.empty()) stopResource(std::string(g_vms.back()->name));
+    g_drawFrame.clear();
     g_keys.clear();  // none of them belongs to a resource that runs now
     g_commands.clear();
     nui::reset();
