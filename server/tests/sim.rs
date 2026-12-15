@@ -549,6 +549,75 @@ fn the_player_list_has_everyone_far_or_near_and_follows_joins_and_leaves() {
     assert_eq!(last(&w.cl[a]), Some(vec![(ida, "Ana".into()), (idc, "Carla".into())]));
 }
 
+/// Global map blips are an opt-in stream: the server switch, playerblips resource and client capability all matter.
+#[test]
+fn global_blips_are_gated_and_follow_far_players_life_and_disconnects() {
+    use vimp_proto::blob;
+    let cfg = Config { global_blips: true, ..Config::default() };
+    let mut w = World::with(cfg, Conditions::PERFECT, 47);
+    let (a, b) = (w.add("Ana"), w.add("Beto"));
+    w.cl[a].send_blob(blob::KIND_HELLO_GLOBAL_BLIPS, &[]);
+    let walk = |w: &mut World| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(4000.0));
+    };
+    w.run(3000, walk);
+    let (ida, idb) = (w.id(a), w.id(b));
+    assert!(w.cl[a].global_blips, "the capable peer negotiated the feature");
+    assert!(w.cl[b].global_blip_packets.is_empty(), "a peer that did not ask receives no position messages");
+    assert!(!w.cl[a].remotes.contains_key(&idb), "Beto is outside proximity replication");
+    let latest = |c: &Client| {
+        c.global_blip_packets.iter().rev().find_map(|m| match m {
+            Msg::GlobalBlips { players, .. } => Some(players.clone()),
+            _ => None,
+        })
+    };
+    assert!(latest(&w.cl[a]).is_some_and(|players| players.iter().any(|(id, _)| *id == idb)),
+        "the far player's position is present");
+
+    w.cl[b].set_node(idb, NODE_HEALTH, health(0, true));
+    w.run(1100, walk);
+    assert!(latest(&w.cl[a]).is_some_and(|players| players.iter().all(|(id, _)| *id != idb)),
+        "death removes the player's position from the complete snapshot");
+
+    w.cl[b].set_node(idb, NODE_HEALTH, health(100, false));
+    w.run(1100, walk);
+    assert!(latest(&w.cl[a]).is_some_and(|players| players.iter().any(|(id, _)| *id == idb)),
+        "respawn returns the fresh position");
+
+    let bye = w.cl[b].bye();
+    w.net.send(w.now, b + 1, SERVER, bye);
+    w.dead[b] = true;
+    w.run(1100, |w| w.walk(a, at(0.0)));
+    assert!(latest(&w.cl[a]).is_some_and(|players| players.iter().all(|(id, _)| *id != idb)),
+        "disconnect removes the player from the next full snapshot");
+    assert_ne!(ida, idb);
+}
+
+#[test]
+fn global_blips_send_no_positions_when_disabled_or_resource_is_absent() {
+    use vimp_proto::blob;
+
+    let mut disabled = World::new(Conditions::PERFECT, 49);
+    let a = disabled.add("Ana");
+    disabled.cl[a].send_blob(blob::KIND_HELLO_GLOBAL_BLIPS, &[]);
+    disabled.run(1500, |_| {});
+    assert!(!disabled.cl[a].global_blips, "the default server switch is off");
+    assert!(disabled.cl[a].global_blip_packets.is_empty());
+
+    let cfg = Config { global_blips: true, ..Config::default() };
+    let mut no_resource = World::with(cfg, Conditions::PERFECT, 51);
+    no_resource.core.set_features(vimp_server::features::Features::NONE);
+    let (a, b) = (no_resource.add("Ana"), no_resource.add("Beto"));
+    no_resource.cl[a].send_blob(blob::KIND_HELLO_GLOBAL_BLIPS, &[]);
+    no_resource.run(2000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(4000.0));
+    });
+    assert!(no_resource.cl[a].global_blips, "the protocol capability may be acknowledged");
+    assert!(no_resource.cl[a].global_blip_packets.is_empty(), "without playerblips, positions are never sent");
+}
+
 /// How old, on average, the newest pose of A that B holds is, and how long A's events take to reach B (sender's
 /// clock to B's), over an internet-like network (25 ms each way, up to 20 ms of jitter, `loss`).
 fn freshness(instant: bool, loss: f64, seed: u64) -> (f64, f64) {
