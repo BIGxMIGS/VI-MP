@@ -82,6 +82,7 @@ struct Settings {
     float tagHeight = 1.0f;
     int delayMs = 70;                        // interpolation delay (with adaptive_delay: the least); 120 before 0.2.7-beta.5
     bool adaptiveDelay = true;               // adaptive_delay=1: each sender drawn as far behind as its poses need (jitter.h)
+    bool poseNear = true;                    // pose_near=1: more poses while another player is near and we are on foot
     int delayMaxMs = 400;                    // delay_max_ms: the most adaptive_delay goes to
     int delayStallMs = 150;                  // delay_stall_ms: poses read after a pause of ours this long are not lateness
     float teleportM = 8.0f;
@@ -1111,6 +1112,7 @@ void loadSettings() {
     g_cfg.tagHeight = static_cast<float>(std::atof(iniString("tag_height", "1.0").c_str()));
     g_cfg.delayMs = std::atoi(iniString("delay_ms", "70").c_str());
     g_cfg.adaptiveDelay = iniString("adaptive_delay", "1") != "0";
+    g_cfg.poseNear = iniString("pose_near", "1") != "0";
     g_cfg.delayMaxMs = std::max(g_cfg.delayMs, std::atoi(iniString("delay_max_ms", "400").c_str()));
     g_cfg.delayStallMs = std::max(0, std::atoi(iniString("delay_stall_ms", "150").c_str()));
     g_cfg.teleportM = static_cast<float>(std::atof(iniString("teleport_m", "8").c_str()));
@@ -1551,6 +1553,16 @@ double g_nextPose = 0;  // when our next pose goes: every g_poseEvery ms on aver
 // Read once a second (applyServerSync); back to 50 ms and vimp.ini's delay when the server sets none.
 int g_poseMs = 50;          // that interval rounded, for the delay (jitter.h)
 double g_poseEvery = 50.0;  // and exact: 128 Hz is 7.8125 ms, not 8 (125 Hz)
+// Near rate (pose_near=1, the default; after 0.3.3-beta.3): while another player is within g_nearM and we are on foot, our pose goes
+// every g_nearEvery ms (30 a second) instead, as GTA V sends more of what is near. The server passes all of them on
+// to whoever is within 50 m and fewer to whoever is farther (vimp_distance_rates), so the far ones cost no more.
+//   vimp_pose_hz_near 0..128: poses a second while someone is near (default 30; 0, or not above vimp_pose_hz: off).
+//   vimp_pose_near_m 10..300: how near (default 50 m).
+// In a vehicle our pose (and the car's, which goes with it) stays at vimp_pose_hz.
+double g_nearEvery = 1000.0 / 30;
+float g_nearM = 50.0f;
+bool g_nearNow = false;     // on our last pose: on foot, with another player within g_nearM
+uint64_t g_nearLogAt = 0;   // its changes are logged at most every 30 s
 // What the server says each kind of sync data goes at (syncrates.h: vimp_sync_hz, vimp_pose_hz, vimp_npc_rate...).
 syncrates::Rates g_rates = syncrates::read([](const char*) { return std::string(); });
 int g_iniDelayMs = -1;    // vimp.ini's delay_ms, kept while a server's vimp_delay_ms is in force
@@ -1783,6 +1795,17 @@ float mbrForSpeed(float v) {
     return std::fmin(3.0f, 2.0f + (v - 4.2f) / 2.3f);
 }
 
+// Whether a copy of another player (not the mirror's) was last placed within `m` metres of `pos`.
+bool playerWithin(const float pos[3], float m) {
+    for (const auto& [net, r] : g_remotes) {
+        if (r.kind != ENTITY_PLAYER || r.localClock || r.samples.empty()) continue;
+        const Pose& q = r.samples.back().second;
+        float dx = q.pos[0] - pos[0], dy = q.pos[1] - pos[1], dz = q.pos[2] - pos[2];
+        if (dx * dx + dy * dy + dz * dz <= m * m) return true;
+    }
+    return false;
+}
+
 void applyServerSync(uint64_t now) {
     if (now < g_syncReadAt) return;
     g_syncReadAt = now + 1000;
@@ -1800,6 +1823,21 @@ void applyServerSync(uint64_t now) {
              g_rates.server[syncrates::kPose] ? "the server's" : "default");
         g_poseEvery = every;
         g_poseMs = std::max(1, static_cast<int>(every + 0.5));
+    }
+    int nearHz = g_cfg.poseNear ? convarInt("vimp_pose_hz_near", 0, 128) : 0;
+    if (nearHz < 0) nearHz = 30;  // the server sets none: the default
+    if (nearHz > 0 && nearHz < 10) nearHz = 10;
+    double nearEvery = nearHz > 0 ? 1000.0 / nearHz : 0.0;
+    int nearM = convarInt("vimp_pose_near_m", 10, 300);
+    float nearMf = nearM > 0 ? static_cast<float>(nearM) : 50.0f;
+    if (nearEvery != g_nearEvery || nearMf != g_nearM) {
+        if (nearEvery > 0 && nearEvery < g_poseEvery)
+            logf("sync: poses %d a second while another player is within %.0f m and we are on foot", nearHz, nearMf);
+        else
+            logf("sync: no more poses when someone is near (%s)", !g_cfg.poseNear ? "pose_near=0"
+                 : nearEvery > 0 ? "vimp_pose_hz is already as high" : "the server's vimp_pose_hz_near 0");
+        g_nearEvery = nearEvery;
+        g_nearM = nearMf;
     }
     int d = convarInt("vimp_delay_ms", 30, 400);
     if (d > 0) {
@@ -7896,10 +7934,12 @@ void tickBody() {
     }
     g_step = "our pose";
     applyServerSync(now);
+    // Near rate: more poses while another player is near and we are on foot (g_nearNow, from our last pose).
+    double poseEvery = g_nearNow && g_nearEvery > 0 && g_nearEvery < g_poseEvery ? g_nearEvery : g_poseEvery;
     if (me.valid() && now >= g_nextPose) {
         // 20 Hz on average (g_poseEvery 50): at 60 fps every third frame; at 45 fps 44 then 66 ms, not 66 every time (15
         // Hz). Above the frame rate: one a frame (the next is already due).
-        g_nextPose = std::max(g_nextPose + g_poseEvery, static_cast<double>(now) + g_poseEvery / 2);
+        g_nextPose = std::max(g_nextPose + poseEvery, static_cast<double>(now) + poseEvery / 2);
         Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
         Pose p;
         p.pos[0] = at.x;
@@ -7932,6 +7972,13 @@ void tickBody() {
         bool jumped = false;
         p.flags = ourMotion(me, p.flags, p.vel[2], now, jumped);
         g_lastLocalFlags = p.flags;
+        bool nearNow = g_cfg.poseNear && g_nearEvery > 0 && !(p.flags & 0x20) && playerWithin(p.pos, g_nearM);
+        if (nearNow != g_nearNow && now - g_nearLogAt >= 30000) {
+            g_nearLogAt = now;
+            logf(nearNow ? "sync: a player within %.0f m: our poses %.0f a second" : "sync: no player within %.0f m: our poses %.0f a second",
+                 g_nearM, 1000.0 / (nearNow && g_nearEvery < g_poseEvery ? g_nearEvery : g_poseEvery));
+        }
+        g_nearNow = nearNow;
         if (g_myId >= 0) {
             Writer w(MOVE);
             w.put<uint16_t>(static_cast<uint16_t>(g_myId));

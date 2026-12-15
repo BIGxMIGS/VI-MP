@@ -3491,3 +3491,63 @@ fn spawn_resources_load_and_compile() {
         }
     }
 }
+
+/// Distance rates: how many of A's poses reach B (30 m away) and C (`far` m away) in 10 s, with C aiming at A or not.
+fn poses_by_distance(rates: bool, far: f32, c_aims: bool) -> (usize, usize) {
+    let mut cfg = Config::default();
+    cfg.distance_rates = rates;
+    let mut w = World::with(cfg, Conditions { loss: 0.0, duplicate: 0.0, delay_ms: 20, jitter_ms: 0 }, 31);
+    let (a, b, c) = (w.add("Ana"), w.add("Beto"), w.add("Caro"));
+    let ida = w.id(a);
+    // C comes into range (300 m) first: past it, up to 350 m, it keeps seeing A.
+    w.run(3000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(30.0));
+        w.walk(c, at(far.min(290.0)));
+    });
+    let place = |w: &mut World| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(30.0));
+        w.walk(c, at(far));
+    };
+    w.run(1000, place);
+    if c_aims {
+        let idc = w.id(c);
+        let mut d = 0xA2719263u64.to_le_bytes().to_vec();
+        d.push(1);
+        for v in [1.0f32, 0.0, 0.0] {
+            d.extend(v.to_le_bytes());
+        }
+        w.cl[c].set_node(idc, vimp_proto::NODE_WEAPON, d);
+        w.run(1000, place);
+    }
+    let (mut nb, mut nc, mut lb, mut lc) = (0, 0, None, None);
+    w.run(10_000, |w| {
+        place(w);
+        let tb = w.cl[b].remotes.get(&ida).and_then(|r| r.timeline.last_t());
+        let tc = w.cl[c].remotes.get(&ida).and_then(|r| r.timeline.last_t());
+        if tb.is_some() && tb != lb {
+            nb += 1;
+            lb = tb;
+        }
+        if tc.is_some() && tc != lc {
+            nc += 1;
+            lc = tc;
+        }
+    });
+    (nb, nc)
+}
+
+#[test]
+fn far_players_get_fewer_poses_and_near_ones_all() {
+    let (near, far) = poses_by_distance(true, 200.0, false);
+    let (_, edge) = poses_by_distance(true, 320.0, false);
+    let (_, aimed) = poses_by_distance(true, 200.0, true);
+    let (_, off) = poses_by_distance(false, 200.0, false);
+    eprintln!("A's poses in 10 s (20 a second sent): 30 m {near}, 200 m {far}, 320 m {edge}, 200 m aiming at A {aimed}, rates off {off}");
+    assert!(near >= 190, "near: {near}");
+    assert!((90..=110).contains(&far), "200 m: {far}");
+    assert!((40..=60).contains(&edge), "320 m: {edge}");
+    assert!(aimed >= 190, "aiming at A: {aimed}");
+    assert!(off >= 190, "rates off: {off}");
+}

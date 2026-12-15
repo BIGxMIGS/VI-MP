@@ -409,6 +409,15 @@ A kind's own convar wins over `vimp_sync_hz`.
 | `vimp_aim_hz` | `5` | `1..60` | The aim point while aiming |
 | `vimp_controls_hz` | `10` | `1..60` | The steering, throttle and brake of the car the player drives |
 | `vimp_motion_hz` | `10` | `1..60` | At most this many changes of motion (jump, climb, getting in) |
+| `vimp_pose_hz_near` | `30` | `0..128` | The player's pose while another player is within `vimp_pose_near_m` and it is on foot (0, or not above `vimp_pose_hz`: no change); not part of `vimp_sync_hz` |
+| `vimp_pose_near_m` | `50` | `10..300` | How near that other player is |
+
+Distance rates (after 0.3.3-beta.3, `vimp_distance_rates`, on by default; not replicated, the server's own): a player is sent
+every pose of what is within 50 m of it, and fewer of what is farther: 20 a second to 150 m, 10 to 300 m, 5 past
+it, but every pose of what it aims at (within 12 m of its aim point). So a game near someone sends 30 a second and
+only the players near it get them all. Vehicles are left out (every pose goes) unless
+`vimp_distance_rates_vehicles on`. Once a minute the console says how many poses were held back (`rates:`).
+`vimp_distance_rates off`: every pose to everyone who sees the entity, as before.
 
 `vimp_jump_style <0..18>` (replicated, for tests): how each player's game plays the others' jumps, one of the
 client's jump ways (`jump test:` lines in `vimp.log` name them). Empty (the default) leaves each player's own setting.
@@ -417,7 +426,8 @@ The `jumptest` resource (`server-data/resources/jumptest`) goes through several 
 - Never more than one of each a frame: a game at 60 fps sends 60 even when the server asks 128.
 - Poses are sent once (a lost one is not sent again); aim, controls and motion are nodes, sent reliably, so they stop
   at 60.
-- Clients before 0.3.1 read only `vimp_pose_hz`, up to 60; the rest stay at their defaults there.
+- Clients before 0.3.1 read only `vimp_pose_hz`, up to 60; the rest stay at their defaults there. Clients up to
+  0.3.3-beta.3 do not read `vimp_pose_hz_near`: they send `vimp_pose_hz` near or far.
 - What it costs, per player (with its IP and UDP headers, ~80 bytes a pose): 128 poses a second are ~80 kbit/s up;
   each player near you adds as much down, so 32 players at 128 Hz are ~1.4 Mbit/s down each and ~44 Mbit/s out of
   the server. 24 shared people at 60 Hz are ~900 kbit/s up per player. `tools/netbench` (`--pose-hz`) measures it.

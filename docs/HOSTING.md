@@ -130,6 +130,8 @@ The settings most servers touch (all of them, with defaults, are in
 | `vimp_range` | `300` | Metres within which players see each other (50 to 1000) |
 | `vimp_tick_hz` | `20` | Snapshots a second (10 to 128) |
 | `setr vimp_pose_hz` | `20` | Poses a second each player's game sends (10 to 128); the players follow the server. At most one a frame, and games before 0.3.1 stop at 60. More costs upload and download for everyone: see the README |
+| `setr vimp_pose_hz_near` | `30` | Poses a second while another player is within `vimp_pose_near_m` (`50`) and the player is on foot; `0` turns it off ([sync rates](SERVER-API.md#sync-rates)) |
+| `vimp_distance_rates` | `on` | Fewer poses of what is far from each player: all within 50 m, 20 a second to 150 m, 10 to 300 m, 5 past it, all of what it aims at. `off`: every pose to everyone in range. Vehicles too with `vimp_distance_rates_vehicles on` (off by default) |
 | `setr vimp_sync_hz` | none | Every send rate at once (poses, people, traffic, aim, car controls, motion), each within its range: [the list](SERVER-API.md#sync-rates) |
 | `vimp_min_client_version` | `server` | The oldest game version let in ([below](#7-versions-and-updates)) |
 | `vimp_server_log` | `off` | Keep the console in `server-logs/`, one file per start |
