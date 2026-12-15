@@ -1569,7 +1569,11 @@ impl Core {
     /// A frame of `id`'s voice, to the members of `channels` and those listening to them, to
     /// `players`, and with VF_PROXIMITY to everyone within `range` metres.
     #[allow(clippy::too_many_arguments)]
+    /// Nothing without the voice resource (features.rs): the server relays no voice at all.
     fn voice(&mut self, id: u16, now: u64, seq: u16, flags: u8, range: f32, channels: &[i32], players: &[u16], data: Vec<u8>) {
+        if !self.features.voice {
+            return;
+        }
         let p = self.players.get_mut(&id).unwrap();
         let second = now / 1000;
         if p.voice_window.0 != second {

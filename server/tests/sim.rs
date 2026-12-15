@@ -1132,6 +1132,16 @@ fn a_speaker_learns_who_hears_them() {
         _ => None,
     }).collect();
     assert_eq!(muted, vec![vimp_proto::VA_MUTED]);
+    // No voice resource on the server (features): nothing is relayed and nobody is told anything.
+    core.set_voice_muted(ana, false);
+    core.set_features(vimp_server::features::Features { voice: false, ..vimp_server::features::Features::ALL });
+    core.on_datagram(addr(1), &frame(62, vec![bea]), 5000);
+    let out = core.take_out();
+    assert!(!out.iter().any(|(_, b)| matches!(Msg::decode(b), Some(Msg::VoiceFrom { .. } | Msg::VoiceAck { .. }))));
+    // `ensure voice` again: Bea hears Ana.
+    core.set_features(vimp_server::features::Features::ALL);
+    core.on_datagram(addr(1), &frame(63, vec![bea]), 6000);
+    assert!(core.take_out().iter().any(|(a, b)| *a == addr(2) && matches!(Msg::decode(b), Some(Msg::VoiceFrom { .. }))));
 }
 
 // ---- vehicles handed over by the server, and seats it checks (blob::KIND_OWNER, KIND_SEAT) ---------------
@@ -2462,10 +2472,10 @@ fn chat_and_pvp_resources_and_the_features_they_turn_on() {
     assert!(rt.take_out().contains(&Out::Pvp { id: 3, line: "/team 2".into() }));
 
     let m = Manager::new(root.clone(), vec![load("chat"), load("pvp"), load("playerblips")]);
-    assert_eq!(m.features(), Features { chat: true, playerlist: false, playernames: false, playerblips: true });
+    assert_eq!(m.features(), Features { chat: true, playerlist: false, playernames: false, playerblips: true, voice: false });
     assert_eq!(Manager::new(root.clone(), vec![load("hello")]).features(), Features::NONE);
-    let all = Manager::new(root.clone(), ["chat", "playerlist", "playernames", "playerblips"].map(load).into());
-    assert_eq!(all.features().convar(), "chat,playerlist,playernames,playerblips");
+    let all = Manager::new(root.clone(), ["chat", "playerlist", "playernames", "playerblips", "voice"].map(load).into());
+    assert_eq!(all.features().convar(), "chat,playerlist,playernames,playerblips,voice");
 }
 
 /// The default admin resource: its commands need ACE, answer in the chat, and move players by an event.

@@ -460,7 +460,7 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>)
     Some(s)
 }
 
-/// The optional parts (chat, player list, name tags, player blips) follow the started resources: the core is
+/// The optional parts (chat, player list, name tags, player blips, voice) follow the started resources: the core is
 /// told, and the players in the replicated convar vimp_features (features.rs). `first`: also when nothing changed.
 fn sync_features(s: &mut Scripts, core: &mut Core, first: bool) {
     let f = s.mgr.features();
@@ -468,7 +468,7 @@ fn sync_features(s: &mut Scripts, core: &mut Core, first: bool) {
         return;
     }
     let value = f.convar();
-    log(&format!("features: {value} (chat, playerlist, playernames, playerblips: on while a resource of that name runs)"));
+    log(&format!("features: {value} (chat, playerlist, playernames, playerblips, voice: on while a resource of that name runs)"));
     s.rt.set_replicated(features::CONVAR, &value);
     core.send_blob(-1, blob::KIND_CONVAR, &blob::convar(features::CONVAR, &value));
 }

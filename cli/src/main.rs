@@ -1856,11 +1856,42 @@ fn open_window(_: bool) -> ExitCode {
     ExitCode::from(2)
 }
 
+/// Once per part that moved from the core into a resource (hostcfg::MOVED_TO_RESOURCES): the server\server.cfg
+/// that the installer or an older release put there gets its `ensure` line, so hosting keeps that part after the
+/// update. config.ini's `server_cfg_moved` lists the ones done; a part whose resource folder is not there yet is
+/// tried again next time. The user's own edits stay: a cfg that names it (even `#ensure voice`) is left alone.
+fn migrate_server_cfg() {
+    let mut ctx = Ctx::load();
+    let done: Vec<String> = ctx.get("server_cfg_moved").unwrap_or_default().split(',').map(|s| s.trim().to_string()).collect();
+    let path = host_cfg_path();
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    let res = hostcfg::HostCfg::parse(&text, hostcfg::HostCfg::new("x")).resources_dir(&path);
+    let present = hostcfg::available(&res);
+    let todo: Vec<_> = hostcfg::MOVED_TO_RESOURCES
+        .iter()
+        .filter(|(name, _, _)| !done.iter().any(|d| d == name) && present.iter().any(|p| p == name))
+        .copied()
+        .collect();
+    if todo.is_empty() {
+        return;
+    }
+    if let Some(new) = hostcfg::add_moved(&text, &todo) {
+        if std::fs::write(&path, new).is_err() {
+            return;
+        }
+    }
+    let mut all: Vec<String> = done.into_iter().filter(|d| !d.is_empty()).collect();
+    all.extend(todo.iter().map(|(n, _, _)| n.to_string()));
+    ctx.cfg.set("vimp", "server_cfg_moved", &all.join(","));
+    let _ = ctx.save();
+}
+
 fn main() -> ExitCode {
     // What a past update moved aside (vimp.exe.old...) can go now that it is not running.
     if !update::dev_build(&exe_dir()) {
         update::clean_old(&exe_dir());
     }
+    migrate_server_cfg();
     let mut a = Args(std::env::args().skip(1).collect());
     let Some(cmd) = (!a.0.is_empty()).then(|| a.0.remove(0)) else {
         // No command: the window (a double click in Explorer lands here).
