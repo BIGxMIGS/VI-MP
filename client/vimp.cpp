@@ -1040,7 +1040,7 @@ void loadSettings() {
     g_cfg.pauseHideHud = iniString("pause_hide_hud", "1") != "0";
     g_cfg.worldSweep = std::max(0, std::atoi(iniString("world_sweep", "2").c_str()));
     g_cfg.worldSweepRadius = std::max(50.0f, std::min(1000.0f, static_cast<float>(std::atof(iniString("world_sweep_radius", "300").c_str()))));
-    g_cfg.worldSweepNew = iniString("world_sweep_new", "1") != "0";
+    g_cfg.worldSweepNew = iniString("world_sweep_new", "0") == "1";  // off until tried in a game (AGENTS.md)
     g_cfg.weaponDropOnDeath = iniString("weapon_drop_on_death", "1") != "0";
     g_cfg.weaponDropKey = keyByName(iniString("weapon_drop_key", "none"));
     g_cfg.weaponPickupKey = keyByName(iniString("weapon_pickup_key", "E"));

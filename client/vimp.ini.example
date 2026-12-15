@@ -219,9 +219,10 @@ world_sweep=2
 world_sweep_radius=300
 ; world_sweep_new=1 (with players_only=1 and empty_world=1): every frame, a person the game has just made is deleted
 ; that same frame, wherever it is, so none is seen walking about or far off (world_sweep alone left them for up to
-; 2 s, and beyond its radius). 0: world_sweep only. A server sets it for everyone with vimp_world_sweep_new.
+; 2 s, and beyond its radius). 0 (the default, until it is tried in a game): world_sweep only. A server sets it for
+; everyone with vimp_world_sweep_new.
 ; [world sweep new:]
-world_sweep_new=1
+world_sweep_new=0
 ; The game's pause menu (Escape). It stops the game's scripts, ours with them: the other players stood frozen and
 ; jumped when it closed. pause_keep_running=1: the game script our pass runs in is set not to pause, so the other
 ; players keep coming; 0: we stop with the game, as before. pause_world_runs=1: while we are in a game with others,
