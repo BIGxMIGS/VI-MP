@@ -23,7 +23,10 @@
 // - A car of two seats took three people (seats -1, 0 and 6). passenger_seats=model counts the seats of the car's
 //   model (GET_VEHICLE_MODEL_NUMBER_OF_SEATS) and takes none past them, counting the people sitting in it here and
 //   the players the server says sit in it. max: the seats GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS gives, as in beta.3.
+// - Getting out again (paxleave.h): the order to get out is repeated until we are out, and the game's move to the wheel
+//   is ended meanwhile, not left to take the order's place. Dead, or in a wrecked car, we are not held in the seat.
 #pragma once
+#include "paxleave.h"
 
 namespace passenger {
 
@@ -51,6 +54,7 @@ struct State {
     Vehicle car;
     int seat = -3;
     uint64_t since = 0, leavingUntil = 0;
+    paxleave::Leave leave;  // getting out, while leavingUntil is ahead of us
     bool sat = false, flagSet = false, saidOurs = false, saidKept = false;
     int putBack = 0, driversSeated = 0;
     int jackStops = 0;  // the guard: times we started pulling the driver out from our seat and were put back
@@ -230,20 +234,50 @@ void guard(Ped me, uint64_t now) {
     (void)now;
 }
 
-// Release the passenger guard so the ped can exit cleanly (exit control or seat refusal / jacked).
-void beginLeave(Ped me, uint64_t now, const char* why, bool issueTask) {
+// The seat is let go and we get out (leaveStep, each frame until we are). ordered: whoever calls gives the first order.
+// The flag that stops the game's move to the wheel stays on: that move is what took the order's place.
+void beginLeave(uint64_t now, const char* why, bool ordered) {
     if (!g.car.valid() || g.leavingUntil > now) return;
-    g.leavingUntil = now + 5000;
-    setFlag(me, false);
-    if (issueTask && PED::IS_PED_IN_VEHICLE(me, g.car, FALSE, FALSE, FALSE)) {
-        if (vh::invoke<bool>(0xE2049E25B51B006Eull, me) || TASK::GET_IS_TASK_ACTIVE(me, 161))
-            TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
-        TASK::TASK_LEAVE_VEHICLE(me, g.car, 0, Entity{}, 0, 0);
-    }
+    g.leavingUntil = now + paxleave::kGiveUpMs + 1000;  // leaveStep ends it
+    g.leave.begin(now);
+    if (ordered) g.leave.orders = 1, g.leave.orderedAt = now;
     logf("passenger: leaving vehicle %u (%s)", netOfVehicle(g.car), why);
 }
 
-void noteLeaving(Ped me, uint64_t now, const char* why) { beginLeave(me, now, why, false); }
+void noteLeaving(Ped me, uint64_t now, const char* why) {
+    (void)me;
+    beginLeave(now, why, true);
+}
+
+// The car and seat we got in by G are no longer ours to hold.
+void forget(Ped me) {
+    setFlag(me, false);
+    g.jackStops = 0;
+    g.leavingUntil = 0;
+    g.leave = paxleave::Leave{};
+    g.car = Vehicle{};
+    g.seat = -3;
+    g.sat = false;
+    g.putBack = 0;
+    g.saidOurs = g.saidKept = false;
+}
+
+// Getting out, each frame while we still sit in the car.
+void leaveStep(Ped me, uint64_t now) {
+    bool pulling = vh::invoke<bool>(0xE2049E25B51B006Eull, me) || TASK::GET_IS_TASK_ACTIVE(me, 161);  // as guard()
+    float speed = ENTITY::GET_ENTITY_SPEED(g.car);
+    paxleave::Step s = g.leave.step(true, pulling, speed, now);
+    if (s.act == paxleave::Act::Wait) return;
+    if (s.act == paxleave::Act::GiveUp) {
+        g.leavingUntil = 0;
+        logf("passenger: still in vehicle %u after %d order(s) to get out: our seat is kept again", netOfVehicle(g.car), g.leave.orders);
+        return;
+    }
+    if (s.act == paxleave::Act::StopAndOrder) TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
+    if (PED::IS_PED_IN_VEHICLE(me, g.car, FALSE, FALSE, FALSE)) TASK::TASK_LEAVE_VEHICLE(me, g.car, s.flags, Entity{}, 0, 0);
+    logf("passenger: getting out of vehicle %u: order %d, flags %d, %.1f m/s%s", netOfVehicle(g.car), g.leave.orders, s.flags, speed,
+         pulling ? ", the game's move to the wheel ended first" : "");
+}
 
 // Stop walking to the passenger door when the player cancels (F / Y or pressing G again).
 void cancelEnter(Ped me, const char* why) {
@@ -256,6 +290,7 @@ void cancelEnter(Ped me, const char* why) {
     g.seat = -3;
     g.sat = false;
     g.leavingUntil = 0;
+    g.leave = paxleave::Leave{};
     g.jackStops = 0;
     g.putBack = 0;
     g.saidOurs = g.saidKept = false;
@@ -273,6 +308,14 @@ void stay(Ped me, uint64_t now) {
     }
     if (!g.car.valid()) return;
     bool exists = ENTITY::DOES_ENTITY_EXIST(g.car);
+    // Dead, or the car a wreck: the guard would clear our tasks and put us back in the seat about every frame.
+    if (ENTITY::IS_ENTITY_DEAD(me) || (exists && ENTITY::IS_ENTITY_DEAD(g.car))) {
+        logf("passenger: %s: vehicle %u, seat %d no longer held", ENTITY::IS_ENTITY_DEAD(me) ? "we died" : "the car is wrecked",
+             netOfVehicle(g.car), g.seat);
+        unlockDriverDoor("no longer getting in");
+        forget(me);
+        return;
+    }
     bool inIt = exists && PED::IS_PED_IN_VEHICLE(me, g.car, FALSE, FALSE, FALSE);
     if (!inIt) {
         // enter_no_jack: getting in past another player's copy at the wheel, our ped took the driver's door and pulled
@@ -302,17 +345,13 @@ void stay(Ped me, uint64_t now) {
         }
         // Not in it yet (still getting in, 12 s at most), or out of it: done.
         if (g.sat || !exists || now - g.since > 12000) {
-            setFlag(me, false);
+            if (g.leave.on)
+                logf("passenger: out of vehicle %u %llu ms after the exit control, %d order(s)", netOfVehicle(g.car),
+                     (unsigned long long)(now - g.leave.since), g.leave.orders);
             if (g.putBack || g.jackStops)
                 logf("passenger: out of the car; put back in our seat %d time(s), a pull of the driver stopped %d time(s)", g.putBack,
                      g.jackStops);
-            g.jackStops = 0;
-            g.leavingUntil = 0;
-            g.car = Vehicle{};
-            g.seat = -3;
-            g.sat = false;
-            g.putBack = 0;
-            g.saidOurs = g.saidKept = false;
+            forget(me);
         }
         return;
     }
@@ -323,13 +362,10 @@ void stay(Ped me, uint64_t now) {
     static const Hash kExitInput = static_cast<Hash>(joaatName("INPUT_VEH_EXIT"));
     if (g.seat >= 0 && g.leavingUntil <= now && gameInFront() && !ui::g_typing && !ui::g_menuOpen &&
         (PAD::IS_CONTROL_JUST_PRESSED(0, kExitInput) || PAD::IS_CONTROL_PRESSED(0, kExitInput))) {
-        beginLeave(me, now, "exit control", true);
+        beginLeave(now, "exit control", false);
     }
-    if (g.leavingUntil > now) return;
-    if (g.leavingUntil) {
-        g.leavingUntil = 0;
-        if (g.seat >= 0) setFlag(me, true);
-    }
+    if (g.leavingUntil > now) return leaveStep(me, now);
+    g.leavingUntil = 0;
     if (!g_cfg.passengerStay || g.seat < 0) return;
     guard(me, now);
     uint16_t driver = driverOther(g.car);
@@ -384,6 +420,7 @@ void issue(Ped me, Vehicle v, int seat, const EnterOpts& o, uint64_t now) {
     g.seat = seat;
     g.since = now;
     g.leavingUntil = 0;
+    g.leave = paxleave::Leave{};
     g.sat = false;
     g.putBack = 0;
 }
