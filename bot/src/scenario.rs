@@ -24,6 +24,8 @@ pub struct Scenario {
     pub target: String,
     pub path: String,
     pub drive_s: u64,
+    /// Metres a second along the line or the circle (5 by default); `--path park` stands still.
+    pub speed: f32,
     pub ped_model: u64,
     pub car_model: u64,
     /// Give up waiting for the player after this many seconds.
@@ -35,20 +37,29 @@ pub const ROTS: [[f32; 2]; 5] = [[0.0, 0.0], [-0.05, 0.0], [0.05, 0.0], [0.0, -0
 
 /// The car's pose `t` seconds into the drive, from `c` (the start).
 pub fn drive_pose(c: [f32; 3], path: &str, t: f32) -> Pose {
+    drive_pose_at(c, path, t, 5.0)
+}
+
+/// As `drive_pose`, at `speed` m/s; `park`: standing at the start, heading north, engine on (the wheel held).
+pub fn drive_pose_at(c: [f32; 3], path: &str, t: f32, speed: f32) -> Pose {
+    if path == "park" {
+        return Pose { pos: c, heading: 0.0, vel: [0.0; 3], flags: F_VEHICLE, rot: [0.0; 2], spin: None };
+    }
     let (pos, vel) = if path == "circle" {
-        let (r, w) = (10.0f32, 0.5f32);  // 5 m/s
+        let r = 10.0f32;
+        let w = speed / r;
         let a = w * t;
         ([c[0] + r * a.cos() - r, c[1] + r * a.sin(), c[2]], [-r * w * a.sin(), r * w * a.cos(), 0.0])
     } else {
-        // 20 m east and back, 5 m/s.
-        let s = 5.0f32;
+        // 20 m east and back.
+        let s = speed;
         let k = (t * s) % 40.0;
         let (x, v) = if k < 20.0 { (k, s) } else { (40.0 - k, -s) };
         ([c[0] + x, c[1], c[2]], [v, 0.0, 0.0])
     };
     let heading = (-vel[0]).atan2(vel[1]);  // radians, as the game's: 0 north, counter-clockwise
-    let rot = ROTS[((t / 4.0) as usize) % ROTS.len()];
-    Pose { pos, heading, vel, flags: F_VEHICLE, rot }
+    let rot = if speed < 4.0 { [0.0; 2] } else { ROTS[((t / 4.0) as usize) % ROTS.len()] };
+    Pose { pos, heading, vel, flags: F_VEHICLE, rot, spin: None }
 }
 
 struct Net {
@@ -184,7 +195,7 @@ pub fn run(s: Scenario) -> i32 {
     while !until(s.drive_s, t0, ms()) {
         let now = ms();
         let t = (now - t0) as f32 / 1000.0;
-        let p = drive_pose(c, &s.path, t);
+        let p = drive_pose_at(c, &s.path, t, s.speed);
         let k = ((t / 4.0) as usize) % ROTS.len();
         if k != last_rot {
             last_rot = k;
@@ -199,7 +210,7 @@ pub fn run(s: Scenario) -> i32 {
     say(format!("drove; car {car}'s owner #{owner}, its wheel held by {:?} as the server says", cl.seats.get(&(car, -1))));
 
     // 5. Out: the wheel let go; the car stays where it stopped.
-    let stop = drive_pose(c, &s.path, s.drive_s as f32);
+    let stop = drive_pose_at(c, &s.path, s.drive_s as f32, s.speed);
     let now = ms();
     cl.event(me, EVENT_LEAVE_VEHICLE, vehicle(car, -1), now);
     cl.set_node(me, NODE_VEHICLE, vehicle(0, 0));

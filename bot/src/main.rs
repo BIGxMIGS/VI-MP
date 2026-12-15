@@ -78,7 +78,7 @@ fn usage() -> ! {
          \x20        [--drops [--gun 0x362C337E]]   (drop a weapon every 15 s, pick up the others')\n\
          \x20        [--ghost <player name> [--delay 3] [--offset 1.5,0]]   (one bot that repeats that player)
 \n                  [--replay vimp-rec-<name>.csv [--offset 1.5,0]]   (one bot that plays a recording, in a loop)\n\
-         \x20        --scenario car --for <player> [--name botcar] [--path line|circle] [--drive 30] [--car-model 0x..] [--wait 300]"
+         \x20        --scenario car --for <player> [--name botcar] [--path line|circle|park] [--speed 5] [--drive 30] [--car-model 0x..] [--wait 300]"
     );
     std::process::exit(2)
 }
@@ -251,7 +251,7 @@ fn gait(vel: [f32; 3]) -> u8 {
     if speed < 0.3 { 0 } else if speed < 2.2 { 1 } else if speed < 4.5 { 2 } else { 3 }
 }
 
-/// `--scenario car --for <player> [--name botcar] [--path line|circle] [--drive 30] [--car-model 0x..] [--wait 300]`
+/// `--scenario car --for <player> [--name botcar] [--path line|circle|park] [--speed 5] [--drive 30] [--car-model 0x..] [--wait 300]`
 /// (and `--server`): one scripted bot (scenario.rs) instead of the walking ones.
 fn scenario_args() -> Option<scenario::Scenario> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -266,6 +266,7 @@ fn scenario_args() -> Option<scenario::Scenario> {
         target: String::new(),
         path: "line".into(),
         drive_s: 30,
+        speed: 5.0,
         ped_model: DEFAULT_MODEL,
         car_model: 0xAB8A_9425_D879_B1C4,
         wait_s: 300,
@@ -278,7 +279,8 @@ fn scenario_args() -> Option<scenario::Scenario> {
             "--server" => s.server = v.to_socket_addrs().ok().and_then(|mut i| i.next()).unwrap_or_else(|| usage()),
             "--name" => s.name = v,
             "--for" => s.target = v,
-            "--path" if v == "line" || v == "circle" => s.path = v,
+            "--path" if v == "line" || v == "circle" || v == "park" => s.path = v,
+            "--speed" => s.speed = v.parse().unwrap_or_else(|_| usage()),
             "--drive" => s.drive_s = v.parse().unwrap_or_else(|_| usage()),
             "--wait" => s.wait_s = v.parse().unwrap_or_else(|_| usage()),
             "--car-model" => s.car_model = u64::from_str_radix(v.trim_start_matches("0x"), 16).unwrap_or_else(|_| usage()),
