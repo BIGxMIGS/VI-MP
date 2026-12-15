@@ -50,6 +50,7 @@ struct State {
     uint64_t since = 0;
     bool sat = false, flagSet = false, saidOurs = false, saidKept = false;
     int putBack = 0, driversSeated = 0;
+    int jackStops = 0;  // the guard: times we started pulling the driver out from our seat and were put back
     // enter_lock_door: the driver's door locked here while we get in past a player at the wheel, and how it was.
     Vehicle lockedCar;
     int doorWas = 0;
@@ -150,6 +151,28 @@ void setFlag(Ped me, bool on) {
     g.flagSet = on;
 }
 
+// The game's task, in this build, of a passenger pulling the driver out from inside (the bench's trace, 12-15:
+// 156 159 161 192 start together with IS_PED_JACKING 1.6 s after we sit, then the driver's copy is being jacked).
+constexpr int kTaskJackFromSeat = 156;
+
+// passenger_stay, every frame while we sit in the car we got in by G (12-15 bench, 0 of 6 without it): 1.6 s after
+// sitting down our ped starts pulling the driver's copy out from our seat to take the wheel; our code seats the
+// copy back and that throws us out. As FiveM's servers did with a loop: the flag again each frame, and the moment the
+// pull starts we are put back in our seat (which ends it) and the copy stays at the wheel.
+void guard(Ped me, uint64_t now) {
+    if (g_cfg.passengerFlag) PED::SET_PED_CONFIG_FLAG(me, g_cfg.passengerFlag, TRUE);
+    bool jacking = vh::invoke<bool>(0xE2049E25B51B006Eull, me) || TASK::GET_IS_TASK_ACTIVE(me, kTaskJackFromSeat);  // IS_PED_JACKING
+    if (!jacking) return;
+    Entity at = pedInSeat(g.car, g.seat);
+    if (at.valid() && at != me) return;  // our seat is someone else's now: stay() decides
+    vh::invoke<void>(0x61E3F9C208A4F29Dull, me, g.car, g.seat);  // SET_PED_INTO_VEHICLE: the pull ends, we sit
+    ++g.jackStops;
+    if (g.jackStops <= 3 || g.jackStops % 20 == 0)
+        logf("passenger: we started pulling the driver of vehicle %u out from seat %d: put back in our seat (%d so far)",
+             netOfVehicle(g.car), g.seat, g.jackStops);
+    (void)now;
+}
+
 // passenger_stay: while we sit in the car we got in by G, in the seat we asked for.
 void stay(Ped me, uint64_t now) {
     // enter_lock_door: the door back as it was once we sit, give up, or after 12 s.
@@ -184,7 +207,10 @@ void stay(Ped me, uint64_t now) {
         // Not in it yet (still getting in, 12 s at most), or out of it: done.
         if (g.sat || !exists || now - g.since > 12000) {
             setFlag(me, false);
-            if (g.putBack) logf("passenger: out of the car; put back in our seat %d time(s)", g.putBack);
+            if (g.putBack || g.jackStops)
+                logf("passenger: out of the car; put back in our seat %d time(s), a pull of the driver stopped %d time(s)", g.putBack,
+                     g.jackStops);
+            g.jackStops = 0;
             g.car = Vehicle{};
             g.seat = -3;
             g.sat = false;
@@ -198,6 +224,7 @@ void stay(Ped me, uint64_t now) {
         logf("passenger: sitting in vehicle %u, seat %d", netOfVehicle(g.car), g.seat);
     }
     if (!g_cfg.passengerStay || g.seat < 0) return;
+    guard(me, now);
     uint16_t driver = driverOther(g.car);
     if (pedInSeat(g.car, -1) == me && pedInSeat(g.car, g.seat) != me) {
         if (!driver) {
