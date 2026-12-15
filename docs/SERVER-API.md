@@ -296,6 +296,9 @@ add_principal identifier.license:0123456789abcdef group.admin
 
 Directives supported: `add_ace <principal> <object> allow|deny`, `remove_ace`, `add_principal <child> <parent>`, `remove_principal`.
 
+A player is checked against all their principals, including `player.<id>` and their identifiers. A matching
+deny on any principal or inherited group overrides all matching allows, including allows on a parent object.
+
 ---
 
 ## `server.cfg` convars reference

@@ -100,7 +100,12 @@ impl Acl {
     /// May `principal` use `object`? Allowed by an entry on the object or one of its parents
     /// (`a.b.c`, `a.b`, `a`), for the principal or one it inherits from, unless one of them denies.
     pub fn check(&self, principal: &str, object: &str) -> bool {
-        let who = self.expand(principal);
+        self.check_any(&[principal], object)
+    }
+
+    /// Evaluate all principals together; a matching deny overrides every allow.
+    pub fn check_any<S: AsRef<str>>(&self, principals: &[S], object: &str) -> bool {
+        let who: BTreeSet<String> = principals.iter().flat_map(|p| self.expand(p.as_ref())).collect();
         let mut allowed = false;
         let mut obj = object;
         loop {
@@ -115,11 +120,6 @@ impl Acl {
                 None => return allowed,
             }
         }
-    }
-
-    /// True if any of `principals` may (a player is several: `player.<id>`, `identifier.<...>`).
-    pub fn check_any<S: AsRef<str>>(&self, principals: &[S], object: &str) -> bool {
-        principals.iter().any(|p| self.check(p.as_ref(), object))
     }
 
     pub fn is_command(word: &str) -> bool {
@@ -211,6 +211,24 @@ mod tests {
         assert!(!a.check("group.admin", "vip"));
         assert!(a.check_any(&["player.3", "identifier.vimp:ana"], "command.kick"));
         assert!(!a.check_any(&["player.3", "identifier.vimp:eva"], "command.kick"));
+    }
+
+    #[test]
+    fn deny_on_any_principal_overrides_allows() {
+        let mut a = Acl::default();
+        a.add_ace("group.admin", "command", true);
+        a.add_principal("identifier.license:abc", "group.admin");
+        a.add_ace("player.3", "command.kick", false);
+        for principals in [
+            ["player.3", "identifier.license:abc"],
+            ["identifier.license:abc", "player.3"],
+        ] {
+            assert!(!a.check_any(&principals, "command.kick"));
+            assert!(a.check_any(&principals, "command.ban"));
+        }
+        a.remove_ace("player.3", "command.kick", false);
+        assert!(a.check_any(&["player.3", "identifier.license:abc"], "command.kick"));
+        assert!(!a.check_any::<&str>(&[], "command.kick"));
     }
 
     #[test]
