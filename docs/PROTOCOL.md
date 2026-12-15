@@ -447,6 +447,11 @@ choice of key was made before HELLO.
   Nothing changes on the wire: a receiver measures each sender's interval itself (`adaptive_delay`). A game
   (after 0.3.3-beta.3, `pose_near=1`) sends its pose `vimp_pose_hz_near` (30) times a second while another player's copy is
   within `vimp_pose_near_m` (50) and it is on foot; an older server passes all of them on.
+- Corrections (after 0.3.3-beta.6, client/blend.h): a person's copy is carried past its newest pose for at most
+  `vimp_ped_run_on_ms` (150; 250 before, as a car still is), and a step of the point it follows that its own motion
+  does not explain (a late pose, the end of a pause) is eased out over `vimp_error_blend_ms` (200; 0: followed at
+  once, as before) instead of followed at once. A step past `teleport_m` (8 m) is not eased. Nothing changes on the
+  wire.
 - Range: an entity enters your view within 300 m and leaves beyond 350 m (`--range`). A player with
   no pose yet sees every entity that has one. Entering sends ENTITY and then every node; leaving
   sends GONE.
@@ -536,3 +541,7 @@ Optional `SNAPSHOT` tail `SNAP_ACK` (`u8 2`, `u32 upto`, `u32 mask`) rides after
 - `MOTION` adds state 12 (`MOTION_PARACHUTE`, S31) and bit 2 (`MB_INJURED`, S29).
 - `EVENT_RELOAD` (8): `u64 weapon_hash` (S22).
 - `EVENT_PROJECTILE` (9): `u32 weapon_hash`, `f32 x, y, z`, `f32 vx, vy, vz` (S30).
+- `EVENT_TELEPORT` (10, after 0.3.3-beta.6): `f32 x, y, z`. A player's game (`teleport_mark=1`, the default) sends it
+  at the moment of its pose that moved more than 8 m from the one before faster than 60 m/s, or after a pause of a
+  second, on foot. A receiver draws no way between the two poses (the one before until that moment, then the one
+  after) and places the copy there once its timeline reaches it. A side that does not know it plays it as nothing.

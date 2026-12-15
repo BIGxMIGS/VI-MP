@@ -210,6 +210,10 @@ target_compile_options(syncrates_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(anim_test anim_test.cpp)
 target_compile_options(anim_test PRIVATE /W4 /EHsc /utf-8)
 
+# blend_test: blend.h (the error blend of a copy's followed point, the teleport mark), no game.
+add_executable(blend_test blend_test.cpp)
+target_compile_options(blend_test PRIVATE /W4 /EHsc /utf-8)
+
 # jitter_test: the adaptive playback delay and the clock slew (jitter.h) over a simulated network, no game.
 add_executable(jitter_test jitter_test.cpp)
 target_compile_options(jitter_test PRIVATE /W4 /EHsc /utf-8)

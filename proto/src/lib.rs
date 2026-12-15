@@ -214,6 +214,8 @@ pub const EVENT_EXPLOSION: u8 = 7;
 pub const EVENT_RELOAD: u8 = 8;
 /// S30: Thrown grenade / projectile event: u32 weapon_hash, f32 x, y, z, f32 vx, vy, vz.
 pub const EVENT_PROJECTILE: u8 = 9;
+/// A player was put somewhere else (a script, a respawn, a loading screen): f32 x, y, z, where (client/blend.h).
+pub const EVENT_TELEPORT: u8 = 10;
 
 // MOTION node: one exclusive state (the pose flags stay as they were).
 pub const MOTION_IDLE: u8 = 0;
