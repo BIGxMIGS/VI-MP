@@ -594,7 +594,74 @@ void modeChanged() {
          g_cfg.outfitMode == 1 ? "metaped" : g_cfg.outfitMode == 2 ? "auto" : "pool", g_cfg.outfitMode, n);
 }
 
+// Only one local edit may be in flight. Never rebuild the player's outfit.
+struct LocalPiece {
+    Ped owner{};
+    alignas(16) uint8_t key[16]{};
+    uint64_t started = 0, retry = 0;
+    bool active = false;
+} g_localPiece;
+
+bool removeLocalPiece(Ped p, uint32_t item) {
+    __try {
+        vh::invoke<void>(ometa::kTakeOffNative, p, item);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+bool wearLocalPiece(Ped p, const uint8_t* key) {
+    uint64_t lo = 0, hi = 0;
+    memcpy(&lo, key, 8);
+    memcpy(&hi, key + 8, 4);
+    __try {
+        return vh::invoke<bool>(ometa::kWearNative, p, lo, hi, true);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+const char* changeLocalPiece(Ped me, uint32_t hash, uint32_t variant, bool remove) {
+    if (!on() || !g_body || !me.valid() || !hasClothes(me) || !ometa::pieceReady() ||
+        !nativeExists(ometa::kWearNative) || !nativeExists(ometa::kTakeOffNative)) return "not available";
+    if (g_localPiece.active) return "busy";
+    if (!nSlot(hash)) return "unknown item";
+    if (remove) {
+        outfit::List worn;
+        if (!wears(me, worn)) return "capture failed";
+        unsigned matches = 0;
+        for (const auto& item : worn) if (item.hash == hash) ++matches;
+        if (matches != 1) return "expected one worn item";
+        return removeLocalPiece(me, hash) ? nullptr : "remove failed";
+    }
+    auto& job = g_localPiece;
+    job = {};
+    job.owner = me;
+    if (!ometa::pieceKey(me, hash, outfit::piecePack(variant), job.key)) return "invalid piece";
+    if (!ometa::pieceResident(job.key) && !ometa::pieceRequest(job.key)) return "load failed";
+    job.started = GetTickCount64();
+    job.active = true;
+    return nullptr;
+}
+
+void stepLocalPiece(Ped me, uint64_t now) {
+    auto& job = g_localPiece;
+    if (!job.active) return;
+    if (!me.valid() || me.a != job.owner.a || me.b != job.owner.b ||
+        outfit::pieceExpired(job.started, now) || !hasClothes(me)) {
+        job = {};
+        return;
+    }
+    if (now < job.retry || !ometa::pieceResident(job.key)) return;
+    if (!wearLocalPiece(me, job.key)) {
+        if (!job.retry) {
+            job.retry = now + 600;
+            return;
+        }
+        logf("outfit piece: game declined the item");
+    }
+    job = {};
+}
+
 void reset() {
+    g_localPiece = {};
     forgetAll();
     g_allowSeen.clear();  // the game keeps its list; its add skips what it has
     g_sentFold = 0;
@@ -895,6 +962,7 @@ void work(uint16_t id, Remote& rm, Copy& c, uint64_t now) {
 }
 
 void step(Ped me, uint64_t now) {
+    stepLocalPiece(me, now);
     if (!on()) return;
     if (me.valid()) readMine(me, now);
     // Copies that are gone, or whose ped is another now.

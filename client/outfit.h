@@ -101,6 +101,14 @@ inline Refs keepPlausible(const Refs& in) {
     return out;
 }
 
+// The worn-item default variant is pack zero for the one-piece loader.
+constexpr uint32_t piecePack(uint32_t variant) {
+    return variant == 0x44E21C90u ? 0u : variant;
+}
+constexpr bool pieceExpired(uint64_t started, uint64_t now) {
+    return now >= started && now - started >= 8000;
+}
+
 struct Item {
     uint32_t hash = 0, variant = 0, cat = 0;  // cat: MetaPed category (format 2); 0 on the wire in format 1
     uint64_t key() const { return hash | static_cast<uint64_t>(variant) << 32; }  // what OUTFIT_ADD_ITEM takes

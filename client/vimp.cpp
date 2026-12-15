@@ -243,6 +243,7 @@ struct Settings {
     bool pointSync = false;                  // point_sync=1: point_key held on foot points, and the others see it
     int pointKey = 'B';                      // point_key: the key held to point (none: off)
     // What a player wears, between games (outfitsync.h).
+    bool outfitPiece = false;
     bool outfitEdit = false;                 // experimental local wardrobe edits
     bool outfitSync = true;                  // outfit_sync=0: our clothes are not sent, copies not dressed
     int outfitBody = 1;                      // outfit_body: 1 the copy's body first, items with a slot; 2 also fit; 0 all
@@ -1090,6 +1091,7 @@ void loadSettings() {
     g_cfg.gadgetSync = iniString("gadget_sync", "0") == "1";
     g_cfg.pointSync = iniString("point_sync", "0") == "1";
     g_cfg.pointKey = keyByName(iniString("point_key", "B"));
+    g_cfg.outfitPiece = iniString("outfit_piece", "0") == "1";
     g_cfg.outfitEdit = iniString("outfit_edit", "0") == "1";
     g_cfg.outfitSync = iniString("outfit_sync", "1") != "0";
     g_cfg.outfitBody = std::clamp(std::atoi(iniString("outfit_body", "1").c_str()), 0, 2);
@@ -8210,6 +8212,10 @@ void scriptMain() {
             const bool ok = ometa::dressPed(me, l, &why);
             logf("outfit: a resource dressed us in %zu items: %s", l.size(), ok ? "asked" : why);
             return ok ? 1 : 0;
+        };
+        env.setOutfitPiece = [](uint32_t hash, uint32_t variant, bool remove) -> const char* {
+            if (!g_cfg.outfitEdit || !g_cfg.outfitPiece) return "disabled";
+            return osync::changeLocalPiece(PLAYER::PLAYER_PED_ID(), hash, variant, remove);
         };
         env.replaceOutfitItem = [](uint32_t hash, uint32_t variant) -> const char* {
             if (!g_cfg.outfitEdit) return "disabled";

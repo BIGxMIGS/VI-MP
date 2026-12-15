@@ -48,6 +48,7 @@ struct Env {
     // no dressing path. What the ped wears after is read and sent to the others as any change of clothes is.
     int (*setOutfit)(const std::vector<uint32_t>& items) = nullptr;
     // Null result means the game accepted the request, otherwise a reason.
+    const char* (*setOutfitPiece)(uint32_t hash, uint32_t variant, bool remove) = nullptr;
     const char* (*replaceOutfitItem)(uint32_t hash, uint32_t variant) = nullptr;
     // GetPlayerOutfit: what the player's own ped wears as last read (outfitsync.h, once a second): the item's hash,
     // its variant and its category, each.

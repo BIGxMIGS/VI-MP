@@ -809,6 +809,12 @@ if not IS_SERVER then
 	-- ("refused", "not available": a client older than this, or a game build it has no dressing path for). The others
 	-- see the change within a second or two, as any change of clothes. GetPlayerOutfit gives what the ped wears now,
 	-- as the client last read it (once a second): { { hash = , variant = , category = }, ... }.
+	if host.set_outfit_piece then
+		function SetPlayerOutfitPiece(hash, variant, remove)
+			if remove == nil then remove = false end
+			return host.set_outfit_piece(hash, variant, remove)
+		end
+	end
 	function SetPlayerOutfitItem(hash, variant)
 		if not host.replace_outfit_item then return false, 'not available' end
 		return host.replace_outfit_item(hash, variant)
