@@ -2207,7 +2207,14 @@ fn deferrals_keep_players_waiting_until_the_scripts_decide() {
     };
 
     let (ana, eve, rude, slow) = (knock(&mut w, "Ana"), knock(&mut w, "Eve"), knock(&mut w, "Rude"), knock(&mut w, "Slow"));
-    run(&mut w, &mut rt, &mut log, 200);
+    // Look as soon as Ana's screen shows the text, inside the script's Wait(60): that Wait is by the real clock, and on
+    // a slow machine (a CI runner) 20 frames of `run` can take longer than it.
+    for _ in 0..20 {
+        run(&mut w, &mut rt, &mut log, 10);
+        if w.cl[ana].connecting.as_deref().is_some_and(|t| t.contains("Hello")) && w.cl[rude].refused.is_some() {
+            break;
+        }
+    }
     assert_eq!(w.cl[ana].connecting.as_deref(), Some("allow: Hello Ana, vimp:Ana, 0 in"));
     assert!(w.cl[ana].id.is_none() && w.cl[ana].refused.is_none());
     assert_eq!(w.cl[rude].refused.as_deref(), Some("rude name"));
