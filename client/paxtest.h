@@ -33,7 +33,12 @@ struct State {
     int k = 0, ok = 0;
     int phase = 0;  // 0 place, 1 settle, 2 watch
     uint64_t at = 0, fired = 0, seatedAt = 0, wheelAt = 0;
-    bool wasIn = false;
+    bool wasIn = false, sawEntering = false;
+    float maxSpeed = 0;
+    int lastTask = -1;
+    uint64_t stillSince = 0, jackSince = 0;
+    int jackSeen = 0;
+    std::string traceWas;
     Vehicle car;
     int seat = -3;
     std::map<std::string, int> tally;
@@ -150,10 +155,11 @@ void endTry(Ped me, uint64_t now, const char* what, const std::string& detail) {
     if (!std::strcmp(what, "OK")) ++g.ok;
     ++g.tally[what];
     float speed = ENTITY::DOES_ENTITY_EXIST(g.car) ? ENTITY::GET_ENTITY_SPEED(g.car) : -1.0f;
-    logf("paxtest: %s #%d %s after %llu ms: %s | car speed %.1f m/s, driver's copy seated %d, our code: %s", g.run.name.c_str(), g.k + 1,
-         what, (unsigned long long)(now - g.fired), detail.c_str(), speed,
+    logf("paxtest: %s #%d %s after %llu ms: %s | enter task %d, entering seen %d, our max speed %.1f m/s | car speed %.1f m/s, "
+         "driver's copy seated %d, our code: %s | scripts: %s",
+         g.run.name.c_str(), g.k + 1, what, (unsigned long long)(now - g.fired), detail.c_str(), g.lastTask, (int)g.sawEntering, g.maxSpeed, speed,
          ENTITY::DOES_ENTITY_EXIST(g.car) ? (int)pedInSeat(g.car, -1).valid() : -1,
-         g_enterStopBy && g_enterStopAt >= g.fired ? g_enterStopBy : "nothing");
+         g_enterStopBy && g_enterStopAt >= g.fired ? g_enterStopBy : "nothing", freeroam::intruderText(now).c_str());
     ++g.k;
     g.phase = 0;
     g.at = now + 1000;
@@ -203,7 +209,13 @@ void step(Ped me, uint64_t now) {
     if (g.phase == 1) {  // go, the way G goes
         g.fired = now;
         g.seatedAt = g.wheelAt = 0;
-        g.wasIn = false;
+        g.wasIn = g.sawEntering = false;
+        g.maxSpeed = 0;
+        g.lastTask = -1;
+        g.stillSince = 0;
+        g.traceWas.clear();
+        g.jackSince = 0;
+        g.jackSeen = 0;
         if (!passenger::enterNearest(me, now, g.run.o)) {
             endTry(me, now, "NOCAR", "enterNearest found no seat");
             return;
@@ -222,12 +234,53 @@ void step(Ped me, uint64_t now) {
     guardedEntering(me, ent, entSeat);
     bool entering = ent.valid() && ent == g.car;
     bool waiting = passenger::g.pendCar.valid();
-    if (in) {
+    g.sawEntering |= entering;
+    // The enter task as scripts see it (GTA V's hash of SCRIPT_TASK_ENTER_VEHICLE): 0 waiting to start, 1 running,
+    // 7 finished / none.
+    g.lastTask = TASK::GET_SCRIPT_TASK_STATUS(me, 0x950B6492u, FALSE);
+    float sp = ENTITY::GET_ENTITY_SPEED(me);
+    if (sp > g.maxSpeed) g.maxSpeed = sp;
+    if (sp < 0.3f) { if (!g.stillSince) g.stillSince = now; } else g.stillSince = 0;
+    // The trace: who sits at the wheel, our seat, doors 0 and 1, whose exit task runs; one line when it changes.
+    {
+        Entity d = pedInSeat(g.car, -1);
+        std::string who = !d.valid() ? "none" : d == me ? "us" : "other";
+        Entity copy;
+        for (auto& [n, r] : g_remotes)
+            if (r.kind == ENTITY_PLAYER && r.spawned && r.vehNet && vehicleFor(r.vehNet) == g.car && r.seat < 0) copy = r.ped;
+        if (d.valid() && d == copy) who = "copy";
+        bool d0 = false, d1 = false;
+        guardedDoorOpen(g.car, 0, d0);
+        guardedDoorOpen(g.car, 1, d1);
+        char t[240];
+        snprintf(t, sizeof t, "wheel %s, copy in car %d being jacked %d | us seat %d jacking %d entering %d | doors open %d %d", who.c_str(),
+                 copy.valid() ? (int)PED::IS_PED_IN_VEHICLE(copy, g.car, FALSE, FALSE, FALSE) : -1,
+                 copy.valid() ? (int)vh::invoke<BOOL>(0x20E676EC65B6801Dull, copy) : -1, s, (int)vh::invoke<BOOL>(0xE2049E25B51B006Eull, me),
+                 (int)entering, (int)d0, (int)d1);
+        if (g.traceWas != t) {
+            g.traceWas = t;
+            // The game's tasks running on us (their indices: which one is the seat shuffle in this build).
+            std::string tasks;
+            for (int i = 0; i < 700; ++i)
+                if (TASK::GET_IS_TASK_ACTIVE(me, i)) tasks += " " + std::to_string(i);
+            logf("paxtest: %s #%d +%llu ms: %s | our tasks:%s", g.run.name.c_str(), g.k + 1, (unsigned long long)(now - g.fired), t, tasks.c_str());
+        }
+    }
+    bool jacking = in && (vh::invoke<bool>(0xE2049E25B51B006Eull, me) || TASK::GET_IS_TASK_ACTIVE(me, passenger::kTaskJackFromSeat));
+    if (jacking) {
+        if (!g.jackSince) ++g.jackSeen, g.jackSince = now;
+        g.seatedAt = 0;  // pulling the driver out is no ride
+        if (now - g.jackSince >= 2000) return endTry(me, now, "JACK", "pulling the driver out 2 s (seat " + std::to_string(s) + ")");
+    } else {
+        g.jackSince = 0;
+    }
+    if (in && !jacking) {
         g.wasIn = true;
         if (s == g.seat) {
             g.wheelAt = 0;
             if (!g.seatedAt) g.seatedAt = now;
-            if (now - g.seatedAt >= 5000) return endTry(me, now, "OK", "in seat " + std::to_string(s) + " 5 s");
+            if (now - g.seatedAt >= 5000)
+                return endTry(me, now, "OK", "in seat " + std::to_string(s) + " 5 s (pulls of the driver started " + std::to_string(g.jackSeen) + ")");
         } else {
             g.seatedAt = 0;
             if (s == -1) {
@@ -235,9 +288,12 @@ void step(Ped me, uint64_t now) {
                 if (now - g.wheelAt >= 1500) return endTry(me, now, "WHEEL", "at the wheel 1.5 s (asked seat " + std::to_string(g.seat) + ")");
             }
         }
+    } else if (in) {
+        g.wasIn = true;
     } else if (g.wasIn) {
         return endTry(me, now, "EJECT", "out of the car after sitting in it");
-    } else if (!entering && !waiting && !g.run.o.warp && now - g.fired > 400) {
+    } else if (!entering && !waiting && !g.run.o.warp && now - g.fired > 400 && (g.lastTask == 7 || g.lastTask < 0) && g.stillSince &&
+               now - g.stillSince > 600) {
         return endTry(me, now, "CANCEL", "on foot, not getting in");
     }
     if (now - g.fired > static_cast<uint64_t>(g.run.o.timeoutMs) + 5000)

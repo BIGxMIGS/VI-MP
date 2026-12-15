@@ -27,7 +27,8 @@ param(
     [string[]]$Only = @(),
     [int]$StreamMB = 3072,
     [int]$WelcomeMinutes = 15,
-    [int]$RunMinutes = 8
+    [int]$RunMinutes = 8,
+    [string]$Env = ''   # more VIMP_ settings for the game, 'VIMP_FREEROAM_KILL=CBC14F15;VIMP_X=1'
 )
 $ErrorActionPreference = 'Stop'
 [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
@@ -57,9 +58,16 @@ $Variants = [ordered]@{
     'nostay'      = 'warp=0 flags=1 speed=1.0 timeout=10000 stay=0'
     'phone0'      = 'warp=0 flags=1 speed=1.0 timeout=10000 phone=0'
 }
+$Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+$Paths = @($Paths | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 if ($Only) { foreach ($k in @($Variants.Keys)) { if ($Only -notcontains $k) { $Variants.Remove($k) } } }
+if ($Variants.Count -eq 0) { throw "no variant left (-Only $($Only -join ','))" }
 
-function Say($m) { $l = "{0:HH:mm:ss} {1}" -f (Get-Date), $m; Write-Host $l; Add-Content "$Out\test.log" $l }
+function Say($m) {
+    $l = "{0:HH:mm:ss} {1}" -f (Get-Date), $m
+    Write-Host $l
+    for ($i = 0; $i -lt 5; $i++) { try { Add-Content "$Out\test.log" $l -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 200 } }
+}
 function Games { @(Get-Process larp, vodka, victory, game_scarlett_master -ErrorAction SilentlyContinue) }
 function FreePort { $p = 7811; while ((Get-NetUDPEndpoint -LocalPort $p -ErrorAction SilentlyContinue) -and $p -lt 7830) { $p++ }; $p }
 
@@ -110,6 +118,7 @@ try {
     $a = @('play', "127.0.0.1:$port", '--name', $Player, '--no-install', '--game', $Game, '--cache', "$Rt\cache", '--log', "$Out\larp.log",
         '--console', 's', '--controls', 'mnk', '--set', 'VIMP_DEV=1', '--set', "LARP_INPUT_SCRIPT=$pad", '--set', 'LARP_INPUT_LIVE=1',
         '--', '--stream-budget', "$StreamMB")
+    foreach ($kv in ($Env -split ';' | Where-Object { $_ })) { $a = @($a[0..($a.IndexOf('--') - 1)]) + @('--set', $kv) + @($a[$a.IndexOf('--')..($a.Count - 1)]); Say "env: $kv" }
     $before = @(Games | ForEach-Object Id)
     & "$Kit\vimp.exe" @a
     if ($LASTEXITCODE -ne 0) { throw "vimp play failed ($LASTEXITCODE)" }
