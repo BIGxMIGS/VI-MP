@@ -87,6 +87,9 @@ impl Acl {
     fn expand(&self, principal: &str) -> BTreeSet<String> {
         let mut set = BTreeSet::from([principal.to_string(), EVERYONE.to_string()]);
         let mut todo = vec![principal.to_string()];
+        if principal != EVERYONE {
+            todo.push(EVERYONE.to_string());
+        }
         while let Some(p) = todo.pop() {
             for (c, parent) in &self.inherits {
                 if *c == p && set.insert(parent.clone()) {
@@ -229,6 +232,21 @@ mod tests {
         a.remove_ace("player.3", "command.kick", false);
         assert!(a.check_any(&["player.3", "identifier.license:abc"], "command.kick"));
         assert!(!a.check_any::<&str>(&[], "command.kick"));
+    }
+
+    #[test]
+    fn everyone_inherits_its_groups_for_other_principals() {
+        let mut a = Acl::default();
+        a.add_principal(EVERYONE, "group.shared");
+        a.add_principal("group.shared", "group.parent");
+        a.add_principal("group.parent", EVERYONE);
+        a.add_ace("group.parent", "command.kick", false);
+        a.add_ace("group.shared", "chat.send", true);
+        a.add_ace("player.3", "command", true);
+        assert!(!a.check_any(&["player.3", "identifier.license:abc"], "command.kick"));
+        assert!(a.check_any(&["player.3"], "command.ban"));
+        assert!(a.check("player.3", "chat.send"));
+        assert!(a.check(EVERYONE, "chat.send"));
     }
 
     #[test]
