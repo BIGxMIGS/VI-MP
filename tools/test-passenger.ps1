@@ -28,12 +28,13 @@ param(
     [int]$StreamMB = 3072,
     [int]$WelcomeMinutes = 15,
     [int]$RunMinutes = 8,
+    [ValidateSet('larp', 'vodka')][string]$Runtime = 'larp',  # vodka: C:\Vodka\vodka-win64 (its mods backed up and put back)
     [string]$Env = ''   # more VIMP_ settings for the game, 'VIMP_FREEROAM_KILL=CBC14F15;VIMP_X=1'
 )
 $ErrorActionPreference = 'Stop'
 [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
 $Runs = 'C:\Projects\VIctory-runs'
-$Rt = "$Runs\larp-runtime"
+$Rt = if ($Runtime -eq 'vodka') { 'C:\Vodka\vodka-win64' } else { "$Runs\larp-runtime" }
 $Mods = "$Rt\mods"
 $Game = 'C:\filemanager\GTA6\game_scarlett_master.exe'
 $Lock = "$Runs\JUEGO-EN-USO.txt"
@@ -112,12 +113,30 @@ try {
     Say "server: pid $($server.Id), 127.0.0.1:$port"
     if (Test-Path $logFile) { $logFrom = (Get-Item $logFile).Length }
     $env:VIMP_DEV = '1'
-    if (Test-Path "$Kit\config.ini") { $env:VIMP_CONFIG = "$Kit\config.ini" }
     $pad = "$Out\pad.txt"
-    "# test-passenger: A every 5 s until the welcome" | Set-Content -Encoding ascii $pad
-    $a = @('play', "127.0.0.1:$port", '--name', $Player, '--no-install', '--game', $Game, '--cache', "$Rt\cache", '--log', "$Out\larp.log",
-        '--console', 's', '--controls', 'mnk', '--set', 'VIMP_DEV=1', '--set', "LARP_INPUT_SCRIPT=$pad", '--set', 'LARP_INPUT_LIVE=1',
-        '--', '--stream-budget', "$StreamMB")
+    if ($Runtime -eq 'vodka') {
+        # VODKA reads its input script once (no LARP_INPUT_LIVE): A every 5 s for the first 150 s, past the start screen.
+        "[vimp]`r`nlarp=$Rt\vodka.exe`r`ngame=$Game`r`nauto_update=off" | Set-Content -Encoding ascii "$Out\config.ini"
+        $env:VIMP_CONFIG = "$Out\config.ini"
+        # The test player's picture settings: no upscaler, no frame generation, 60 fps (ray tracing comes from VODKA's launcher).
+        $st = "$Rt\vimp\$Player\data\7952987A"
+        if (-not (Test-Path "$st\settings.ini")) {
+            New-Item -ItemType Directory -Force $st | Out-Null
+            "[picture]`r`nframe_rate = 60`r`nframe_generation = off`r`nupscaler = off`r`n" | Set-Content -Encoding ascii "$st\settings.ini"
+            Say "settings: $st\settings.ini (no upscaler, no frame generation, 60 fps)"
+        }
+        @('# test-passenger: A every 5 s for 150 s') + @(1..30 | ForEach-Object { '+5s press A' }) | Set-Content -Encoding ascii $pad
+        $a = @('play', "127.0.0.1:$port", '--name', $Player, '--no-install', '--game', $Game, '--log', "$Out\vodka.log",
+            '--set', 'VIMP_DEV=1', '--set', "LARP_INPUT_SCRIPT=$pad",
+            '--', '--stream-budget', "$StreamMB")
+    } else {
+        if (Test-Path "$Kit\config.ini") { $env:VIMP_CONFIG = "$Kit\config.ini" }
+        "# test-passenger: A every 5 s until the welcome" | Set-Content -Encoding ascii $pad
+        $a = @('play', "127.0.0.1:$port", '--name', $Player, '--no-install', '--game', $Game, '--cache', "$Rt\cache", '--log', "$Out\larp.log",
+            '--console', 's', '--controls', 'mnk', '--set', 'VIMP_DEV=1', '--set', "LARP_INPUT_SCRIPT=$pad", '--set', 'LARP_INPUT_LIVE=1',
+            '--', '--stream-budget', "$StreamMB")
+    }
+    $launchedAt = Get-Date
     foreach ($kv in ($Env -split ';' | Where-Object { $_ })) { $a = @($a[0..($a.IndexOf('--') - 1)]) + @('--set', $kv) + @($a[$a.IndexOf('--')..($a.Count - 1)]); Say "env: $kv" }
     $before = @(Games | ForEach-Object Id)
     & "$Kit\vimp.exe" @a
@@ -134,12 +153,13 @@ try {
     while (-not $welcome -and (Get-Date) -lt $deadline) {
         Start-Sleep 5
         if (-not (Alive)) { throw 'the game closed before the welcome' }
-        Add-Content -Encoding ascii $pad '+0s press A'; $presses++
+        if ($Runtime -ne 'vodka') { Add-Content -Encoding ascii $pad '+0s press A'; $presses++ }
         $welcome = (GameLog) -match 'welcome: we are player'
     }
     if (-not $welcome) { throw "no 'welcome: we are player' in $WelcomeMinutes min" }
     Say "welcome after $presses presses of A; 20 s for the world"
     Start-Sleep 20
+    if ($Runtime -eq 'vodka') { $left = 160 - ((Get-Date) - $launchedAt).TotalSeconds; if ($left -gt 0) { Say "the input script presses A until 150 s: $([int]$left) s more"; Start-Sleep ([int]$left) } }
     # 5. Per path, the bot and the variants.
     foreach ($path in $Paths) {
         $botOut = "$Out\bot-$path.log"
