@@ -59,6 +59,8 @@
 //                    minVimp, dependencies, installed, own, ensured }] })   installed: the version the hub put here, or null;
 //                    own: a folder of that name the hub did not put there (never replaced); ensured: in server.cfg's start list
 //                    { cmd: 'hub_install', name } (what it needs too, then ensured) | { cmd: 'hub_remove', name } (to a backup)
+//                    { cmd: 'hub_info', name } -> window.vimp.hubInfo({ name, error, readme, cover, screenshots, homepage }):
+//                    a resource's README and pictures, for its window. Pictures are paths on the hub, shown from `base`.
 //                    -> window.vimp.hubJob({ name, text, busy }) while it works, then a notice and window.vimp.hub(...)
 //                    { cmd: 'hub_open', name } opens its page on the hub (no name: the hub itself)
 //   News (vimp.app/news.json, cli/src/news.rs): { cmd: 'news', force } -> window.vimp.news({ off, tried, error,
@@ -460,7 +462,7 @@
         </div>
         <p>${esc(s.description || t(alive(s) ? 'detail.nodesc' : 'detail.noanswer'))}</p>
         ${s.otherVersion && s.version ? serverVersion(s) : ''}
-        ${res.length ? `<div><h3>${esc(t('detail.resources'))} <em>${res.length}</em></h3><div class="resources">${res.slice(0, 5).map((r) => `<span>${esc(r)}</span>`).join('')}${res.length > 5 ? `<span>+${res.length - 5}</span>` : ''}</div></div>` : ''}
+        ${res.length ? `<div><h3 class="${res.length > 5 ? 'res-h' : ''}" ${res.length > 5 ? 'data-resall' : ''}>${esc(t('detail.resources'))} <em>${res.length}</em></h3>${fiveResources(res)}</div>` : ''}
         ${shown.length ? `<div><h3>${esc(t('detail.playing'))}</h3><div class="who">${shown.map((p) => `<div>${esc(p.name)}${p.ping > 0 ? ` <span>${p.ping} ${esc(t('unit.ms'))}</span>` : ''}</div>`).join('')}${more > 0 ? `<div>${esc(tn('detail.more', more))}</div>` : ''}</div></div>` : ''}
       </div>
       <div class="enter">
@@ -729,6 +731,8 @@
     m.classList.toggle('only-settings', set); m.classList.toggle('only-host', host); m.classList.toggle('only-res', res || news);
     $('#settings').hidden = !set; $('#hostpage').hidden = !host; $('#resources').hidden = !res; $('#news').hidden = !news;
     if (!set && st.micOn) micTest(false);
+    if (st.hubOpen) closeHub();
+    if (st.resList) closeServerResources();
     drawNewsBadge(); drawNewsBar();
     // The News tab: what was not read yet shows as new while it is open, and counts as read from now on.
     if (news) { st.newsFresh = new Set(unread().map((i) => i.id)); markRead([...st.newsFresh]); drawNews(); send({ cmd: 'news', force: false }); return; }
@@ -835,6 +839,128 @@
     if (r.installed) return `<div class="btn2 install${busy}" data-hubin="${esc(r.name)}">${th('hub.update', { version: r.version })}</div><div class="btn2 sm ghost${busy}" data-hubrm="${esc(r.name)}">${esc(t('common.remove'))}</div>`;
     return `<div class="btn2 install${busy}" data-hubin="${esc(r.name)}">${esc(t('hub.install'))}</div>`;
   }
+  // A picture on the hub: `path` is one the host checked (hub::picture_path), `base` the hub it came from.
+  const hubPic = (path) => (path && st.hub && st.hub.base ? st.hub.base + path : '');
+  // The resource's initials, under its cover (and in its place when it has none or it does not load).
+  const initials = (r) => (r.title || r.name).replace(/^VI:?MP\s+/i, '').split(/[\s_-]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+  const hubCover = (r) => `<div class="hub-cover ${r.official ? 'official' : r.personal ? 'personal' : 'server'}"><span>${esc(initials(r))}</span>${r.cover
+    ? `<img src="${esc(hubPic(r.cover))}" alt="" loading="lazy" onerror="this.remove()">` : ''}</div>`;
+
+  // A resource's window: its pictures, what it is, its README (in the launcher's language when it has one) and
+  // the same Install button as its card. st.hubOpen is its name; st.hubInfo[name] what the hub said of it.
+  function openHub(name) {
+    st.hubOpen = name; st.hubShot = 0;
+    st.hubInfo = st.hubInfo || {};
+    if (!st.hubInfo[name] || st.hubInfo[name].error) { st.hubInfo[name] = { loading: true }; send({ cmd: 'hub_info', name }); }
+    $('#hubbox').hidden = false;
+    drawHubBox();
+  }
+  function closeHub() { st.hubOpen = null; $('#hubbox').hidden = true; $('#hubbox').innerHTML = ''; }
+  function drawHubBox() {
+    const box = $('#hubbox');
+    const r = st.hubOpen && st.hub && st.hub.resources.find((x) => x.name === st.hubOpen);
+    if (!r) { if (st.hubOpen) closeHub(); return; }
+    const info = (st.hubInfo || {})[r.name] || {};
+    const pics = [r.cover || info.cover, ...(info.screenshots || [])].filter(Boolean).map(hubPic);
+    const at = Math.min(st.hubShot || 0, Math.max(0, pics.length - 1));
+    const readme = info.loading ? `<div class="hub-readme muted">${esc(t('hub.info.loading'))}</div>`
+      : info.error ? `<div class="hub-readme muted">${th('hub.info.err', { error: info.error })}</div>`
+      : info.readme ? `<div class="hub-readme">${mdLite(pickLanguage(info.readme))}</div>` : '';
+    box.innerHTML = `<div class="modal-card hub-modal" role="dialog" aria-label="${esc(r.title)}">
+      <div class="hub-x" data-hubclose title="${esc(t('common.close'))}">✕</div>
+      ${pics.length ? `<div class="hub-gallery"><div class="hub-shot"><img src="${esc(pics[at])}" alt="${esc(r.title)}"></div>
+        ${pics.length > 1 ? `<div class="hub-thumbs">${pics.map((p, i) => `<div class="${i === at ? 'on' : ''}" data-hubshot="${i}"><img src="${esc(p)}" alt="" loading="lazy"></div>`).join('')}</div>` : ''}</div>`
+        : hubCover(r)}
+      <div class="hub-tags"><span class="tag ${r.personal ? 'personal' : 'server'}">${esc(t(r.personal ? 'tag.personal' : 'tag.server'))}</span>${r.official ? `<span class="tag official">${esc(t('tag.official'))}</span>` : ''}${r.ensured ? `<span class="tag" title="${esc(t('tag.ensured.title'))}">${esc(t('tag.ensured'))}</span>` : ''}</div>
+      <h3>${esc(r.title)}</h3>
+      <p>${esc(r.summary)}</p>
+      <div class="hub-meta"><span>v${esc(r.version)}</span><span>${kb(r.size)}</span><span>${esc(tn('hub.downloads', r.downloads))}</span>${r.dependencies.length ? `<span title="${esc(t('hub.deps.title'))}">${th('hub.deps', { list: r.dependencies.join(', ') })}</span>` : ''}</div>
+      <div class="hub-act">${hubButton(r)}<a class="hub-page" data-hubpage="${esc(r.name)}" title="${esc(t('hub.page.title'))}">${esc(t('hub.page'))} ↗</a></div>
+      ${readme}
+    </div>`;
+  }
+  // A README written in several languages ("## English", "## Español"...): the launcher's own, else English, else all.
+  const LANG_HEADINGS = { en: 'english', es: 'español', 'pt-BR': 'português', fr: 'français', de: 'deutsch' };
+  function pickLanguage(md) {
+    const parts = md.split(/\n(?=## )/);
+    const head = (p) => (p.match(/^## (.+)/) || [])[1]?.trim().toLowerCase() || '';
+    const known = Object.values(LANG_HEADINGS);
+    if (parts.filter((p) => known.includes(head(p))).length < 2) return md;
+    const want = LANG_HEADINGS[document.documentElement.lang] || 'english';
+    const pick = parts.find((p) => head(p) === want) || parts.find((p) => head(p) === 'english');
+    // The title and what comes after the languages (License...) stay; the line of language links goes.
+    const rest = parts.filter((p) => !known.includes(head(p)) && /^## /.test(p));
+    return [pick.replace(/^## .+\n/, ''), ...rest].join('\n');
+  }
+  // Markdown, the little a README needs: headings, lists, code, quotes, tables, **bold**, *italics*, `code`, links
+  // (their text: the launcher opens no address from a README). Everything is escaped first; pictures are left out.
+  function mdLite(md) {
+    const inline = (x) => esc(x)
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+      .replace(/(^|[^*\w])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>')
+      .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<u title="$2">$1</u>');
+    const out = []; let list = null, para = [], code = null, table = null;
+    const flush = () => {
+      if (para.length) { out.push(`<p>${inline(para.join(' '))}</p>`); para = []; }
+      if (list) { out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`); list = null; }
+      if (table) { out.push(`<table>${table.map((row, i) => `<tr>${row.map((c) => `<${i ? 'td' : 'th'}>${inline(c)}</${i ? 'td' : 'th'}>`).join('')}</tr>`).join('')}</table>`); table = null; }
+    };
+    for (const line of md.replace(/\r/g, '').split('\n')) {
+      if (code !== null) { if (/^```/.test(line)) { out.push(`<pre>${esc(code.join('\n'))}</pre>`); code = null; } else code.push(line); continue; }
+      if (/^```/.test(line)) { flush(); code = []; continue; }
+      let m;
+      if ((m = line.match(/^(#{1,6})\s+(.*)/))) { flush(); out.push(`<h${Math.min(6, m[1].length + 3)}>${inline(m[2])}</h${Math.min(6, m[1].length + 3)}>`); continue; }
+      if ((m = line.match(/^\s*([-*]|\d+\.)\s+(.*)/))) {
+        const tag = /\d/.test(m[1]) ? 'ol' : 'ul';
+        if (para.length || (list && list.tag !== tag) || table) flush();
+        list = list || { tag, items: [] }; list.items.push(m[2]); continue;
+      }
+      if (/^\s*\|.*\|\s*$/.test(line)) {
+        if (para.length || list) flush();
+        const cells = line.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+        if (cells.every((c) => /^:?-{2,}:?$/.test(c))) continue;
+        (table = table || []).push(cells); continue;
+      }
+      if ((m = line.match(/^>\s?(.*)/))) { flush(); out.push(`<blockquote>${inline(m[1])}</blockquote>`); continue; }
+      if (!line.trim()) { flush(); continue; }
+      if (list && /^\s{2,}\S/.test(line)) { list.items[list.items.length - 1] += ` ${line.trim()}`; continue; }
+      if (list || table) flush();
+      para.push(line.trim());
+    }
+    if (code !== null) out.push(`<pre>${esc(code.join('\n'))}</pre>`);
+    flush();
+    return out.join('');
+  }
+
+  // Every resource a server has, in a window of its own: the side panel shows five.
+  function openServerResources(list, name) {
+    st.resList = { list, name, q: '' };
+    $('#resbox').hidden = false;
+    drawServerResources();
+    setTimeout(() => { const i = $('#res-q'); if (i) i.focus(); }, 0);
+  }
+  function drawServerResources(keepInput) {
+    const box = $('#resbox'); const d = st.resList; if (!d) return;
+    const q = d.q.trim().toLowerCase();
+    const shown = d.list.filter((r) => !q || r.toLowerCase().includes(q));
+    const body = shown.length ? shown.map((r) => `<span>${esc(r)}</span>`).join('') : `<em>${esc(t('empty.nomatch'))}</em>`;
+    if (keepInput && $('#res-list')) { $('#res-list').innerHTML = body; $('#res-count').textContent = d.q ? `${shown.length} / ${d.list.length}` : String(d.list.length); return; }
+    box.innerHTML = `<div class="modal-card res-modal" role="dialog">
+      <div class="hub-x" data-resclose title="${esc(t('common.close'))}">✕</div>
+      <h3>${esc(t('detail.resources'))} <em id="res-count">${d.list.length}</em></h3>
+      <p>${esc(d.name)}</p>
+      ${d.list.length > 12 ? `<label class="field"><input id="res-q" placeholder="${esc(t('res.search'))}" spellcheck="false"></label>` : ''}
+      <div class="resources res-all" id="res-list">${body}</div>
+    </div>`;
+    const i = $('#res-q'); if (i) i.addEventListener('input', (e) => { d.q = e.target.value; drawServerResources(true); });
+  }
+  function closeServerResources() { st.resList = null; $('#resbox').hidden = true; $('#resbox').innerHTML = ''; }
+  // The first five of a server's resources, and "+N" that opens them all.
+  const fiveResources = (res) => `<div class="resources">${res.slice(0, 5).map((r) => `<span>${esc(r)}</span>`).join('')}${res.length > 5
+    ? `<span class="more" data-resall title="${esc(t('res.all'))}">+${res.length - 5}</span>` : ''}</div>`;
+
   function drawHubGrid() {
     const grid = $('#hub-grid'); if (!grid) return;
     const d = st.hub;
@@ -844,12 +970,15 @@
     const keep = { all: () => true, official: (r) => r.official, server: (r) => !r.personal, personal: (r) => r.personal, installed: (r) => !!r.installed }[k];
     const rows = d.resources.filter(keep).filter((r) => !q || [r.name, r.title, r.summary, ...r.tags].join(' ').toLowerCase().includes(q));
     const err = d.error ? `<div class="hub-err">${th('hub.err', { error: d.error })}${d.resources.length ? ` ${esc(t('hub.err.last'))}` : ''}</div>` : '';
-    grid.innerHTML = err + (rows.length ? rows.map((r) => `<div class="hub-card">
+    grid.innerHTML = err + (rows.length ? rows.map((r) => `<div class="hub-card" data-hubopen="${esc(r.name)}" title="${esc(t('hub.more'))}">
+        ${hubCover(r)}
+        <div class="hub-body">
         <div class="hub-tags"><span class="tag ${r.personal ? 'personal' : 'server'}">${esc(t(r.personal ? 'tag.personal' : 'tag.server'))}</span>${r.official ? `<span class="tag official">${esc(t('tag.official'))}</span>` : ''}${r.ensured ? `<span class="tag" title="${esc(t('tag.ensured.title'))}">${esc(t('tag.ensured'))}</span>` : ''}</div>
         <h3>${esc(r.title)}</h3>
         <p>${esc(r.summary)}</p>
         <div class="hub-meta"><span>v${esc(r.version)}</span><span>${kb(r.size)}</span><span>${esc(tn('hub.downloads', r.downloads))}</span>${r.dependencies.length ? `<span title="${esc(t('hub.deps.title'))}">${th('hub.deps', { list: r.dependencies.join(', ') })}</span>` : ''}</div>
         <div class="hub-act">${hubButton(r)}<a class="hub-page" data-hubpage="${esc(r.name)}" title="${esc(t('hub.page.title'))}">${esc(t('hub.page'))} ↗</a></div>
+        </div>
       </div>`).join('') : `<div class="empty"><b>${esc(t(d.resources.length ? 'empty.nomatch' : 'hub.none'))}</b>${d.resources.length ? esc(t('hub.nomatch.sub')) : ''}</div>`);
     where.innerHTML = th('hub.where', { server: d.resdir, personal: d.personal });
   }
@@ -1214,7 +1343,7 @@
           <div><small>${esc(t('join.phase'))}</small><b style="font-size:22px">${esc(joinMode())}</b></div>
         </div>
         <p>${esc(st.join.sub || step)}</p>
-        ${res.length ? `<div><h3>${esc(t('detail.resources'))}</h3><div class="resources">${res.slice(0, 5).map((r) => `<span>${esc(r)}</span>`).join('')}${res.length > 5 ? `<span>+${res.length - 5}</span>` : ''}</div></div>` : ''}
+        ${res.length ? `<div><h3>${esc(t('detail.resources'))}</h3>${fiveResources(res)}</div>` : ''}
         <div><h3>${esc(t('join.log'))}</h3><div class="join-log">${log.length ? log.map((l, i) => `<div class="${i === log.length - 1 ? 'cur' : ''}">${esc(l)}</div>`).join('') : `<div class="cur">${esc(t('join.waiting'))}</div>`}</div></div>
         <div class="join-bar"><div class="slots"><i style="width:${pct}%"></i></div></div>
       </div>
@@ -1359,6 +1488,18 @@
       return;
     }
     if (tg.closest('#s-setup') || tg.closest('#f-setup')) return openSetup(true);
+    // A server's resources window: ✕ or a click outside it closes it.
+    if (!$('#resbox').hidden) { if (tg.closest('[data-resclose]') || !tg.closest('.modal-card')) closeServerResources(); return; }
+    // "+N" (or the heading) under a server's resources: all of them.
+    if (tg.closest('[data-resall]')) {
+      const s = tg.closest('#joinflow') ? st.join : st.servers.find((x) => x.id === st.sel);
+      if (s) return openServerResources((s.resources || []).filter(Boolean), s.server || s.name || '');
+    }
+    // A resource's window: ✕ or a click outside closes it, a thumbnail shows its picture; its buttons go on below.
+    if (!$('#hubbox').hidden) {
+      if (tg.closest('[data-hubclose]') || !tg.closest('.modal-card')) return closeHub();
+      const sh = tg.closest('[data-hubshot]'); if (sh) { st.hubShot = Number(sh.dataset.hubshot); return drawHubBox(); }
+    }
     // Direct connect's window: its two buttons, or a click outside the card closes it.
     if (!$('#directbox').hidden) {
       if (tg.closest('#direct-go')) return direct();
@@ -1399,6 +1540,8 @@
       const inst = tg.closest('[data-hubin]:not(.busy)');
       if (inst) { st.hubJob = { name: inst.dataset.hubin, text: t('hub.downloading') }; drawHubGrid(); return send({ cmd: 'hub_install', name: inst.dataset.hubin }); }
       const rm = tg.closest('[data-hubrm]:not(.busy)'); if (rm) return send({ cmd: 'hub_remove', name: rm.dataset.hubrm });
+      if (tg.closest('.hub-act')) return;
+      const op = tg.closest('[data-hubopen]'); if (op) return openHub(op.dataset.hubopen);
     }
     if (st.view === 'host') {
       const f = st.hf;
@@ -1486,6 +1629,14 @@
     if (st.setup) { if (e.key === 'Enter') { e.preventDefault(); suNext(); } return; }
     if (e.ctrlKey && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); return; }
     if (!$('#directbox').hidden) { if (e.key === 'Enter') direct(); if (e.key === 'Escape') toggleDirect(false); return; }
+    if (!$('#resbox').hidden) { if (e.key === 'Escape') closeServerResources(); return; }
+    if (!$('#hubbox').hidden) {
+      const info = (st.hubInfo || {})[st.hubOpen] || {}, r = st.hub && st.hub.resources.find((x) => x.name === st.hubOpen);
+      const n = [r && r.cover, ...(info.screenshots || [])].filter(Boolean).length;
+      if (e.key === 'Escape') closeHub();
+      else if (n > 1 && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) { st.hubShot = ((st.hubShot || 0) + (e.key === 'ArrowRight' ? 1 : -1) + n) % n; drawHubBox(); }
+      return;
+    }
     if (e.key === 'Escape' && !$('#modemenu').hidden) { toggleModes(false); return; }
     if (e.target.id === 'new-profile') {
       if (e.key === 'Enter' && e.target.value.trim()) { send({ cmd: 'profile', name: e.target.value.trim() }); $('#profiles').hidden = true; }
@@ -1639,8 +1790,14 @@
       if (!d.busy) st.hubJob = null;
       const r = $('#hub-refresh'); if (r) r.classList.remove('busy');
       if (st.view === 'resources') drawHubGrid();
+      if (st.hubOpen) drawHubBox();
     },
-    hubJob(j) { st.hubJob = j.busy ? j : null; if (st.view === 'resources') drawHubGrid(); },
+    hubJob(j) { st.hubJob = j.busy ? j : null; if (st.view === 'resources') drawHubGrid(); if (st.hubOpen) drawHubBox(); },
+    hubInfo(i) {
+      st.hubInfo = st.hubInfo || {};
+      st.hubInfo[i.name] = i;
+      if (st.hubOpen === i.name) drawHubBox();
+    },
     news(d) {
       st.news = d;
       const r = $('#news-refresh'); if (r) r.classList.remove('busy');
@@ -1793,7 +1950,7 @@
     if (!st.sampleHub) {
       const r = (x) => ({ personal: false, official: false, downloads: 0, tags: [], dependencies: [], minVimp: '', installed: null, own: false, ensured: false, size: 120000, ...x });
       st.sampleHub = { base: 'https://resources.vimp.app', tried: true, error: null, busy: false, current: '0.2.9-beta.6', resdir: 'C:\\Users\\you\\AppData\\Roaming\\ViMP\\server\\resources', personal: 'C:\\Users\\you\\AppData\\Roaming\\ViMP\\personal', resources: [
-        r({ name: 'vimp-speedometer', title: 'Speedometer', kind: 'server', summary: 'A sports car speedometer: speed, revs, gear and the car\'s health, bottom right.', official: true, downloads: 412, tags: ['hud'], version: '1.0.3', installed: '1.0.2', ensured: true }),
+        r({ name: 'vimp-speedometer', title: 'Speedometer', kind: 'server', summary: 'A sports car speedometer: speed, revs, gear and the car\'s health, bottom right.', official: true, downloads: 412, tags: ['hud'], version: '1.0.5', installed: '1.0.2', ensured: true, cover: '/media/vimp-speedometer/1.0.5/cover.webp' }),
         r({ name: 'oxmysql', title: 'oxmysql', kind: 'server', summary: 'oxmysql\'s API over VI:MP\'s built-in database: ESX and QBCore resources save without a MySQL server.', official: true, downloads: 380, tags: ['database'], version: '2.0.0-vimp', installed: '2.0.0-vimp', ensured: true }),
         r({ name: 'vimp-trainer', title: 'Trainer', kind: 'server', summary: 'Spawn cars, change the weather and the time, teleport: for your own test server.', official: true, downloads: 290, version: '1.1.0' }),
         r({ name: 'car-dealer', title: 'Car Dealer', kind: 'server', summary: 'Buy and sell cars at Vice City\'s dealerships, saved in the database.', downloads: 57, tags: ['economy'], version: '0.4.1', dependencies: ['oxmysql'] }),
@@ -1805,6 +1962,12 @@
     const h = st.sampleHub;
     const find = (n) => h.resources.find((x) => x.name === n);
     if (m.cmd === 'hub') setTimeout(() => window.vimp.hub(h), 300);
+    else if (m.cmd === 'hub_info') {
+      const x = find(m.name) || {};
+      setTimeout(() => window.vimp.hubInfo({ name: m.name, error: null, cover: x.cover || '', homepage: '',
+        screenshots: m.name === 'vimp-speedometer' ? ['/media/vimp-speedometer/1.0.5/shot-1.webp'] : [],
+        readme: `# ${x.title}\n\n[English](#english) · [Español](#español)\n\n## English\n\n${x.summary}\n\n**Install**\n\n\`\`\`cfg\nensure ${m.name}\n\`\`\`\n\n- Works with \`oxmysql\`\n- Set it in *server.cfg*\n\n## Español\n\nEn español: ${x.summary}\n\n- Funciona con \`oxmysql\`\n\n## License\n\nMIT` }), 400);
+    }
     else if (m.cmd === 'hub_install') {
       const x = find(m.name); if (!x) return true;
       h.busy = true; window.vimp.hubJob({ name: m.name, text: `Installing ${x.title} ${x.version}…`, busy: true });

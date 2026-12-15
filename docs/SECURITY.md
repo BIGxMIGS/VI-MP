@@ -78,6 +78,17 @@ in `server.cfg`); versions without it never contact the masterlist.
   tab, those requests stop.
 - `masterlist` in `config.ini` changes the address: another `https://` list, or a `file://` one, which keeps the
   window off the Internet for this.
+
+#### Resources (resources.vimp.app)
+
+- The Resources tab asks `https://resources.vimp.app/api/catalog` (through `curl.exe`, as above) when you open it,
+  on Refresh, and when the last list is 5 minutes old; opening a resource's window asks
+  `/api/resources/<name>` for its README and screenshots (`cli/src/hub.rs`). Nothing is sent but the request.
+- The page shows the resources' pictures straight from the hub. The launcher takes a picture only as
+  `/media/<name>/<version>/<cover or shot-N>.<png, jpg or webp>` for that resource (`picture_path`), so it loads
+  pictures from the hub and from no other address. A README is shown as text with simple formatting: its links are
+  not opened and its pictures are left out.
+- `resources_hub` in `config.ini` changes the address (another `https://` hub, or one on this PC).
 - **A server you host** contacts the masterlist only with `sv_master 1` in `server.cfg`, which is off by default
   (`server/src/master.rs`). It then posts, at start and about once a minute (sooner, but no more than every
   15 seconds, if the masterlist asks for it), `https://masterlist.vimp.app/heartbeat` with exactly six fields:
@@ -236,7 +247,8 @@ This is not anti-cheat: someone with full control of the PC can edit or replace 
 - **No writes to `Program Files` or Windows' folders** (unless your game layer itself is installed there).
 - **No telemetry**: the only Internet addresses it contacts by itself are GitHub, for updates (turn them off with
   `auto_update off`), and, in versions with the public server list, `masterlist.vimp.app` and the servers it lists
-  (see [Public server list](#public-server-list-masterlist)).
+  (see [Public server list](#public-server-list-masterlist)), and `resources.vimp.app` while the Resources tab is open
+  (see [Resources](#resources-resourcesvimpapp)).
 - **No packers.** The programs are plain Rust and C++ builds (no UPX or other compression or obfuscation), with a
   version resource you can see in Properties > Details.
 
