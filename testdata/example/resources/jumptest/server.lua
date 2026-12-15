@@ -46,15 +46,7 @@ local function nextRound()
     end)
 end
 
-RegisterCommand('jumptest', function(src, args)
-    local tester = src
-    if src == 0 then
-        tester = tonumber(table.remove(args, 1) or '')
-        if not tester or not GetPlayerName(tester) then
-            return print('from the console: jumptest <player id> [styles...]')
-        end
-    end
-    if args[1] == 'stop' then return finish('stopped') end
+local function start(tester, args)
     local bot = findBot()
     if not bot then
         return say(tester, 'no bot: start `vimp-bot --jumptest --server <this server>` first (it joins as jumpbot)')
@@ -69,6 +61,47 @@ RegisterCommand('jumptest', function(src, args)
     run = { tester = tester, bot = bot, styles = styles, i = 0 }
     say(tester, ('%d style(s): %s. Stand still and look at the bot (5 m in front of you).'):format(#styles, table.concat(styles, ', ')))
     nextRound()
+end
+
+-- For unattended runs: `set jumptest_auto "5 15"` starts the test by itself once a player (not a bot) and the bot
+-- have both been in for jumptest_auto_wait seconds (default 30), once per server start.
+CreateThread(function()
+    local styles = GetConvar('jumptest_auto', '')
+    if styles == '' then return end
+    local wait = tonumber(GetConvar('jumptest_auto_wait', '30')) or 30
+    local since = nil
+    while true do
+        Wait(1000)
+        local tester
+        for _, p in ipairs(GetPlayers()) do
+            local n = GetPlayerName(p)
+            if n and not n:lower():find('^jumpbot') then tester = tonumber(p) break end
+        end
+        if tester and findBot() then
+            since = since or GetGameTimer()
+            if GetGameTimer() - since >= wait * 1000 then
+                print('jumptest_auto: starting for player ' .. tester)
+                local args = {}
+                for a in styles:gmatch('%S+') do args[#args + 1] = a end
+                start(tester, args)
+                return
+            end
+        else
+            since = nil
+        end
+    end
+end)
+
+RegisterCommand('jumptest', function(src, args)
+    local tester = src
+    if src == 0 then
+        tester = tonumber(table.remove(args, 1) or '')
+        if not tester or not GetPlayerName(tester) then
+            return print('from the console: jumptest <player id> [styles...]')
+        end
+    end
+    if args[1] == 'stop' then return finish('stopped') end
+    start(tester, args)
 end, false)
 
 RegisterNetEvent('jumptest:jump', function(kind, n, height)

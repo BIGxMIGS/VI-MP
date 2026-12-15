@@ -17,3 +17,6 @@ same from inside the client. When it ends, jumps are played your own way again.
 
 Styles (client `jump_mode` ways): 5 follow the sender's height (default), 15 `TASK_JUMP` with no clearing,
 6 `TASK_CLIMB`, 9 `TASK_CLIMB` and follow the height, 8 `_TASK_JUMP_2` and follow the height.
+
+Unattended: `set jumptest_auto "5 15 6 9 8"` (and optionally `set jumptest_auto_wait 30`) in `server.cfg` starts the
+test by itself once a player and the bot have both been in that many seconds (once per server start).
