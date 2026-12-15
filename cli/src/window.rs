@@ -1347,6 +1347,15 @@ struct Host {
 }
 
 /// No game of ours, or one we stopped following.
+/// What `vimp play` left: whether it ended well, and what it said on stderr (or why it was stopped).
+struct PlayOut {
+    success: bool,
+    stderr: String,
+}
+
+/// How long `vimp play` may say nothing before the launcher stops it (its data copy says something every 2 s).
+const PLAY_STALL: Duration = Duration::from_secs(240);
+
 const STAGE_NONE: u8 = 0;
 /// Connect was pressed: resources, the client, `vimp play`.
 const STAGE_LAUNCHING: u8 = 1;
@@ -2502,15 +2511,18 @@ impl Host {
             me.notice("info", &format!("Starting the game on {addr} as {name}..."));
             log.push("Starting vimp play…".into());
             me.join_progress("Installing mods", &format!("Joining {label}"), 0.86, &log);
-            let out = Command::new(std::env::current_exe().unwrap_or_else(|_| exe_dir().join("vimp.exe")))
+            let child = Command::new(std::env::current_exe().unwrap_or_else(|_| exe_dir().join("vimp.exe")))
                 .args(["play", &addr, "--name", &name])
                 .args(password.iter().flat_map(|p| ["--password".to_string(), p.clone()]))
                 .args(known.then_some("--known-server"))
                 .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
                 .creation_flags(CREATE_NO_WINDOW)
-                .output();
+                .spawn();
+            let out = child.map_err(|e| e.to_string()).and_then(|c| me.follow_play(c, label, &mut log));
             match out {
-                Ok(o) if o.status.success() => {
+                Ok(o) if o.success => {
                     log.push("Game process started".into());
                     *me.playing.lock().unwrap_or_else(|e| e.into_inner()) =
                         Some(Playing { addr: addr.clone(), name: server_label.clone(), since: now_ms() / 1000, started: Instant::now() });
@@ -2524,8 +2536,7 @@ impl Host {
                     return;
                 }
                 Ok(o) => {
-                    let err = String::from_utf8_lossy(&o.stderr);
-                    let err = err.trim().trim_start_matches("vimp: ");
+                    let err = o.stderr.trim().trim_start_matches("vimp: ");
                     me.notice("bad", if err.is_empty() { "vimp play failed" } else { err });
                 }
                 Err(e) => me.notice("bad", &format!("cannot run vimp play: {e}")),
@@ -2534,6 +2545,80 @@ impl Host {
             me.set_session(STAGE_NONE, "", "");
             let _ = me.refresh.send(());
         });
+    }
+
+    /// Waits for `vimp play` (the child) to end, showing each line it says in the join panel as it says it: the
+    /// first start with a player name copies the game's data folder, which can take minutes, and the panel stood
+    /// at 86 % with nothing to say meanwhile. A child that says nothing for `PLAY_STALL` is stopped and the panel
+    /// says what it did last. Not to the end of its output: a process it started that kept the pipe would hold it.
+    fn follow_play(&self, mut child: Child, label: &str, log: &mut Vec<String>) -> Result<PlayOut, String> {
+        use std::io::{BufRead, BufReader, Read};
+        let (tx, rx) = channel::<String>();
+        if let Some(out) = child.stdout.take() {
+            std::thread::spawn(move || {
+                for line in BufReader::new(out).lines() {
+                    let Ok(line) = line else { break };
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        let (etx, erx) = channel::<String>();
+        if let Some(mut e) = child.stderr.take() {
+            std::thread::spawn(move || {
+                let mut buf = String::new();
+                let _ = e.read_to_string(&mut buf);
+                let _ = etx.send(buf);
+            });
+        }
+        let mut last = Instant::now();
+        let mut said = String::new();
+        let status = loop {
+            if let Ok(line) = rx.recv_timeout(Duration::from_millis(250)) {
+                last = Instant::now();
+                self.play_line(line, label, &mut said, log);
+                continue;
+            }
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) => {}
+                Err(e) => return Err(format!("cannot watch vimp play: {e}")),
+            }
+            if last.elapsed() >= PLAY_STALL {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok(PlayOut {
+                    success: false,
+                    stderr: format!(
+                        "vimp play said nothing for {} s and was stopped. Last: {}. Try again; if it stops at the same place, \
+                         send vimp-launcher.log and the vimp-play log from the game layer's folder.",
+                        PLAY_STALL.as_secs(),
+                        if said.is_empty() { "nothing yet" } else { said.as_str() }
+                    ),
+                });
+            }
+        };
+        // What it said just before it ended.
+        while let Ok(line) = rx.recv_timeout(Duration::from_millis(100)) {
+            self.play_line(line, label, &mut said, log);
+        }
+        let stderr = erx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
+        Ok(PlayOut { success: status.success(), stderr })
+    }
+
+    /// One line `vimp play` said: in the join panel's log, and as what it is doing now.
+    fn play_line(&self, line: String, label: &str, said: &mut String, log: &mut Vec<String>) {
+        let line = line.trim();
+        if line.is_empty() {
+            return;
+        }
+        *said = line.to_string();
+        log.push(line.to_string());
+        if log.len() > 40 {
+            log.drain(..log.len() - 40);
+        }
+        self.join_progress("Installing mods", &format!("{label}: {line}"), 0.86, log);
     }
 
     /// The page's session line: the stage of the game we started, on which server. STAGE_NONE: none.
