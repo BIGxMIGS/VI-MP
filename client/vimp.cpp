@@ -7507,6 +7507,7 @@ void observeStep(Ped me, uint64_t now) {
 #include "freeroam.h"
 #include "population.h"
 #include "clearworld.h"
+#include "mapreveal.h"
 #include "pausekeep.h"
 // The entity of a vehicle of this game that the others see too (ours, shared traffic, a remote's copy). shared: it
 // is one of those; 0 with shared: its CLAIM has no answer yet. Defined after trafficsync.h.
@@ -7709,6 +7710,7 @@ void tickBody() {
     playerModelKeep(me, now);
     population::step(me, now);
     clearworld::step(me, now);
+    mapreveal::step(me, now);
     npcsync::step(me, now);
     carry::step(me, now);
     gearsync::step(me, g_heldItem, now);
