@@ -19,9 +19,13 @@ has, in a window of its own over the game (decision of 2026-12-10, see FIVEM-COM
 2. When such a resource starts, vimp.asi (`client/nui.cpp`) starts `vimp.exe nui` once: the `vimp.exe` that started
    the game says where it is (`VIMP_NUI_HOST`; `nui_host` in `vimp.ini` also works). It listens on a free local
    port and hands it over with the game's window.
-3. `vimp nui` (`cli/src/nui.rs`) opens a borderless, transparent window owned by the game's window, on top of its
-   client area, which it follows at ~30 Hz. Each resource's page runs as a cross-origin iframe of one root page
-   (`http://nui.localhost/`), served from memory at its own FiveM-compatible origin
+3. `vimp nui` (`cli/src/nui.rs`) opens a borderless, transparent, topmost window over the game's client area,
+   which it follows at ~30 Hz. The window has no owner (issue #83): owned by the game's window from another
+   process, it tied the two programs' input together and the game could hang as "not responding". It is shown only
+   while the game is the program in use (not minimized, and the game or a focused page is the foreground window),
+   hidden on alt-tab to anything else, and raised back to the top only when another program's topmost window
+   covers it. Each change is logged (`window shown: ...` / `window hidden: ...`). Each resource's page runs as a
+   cross-origin iframe of one root page (`http://nui.localhost/`), served from memory at its own FiveM-compatible origin
    `https://cfx-nui-<resource>/<file>` via WebView2's `WebResourceRequested` interceptor (with `http://nui.localhost/<resource>/<file>`
    kept as a fallback). This gives each resource isolated `localStorage`/`sessionStorage`/`IndexedDB`,
    root-relative paths (`/assets/...`), HTTP Range requests (`206 Partial Content`) for `<audio>`/`<video>`,
