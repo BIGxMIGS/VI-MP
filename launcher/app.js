@@ -193,11 +193,12 @@
   // A server's mode: [its name, its css class]. The three known ones are translated; any other is shown as it comes.
   const modeOf = (k) => (['rp', 'free', 'races'].includes(k) ? [t(`mode.${k}`), k] : [k || '', '']);
   // [id, filter]: the label is t('filter.<id>').
-  const FILTERS = [
-    ['all', () => true], ['rp', (s) => s.mode === 'rp'], ['free', (s) => s.mode === 'free'],
-    ['races', (s) => s.mode === 'races'], ['room', (s) => s.players < s.slots],
-    ['open', (s) => !s.locked],
-  ];
+  // The Mode column's menu. st.filter is a mode ('all', one of MODES or any other mode a server announces);
+  // st.room and st.open are the two switches under it (has room, no password).
+  const MODES = ['rp', 'free', 'races'];
+  const TOGGLES = [['room', (s) => s.players < s.slots], ['open', (s) => !s.locked]];
+  const byMode = (m) => (m === 'all' ? () => true : (s) => (s.mode || '') === m);
+  const byToggles = (s) => TOGGLES.every(([k, f]) => !st[k] || f(s));
   // Servers' tabs: by where a server comes from (Public, Added, Local), then your own lists (Favorites,
   // Recent). A server can be in more than one (a public server you also added and starred).
   // [id, filter]: the label is t('source.<id>').
@@ -239,38 +240,55 @@
   };
 
   function visible() {
-    const f = FILTERS.find((x) => x[0] === st.filter)[1];
     const q = st.q.trim().toLowerCase();
     return st.servers
       .filter(inView)
-      .filter(f)
+      .filter(byMode(st.filter))
+      .filter(byToggles)
       .filter((s) => !q || [s.name, s.sub, s.addr, ...(s.resources || [])].join(' ').toLowerCase().includes(q))
-      .sort((a, b) => alive(b) - alive(a) || !!b.official - !!a.official || !!b.fav - !!a.fav || b.players - a.players);
+      .sort((a, b) => alive(b) - alive(a) || bySort(a, b) || !!b.official - !!a.official || !!b.fav - !!a.fav || b.players - a.players);
   }
+  // A click on Players or Ping sorts by it (players most first, ping lowest first), a second click turns it round,
+  // a third goes back to the usual order. Servers that do not answer stay at the bottom either way.
+  const SORTS = { players: (a, b) => b.players - a.players, ping: (a, b) => (a.ping ?? 1e9) - (b.ping ?? 1e9) };
+  const bySort = (a, b) => (st.sort ? SORTS[st.sort](a, b) * (st.sortRev ? -1 : 1) : 0);
+  const cycleSort = (k) => {
+    if (st.sort !== k) { st.sort = k; st.sortRev = false; } else if (!st.sortRev) st.sortRev = true; else st.sort = null;
+    drawList();
+  };
+  const drawSortHeads = () => document.querySelectorAll('th[data-sort]').forEach((h) => {
+    h.classList.toggle('sorted', st.sort === h.dataset.sort);
+    h.classList.toggle('rev', st.sort === h.dataset.sort && !!st.sortRev);
+  });
 
   function drawList() {
     const rows = visible();
     if (!rows.some((s) => s.id === st.sel)) st.sel = rows.length ? rows[0].id : null;
     const inAdded = st.view === 'all' && st.src === 'added';
-    $('#rows').innerHTML = rows.map((s) => {
+    const firstDead = rows.findIndex((s) => !alive(s));
+    const dead = firstDead < 0 ? 0 : rows.length - firstDead;
+    $('#rows').innerHTML = rows.map((s, i) => {
       const m = modeOf(s.mode);
-      const full = s.players >= s.slots;
+      const full = alive(s) && s.players >= s.slots;
+      // A line above the servers that do not answer, when some do.
+      const gap = i === firstDead && i > 0 ? `<tr class="gap"><td colspan="6">${esc(t('list.noanswer', { n: dead }))}</td></tr>` : '';
+      const play = alive(s) && !full ? `<span class="play" data-play title="${esc(t('detail.connect'))}">${esc(t('list.play'))}</span>` : '';
       const rm = removable(s) ? `<span class="rm" data-rm title="${esc(t(inRecent() ? 'list.rm.recent' : 'list.rm.added'))}">✕</span>` : '';
-      return `<tr data-id="${esc(s.id)}" class="${s.id === st.sel ? 'sel' : ''} ${alive(s) ? '' : 'offline'}">
+      return `${gap}<tr data-id="${esc(s.id)}" class="${s.id === st.sel ? 'sel' : ''} ${alive(s) ? '' : 'offline'}">
         <td><span class="fav ${s.fav ? 'on' : ''}" data-fav title="${esc(t(s.fav ? 'list.fav.off' : 'list.fav.on'))}">${s.fav ? '★' : '☆'}</span></td>
-        <td class="name">${flag(s)}<b>${esc(s.name)}</b>${s.official ? `<span class="tag official" title="${esc(t('tag.official.title'))}">${esc(t('tag.official'))}</span>` : ''}${s.locked ? `<span class="lock">${esc(t('tag.locked'))}</span>` : ''}${s.otherVersion ? `<span class="tag warn" title="${th('list.otherversion', { version: s.version, mine: st.info.clientVersion || t('list.otherversion.unknown') })}">v${esc(s.version)}</span>` : ''}${s.manual && !inAdded ? `<span class="tag" title="${esc(t('tag.added.title'))}">${esc(t('tag.added'))}</span>` : ''}<small>${esc(s.sub || s.addr)}${s.version && !s.otherVersion ? ` · v${esc(s.version)}` : ''}</small></td>
-        <td class="mode ${m[1]}">${esc(m[0])}</td>
-        <td><div class="players"><span class="num">${alive(s) ? `${s.players}<em>/${s.slots}</em>` : '–'}</span>
-          <div class="slots ${full ? 'full' : ''}"><i style="width:${alive(s) ? Math.round((100 * s.players) / Math.max(1, s.slots)) : 0}%"></i></div></div></td>
+        <td class="name"><div class="nl">${flag(s)}<b>${esc(s.name)}</b>${s.official ? `<span class="tag official" title="${esc(t('tag.official.title'))}">${esc(t('tag.official'))}</span>` : ''}${s.locked ? `<span class="lock" title="${esc(t('tag.locked'))}">${LOCK}</span>` : ''}${s.manual && !inAdded ? `<span class="tag" title="${esc(t('tag.added.title'))}">${esc(t('tag.added'))}</span>` : ''}</div><small>${esc(s.sub || s.addr)}</small></td>
+        <td class="mode"><i class="mdot ${m[1]}"></i>${esc(m[0])}</td>
+        <td><div class="players ${full ? 'full' : ''}"><span class="num">${alive(s) ? `${s.players}<em>/${s.slots}</em>` : '–'}</span>${full ? `<span class="fulltag">${esc(t('list.full'))}</span>` : ''}</div></td>
         <td class="r"><span class="ping ${pingClass(s.ping)}">${alive(s) ? `${s.ping}<small>${esc(t('unit.ms'))}</small>` : '–'}</span></td>
-        <td class="x">${rm}</td></tr>`;
+        <td class="x">${play}${rm}</td></tr>`;
     }).join('');
     const empty = $('#empty');
     empty.hidden = rows.length > 0;
     if (!rows.length) empty.innerHTML = emptyText();
     const shown = st.servers.filter(inView), on = shown.filter(alive);
     $('#count').textContent = t('list.count', { online: on.length, playing: on.reduce((n, s) => n + s.players, 0) });
-    $('#filters').innerHTML = FILTERS.map((f) => `<span data-f="${f[0]}" class="${f[0] === st.filter ? 'on' : ''}">${esc(t(`filter.${f[0]}`))}</span>`).join('');
+    drawModes(shown);
+    drawSortHeads();
     $('#sources').hidden = st.view !== 'all';
     // (After the first state: until then the tab is not picked yet.)
     const pubOn = !!st.got && st.view === 'all' && (st.src || 'public') === 'public';
@@ -281,11 +299,37 @@
     const clr = $('#btn-clear');
     const n = shown.filter(removable).length;
     clr.hidden = !n;
-    clr.textContent = t(inRecent() ? 'list.clear.recent' : 'list.clear.added');
+    // A trash icon; its words are the tooltip (and what the confirm line under it says).
+    clr.innerHTML = TRASH; clr.title = t(inRecent() ? 'list.clear.recent' : 'list.clear.added');
     if (!n && st.confirm) st.confirm = null;
     drawConfirm();
     drawDetail();
   }
+  const TRASH = '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M5 1h4l.5 1H12v1.5H2V2h2.5zM3 4.5h8l-.6 8.5H3.6z" fill="currentColor"/></svg>';
+  const LOCK = '<svg viewBox="0 0 12 14" aria-hidden="true"><path d="M3 6V4a3 3 0 0 1 6 0v2h1.5v8h-9V6H3zm1.6 0h2.8V4a1.4 1.4 0 0 0-2.8 0v2z" fill="currentColor"/></svg>';
+  const FUNNEL = '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M1 2h12L8.5 7.5V12l-3 1.5v-6z" fill="currentColor"/></svg>';
+  // The Mode column's header: its name, the mode picked, and a button that opens the menu with each mode's count
+  // (in the tab, with the two switches applied) and the two switches.
+  function drawModes(shown) {
+    const pool = shown.filter(byToggles);
+    const extra = [...new Set(pool.map((s) => s.mode || '').filter((m) => m && !MODES.includes(m)))].sort();
+    const list = ['all', ...MODES, ...extra];
+    if (!list.includes(st.filter)) st.filter = 'all';
+    const label = (m) => (m === 'all' ? t('filter.all') : modeOf(m)[0]);
+    const active = st.filter !== 'all' || TOGGLES.some(([k]) => st[k]);
+    $('#modepick').innerHTML = `<span>${esc(t('list.mode'))}</span>${st.filter !== 'all' ? `<b class="mode ${modeOf(st.filter)[1]}">${esc(label(st.filter))}</b>` : ''}`
+      + `<i class="fbtn ${active ? 'on' : ''}" title="${esc(t('list.mode.filter'))}">${FUNNEL}</i>`;
+    $('#modemenu').innerHTML = list.map((m) => {
+      const n = pool.filter(byMode(m)).length;
+      return `<a data-mode="${esc(m)}" class="${m === st.filter ? 'on' : ''} ${n ? '' : 'none'}"><span class="mode ${m === 'all' ? '' : modeOf(m)[1]}">${esc(label(m))}</span><em>${n}</em></a>`;
+    }).join('')
+      + `<hr>` + TOGGLES.map(([k]) => `<a data-tog="${k}" class="tog ${st[k] ? 'on' : ''}"><i></i>${esc(t(`filter.${k}`))}</a>`).join('');
+  }
+  const toggleModes = (on) => { $('#modemenu').hidden = !(on ?? $('#modemenu').hidden); };
+  const toggleDirect = (on) => {
+    $('#directbox').hidden = !on;
+    if (on) setTimeout(() => $('#direct').focus(), 0);
+  };
   // Public's number: the list's own, the last one fetched while the tab is closed (nothing until it is opened).
   const publicCount = () => {
     const p = st.info.publicList || {};
@@ -300,7 +344,7 @@
     return t(`note.${['added', 'favorites', 'recent'].includes(st.src) ? st.src : 'local'}`);
   }
   function emptyText() {
-    const searching = st.q.trim() || st.filter !== 'all';
+    const searching = st.q.trim() || st.filter !== 'all' || TOGGLES.some(([k]) => st[k]);
     // empty.<case> is the title, empty.<case>.sub the line under it.
     const say = (k, v) => `<b>${esc(t(`empty.${k}`))}</b>${th(`empty.${k}.sub`, v)}`;
     if (searching && st.servers.some(inView)) return say('nomatch');
@@ -388,26 +432,25 @@
     const shown = who.slice(0, 10);
     const more = Math.max(s.players || 0, who.length) - shown.length;
     d.innerHTML = `
-      <div class="photo" style="${s.photo ? `background-image:url('${esc(s.photo)}')` : ''}"><div class="over"><div class="mode">${esc([m[0], s.language].filter(Boolean).join(' · '))}${s.official ? `<span class="tag official">${esc(t('tag.official'))}</span>` : ''}</div><h2>${esc(s.name)}</h2></div></div>
+      <div class="photo" style="${s.photo ? `background-image:url('${esc(s.photo)}')` : ''}"><div class="over"><div class="mode dmode"><i class="mdot ${m[1]}"></i>${esc([m[0], s.language].filter(Boolean).join(' · '))}${s.official ? `<span class="tag official">${esc(t('tag.official'))}</span>` : ''}</div><h2>${esc(s.name)}</h2></div></div>
       <div class="stripe"><i></i><i></i><i></i></div>
       <div class="body-pane">
         <div class="stats">
           <div><small>${esc(t('stat.players'))}</small><b>${alive(s) ? `${s.players}<em>/${s.slots}</em>` : '–'}</b></div>
           <div><small>${esc(t('stat.ping'))}</small><b class="${pingClass(s.ping)}">${alive(s) ? `${s.ping}<em> ${esc(t('unit.ms'))}</em>` : '–'}</b></div>
-          <div><small>${esc(t('stat.resources'))}</small><b>${res.length}</b></div>
           <div><small>${esc(t('stat.version'))}</small><b class="${s.otherVersion ? 'warn' : ''}" style="font-size:20px">${s.version ? esc(s.version) : '–'}</b></div>
         </div>
         <p>${esc(s.description || t(alive(s) ? 'detail.nodesc' : 'detail.noanswer'))}</p>
         ${s.otherVersion && s.version ? serverVersion(s) : ''}
-        ${res.length ? `<div><h3>${esc(t('detail.resources'))}</h3><div class="resources">${res.slice(0, 5).map((r) => `<span>${esc(r)}</span>`).join('')}${res.length > 5 ? `<span>+${res.length - 5}</span>` : ''}</div></div>` : ''}
+        ${res.length ? `<div><h3>${esc(t('detail.resources'))} <em>${res.length}</em></h3><div class="resources">${res.slice(0, 5).map((r) => `<span>${esc(r)}</span>`).join('')}${res.length > 5 ? `<span>+${res.length - 5}</span>` : ''}</div></div>` : ''}
         ${shown.length ? `<div><h3>${esc(t('detail.playing'))}</h3><div class="who">${shown.map((p) => `<div>${esc(p.name)}${p.ping > 0 ? ` <span>${p.ping} ${esc(t('unit.ms'))}</span>` : ''}</div>`).join('')}${more > 0 ? `<div>${esc(tn('detail.more', more))}</div>` : ''}</div></div>` : ''}
       </div>
       <div class="enter">
         ${s.locked && can ? `<label class="field pw"><input id="join-pw" type="password" placeholder="${esc(t('detail.password'))}" spellcheck="false"></label>` : ''}
         ${connectButton(s, can)}
         <div class="btn2" id="copy">${esc(t('detail.copy'))}</div>
-        ${inRecent() && s.recent ? `<div class="btn2 rm" id="rm-one" title="${esc(t('list.rm.recent'))}">${esc(t('detail.forget'))}</div>`
-          : s.manual ? `<div class="btn2 rm" id="rm-one" title="${esc(t('detail.remove.title'))}">${esc(t('common.remove'))}</div>` : ''}
+        ${inRecent() && s.recent ? `<div class="btn2 rm" id="rm-one" title="${esc(t('detail.forget'))}: ${esc(t('list.rm.recent'))}">${TRASH}</div>`
+          : s.manual ? `<div class="btn2 rm" id="rm-one" title="${esc(t('common.remove'))}: ${esc(t('detail.remove.title'))}">${TRASH}</div>` : ''}
       </div>`;
   }
 
@@ -1229,12 +1272,12 @@
   const refresh = () => {
     if (st.refreshing) return;
     st.refreshing = setTimeout(doneRefresh, 5000);
-    $('#btn-refresh').classList.add('busy'); $('#btn-refresh span').textContent = t('list.refreshing');
+    $('#btn-refresh').classList.add('busy');
     send({ cmd: 'refresh' });
   };
   const doneRefresh = () => {
     clearTimeout(st.refreshing); st.refreshing = null;
-    $('#btn-refresh').classList.remove('busy'); $('#btn-refresh span').textContent = t('common.refresh');
+    $('#btn-refresh').classList.remove('busy');
   };
   const toggleAdd = (on) => {
     const el = $('#addsrv'); el.hidden = on === undefined ? !el.hidden : !on;
@@ -1261,7 +1304,7 @@
     const a = l.addr.toLowerCase();
     const s = st.servers.find((x) => [x.addr, x.id, x.manual].some((v) => (v || '').toLowerCase() === a));
     if (s) {
-      st.q = ''; $('#search').value = ''; st.filter = 'all';
+      st.q = ''; $('#search').value = ''; st.filter = 'all'; st.room = false; st.open = false;
       if (st.view !== 'all') showView('all');
       st.sel = s.id;
       setSource(s.public ? 'public' : s.manual ? 'added' : (s.local || s.lan) && s.from !== 'recent' ? 'local' : s.fav ? 'favorites' : 'recent');
@@ -1278,12 +1321,13 @@
     if ((st.src || 'public') !== 'public') setSource('public');
     if (Date.now() - l.at < 10000) return;
     st.link = null;
-    $('#direct').value = l.addr; $('#direct').focus();
+    $('#direct').value = l.addr; toggleDirect(true);
     window.vimp.notice({ kind: 'info', text: t('toast.link.direct', { addr: l.addr }) });
   };
   const direct = () => {
     const a = $('#direct').value.trim();
     if (!a || waitForGame(null)) return;
+    toggleDirect(false);
     startJoin({ name: a, addr: a, resources: [] });
     send({ cmd: 'direct', addr: a, serverName: a });
   };
@@ -1297,13 +1341,25 @@
       return;
     }
     if (tg.closest('#s-setup') || tg.closest('#f-setup')) return openSetup(true);
+    // Direct connect's window: its two buttons, or a click outside the card closes it.
+    if (!$('#directbox').hidden) {
+      if (tg.closest('#direct-go')) return direct();
+      if (tg.closest('#direct-cancel') || !tg.closest('.modal-card')) toggleDirect(false);
+      return;
+    }
+    // The Mode column's menu: a mode picks it and closes the menu, a switch stays open; anywhere else closes it.
+    if (tg.closest('[data-mode]')) { st.filter = tg.closest('[data-mode]').dataset.mode; toggleModes(false); drawList(); return; }
+    if (tg.closest('[data-tog]')) { const k = tg.closest('[data-tog]').dataset.tog; st[k] = !st[k]; drawList(); return; }
+    if (tg.closest('#modepick')) return toggleModes();
+    if (!tg.closest('#modemenu')) toggleModes(false);
     const tr = tg.closest('tr[data-id]');
     if (tg.closest('[data-fav]') && tr) {
       const s = st.servers.find((x) => x.id === tr.dataset.id); s.fav = !s.fav; send({ cmd: 'fav', id: s.id, on: s.fav, name: s.name }); drawList(); return;
     }
+    if (tg.closest('[data-play]') && tr) { st.sel = tr.dataset.id; drawList(); return connect(); }
+    if (tg.closest('th[data-sort]')) return cycleSort(tg.closest('th[data-sort]').dataset.sort);
     if (tg.closest('[data-rm]') && tr) return removeOne(st.servers.find((x) => x.id === tr.dataset.id));
     if (tr) { st.sel = tr.dataset.id; drawList(); return; }
-    if (tg.closest('[data-f]')) { st.filter = tg.closest('[data-f]').dataset.f; drawList(); return; }
     if (tg.closest('[data-src]')) return setSource(tg.closest('[data-src]').dataset.src);
     if (tg.closest('[data-open]')) return send({ cmd: 'open', link: tg.closest('[data-open]').dataset.open });
     if (tg.closest('#btn-clear')) { st.confirm = st.confirm ? null : inRecent() ? 'recent' : 'added'; drawConfirm(); return; }
@@ -1379,7 +1435,7 @@
     $('#profiles').hidden = true;
     if (tg.closest('#connect')) return connect();
     if (tg.closest('#copy')) { const s = st.servers.find((x) => x.id === st.sel); if (s) send({ cmd: 'copy', text: s.addr }); return; }
-    if (tg.closest('#btn-direct')) return direct();
+    if (tg.closest('#btn-direct')) return toggleDirect(true);
     if (tg.closest('#btn-refresh')) return refresh();
     if (tg.closest('#btn-add')) return toggleAdd();
     if (tg.closest('#add-ok')) return addServer();
@@ -1411,7 +1467,8 @@
   document.addEventListener('keydown', (e) => {
     if (st.setup) { if (e.key === 'Enter') { e.preventDefault(); suNext(); } return; }
     if (e.ctrlKey && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); return; }
-    if (e.target.id === 'direct') { if (e.key === 'Enter') direct(); return; }
+    if (!$('#directbox').hidden) { if (e.key === 'Enter') direct(); if (e.key === 'Escape') toggleDirect(false); return; }
+    if (e.key === 'Escape' && !$('#modemenu').hidden) { toggleModes(false); return; }
     if (e.target.id === 'new-profile') {
       if (e.key === 'Enter' && e.target.value.trim()) { send({ cmd: 'profile', name: e.target.value.trim() }); $('#profiles').hidden = true; }
       if (e.key === 'Escape') $('#profiles').hidden = true;
