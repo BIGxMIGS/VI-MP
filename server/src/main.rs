@@ -432,12 +432,12 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>)
             }
         }
     }
-    // What a resource's SQL may not do (ATTACH, VACUUM, PRAGMA, other resources' KVP, stacked statements): refused
+    // What a resource's SQL may not do (ATTACH, VACUUM, load_extension, other resources' KVP): refused
     // unless vimp_db_strict is off (db.rs).
     let strict = loaded.convars.get("vimp_db_strict").map(|c| c.0.trim().to_ascii_lowercase()).unwrap_or_default();
     if matches!(strict.as_str(), "0" | "off" | "false" | "no") {
         rt.set_db_strict(false);
-        log("database: vimp_db_strict off: a resource's SQL may ATTACH other files, use any PRAGMA and stack statements");
+        log("database: vimp_db_strict off: a resource's SQL may ATTACH other files, VACUUM, load extensions and read every resource's KVP (vimp_kvp)");
     }
     let mut started = Vec::new();
     let mut s = Scripts { rt, mgr: Manager::new(root.clone(), Vec::new()) };

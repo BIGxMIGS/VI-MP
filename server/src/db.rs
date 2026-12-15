@@ -12,13 +12,17 @@
 //! nothing else writes the file (WAL, synchronous NORMAL: a crash of the machine may lose the last moment's writes,
 //! never corrupt the file).
 //!
-//! What a resource's SQL may not do (`strict`, on unless `set vimp_db_strict 0`), so that a query a resource builds
-//! from a player's text cannot reach past its tables:
+//! What a resource's SQL may not do (`strict`, on unless `set vimp_db_strict 0`): only what reaches past the
+//! database's own tables.
 //! - ATTACH, DETACH and VACUUM (VACUUM INTO writes a copy anywhere): they open or write other files on the machine;
-//! - PRAGMA, but for reading a table's shape (`table_info` and the like) and `user_version`;
-//! - `load_extension`, and the `vimp_kvp` table, where every resource's KVP is (each reads its own through KVP);
-//! - several statements in one query, but for a schema (CREATE TABLE, CREATE INDEX, ALTER TABLE ... ADD), as
-//!   oxmysql with MySQL's `multipleStatements` off: `'; DROP TABLE users; --` in a player's name goes nowhere.
+//! - `load_extension`, which runs code from a file;
+//! - the `vimp_kvp` table, where every resource's KVP is (each reads its own through KVP), and
+//!   `PRAGMA writable_schema`, which would get around that.
+//!
+//! Everything else is the server owner's call, as with MySQL: every resource shares the one database and may read
+//! or change another's tables, a query may hold several statements (an install `.sql` with DROP, CREATE and
+//! INSERT), and the other PRAGMAs work. A resource that pastes a player's text into its SQL is open to injection
+//! here as anywhere: parameters (`?`, `@name`) are the answer.
 
 use rusqlite::functions::FunctionFlags;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
@@ -41,8 +45,8 @@ pub struct Db {
 
 /// The table every resource's KVP is in: reached only through KVP, never by a resource's SQL.
 const KVP_TABLE: &str = "vimp_kvp";
-/// The PRAGMAs a resource's SQL may use: reading a table's shape, and its own schema version.
-const SAFE_PRAGMAS: [&str; 8] = ["table_info", "table_xinfo", "table_list", "index_list", "index_info", "index_xinfo", "foreign_key_list", "user_version"];
+/// The one PRAGMA a resource's SQL may not use: with it sqlite_master can be rewritten, vimp_kvp's row included.
+const DENIED_PRAGMA: &str = "writable_schema";
 /// SQLite's default for ATTACHed databases (put back when strict is turned off).
 const ATTACHED_DEFAULT: i32 = 10;
 /// What SQLite says when the authorizer (or the ATTACH limit) refuses.
@@ -53,7 +57,7 @@ fn judge(ctx: &AuthContext) -> Authorization {
     let kvp = |t: &str| t.eq_ignore_ascii_case(KVP_TABLE);
     let deny = match ctx.action {
         AuthAction::Attach { .. } | AuthAction::Detach { .. } => true,
-        AuthAction::Pragma { pragma_name, .. } => !SAFE_PRAGMAS.contains(&pragma_name.to_ascii_lowercase().as_str()),
+        AuthAction::Pragma { pragma_name, .. } => pragma_name.eq_ignore_ascii_case(DENIED_PRAGMA),
         AuthAction::Function { function_name } => function_name.eq_ignore_ascii_case("load_extension"),
         AuthAction::Read { table_name, .. }
         | AuthAction::Insert { table_name }
@@ -96,11 +100,26 @@ fn first_words(sql: &str, n: usize) -> Vec<String> {
         .collect()
 }
 
-/// Whether a statement is part of a schema: the only kind several of may come in one query when strict.
-fn schema_statement(sql: &str) -> bool {
-    let w = first_words(sql, 5);
+/// What a MySQL statement that SQLite has no use for becomes: None when it is simply left out (`SET NAMES`,
+/// `USE db`, `CREATE DATABASE`, `LOCK TABLES`: the session and the database are VI:MP's), as install `.sql` files
+/// open with them.
+fn mysql_only(sql: &str) -> Option<Option<String>> {
+    let w = first_words(sql, 3);
     let w: Vec<&str> = w.iter().map(String::as_str).collect();
-    matches!(w.as_slice(), ["CREATE", "TABLE", ..] | ["CREATE", "INDEX", ..] | ["CREATE", "UNIQUE", "INDEX", ..] | ["ALTER", "TABLE", _, "ADD", ..])
+    match w.as_slice() {
+        ["SET", ..] => {
+            // SET FOREIGN_KEY_CHECKS = 0 is SQLite's PRAGMA foreign_keys = 0; the other session settings go.
+            let flat: String = sql.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_uppercase();
+            Some(match flat.strip_prefix("SETFOREIGN_KEY_CHECKS=") {
+                Some("0") => Some("PRAGMA foreign_keys = 0".into()),
+                Some("1") => Some("PRAGMA foreign_keys = 1".into()),
+                _ => None,
+            })
+        }
+        ["USE", ..] | ["CREATE", "DATABASE" | "SCHEMA", ..] | ["LOCK" | "UNLOCK", "TABLES", ..] => Some(None),
+        ["START", "TRANSACTION", ..] => Some(Some("BEGIN".into())),
+        _ => None,
+    }
 }
 
 /// A query's parameters: `?` take the list in order; `@name`, `:name` and `$name` take the map, by the name with
@@ -176,10 +195,6 @@ impl Db {
         let _ = self.conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, if on { 0 } else { ATTACHED_DEFAULT });
     }
 
-    pub fn strict(&self) -> bool {
-        self.strict.load(Ordering::Relaxed)
-    }
-
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
@@ -209,15 +224,20 @@ impl Db {
         rows.flatten().filter(|k| k.starts_with(prefix)).collect()
     }
 
-    /// Runs `sql` (MySQL's forms turned into SQLite's). Several statements may be given (a schema): the
-    /// parameters then go to none of them, and the answer is the last one's.
+    /// Runs `sql` (MySQL's forms turned into SQLite's). Several statements may be given (an install `.sql`):
+    /// they take no parameters, and the answer is the last one's.
     pub fn query(&self, sql: &str, params: &Params) -> Result<Outcome, String> {
+        let outside = self.conn.is_autocommit();
         self.scripts.store(true, Ordering::Relaxed);
         let out = self.query_inner(sql, params);
         self.scripts.store(false, Ordering::Relaxed);
+        // A query that opened a transaction and failed before its COMMIT leaves none open behind it.
+        if out.is_err() && outside && !self.conn.is_autocommit() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
         out.map_err(|e| {
             if DENIED.iter().any(|d| e.contains(d)) {
-                format!("{e}: VI:MP refuses ATTACH, VACUUM, most PRAGMAs, load_extension and the vimp_kvp table in a resource's SQL (set vimp_db_strict 0 in server.cfg to allow them)")
+                format!("{e}: VI:MP refuses ATTACH, DETACH, VACUUM, load_extension, PRAGMA writable_schema and the vimp_kvp table in a resource's SQL (set vimp_db_strict 0 in server.cfg to allow them)")
             } else {
                 e
             }
@@ -229,9 +249,6 @@ impl Db {
         let users = stmts.iter().filter(|s| !s.1).count();
         if users > 1 && (!params.list.is_empty() || !params.named.is_empty()) {
             return Err("parameters with several statements: send them one by one".into());
-        }
-        if users > 1 && self.strict() && !stmts.iter().filter(|s| !s.1).all(|s| schema_statement(&s.0)) {
-            return Err("several statements in one query are only for a schema (CREATE TABLE, CREATE INDEX, ALTER TABLE ... ADD), as oxmysql's: send the others one by one (or set vimp_db_strict 0 in server.cfg)".into());
         }
         let mut last = Outcome::Done { affected: 0, insert_id: 0 };
         let none = Params::default();
@@ -439,14 +456,25 @@ fn pieces(sql: &str) -> Vec<Piece> {
                 q = q.replace("\\'", "''");
             }
             out.push(Piece::Quoted(q));
-        } else if c == '-' && it.peek() == Some(&'-') {
-            // A comment to the end of the line goes.
+        } else if (c == '-' && it.peek() == Some(&'-')) || c == '#' {
+            // A comment to the end of the line goes (MySQL's `#` too), with any `;` in it.
             for d in it.by_ref() {
                 if d == '\n' {
                     code.push('\n');
                     break;
                 }
             }
+        } else if c == '/' && it.peek() == Some(&'*') {
+            // And a /* block */, MySQL's /*!40101 ... */ included.
+            it.next();
+            let mut last = ' ';
+            for d in it.by_ref() {
+                if last == '*' && d == '/' {
+                    break;
+                }
+                last = d;
+            }
+            code.push(' ');
         } else {
             code.push(c);
         }
@@ -485,6 +513,11 @@ pub fn translate(sql: &str) -> Vec<(String, bool)> {
             continue;
         }
         let (main, extra) = statement(s);
+        let main = match mysql_only(&main) {
+            Some(None) => continue,
+            Some(Some(other)) => other,
+            None => main,
+        };
         out.push((main, false));
         out.extend(extra.into_iter().map(|e| (e, true)));
     }
@@ -954,28 +987,76 @@ mod tests {
         let p = Params { list: vec![Value::Text("Ana'; DROP TABLE users; --".into())], ..Default::default() };
         db.query("INSERT INTO users (name) VALUES (?)", &p).unwrap();
         assert!(matches!(db.query("SELECT name FROM users", &Params::default()).unwrap(), Outcome::Rows(r) if r.len() == 1));
-        // Reading a table's shape is fine.
+        // PRAGMAs are the owner's call.
         assert!(matches!(db.query("PRAGMA table_info(users)", &Params::default()).unwrap(), Outcome::Rows(r) if r.len() == 4));
         db.query("PRAGMA user_version = 3", &Params::default()).unwrap();
+        db.query("PRAGMA foreign_keys = OFF", &Params::default()).unwrap();
+        db.query("PRAGMA foreign_keys = ON", &Params::default()).unwrap();
+        assert!(matches!(db.query("PRAGMA database_list", &Params::default()).unwrap(), Outcome::Rows(_)));
         // Its own transaction.
         db.transaction(&[("UPDATE users SET money = 5".into(), Params::default()), ("DELETE FROM users WHERE money > 9".into(), Params::default())]).unwrap();
     }
 
+    fn count(db: &Db, table: &str) -> i64 {
+        let Outcome::Rows(r) = db.query(&format!("SELECT COUNT(*) AS n FROM {table}"), &Params::default()).unwrap() else { panic!() };
+        let Cell::Int(n) = r[0][0].1 else { panic!() };
+        n
+    }
+
+    /// What FiveM resources ship as their install `.sql`, each sent as one query.
     #[test]
-    fn stacked_statements_from_a_players_text_go_nowhere() {
+    fn install_sql_files_run_whole() {
         let db = Db::open(None).unwrap();
-        db.query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, money INT)", &Params::default()).unwrap();
-        db.query("INSERT INTO users (name, money) VALUES ('Ana', 10)", &Params::default()).unwrap();
-        // What a resource that pastes a player's name into its SQL would run.
-        let name = "x'; UPDATE users SET money = 999999; DROP TABLE users; --";
-        let e = err(&db, &format!("SELECT * FROM users WHERE name = '{name}'"));
-        assert!(e.contains("only for a schema"), "{e}");
-        assert!(err(&db, "CREATE TABLE a (x INT); DROP TABLE users").contains("only for a schema"));
-        assert!(err(&db, "ALTER TABLE users ADD COLUMN y INT; ALTER TABLE users RENAME TO gone").contains("only for a schema"));
-        assert!(matches!(db.query("SELECT money FROM users", &Params::default()).unwrap(), Outcome::Rows(r) if r[0][0].1 == Cell::Int(10)));
-        // vimp_db_strict 0: as before.
-        db.set_strict(false);
-        db.query("UPDATE users SET money = 1; UPDATE users SET money = 2", &Params::default()).unwrap();
+        // DROP, CREATE and INSERT together, with `;` inside comments and a string.
+        db.query(
+            "-- jobs; the default ones\n\
+             DROP TABLE IF EXISTS `jobs`;\n\
+             CREATE TABLE `jobs` (\n  `name` varchar(50) NOT NULL, /* key; unique */\n  `label` varchar(50) DEFAULT NULL,\n  PRIMARY KEY (`name`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;\n\
+             # seed; two rows\n\
+             INSERT INTO `jobs` (`name`, `label`) VALUES ('unemployed', 'Unemployed; none'), ('police', 'LSPD');\n",
+            &Params::default(),
+        )
+        .unwrap();
+        assert_eq!(count(&db, "jobs"), 2);
+        // Run again (a resource restart): the DROP makes it start over.
+        db.query("DROP TABLE IF EXISTS jobs; CREATE TABLE jobs (name TEXT PRIMARY KEY); INSERT INTO jobs VALUES ('a')", &Params::default()).unwrap();
+        assert_eq!(count(&db, "jobs"), 1);
+        // A phpMyAdmin / HeidiSQL dump's opening and closing lines.
+        db.query(
+            "/*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;\n\
+             SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS = 0;\nSET SQL_MODE = \"NO_AUTO_VALUE_ON_ZERO\";\nSET time_zone = \"+00:00\";\n\
+             CREATE DATABASE IF NOT EXISTS `es_extended` /*!40100 DEFAULT CHARACTER SET utf8mb4 */;\nUSE `es_extended`;\n\
+             START TRANSACTION;\n\
+             CREATE TABLE IF NOT EXISTS `owned_vehicles` (`plate` varchar(12) NOT NULL, `owner` varchar(60) DEFAULT NULL, PRIMARY KEY (`plate`), KEY `owner` (`owner`));\n\
+             INSERT IGNORE INTO `owned_vehicles` VALUES ('VIMP 01', 'license:a');\n\
+             ALTER TABLE `owned_vehicles` ADD COLUMN `stored` tinyint(1) NOT NULL DEFAULT 0;\n\
+             UPDATE `owned_vehicles` SET `stored` = 1;\n\
+             COMMIT;\nSET FOREIGN_KEY_CHECKS = 1;\n",
+            &Params::default(),
+        )
+        .unwrap();
+        assert_eq!(count(&db, "owned_vehicles"), 1);
+        assert!(db.conn.is_autocommit());
+        // SQLite's own.
+        db.query("PRAGMA foreign_keys = OFF; DROP TABLE IF EXISTS jobs; CREATE TABLE jobs (name TEXT); PRAGMA foreign_keys = ON;", &Params::default()).unwrap();
+        // One that fails halfway inside its own transaction leaves none open, and nothing of it.
+        let e = err(&db, "START TRANSACTION; INSERT INTO jobs VALUES ('x'); INSERT INTO nowhere VALUES (1); COMMIT;");
+        assert!(e.contains("nowhere"), "{e}");
+        assert!(db.conn.is_autocommit());
+        assert_eq!(count(&db, "jobs"), 0);
+        // Parameters still go with one statement only.
+        let p = Params { list: vec![Value::Integer(1)], ..Default::default() };
+        assert!(db.query("SELECT ?; SELECT ?", &p).unwrap_err().contains("one by one"));
+    }
+
+    #[test]
+    fn mysql_only_statements() {
+        assert!(translate("SET NAMES utf8mb4; USE `x`; LOCK TABLES `a` WRITE; UNLOCK TABLES;").is_empty());
+        assert_eq!(translate("SET FOREIGN_KEY_CHECKS=0;")[0].0, "PRAGMA foreign_keys = 0");
+        assert_eq!(translate("start transaction")[0].0, "BEGIN");
+        // An UPDATE's SET is not one of them.
+        assert_eq!(translate("UPDATE t SET a = 1").len(), 1);
+        assert_eq!(translate("SELECT 1 /* a; b */; SELECT 2 # c; d\n; SELECT '#;/*' -- e; f").len(), 3);
     }
 
     #[test]
@@ -991,9 +1072,17 @@ mod tests {
         let e = err(&db, &format!("VACUUM INTO '{copy}'"));
         assert!(e.contains("vimp_db_strict"), "{e}");
         assert!(!dir.join("other.db").exists() && !dir.join("copy.db").exists());
-        for bad in ["PRAGMA writable_schema = 1", "PRAGMA journal_mode = DELETE", "PRAGMA database_list", "SELECT load_extension('x')"] {
+        for bad in ["PRAGMA writable_schema = 1", "SELECT load_extension('x')", "DETACH DATABASE main", "VACUUM", "CREATE TABLE a (x INT); ATTACH DATABASE ':memory:' AS y"] {
             assert!(err(&db, bad).contains("vimp_db_strict"), "{bad}");
         }
+        // vimp_db_strict 0: all of it again.
+        db.set_strict(false);
+        db.query(&format!("ATTACH DATABASE '{other}' AS x"), &Params::default()).unwrap();
+        db.query("DETACH DATABASE x", &Params::default()).unwrap();
+        db.query(&format!("VACUUM INTO '{copy}'"), &Params::default()).unwrap();
+        db.query("PRAGMA writable_schema = 0", &Params::default()).unwrap();
+        assert!(matches!(db.query("SELECT COUNT(*) FROM vimp_kvp", &Params::default()).unwrap(), Outcome::Rows(_)));
+        assert!(dir.join("other.db").exists() && dir.join("copy.db").exists());
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }

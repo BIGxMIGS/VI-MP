@@ -324,7 +324,7 @@ impl Runtime {
         *self.db.lock().unwrap() = db;
     }
 
-    /// vimp_db_strict (db.rs): whether a resource's SQL is kept to its tables. On unless turned off.
+    /// vimp_db_strict (db.rs): whether a resource's SQL is kept inside the database (no other files, no vimp_kvp). On unless turned off.
     pub fn set_db_strict(&mut self, on: bool) {
         self.db.lock().unwrap().set_strict(on);
     }
