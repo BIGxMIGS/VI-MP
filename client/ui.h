@@ -246,12 +246,14 @@ void tag(uint16_t id, const Remote& rm, Vector3 mePos, const Cam& cam, uint64_t 
     float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
     Vector3 head = pp;
     head.z += g_cfg.tagHeight;
+    const Vector3 headNow = head;
     head = headAt(id, head);  // every frame, so the track has no holes when the tag comes back
     if (dist > s.tagRange) return;
     float sx, sy;
-    if (!projectWith(reading(), head, cam.pos, cam.rot, cam.fov, sx, sy) || sx < -0.1f || sx > 1.1f || sy < -0.1f ||
-        sy > 1.1f)
-        return;
+    bool on = projectWith(reading(), head, cam.pos, cam.rot, cam.fov, sx, sy);
+    // Drawn inside this frame's picture (the movie), or with no lead: the game's own projection places it.
+    if (g_nativeNow || s.leadMs == 0) on = nativeScreen(headNow, on, sx, sy);
+    if (!on || sx < -0.1f || sx > 1.1f || sy < -0.1f || sy > 1.1f) return;
 
     kit::TagView v;
     v.name = rm.name.empty() ? "#" + std::to_string(id) : rm.name;

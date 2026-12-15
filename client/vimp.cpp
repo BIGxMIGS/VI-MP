@@ -35,6 +35,7 @@
 #include "interp.h"
 #include "netlost.h"
 #include "roster.h"
+#include "screenproj.h"
 #include "serverui.h"
 #include "chatedit.h"
 #include "chatcmd.h"
@@ -5034,10 +5035,12 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (o.setVel) ENTITY::SET_ENTITY_VELOCITY(rm.ped, vec(o.vel[0], o.vel[1], o.vel[2]));
 }
 
-// Name tags. The game's GET_SCREEN_COORD_FROM_WORLD_COORD never answers here, so we project from
-// the rendered camera ourselves. Which component of GET_FINAL_RENDERED_CAM_ROT is the yaw and which
-// the pitch, and in what unit, is not known for this build (the first guess put the tags anywhere),
-// so 24 readings are tried on our own head: the one that keeps it near the middle of the screen in
+// Name tags. The game's GET_SCREEN_COORD_FROM_WORLD_COORD answers in this build (screenproj.h) and is what
+// places the tags when they need no lead (nativeScreen, below). What follows is our own projection from the
+// rendered camera: it stays for the tags that are moved ahead in time (tag_lead_ms, the overlay window draws
+// late) and as the fallback when the native does not answer. Which component of GET_FINAL_RENDERED_CAM_ROT is
+// the yaw and which the pitch, and in what unit, is not known for this build (the first guess put the tags
+// anywhere), so 24 readings are tried on our own head: the one that keeps it near the middle of the screen in
 // third person wins (calibration; the log says which). Until then, the GTA V reading.
 struct ProjCand {
     int yawI, pitchI;
@@ -5134,12 +5137,56 @@ void calibrate(Ped me, uint64_t now) {
          "xyz"[b.pitchI], b.rad ? "radians" : "degrees", b.score, g_calFrames);
 }
 
+// The game's own projection of a point, for this frame's picture (no lead). `ownOn`, sx, sy: what our own
+// projection says of the same point; they are replaced when the native is trusted (screenproj::judge), and
+// the answer is then the native's "on screen". Only on the build it was seen answering in.
+screenproj::Health g_nativeProj;
+
+// False: the call raised an exception.
+bool guardedScreenCoord(Vector3 w, uint64_t& cx, uint64_t& cy, bool& on) {
+    __try {
+        on = vh::invoke<BOOL>(screenproj::kScreenCoord, w, reinterpret_cast<Any>(&cx), reinterpret_cast<Any>(&cy)) != 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+bool nativeScreen(Vector3 w, bool ownOn, float& sx, float& sy) {
+    if (g_nativeProj.state == screenproj::kOff) return ownOn;
+    if (getGameVersion() != screenproj::kBuild) {
+        g_nativeProj.state = screenproj::kOff;
+        logf("tags: another game build: the game's screen projection is left alone, ours is used");
+        return ownOn;
+    }
+    uint64_t cx = 0, cy = 0;  // a float each, in the low half of its cell
+    bool on = false;
+    if (!guardedScreenCoord(w, cx, cy, on)) {
+        g_nativeProj.state = screenproj::kOff;
+        logf("tags: the game's screen projection raised an exception: ours is used from now on");
+        return ownOn;
+    }
+    float nx, ny;
+    memcpy(&nx, &cx, 4);
+    memcpy(&ny, &cy, 4);
+    const int before = g_nativeProj.state;
+    const bool use = screenproj::judge(g_nativeProj, on, nx, ny, screenproj::wellInside(ownOn, sx, sy));
+    if (g_nativeProj.state != before) {
+        if (g_nativeProj.state == screenproj::kAnswers) logf("tags: placed by the game's screen projection (first answer %.3f %.3f)", nx, ny);
+        else logf("tags: the game's screen projection did not answer in %d frames: ours is used", screenproj::kMissLimit);
+    }
+    if (!use) return ownOn;
+    if (!on) return false;
+    sx = nx;
+    sy = ny;
+    return true;
+}
+
 bool worldToScreen(Vector3 w, float& sx, float& sy) {
     Vector3 cam, rot;
     float fov;
     camNow(cam, rot, fov);
     static const ProjCand found{2, 0, true, 1.f};  // what calibration found in Larp 1: yaw rot.z, pitch rot.x, radians
-    return projectWith(g_proj >= 0 ? g_cands[g_proj] : found, w, cam, rot, fov, sx, sy);
+    const bool own = projectWith(g_proj >= 0 ? g_cands[g_proj] : found, w, cam, rot, fov, sx, sy);
+    return nativeScreen(w, own, sx, sy);
 }
 
 // ---- debug panel (debug_key, F11) --------------------------------------------------------------------------

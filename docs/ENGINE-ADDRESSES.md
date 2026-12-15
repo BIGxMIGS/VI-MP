@@ -162,3 +162,15 @@ of view in degrees (49.55 in gameplay); `+0x74` near, `+0x78` far clip (0.05, 80
 The addresses, signatures and layouts of the Scaleform and camera sections were found by the VIper and ReVIved-MP
 projects and are taken from their GPL-3.0 sources; VI:MP is GPL-3.0-or-later. Code ported from them is listed in
 `THIRD_PARTY.md`, and each file that holds it says so at its top.
+
+## Screen projection (a native, not an address)
+
+`GET_SCREEN_COORD_FROM_WORLD_COORD` (`0x3374F13934AF2850`, handler at game+`0x3C0C570`) answers in build
+1794606036: `BOOL (Vector3 world, float* x, float* y)`, the vector in two cells and one float in the low half
+of each out cell. Seen in the game on 2026-12-15 through ViceHook's console: a point 5 m in front of the camera
+gives `0.49997, 0.49931`; a point behind it gives false and `-1, -1`. `client/screenproj.h` uses it to place the
+name tags and keeps the calibrated camera reading as the fallback.
+
+`GET_HUD_SCREEN_POSITION_FROM_WORLD_POSITION` (`0x710EF4BD4C637E9D`, game+`0x44BE7A0`) has the same arguments and
+returns an int: 0 on screen, 1 off screen, and off screen it gives the position held to the edge of the picture
+(for arrows to players out of view). Not used yet.
