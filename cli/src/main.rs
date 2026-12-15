@@ -1116,6 +1116,7 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         }
     };
     if owned {
+        println!("  putting the client in {}", rt.mods.display());
         match guard.prepare(&client_wants(ctx, &rt, &guard), me, &modguard::alive) {
             Ok(r) => r.lines().iter().for_each(|l| println!("  left by an earlier game: {l}")),
             Err(e) => return fail(e),
@@ -1158,6 +1159,7 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     // caller waits until the game closes.
     no_inherit_std();
     // The layer itself, not through cmd.exe: the pid is its own, and we can see it start.
+    println!("  starting {}", rt.label());
     let mut c = Command::new(&larp_exe);
     c.current_dir(larp_exe.parent().filter(|d| d.is_dir()).unwrap_or(&rt.root)).stdin(Stdio::null()).stdout(out).stderr(err);
     for (k, v) in &env {
@@ -1380,7 +1382,15 @@ fn fresh_data(from: &Path, to: &Path) -> Result<(), String> {
     if !from.is_dir() {
         return Err(format!("no data folder to start from ({})", from.display()));
     }
-    fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    // Once per player name, and it can take minutes (a big data folder, or one in OneDrive that is downloaded file by
+    // file): said before and every 2 s while it goes, so the launcher shows it is working (cli/src/window.rs play).
+    println!("  copying the game's data for this player (once per name) from {}", from.display());
+    struct Progress {
+        files: u64,
+        bytes: u64,
+        said: Instant,
+    }
+    fn copy(from: &Path, to: &Path, p: &mut Progress) -> std::io::Result<()> {
         std::fs::create_dir_all(to)?;
         for e in std::fs::read_dir(from)? {
             let e = e?;
@@ -1389,14 +1399,21 @@ fn fresh_data(from: &Path, to: &Path) -> Result<(), String> {
                 continue;
             }
             if e.file_type()?.is_dir() {
-                copy(&e.path(), &to.join(&name))?;
+                copy(&e.path(), &to.join(&name), p)?;
             } else {
-                std::fs::copy(e.path(), to.join(&name))?;
+                p.bytes += std::fs::copy(e.path(), to.join(&name))?;
+                p.files += 1;
+                if p.said.elapsed() >= Duration::from_secs(2) {
+                    p.said = Instant::now();
+                    println!("  copying the game's data: {} files, {} MB", p.files, p.bytes / (1024 * 1024));
+                }
             }
         }
         Ok(())
     }
-    copy(from, to).map_err(|e| format!("cannot copy {} to {}: {e}", from.display(), to.display()))?;
+    let mut p = Progress { files: 0, bytes: 0, said: Instant::now() };
+    copy(from, to, &mut p).map_err(|e| format!("cannot copy {} to {}: {e}", from.display(), to.display()))?;
+    println!("  copied the game's data: {} files, {} MB", p.files, p.bytes / (1024 * 1024));
     std::fs::write(&mark, from.display().to_string()).map_err(|e| e.to_string())?;
     println!("  made {} (no save game) from {}", to.display(), from.display());
     Ok(())
