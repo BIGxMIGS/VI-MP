@@ -998,7 +998,7 @@ void loadSettings() {
     g_cfg.npcCombatSync = iniString("npc_combat_sync", "0") == "1";
     g_cfg.robberySync = iniString("robbery_sync", "0") == "1";
     g_cfg.alarmSync = iniString("alarm_sync", "0") == "1";
-    g_cfg.reloadSync = iniString("reload_sync", "0") == "1";
+    g_cfg.reloadSync = iniString("reload_sync", "1") != "0";
     g_cfg.drivebySync = iniString("driveby_sync", "0") == "1";
     g_cfg.vehBikes = iniString("veh_bikes", "0") == "1";
     g_cfg.vehBoats = iniString("veh_boats", "0") == "1";
@@ -1089,10 +1089,10 @@ void loadSettings() {
     g_cfg.vehSiren = iniString("veh_siren", "0") == "1";
     g_cfg.weaponGive = iniString("weapon_give", "1") != "0";
     g_cfg.weaponGiveInternal = iniString("weapon_give_internal", "1") != "0";
-    g_cfg.loadoutSync = iniString("loadout_sync", "0") == "1";
+    g_cfg.loadoutSync = iniString("loadout_sync", "1") != "0";
     g_cfg.bodyWeapons = iniString("body_weapons", "1") != "0";
-    g_cfg.gadgetSync = iniString("gadget_sync", "0") == "1";
-    g_cfg.pointSync = iniString("point_sync", "0") == "1";
+    g_cfg.gadgetSync = iniString("gadget_sync", "1") != "0";
+    g_cfg.pointSync = iniString("point_sync", "1") != "0";
     g_cfg.pointKey = keyByName(iniString("point_key", "B"));
     g_cfg.outfitPiece = iniString("outfit_piece", "0") == "1";
     g_cfg.outfitEdit = iniString("outfit_edit", "0") == "1";

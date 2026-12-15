@@ -64,7 +64,7 @@ communication is not covered.
 
 | Id | `server.cfg` convar | Default | 60 s log prefix | In-game test |
 | --- | --- | --- | --- | --- |
-| S22 | `set vimp_reload_sync on` | `off` | `polish:` | Reload weapon; remote copy plays reload |
+| S22 | `set vimp_reload_sync off` to turn it off | `on` (client default, `reload_sync` in `vimp.ini`) | `polish:` | Reload weapon; remote copy plays reload |
 | S23 | `set vimp_driveby_sync on` | `off` | `polish:` | Shoot from vehicle; copy aims and fires |
 | S24–S26 | `set vimp_veh_bikes on`, `set vimp_veh_boats on`, `set vimp_veh_aircraft on` | `off` | `polish:` | Ride bike, boat, heli/plane with 2 players |
 | S27 | `set vimp_veh_damage_sync on` | `off` | `polish:` | Crash car; deformation/detached parts synced |

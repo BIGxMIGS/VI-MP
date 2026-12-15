@@ -139,8 +139,8 @@ After all of that (11 bytes, or 19 with paint) one more byte may follow, flags2,
 older reader stops before it): bit 0 the vehicle blew up (IS_ENTITY_DEAD in its driver's game, `veh_wreck`). Its
 copies are blown up too (EXPLODE_VEHICLE; quietly for a copy made of a wreck) and then left as they are.
 
-What a player carries and does with their hands (client/gear.h, client/gearsync.h; each off by default until tested
-in game). LOADOUT is every weapon the player carries, read from its inventory every 2 s and sent when the set
+What a player carries and does with their hands (client/gear.h, client/gearsync.h; each on by default after 0.3.3-beta.6;
+`=0` in vimp.ini turns it off). LOADOUT is every weapon the player carries, read from its inventory every 2 s and sent when the set
 changes; a copy is given the ones it lacks with the inventory's own add (none put in its hand: that is WEAPON's) and,
 with `body_weapons`, the body attach points are shown so carried weapons sit on its back and hips. GADGET says what
 the player does with the fishing rod, binoculars or flashlight in hand: the copy's flashlight is lit, and its rod's

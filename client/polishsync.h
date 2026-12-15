@@ -1,6 +1,7 @@
 // Phase 5 (S22-S31): Player & vehicle polish — reload, drive-by, bikes/boats/aircraft, vehicle deformation,
 // held props/hair/tattoos, injured walk, thrown projectiles, and parachutes.
-// Every feature is behind its own vimp.ini flag (all 0 / off by default) and guarded with SEH.
+// Every feature is behind its own vimp.ini flag and guarded with SEH. reload_sync is on by default (a server can turn
+// it off with vimp_reload_sync); the rest are off: they detect or receive, but nothing is shown on the copy yet.
 // Included by vimp.cpp inside its anonymous namespace.
 // Log: "polish:" every 60 s with per-feature counters.
 #pragma once
