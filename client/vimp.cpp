@@ -240,10 +240,10 @@ struct Settings {
     bool weaponGive = true;                  // weapon_give=0: a copy is only told SET_CURRENT_PED_WEAPON
     bool weaponGiveInternal = true;          // weapon_give_internal=0: no second way of giving (the game's give steps)
     // What a player carries and does with their hands (gear.h, gearsync.h); off until tested in game.
-    bool loadoutSync = false;                // loadout_sync=1: every weapon we carry is sent; copies carry theirs
+    bool loadoutSync = true;                 // loadout_sync (0: off): every weapon we carry is sent; copies carry theirs
     bool bodyWeapons = true;                 // body_weapons=0 (with loadout_sync): carried weapons not shown on the body
-    bool gadgetSync = false;                 // gadget_sync=1: binoculars raised, a lit flashlight, the rod's stage
-    bool pointSync = false;                  // point_sync=1: point_key held on foot points, and the others see it
+    bool gadgetSync = true;                  // gadget_sync (0: off): binoculars raised, a lit flashlight, the rod's stage
+    bool pointSync = true;                   // point_sync (0: off): point_key held on foot points, and the others see it
     int pointKey = 'B';                      // point_key: the key held to point (none: off)
     // What a player wears, between games (outfitsync.h).
     bool outfitPiece = false;
@@ -339,7 +339,7 @@ struct Settings {
     // Phase 1-6 sync plan flags. Server-gated HELLO_* capabilities default to ready (server.cfg keeps them OFF
     // by default; setting =0 in vimp.ini opts out locally). Client-only switches default to OFF and replicate from server.cfg.
     bool objectSync = true;                  // S4: object_sync=1 (server gate: vimp_object_sync)
-    bool pedActivitySync = false;            // S5: ped_activity_sync=1
+    bool pedActivitySync = true;             // S5: ped_activity_sync (0: off)
     bool vehHorn = false;                    // S6: veh_horn=1
     bool vehIndicators = false;              // S6: veh_indicators=1
     bool vehEngine = false;                  // S6: veh_engine=1
@@ -360,16 +360,16 @@ struct Settings {
     bool npcCombatSync = false;              // S18/S19: npc_combat_sync=1
     bool robberySync = false;                // S20/S21: robbery_sync=1
     bool alarmSync = false;                  // S21: alarm_sync=1
-    bool reloadSync = false;                 // S22: reload_sync=1
-    bool drivebySync = false;                // S23: driveby_sync=1
+    bool reloadSync = true;                  // S22: reload_sync (0: off)
+    bool drivebySync = true;                 // S23: driveby_sync (0: off)
     bool vehBikes = false;                   // S24: veh_bikes=1
     bool vehBoats = false;                   // S25: veh_boats=1
     bool vehAircraft = false;                // S26: veh_aircraft=1
     bool vehDamageSync = false;              // S27: veh_damage_sync=1
     bool pedPropsSync = false;               // S28: ped_props_sync=1
-    bool injuredWalkSync = false;            // S29: injured_walk_sync=1
+    bool injuredWalkSync = true;             // S29: injured_walk_sync (0: off)
     bool projectileSync = false;             // S30: projectile_sync=1
-    bool parachuteSync = false;              // S31: parachute_sync=1
+    bool parachuteSync = true;               // S31: parachute_sync (0: off)
     bool syncScoreboard = false;             // S34: sync_scoreboard=1 (F4 test diagnostics)
     int scoreboardKey = VK_F4;               // S34: scoreboard_key=F4
     // Phase 0 network transport switches (HELLO_NET bits server-gated off by default; RTO/fast-retransmit replicate from server.cfg).
@@ -977,7 +977,7 @@ void loadSettings() {
     // Phase 1-6 sync plan switches: HELLO_*-gated capabilities advertise support by default and only activate when
     // the server turns them on in server.cfg (setting =0 in vimp.ini opts out locally). Client-only switches default OFF.
     g_cfg.objectSync = iniString("object_sync", "1") != "0";
-    g_cfg.pedActivitySync = iniString("ped_activity_sync", "0") == "1";
+    g_cfg.pedActivitySync = iniString("ped_activity_sync", "1") != "0";
     g_cfg.vehHorn = iniString("veh_horn", "0") == "1";
     g_cfg.vehIndicators = iniString("veh_indicators", "0") == "1";
     g_cfg.vehEngine = iniString("veh_engine", "0") == "1";
@@ -999,15 +999,15 @@ void loadSettings() {
     g_cfg.robberySync = iniString("robbery_sync", "0") == "1";
     g_cfg.alarmSync = iniString("alarm_sync", "0") == "1";
     g_cfg.reloadSync = iniString("reload_sync", "1") != "0";
-    g_cfg.drivebySync = iniString("driveby_sync", "0") == "1";
+    g_cfg.drivebySync = iniString("driveby_sync", "1") != "0";
     g_cfg.vehBikes = iniString("veh_bikes", "0") == "1";
     g_cfg.vehBoats = iniString("veh_boats", "0") == "1";
     g_cfg.vehAircraft = iniString("veh_aircraft", "0") == "1";
     g_cfg.vehDamageSync = iniString("veh_damage_sync", "0") == "1";
     g_cfg.pedPropsSync = iniString("ped_props_sync", "0") == "1";
-    g_cfg.injuredWalkSync = iniString("injured_walk_sync", "0") == "1";
+    g_cfg.injuredWalkSync = iniString("injured_walk_sync", "1") != "0";
     g_cfg.projectileSync = iniString("projectile_sync", "0") == "1";
-    g_cfg.parachuteSync = iniString("parachute_sync", "0") == "1";
+    g_cfg.parachuteSync = iniString("parachute_sync", "1") != "0";
     g_cfg.syncScoreboard = iniString("sync_scoreboard", "0") == "1";
     g_cfg.scoreboardKey = keyByName(iniString("scoreboard_key", "F4"));
     // Phase 0 capabilities (HELLO_NET): client advertises support by default and lets server.cfg decide which
@@ -1451,7 +1451,9 @@ struct Remote {
     anim::BoardState board;            // getting in and out with the animation
     bool guardBlocked = false;         // ped guard: it cannot take orders now
     int guardBlocks = 0;
-    uint8_t stance = 0;                // 0 none, 1 down (knocked out), 2 ducking, 3 climbing
+    uint8_t stance = 0;                // 0 none, 1 down (knocked out), 2 ducking, 3 climbing, 4 parachute, 5 scenario
+    uint8_t chute = 0;                 // stance 4: 1 free fall, 2 chute open
+    uint32_t scenario = 0;             // stance 5: the scenario it plays
     uint64_t stanceAt = 0, fallSince = 0, duckRenew = 0;
     uint8_t prevMotion = 0;
     anim::Melee melee;                 // its last EVENT_MELEE
@@ -2371,6 +2373,8 @@ namespace pedactivity {
 void reset();
 void forget(uint16_t net);
 void onNode(uint16_t net, const std::vector<uint8_t>& d);
+uint32_t scenarioFor(uint16_t net);
+bool start(Ped copy, uint32_t hash);
 }  // namespace pedactivity
 namespace trafficsync {
 void hello();
@@ -2393,8 +2397,11 @@ void reset();
 void forget(uint16_t net);
 void onEvent(uint16_t net, uint8_t ev, const std::vector<uint8_t>& d);
 void onNode(uint16_t net, uint8_t node, const std::vector<uint8_t>& d);
-void applyParachute(uint16_t net, Ped copy, int state);
 bool isChuting();
+bool chuteOpen();
+bool chute(Ped copy, int state);
+void injuredRemote(uint16_t net, Ped copy, bool injured);
+void drivebyRemote(uint16_t net, Ped copy, bool aiming, const float at[3], uint64_t now);
 bool isInjured();
 }  // namespace polishsync
 namespace npcsync {
@@ -4354,6 +4361,9 @@ bool seatPed(uint16_t id, Remote& rm, uint64_t now) {
             logf("player %u (%s): put in vehicle %u, seat %d", id, rm.name.c_str(), rm.vehNet, rm.seat);
         }
     }
+    // driveby_sync: seated and aiming (its WEAPON node said so in the last 1.5 s), it leans out and aims there.
+    if (in == rm.ped && rm.kind == ENTITY_PLAYER)
+        polishsync::drivebyRemote(id, rm.ped, rm.aiming && rm.weapon && rm.aimAtWhen && now - rm.aimAtWhen < 1500, rm.aimAt, now);
     return true;
 }
 
@@ -4817,8 +4827,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         return;
     }
     applyWeapon(id, rm);
-    if (g_cfg.parachuteSync && rm.haveMotionShown)
-        polishsync::applyParachute(id, rm.ped, rm.motionShown.motion == anim::M_PARACHUTE ? 2 : 0);
+    if (rm.haveMotionShown) polishsync::injuredRemote(id, rm.ped, (rm.motionShown.bits & anim::MB_INJURED) != 0);
     if (boardRemote(id, rm, now)) return;  // getting in or out with the animation: left alone
     if (seatPed(id, rm, now)) return;  // in a vehicle: the vehicle carries it
     Vector3 cur = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);

@@ -921,8 +921,17 @@ bool setsWorld(const char* name) {
     return false;
 }
 
+// TASK_START_SCENARIO_IN_PLACE_HASH and TASK_START_SCENARIO_AT_POSITION: both take the ped, then the scenario's hash.
+constexpr uint64_t kScenarioInPlaceHash = 0xEDD6EAB0ADB4ABC9ull, kScenarioAtPosition = 0xCB50C32EB2E09E03ull;
+ScenarioAsk g_scenarioAsk;
+
 int callTyped(lua_State* L, const NativeDef* d, int first) {
     if (setsWorld(d->name)) g_worldTouchedAt.store(GetTickCount64(), std::memory_order_relaxed);
+    if ((d->id == kScenarioInPlaceHash || d->id == kScenarioAtPosition) && lua_isinteger(L, first)) {
+        g_scenarioAsk.ped = entityOf(lua_tointeger(L, first));
+        g_scenarioAsk.hash = static_cast<uint32_t>(argHash(L, first + 1));
+        ++g_scenarioAsk.seq;
+    }
     // Nothing here raises a Lua error before the results: it would jump over `strs`.
     struct Slot {
         alignas(16) uint8_t bytes[32];
@@ -2563,6 +2572,8 @@ uint64_t worldTouchedAgoMs() {
     uint64_t at = g_worldTouchedAt.load(std::memory_order_relaxed);
     return at ? GetTickCount64() - at : UINT64_MAX;
 }
+
+ScenarioAsk lastScenarioAsk() { return g_scenarioAsk; }
 
 bool joinBusy() {
     if (!g_enabled) return false;
