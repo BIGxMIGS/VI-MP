@@ -832,7 +832,8 @@ impl Core {
     /// Sets how many real ms a game minute lasts (0: the clock stands still) and tells every game.
     pub fn set_world_scale(&mut self, ms_per_minute: u16) {
         self.clock.set_scale(self.now, ms_per_minute);
-        self.log.push(if ms_per_minute == 0 { "world: the clock stands still".into() } else { format!("world: a game minute lasts {ms_per_minute} ms") });
+        let message = self.clock.describe_scale(ms_per_minute);
+        self.log.push(format!("world: {message}"));
         self.tell_world();
     }
 

@@ -37,7 +37,7 @@ pub fn run(core: &mut Core, words: &[String], by: &str) -> Vec<String> {
                 return vec!["usage: worldscale <real ms a game minute lasts; 2000 the game's own, 0 stands still>".into()];
             };
             core.set_world_scale(ms);
-            vec![if ms == 0 { "the clock stands still".into() } else { format!("a game minute lasts {ms} ms") }]
+            vec![core.clock.describe_scale(ms)]
         }
         Some("kick") => {
             let Some(first) = args.first() else { return vec!["usage: kick <id> [reason]".into()] };

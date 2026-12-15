@@ -339,12 +339,23 @@ Directives: `ensure <res>`, `start <res>`, `stop <res>`, `set <k> <v>` (server o
 | `vimp_world_mode` | `empty` | `empty` \| `local` | Replicated (`players_only`): `empty` clears ambient game NPCs/traffic; `local` keeps each client's local world. |
 | `vimp_world` | `on` | `on` \| `off` | Enables server-synced clock, weather, and explosion broadcast. |
 | `vimp_time` | `12:00` | `HH:MM` \| `real` \| `off` | Initial clock time, real UTC+offset clock, or per-client clock. |
-| `vimp_time_scale` | `2000` | **ms** per game minute (`0` = frozen) | Clock speed (`2000` matches GTA VI's normal pace). |
+| `vimp_time_scale` | `2000` | Integer **ms** per game minute (`0..65535`; `0` = frozen) | Fixed clock speed; see day-length examples below. |
 | `vimp_time_utc_offset` | `0` | **hours** | UTC offset when `vimp_time` is `real`. |
 | `vimp_weather` | `am_sunny` | weather ID, weighted list (`id:weight,...`), or `none` | Synced weather or weather cycle (e.g. `am_sunny:30, am_clouds:10, am_rain:2`). |
 | `vimp_weather_cycle` | `30` | **minutes** | Interval between weather changes in a list. |
 | `vimp_weather_random` | `on` | `on` \| `off` | Weighted random vs sequential cycle order. |
 | `vimp_weather_blend` | `30` | **seconds** (`0` = instant) | Weather transition blend duration on clients. |
+
+For a fixed `vimp_time`, one game day lasts `vimp_time_scale * 24 / 1000` real minutes:
+`2000` gives 48 minutes (the default), `4000` gives 96, and `6000` gives 144. To choose another
+length, multiply the desired real minutes by 125/3 and round to an integer from 1 to 65535; `0`
+instead freezes the clock. For example, `set vimp_time_scale 4000` in `server.cfg` selects a
+96-minute day. Changes through `SetConvar` or `worldscale 4000` take effect while running; a
+scale change keeps the current hour and minute but resets the seconds. `vimp_time real` uses
+real time regardless of this scale; `off` leaves each game to its own clock. Changing the scale
+in either mode preserves that mode and saves the scale for the next fixed clock. Participating
+clients receive the server's clock and scale via WORLD, though actual in-game convergence also
+depends on the client and any resource controlling time.
 
 ### Gameplay rules & disabling built-in UI (platform neutrality)
 
