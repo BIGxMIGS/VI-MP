@@ -7411,6 +7411,7 @@ uint16_t sharedVehicleNet(Vehicle v, bool& shared) {
 #include "crimesync.h"
 #include "polishsync.h"
 #include "passenger.h"
+#include "paxtest.h"
 #include "carry.h"
 #include "gearsync.h"
 #include "actionprobe.h"
@@ -7902,6 +7903,7 @@ void tickBody() {
     g_step = "entities";
     entsStep(me, now);
     passenger::step(me, now);  // before the seat is asked for: it starts the getting in
+    paxtest::step(me, now);    // dev=1: the passenger bench (tools\test-passenger.ps1)
     if (!jackGuard(me, now)) seatStep(me, now);
     markStep(me);
     chatcmds::step(me, now);  // /time's check
