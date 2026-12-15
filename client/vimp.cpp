@@ -40,6 +40,7 @@
 #include "chatcmd.h"
 #include "anim.h"
 #include "jitter.h"
+#include "gamewindow.h"
 #include "ui_kit.h"
 #include "concore.h"
 #include "native_prompts.h"

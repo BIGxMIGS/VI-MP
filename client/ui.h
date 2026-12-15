@@ -15,7 +15,7 @@
 // colours), and ui_preview.cpp draws the same views without the game.
 //
 // Included by vimp.cpp inside its anonymous namespace, after the remotes, the settings and worldToScreen;
-// ui_kit.h is included at the top of vimp.cpp.
+// ui_kit.h and gamewindow.h are included at the top of vimp.cpp.
 #pragma once
 
 namespace ui {
@@ -45,28 +45,12 @@ HWND g_game = nullptr;
 int g_w = 1920, g_h = 1080;
 uint64_t g_lastLook = 0;
 
-BOOL CALLBACK findGame(HWND w, LPARAM best) {
-    DWORD pid = 0;
-    GetWindowThreadProcessId(w, &pid);
-    if (pid != GetCurrentProcessId() || !IsWindowVisible(w)) return TRUE;
-    wchar_t cls[64] = {};
-    GetClassNameW(w, cls, 64);
-    if (wcscmp(cls, L"ViceHookOverlay") == 0 || wcscmp(cls, L"ConsoleWindowClass") == 0) return TRUE;
-    RECT r;
-    GetClientRect(w, &r);
-    auto* b = reinterpret_cast<std::pair<HWND, long>*>(best);
-    long area = (r.right - r.left) * (r.bottom - r.top);
-    if (area > b->second) *b = {w, area};
-    return TRUE;
-}
-
 void lookAtWindow(uint64_t now) {
     if (now - g_lastLook < 2000 && g_game) return;
     g_lastLook = now;
-    std::pair<HWND, long> best{nullptr, 0};
-    EnumWindows(findGame, reinterpret_cast<LPARAM>(&best));
-    if (!best.first) return;
-    g_game = best.first;
+    HWND found = gamewindow::find();
+    if (!found) return;
+    g_game = found;
     RECT r;
     GetClientRect(g_game, &r);
     if (r.right > 100 && r.bottom > 100) { g_w = r.right; g_h = r.bottom; }
