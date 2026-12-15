@@ -3,9 +3,10 @@
 -- and 3 running jumps in front of the player who typed it; that player's game measures each jump of the bot's
 -- copy (client.lua) and prints PASS/FAIL per jump and a summary per style.
 
--- The ways compared by default (client/vimp.cpp kJumpWays): 5 the current default, follow the sender's height;
--- 15 TASK_JUMP with no clearing; 6 TASK_CLIMB; 9 TASK_CLIMB and follow the height; 8 _TASK_JUMP_2 and follow it.
-local DEFAULT_STYLES = { 5, 15, 6, 9, 8 }
+-- The ways compared by default (client/vimp.cpp kJumpWays): 16 the default now, TASK_JUMP and, when no jump
+-- animation comes, the sender's height; 5 only the height (before); 15 only TASK_JUMP. Others: 6 TASK_CLIMB,
+-- 9 TASK_CLIMB and the height, 8 _TASK_JUMP_2 and the height (jumptest 12-15: none better than 5 or 15).
+local DEFAULT_STYLES = { 16, 5, 15 }
 
 local run = nil -- { tester, bot, styles, i }
 local lastTester = nil -- the summary comes after the run ends
@@ -65,7 +66,7 @@ local function start(tester, args)
     local styles = {}
     for _, a in ipairs(args) do
         local n = tonumber(a)
-        if n and n >= 0 and n <= 15 then styles[#styles + 1] = math.floor(n) end
+        if n and n >= 0 and n <= 16 then styles[#styles + 1] = math.floor(n) end
     end
     if #styles == 0 then styles = DEFAULT_STYLES end
     if run then finish('started again') end
