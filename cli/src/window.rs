@@ -1818,6 +1818,12 @@ impl Host {
                 let me = self.clone();
                 std::thread::spawn(move || me.hub_list(force));
             }
+            // { name }: a resource's window opened in the Resources tab: its README and screenshots, from the hub.
+            "hub_info" => {
+                let Some(name) = field(msg, "name").filter(|n| hub::valid_name(n)) else { return };
+                let me = self.clone();
+                std::thread::spawn(move || me.hub_info(&name));
+            }
             // { force }: the page opened, opened the News tab, or asks again (Refresh).
             "news" => {
                 let force = field(msg, "force").as_deref() == Some("true");
@@ -1987,12 +1993,30 @@ impl Host {
         self.send_hub();
     }
 
+    /// window.vimp.hubInfo({ name, error, readme, cover, screenshots, homepage }): one resource's page on the hub.
+    /// Pictures are paths on the hub (hub::picture_path), shown from `base`.
+    fn hub_info(&self, name: &str) {
+        let json = match hub::fetch_info(&hub_base(), name) {
+            Ok(i) => format!(
+                "{{\"name\":{},\"error\":null,\"readme\":{},\"cover\":{},\"screenshots\":[{}],\"homepage\":{}}}",
+                jstr(name),
+                jstr(&i.readme),
+                jstr(&i.cover),
+                i.screenshots.iter().map(|s| jstr(s)).collect::<Vec<_>>().join(","),
+                jstr(&i.homepage),
+            ),
+            Err(e) => format!("{{\"name\":{},\"error\":{}}}", jstr(name), jstr(&e)),
+        };
+        self.eval(format!("window.vimp.hubInfo&&window.vimp.hubInfo({json})"));
+    }
+
     fn hub_job(&self, name: &str, text: &str, busy: bool) {
         self.eval(format!("window.vimp.hubJob&&window.vimp.hubJob({{name:{},text:{},busy:{busy}}})", jstr(name), jstr(text)));
     }
 
     /// window.vimp.hub({ base, tried, error, busy, current, resdir, personal, resources: [{ name, title, kind,
-    /// personal, summary, official, downloads, tags, version, size, minVimp, dependencies, installed, own, ensured }] })
+    /// personal, summary, official, downloads, tags, version, size, minVimp, dependencies, installed, own, ensured, cover }] })
+    /// cover: the resource's main picture, a path on the hub (hub::picture_path), or "".
     /// installed: the version the hub put here (or null); own: a folder of that name that the hub did not put there.
     fn send_hub(&self) {
         let ctx = Ctx::load();
@@ -2010,7 +2034,7 @@ impl Host {
                 let here = places.dir_for(e).join(&e.name).exists() || (!e.personal() && present.contains(&e.name));
                 format!(
                     "{{\"name\":{},\"title\":{},\"kind\":{},\"personal\":{},\"summary\":{},\"official\":{},\"downloads\":{},\"tags\":[{}],\
-                     \"version\":{},\"size\":{},\"minVimp\":{},\"dependencies\":[{}],\"installed\":{},\"own\":{},\"ensured\":{}}}",
+                     \"version\":{},\"size\":{},\"minVimp\":{},\"dependencies\":[{}],\"installed\":{},\"own\":{},\"ensured\":{},\"cover\":{}}}",
                     jstr(&e.name),
                     jstr(&e.title),
                     jstr(&e.kind),
@@ -2026,6 +2050,7 @@ impl Host {
                     mine.map(|m| jstr(&m.version)).unwrap_or_else(|| "null".into()),
                     mine.is_none() && here,
                     cfg.ensure.contains(&e.name),
+                    jstr(&e.cover),
                 )
             })
             .collect();
