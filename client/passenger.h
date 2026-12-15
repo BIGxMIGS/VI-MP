@@ -29,6 +29,17 @@ namespace passenger {
 
 constexpr float kReachM = 7.0f;
 
+// How G gets us in (the dev bench, paxtest.h, tries others): the game's walk and animation (TASK_ENTER_VEHICLE with
+// these flags, speed and timeout) or a warp into the seat (SET_PED_INTO_VEHICLE); waitDriver: a driver the server
+// knows is seated in our game first, and we start walking only once its copy sits at the wheel (2 s at most).
+struct EnterOpts {
+    bool warp = false;
+    int flags = 1;
+    float speed = 1.0f;
+    int timeoutMs = 10000;
+    bool waitDriver = false;
+};
+
 struct State {
     bool keyDown = false;
     uint64_t pressedAt = 0;
@@ -43,6 +54,11 @@ struct State {
     Vehicle lockedCar;
     int doorWas = 0;
     uint64_t lockedAt = 0;
+    // waitDriver: the car and seat we walk to once the driver's copy sits, and until when we wait for it.
+    Vehicle pendCar;
+    int pendSeat = -3;
+    uint64_t pendUntil = 0;
+    EnterOpts pendOpts;
 } g;
 
 // enter_lock_door (12-13 test of 0.2.9-beta.1): getting in by G past bcortezf at the wheel, our ped went for the
@@ -221,25 +237,48 @@ void seatDriver(uint64_t now) {
          r->second.name.c_str(), netOfVehicle(g.car), g.driversSeated);
 }
 
-void step(Ped me, uint64_t now) {
-    if (!me.valid()) return;
-    seatDriver(now);
-    stay(me, now);
-    if (!g_cfg.passengerKey) return;
-    bool may = gameInFront() && !ui::g_typing && !ui::g_menuOpen && !ENTITY::IS_ENTITY_DEAD(me) &&
-               !PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
-    bool down = (GetAsyncKeyState(g_cfg.passengerKey) & 0x8000) != 0;
-    bool pressed = may && down && !g.keyDown && now - g.pressedAt > 1000;  // one press, one try (beta.3: two in 0.2 s)
-    g.keyDown = down;
-    if (!pressed) return;
-    g.pressedAt = now;
+// The walk (or warp) into seat `seat` of `v` (G, the bench), with the door lock and the bookkeeping of a getting in.
+void issue(Ped me, Vehicle v, int seat, const EnterOpts& o, uint64_t now) {
+    if (driverOther(v)) lockDriverDoor(v, now);
+    else {  // a player's copy at the wheel the server has not told us of yet
+        Entity d = pedInSeat(v, -1);
+        for (auto& [n, r] : g_remotes)
+            if (d.valid() && r.kind == ENTITY_PLAYER && r.spawned && r.ped == d) lockDriverDoor(v, now);
+    }
+    if (o.warp) vh::invoke<void>(0x61E3F9C208A4F29Dull, me, v, seat);  // SET_PED_INTO_VEHICLE
+    else TASK::TASK_ENTER_VEHICLE(me, v, o.timeoutMs, seat, o.speed, o.flags);
+    g.car = v;
+    g.seat = seat;
+    g.since = now;
+    g.sat = false;
+    g.putBack = 0;
+}
+
+// The driver's copy, when waitDriver holds the walk: seated (seatDriver), then we go; 2 s at most.
+void pendingStep(Ped me, uint64_t now) {
+    if (!g.pendCar.valid()) return;
+    Vehicle v = g.pendCar;
+    if (!ENTITY::DOES_ENTITY_EXIST(v) || PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) {
+        logf("passenger: no longer waiting for the driver's copy (the car is gone, or we sit)");
+        g.pendCar = Vehicle{};
+        return;
+    }
+    bool seated = pedInSeat(v, -1).valid();
+    if (!seated && now < g.pendUntil) return;
+    logf("passenger: the driver's copy %s: walking to seat %d now", seated ? "sits at the wheel" : "is not seated after 2 s", g.pendSeat);
+    g.pendCar = Vehicle{};
+    issue(me, v, g.pendSeat, g.pendOpts, now);
+}
+
+// Into the nearest car's free passenger seat (G, and the dev bench by the same way): true when we go for one.
+bool enterNearest(Ped me, uint64_t now, const EnterOpts& o) {
     // Where an entity keeps its position is looked for by NPC sharing and the world sweep; on a server with neither
     // (Riviera, 12-14: npc sharing off) nobody had, and every car read as far away: "no car" next to one.
     if (population::g.posAt == -1) population::findPos(me);
     if (population::g.posAt < 0) {
         logf("passenger: cannot tell where the cars are (an entity's position was not found)");
         kit::chatLine("seat", "cannot find the cars near you in this game build", kit::kSun);
-        return;
+        return false;
     }
     Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
     std::vector<std::pair<float, uintptr_t>> close;
@@ -267,25 +306,45 @@ void step(Ped me, uint64_t now) {
             continue;
         }
         setFlag(me, true);
-        if (seat >= 0 && driverOther(v)) lockDriverDoor(v, now);
-        else if (seat >= 0) {  // a player's copy at the wheel the server has not told us of yet
-            Entity d = pedInSeat(v, -1);
-            for (auto& [n, r] : g_remotes)
-                if (d.valid() && r.kind == ENTITY_PLAYER && r.spawned && r.ped == d) lockDriverDoor(v, now);
-        }
-        TASK::TASK_ENTER_VEHICLE(me, v, 10000, seat, 1.0f, 1);
         ++g.tries;
-        g.car = v;
-        g.seat = seat;
-        g.since = now;
-        g.sat = false;
-        g.putBack = 0;
-        logf("passenger: getting into seat %d of %s %.1f m away (model seats %d, max passengers %d; %d so far)", seat, name.c_str(),
-             std::sqrt(d2), vh::invoke<int>(0x00C5E83C65A878C9ull, modelOf(v)), vh::invoke<int>(0xEA19D1F9563AA0E3ull, v), g.tries);
-        return;
+        logf("passenger: getting into seat %d of %s %.1f m away (model seats %d, max passengers %d; %d so far; %s)", seat, name.c_str(),
+             std::sqrt(d2), vh::invoke<int>(0x00C5E83C65A878C9ull, modelOf(v)), vh::invoke<int>(0xEA19D1F9563AA0E3ull, v), g.tries,
+             o.warp ? "warp" : ("walk, flags " + std::to_string(o.flags)).c_str());
+        uint16_t driver = driverOther(v);
+        if (o.waitDriver && driver && !pedInSeat(v, -1).valid()) {
+            g.pendCar = v;
+            g.pendSeat = seat;
+            g.pendUntil = now + 2000;
+            g.pendOpts = o;
+            g.car = v;  // seatDriver seats its copy meanwhile
+            g.seat = seat;
+            g.since = now;
+            g.sat = false;
+            logf("passenger: #%u holds the wheel but its copy is not seated here: waiting for it", driver);
+            return true;
+        }
+        issue(me, v, seat, o, now);
+        return true;
     }
     logf("passenger: no car with a free passenger seat within %.0f m%s", kReachM, sawCar ? " (the near ones are full)" : "");
     kit::chatLine("seat", sawCar ? (why.empty() ? "no free passenger seat" : "no free seat: " + why).c_str() : "no car near", kit::kSun);
+    return false;
+}
+
+void step(Ped me, uint64_t now) {
+    if (!me.valid()) return;
+    seatDriver(now);
+    pendingStep(me, now);
+    stay(me, now);
+    if (!g_cfg.passengerKey) return;
+    bool may = gameInFront() && !ui::g_typing && !ui::g_menuOpen && !ENTITY::IS_ENTITY_DEAD(me) &&
+               !PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE);
+    bool down = (GetAsyncKeyState(g_cfg.passengerKey) & 0x8000) != 0;
+    bool pressed = may && down && !g.keyDown && now - g.pressedAt > 1000;  // one press, one try (beta.3: two in 0.2 s)
+    g.keyDown = down;
+    if (!pressed) return;
+    g.pressedAt = now;
+    enterNearest(me, now, EnterOpts{});
 }
 
 }  // namespace passenger
