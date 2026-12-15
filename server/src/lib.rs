@@ -335,6 +335,8 @@ struct Player {
     voice_window: (u64, u32),
     /// Muted by a server script (MumbleSetPlayerMuted): their voice goes to no one.
     voice_muted: bool,
+    /// Blocks ordinary chat for this connection.
+    chat_muted: bool,
     /// When this player was last told what became of its voice (VOICE_ACK).
     voice_ack_at: u64,
     /// What goes after `license:` in its identifiers, if its HELLO had an install's key.
@@ -1672,6 +1674,23 @@ impl Core {
         }
     }
 
+    /// Set the chat mute for a connected player.
+    pub fn set_chat_muted(&mut self, id: u16, muted: bool) -> bool {
+        let Some(p) = self.players.get_mut(&id) else { return false };
+        p.chat_muted = muted;
+        true
+    }
+
+    /// Reject ordinary chat from a muted player, including a line queued before the mute.
+    pub fn reject_muted_chat(&mut self, id: u16) -> bool {
+        if self.players.get(&id).is_some_and(|p| p.chat_muted) {
+            self.chat_to(id, 0, "", "Your chat is muted.");
+            true
+        } else {
+            false
+        }
+    }
+
     /// WELCOME, repeating the session number of the player's HELLO (an older client sent none: none back).
     fn welcome(&mut self, to: SocketAddr, id: u16, now: u64) {
         let (tick_hz, session) = (self.cfg.tick_hz, self.players.get(&id).and_then(|p| p.session));
@@ -1800,6 +1819,7 @@ impl Core {
                 voice_listens: HashSet::new(),
                 voice_window: (0, 0),
                 voice_muted: false,
+                chat_muted: false,
                 voice_ack_at: 0,
                 license,
                 vehicles: false,
@@ -2531,6 +2551,9 @@ impl Core {
         if !self.features.chat {
             return;  // no chat resource: only commands get through (the client's console sends them)
         }
+        if self.reject_muted_chat(id) {
+            return;
+        }
         if self.script_chat {
             self.script_in.push(ScriptIn::Chat { from: id, name, line });
         } else {
@@ -2541,7 +2564,7 @@ impl Core {
     /// A player's chat line to every player that shows chat (the sender too). The caller ran the scripts'
     /// chatMessage first when scripts run (ScriptIn::Chat).
     pub fn deliver_chat(&mut self, id: u16, name: &str, line: &str) {
-        if !self.features.chat {
+        if !self.features.chat || self.reject_muted_chat(id) {
             return;
         }
         let body = blob::chat(id, name, line);

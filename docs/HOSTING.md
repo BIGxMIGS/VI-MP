@@ -172,6 +172,15 @@ the last second and its memory. Admins see the same in the game: F8, then `resmo
 `unban <identifier|#n>`, `banlist`. A ban covers the player's install (`license:`) and network address (`ip:`).
 Bans are kept in `bans.json` beside `server.cfg`.
 
+**Chat moderation.** With the `admin` resource running, `/mute <id|name>` blocks ordinary chat and
+`/unmute <id|name>` restores it. Mutes do not affect commands or voice and are cleared on disconnect.
+Grant moderators these ACE permissions:
+
+```
+add_ace group.admin command.mute allow
+add_ace group.admin command.unmute allow
+```
+
 **Per-server keys.** Players who use them keep their `license:`, and a key taken from another server cannot be used
 to be them on yours. There is nothing to set up. `license_links`, `license_link` and `license_unlink` help a player
 who changed PC: see [SERVER-KEYS.md](SERVER-KEYS.md).

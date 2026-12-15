@@ -1109,6 +1109,46 @@ fn chat_goes_to_the_scripts_first_and_pvp_commands_are_a_resources() {
 }
 
 #[test]
+fn chat_mute_preserves_commands_and_does_not_survive_disconnect() {
+    use vimp_proto::blob;
+    use vimp_server::ScriptIn;
+    let mut w = World::new(Conditions::PERFECT, 33);
+    let a = w.add("Ana");
+    let b = w.add("Bo");
+    let old = w.add("Old");
+    for i in [a, b] {
+        w.cl[i].send_blob(blob::KIND_HELLO_CHAT, &[]);
+    }
+    w.run(1_000, |_| {});
+    let id = w.id(a);
+    w.core.set_script_commands(["players".to_string()]);
+    w.core.script_chat = true;
+    w.core.take_script_in();
+    assert!(w.core.set_chat_muted(id, true));
+    assert!(!w.core.set_chat_muted(u16::MAX, true));
+    w.cl[a].send_blob(blob::KIND_CHAT, b"blocked");
+    w.cl[a].send_blob(blob::KIND_CHAT, b"/players");
+    w.run(1_000, |_| {});
+    let inbound = w.core.take_script_in();
+    assert!(inbound.iter().any(|i| matches!(i, ScriptIn::Command { from, line } if *from == id && line == "/players")));
+    assert!(!inbound.iter().any(|i| matches!(i, ScriptIn::Chat { from, line, .. } if *from == id && line == "blocked")));
+    assert!(!w.cl[b].blobs.iter().filter_map(|(k, body)| (*k == blob::KIND_CHAT).then(|| blob::read_chat(body)).flatten()).any(|(_, _, line)| line == "blocked"));
+    assert!(w.cl[old].blobs.is_empty());
+    let voice = Msg::Voice { seq: 1, flags: 0, range: 15.0, channels: vec![], players: vec![w.id(b)], data: vec![0xFC; 20] };
+    w.core.on_datagram(addr(a + 1), &voice.encode(), w.now);
+    assert!(w.core.take_out().iter().any(|(to, bytes)| *to == addr(b + 1) && matches!(Msg::decode(bytes), Some(Msg::VoiceFrom { from, .. }) if from == id)));
+    assert!(w.core.set_chat_muted(id, false));
+    w.cl[a].send_blob(blob::KIND_CHAT, b"allowed");
+    w.run(1_000, |_| {});
+    assert!(w.core.take_script_in().iter().any(|i| matches!(i, ScriptIn::Chat { from, line, .. } if *from == id && line == "allowed")));
+    assert!(w.core.set_chat_muted(id, true));
+    w.core.drop_player(id, "left");
+    w.dead[a] = true;
+    let again = w.add("Ana");
+    assert!(!w.core.reject_muted_chat(w.id(again)));
+}
+
+#[test]
 fn chat_reaches_everyone_who_shows_it_in_order_with_30_percent_loss() {
     use vimp_proto::blob;
     let mut w = World::new(Conditions::bad(0.30), 23);

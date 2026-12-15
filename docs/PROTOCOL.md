@@ -405,6 +405,9 @@ older client reads (32 bytes); the whole one follows it. A chat line that starts
 `/banlist`, `/license_links`, `/license_link`, `/license_unlink` or the name of a command a server script registered (`RegisterCommand`) is a command, not chat: it is
 not shown to anyone, and needs ACE `command.<name>` unless the command is not restricted.
 
+The optional chat mute drops ordinary incoming chat for the current connection, using existing messages without
+changing their layout or capabilities. Commands, voice and custom resource messages are outside this mute.
+
 ## Per-server keys
 
 [SERVER-KEYS.md](SERVER-KEYS.md) explains this for server owners. A game with `server_keys` on (the default since 0.3.1-beta.5) ends its HELLO, after
