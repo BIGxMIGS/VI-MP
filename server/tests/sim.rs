@@ -3312,3 +3312,18 @@ fn traffic_claims_expand_vehicle_quota() {
     w.run(800, |w| w.walk(a, at(0.0)));
     assert_eq!(w.cl[a].mine.len(), 22, "all 22 traffic/vehicle claims accepted");
 }
+
+/// basic-gamemode and spawnmanager run on the client, where no test starts them: their manifest loads and every
+/// Lua file of theirs compiles.
+#[test]
+fn spawn_resources_load_and_compile() {
+    use vimp_server::resources::Resource;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources");
+    for (name, files) in [("basic-gamemode", &["config.lua", "client.lua"][..]), ("spawnmanager", &["client.lua"][..])] {
+        Resource::load(name, &root.join(name)).unwrap();
+        for f in files {
+            let src = std::fs::read_to_string(root.join(name).join(f)).unwrap();
+            mlua::Lua::new().load(&src).set_name(*f).into_function().unwrap_or_else(|e| panic!("{name}/{f}: {e}"));
+        }
+    }
+}

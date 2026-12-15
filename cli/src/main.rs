@@ -92,13 +92,15 @@ play options:
   --freeroam | --story freeroam (default): the client turns the story off and starts you where the
                        server says; story: your save as it is
   --console x|s        --data DIR --cache DIR   the layer's save and cache folders
-  --save               freeroam starting from your save (default in freeroam: VI:MP's base save, a
-                       data folder of VI:MP's own, <larp>\\vimp\\<name>\\data or, for VIctory and Darner,
-                       %LOCALAPPDATA%\\ViMP\\<layer>\\<name>\\data, made once from the layer's without the
-                       saves; settings and profile kept, the game's autosaves there cleared and the
-                       base save (base-save beside vimp.exe, past the prologue, so the pause map
-                       opens) put back on every start; your story is never touched)
-  --new-game           freeroam from a new game instead of the base save (the prologue: no pause map)
+  --save               freeroam starting from your save (default in freeroam: a new game, its prologue
+                       ended, in a data folder of VI:MP's own, <larp>\\vimp\\<name>\\data or, for VIctory
+                       and Darner, %LOCALAPPDATA%\\ViMP\\<layer>\\<name>\\data, made once from the layer's
+                       without the saves; settings and profile kept, the game's saves there cleared on
+                       every start; your story is never touched)
+  --base-save          freeroam from VI:MP's base save instead of a new game (base-save beside vimp.exe,
+                       past the prologue: the pause map opens, but the story's texts, calls and
+                       objectives come too). Config `base_save on` (launcher: Settings) does the same
+  --new-game           a new game even with config `base_save on` (the default)
   --set KEY=VALUE      any variable for the game (LARP_PERF_OVERLAY=1...)
   --vimp key=value     any client setting of vimp.ini for this start (debug=0, ui_scale=1.25...)
   --log FILE           the layer's output (default: <folder>\\vimp-play-<name>.log; -2, -3... if in use)
@@ -896,7 +898,9 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     let no_install = a.flag("--no-install");
     let keep_save = a.flag("--save");
     let fresh = a.flag("--fresh") || (freeroam && !keep_save);
-    let new_game = a.flag("--new-game");
+    // A new game by default: no story, so no texts, calls or objectives (but the prologue locks the pause map).
+    // The base save is opt-in, by flag or by the launcher's setting.
+    let new_game = a.flag("--new-game") || !(a.flag("--base-save") || ctx.get("base_save").as_deref() == Some("on"));
     let mut base_save = false;
     let old: Vec<&str> = OLD_PLAY_OPTIONS.iter().copied().filter(|f| a.opt(f).is_some()).collect();
     if !old.is_empty() {
@@ -998,8 +1002,9 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
                         return fail(e);
                     }
                 }
-                // A new game is the prologue, and the prologue locks the pause map: everyone starts from the
-                // same save past it instead (base-save beside vimp.exe), put back on every start.
+                // A new game is the prologue, and the prologue locks the pause map. With the base save on,
+                // everyone starts from the same save past it instead (base-save beside vimp.exe), put back on
+                // every start; its story comes with it (texts, calls, objectives).
                 if !new_game {
                     let base = exe_dir().join(BASE_SAVE);
                     match if dry { Ok(base.is_dir().then_some(0)) } else { put_base_save(&base, &to) } {
