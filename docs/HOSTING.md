@@ -240,6 +240,26 @@ so the cache folder and the HTTP port do not give your scripts away.
 A player who joined can still read the client scripts from the game's memory, as in any game that runs server
 scripts: keep secrets in server scripts, which never leave your machine.
 
+### JavaScript and C# resources
+
+Most resources are Lua, which needs nothing. A resource can also have JavaScript or C# (see
+[RESOURCES.md](RESOURCES.md#lua-javascript-and-c)); both are off until you turn them on:
+
+1. **Get the runtimes.** Download `VI-MP-runtimes-v<version>-x64.zip` from the same release page as VI:MP and
+   extract it into the server's VI:MP folder, so `node`, `dotnet` and `v8` sit beside `vimp-server`. Updates keep
+   them; take the zip again only when a release's notes say the runtimes changed. (Or install Node.js 18+ or the
+   .NET 10 runtime yourself and point `vimp_js_node` / `vimp_dotnet` at them.)
+2. **Turn them on** in `server.cfg`, before the `ensure` lines: `set vimp_js 1` for server JavaScript,
+   `set vimp_csharp 1` for server C#. The console then says `[js] Node.js ... runs the resources' server JavaScript`
+   (or `[cs] .NET ...`). Without them, a resource's JS or C# is skipped and its Lua still runs.
+3. **Tell your players** if your resources have client JavaScript or C#: each player needs the runtimes zip too, and
+   `js=1` in `vimp.ini`; client C# also needs your server's address in their `cs=`. A player without them still
+   joins, and gets only the Lua part.
+
+Server JavaScript and C# run with the server's rights on your machine (files, network), as a Lua resource with
+`io` would: install them only from authors you trust. Client C# is not sandboxed in the players' games, which is why
+each player has to name your server before it runs there.
+
 ## 7. Versions and updates
 
 **Release channels.** VI:MP has two: **Stable** (normal releases, `v0.2.9`) and **Beta** (pre-releases,
