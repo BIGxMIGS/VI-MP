@@ -411,9 +411,19 @@ fn main() {
                         let a = blob::read_event(&body).map(|e| e.1).unwrap_or_default();
                         let who = jumptest::first_int(&a).and_then(|v| u16::try_from(v).ok());
                         b.jt.tester = who.or(b.jt.tester);
-                        // In front of that player as they stand now.
+                        // In front of that player as they stand now: where the server says (its poses do not reach us
+                        // beyond vimp_range, as after freeroam moves them to the spawn point), else their last pose here.
                         let at = b.jt.tester.and_then(|t| b.cl.remotes.get(&t)).and_then(|r| r.timeline.last_t().and_then(|t| r.timeline.at(t)));
-                        if let Some(p) = at {
+                        let nums = jumptest::numbers(&a);
+                        if nums.len() >= 4 {
+                            let pos = [nums[1] as f32, nums[2] as f32, nums[3] as f32];
+                            let heading = match nums.get(4) {
+                                Some(&h) if h >= 0.0 => (h as f32).to_radians(),
+                                _ => at.as_ref().map(|p| p.heading).unwrap_or(0.0),
+                            };
+                            println!("{}: the player is at {:.1} {:.1} {:.1}, heading {:.2} rad", b.cl.name, pos[0], pos[1], pos[2], heading);
+                            b.jt.place_before(pos, heading);
+                        } else if let Some(p) = at {
                             b.jt.place_before(p.pos, p.heading);
                         }
                         if b.jt.busy() {

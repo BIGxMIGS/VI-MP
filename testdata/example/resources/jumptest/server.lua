@@ -42,7 +42,18 @@ local function nextRound()
     TriggerClientEvent('jumptest:round', run.tester, run.bot, style, run.i, #run.styles)
     -- A moment for the style to reach the player's game, then the bot goes.
     SetTimeout(1500, function()
-        if run then TriggerClientEvent('jumptest:go', run.bot, run.tester) end
+        if not run then return end
+        -- Where the player is: from their game (jumptest:here), else the server's last position of them.
+        local h = run.here
+        if not h then
+            local c = GetEntityCoords(GetPlayerPed(run.tester))
+            if c.x ~= 0.0 or c.y ~= 0.0 then h = { c.x, c.y, c.z } end
+        end
+        if h then
+            TriggerClientEvent('jumptest:go', run.bot, run.tester, h[1] + 0.0, h[2] + 0.0, h[3] + 0.0, (h[4] or -1.0) + 0.0)
+        else
+            TriggerClientEvent('jumptest:go', run.bot, run.tester)
+        end
     end)
 end
 
@@ -107,6 +118,12 @@ end, false)
 RegisterNetEvent('jumptest:jump', function(kind, n, height)
     if run and source == run.bot then
         TriggerClientEvent('jumptest:jump', run.tester, kind, n, height)
+    end
+end)
+
+RegisterNetEvent('jumptest:here', function(x, y, z, heading)
+    if run and source == run.tester and tonumber(x) and tonumber(y) and tonumber(z) then
+        run.here = { tonumber(x), tonumber(y), tonumber(z), tonumber(heading) }
     end
 end)
 

@@ -22,6 +22,11 @@ RegisterNetEvent('jumptest:round', function(b, s, i, total)
         order[#order + 1] = s
     end
     say(('style %d (%d of %d): watch the bot'):format(s, i, total))
+    -- Where we stand and look: the bot may be too far to get our poses (the server sends them within vimp_range
+    -- only, and freeroam moves us to the spawn point after the bot first stood in front of us).
+    local ped = PlayerPedId()
+    local c = GetEntityCoords(ped)
+    TriggerServerEvent('jumptest:here', c.x, c.y, c.z, GetEntityHeading(ped))
 end)
 
 RegisterNetEvent('jumptest:jump', function(kind, n, height)

@@ -269,6 +269,36 @@ pub fn first_int(a: &[u8]) -> Option<i64> {
     })
 }
 
+/// The numbers of a msgpack array (`jumptest:go`: player id, then x, y, z and heading in degrees when the
+/// server knows them), up to the first value that is not a number.
+pub fn numbers(a: &[u8]) -> Vec<f64> {
+    let mut out = Vec::new();
+    let (mut b, n) = match a.first() {
+        Some(&t) if (0x90..=0x9f).contains(&t) => (&a[1..], (t & 0x0f) as usize),
+        Some(&0xdc) if a.len() >= 3 => (&a[3..], u16::from_be_bytes([a[1], a[2]]) as usize),
+        _ => return out,
+    };
+    for _ in 0..n {
+        let Some(&t) = b.first() else { break };
+        let (v, len) = match t {
+            0x00..=0x7f => (t as f64, 1),
+            0xe0..=0xff => (t as i8 as f64, 1),
+            0xcc if b.len() >= 2 => (b[1] as f64, 2),
+            0xcd if b.len() >= 3 => (u16::from_be_bytes([b[1], b[2]]) as f64, 3),
+            0xce if b.len() >= 5 => (u32::from_be_bytes([b[1], b[2], b[3], b[4]]) as f64, 5),
+            0xd0 if b.len() >= 2 => (b[1] as i8 as f64, 2),
+            0xd1 if b.len() >= 3 => (i16::from_be_bytes([b[1], b[2]]) as f64, 3),
+            0xd2 if b.len() >= 5 => (i32::from_be_bytes([b[1], b[2], b[3], b[4]]) as f64, 5),
+            0xca if b.len() >= 5 => (f32::from_be_bytes([b[1], b[2], b[3], b[4]]) as f64, 5),
+            0xcb if b.len() >= 9 => (f64::from_be_bytes(b[1..9].try_into().unwrap()), 9),
+            _ => break,
+        };
+        out.push(v);
+        b = &b[len..];
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +343,13 @@ mod tests {
         assert_eq!(first_int(&[0x91, 0x05]), Some(5));
         assert_eq!(first_int(&[0x92, 0xcd, 0x01, 0x00, 0xa1, b'x']), Some(256));
         assert_eq!(first_int(&[0x90]), None);
+        let mut go = vec![0x95, 0x02];
+        for v in [-2283.9f64, -5936.5, 2.9, 90.0] {
+            go.push(0xcb);
+            go.extend_from_slice(&v.to_be_bytes());
+        }
+        assert_eq!(numbers(&go), vec![2.0, -2283.9, -5936.5, 2.9, 90.0]);
+        assert_eq!(numbers(&[0x91, 0x05]), vec![5.0]);
         let a = jump_args("walking", 2, 0.5);
         assert_eq!(a[0], 0x93);
         assert_eq!(&a[2..9], b"walking");
