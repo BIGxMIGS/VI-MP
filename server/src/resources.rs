@@ -498,6 +498,9 @@ pub struct Loaded {
 pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     // Existing client sync tuning
     "vimp_pose_hz",
+    // Near rate: poses a second while another player is near, and how near (client/vimp.cpp g_nearEvery)
+    "vimp_pose_hz_near",
+    "vimp_pose_near_m",
     // How many times a second each kind of sync data goes (client/syncrates.h)
     "vimp_sync_hz",
     "vimp_npc_rate",

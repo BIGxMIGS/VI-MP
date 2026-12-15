@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "types.h"
+#include "resource_draw.h"
 
 namespace scripts {
 
@@ -47,6 +48,7 @@ struct Env {
     // no dressing path. What the ped wears after is read and sent to the others as any change of clothes is.
     int (*setOutfit)(const std::vector<uint32_t>& items) = nullptr;
     // Null result means the game accepted the request, otherwise a reason.
+    const char* (*setOutfitPiece)(uint32_t hash, uint32_t variant, bool remove) = nullptr;
     const char* (*replaceOutfitItem)(uint32_t hash, uint32_t variant) = nullptr;
     // GetPlayerOutfit: what the player's own ped wears as last read (outfitsync.h, once a second): the item's hash,
     // its variant and its category, each.
@@ -58,6 +60,9 @@ struct Env {
     std::string (*clientConvar)(const std::string& name) = nullptr;
     // IsPauseMenuActive: the game's pause menu is up (pausekeep.h sees the game ask to pause); null: never.
     bool (*pauseMenu)() = nullptr;
+    // Resource drawing is experimental and disabled unless explicitly enabled by the player.
+    bool resourceDrawing = false;
+    float (*measureResourceText)(const std::string& text, float size) = nullptr;
     // scripts=0 in vimp.ini: onBlob takes nothing.
     bool enabled = true;
     bool js = false;
@@ -82,6 +87,8 @@ bool csharp();
 void onBlob(uint8_t kind, const std::vector<uint8_t>& body);
 // Every frame: threads due, key mappings.
 void tick();
+void beginDrawFrame();
+const std::vector<resource_draw::Command>& drawCommands();
 // The server dropped us or we joined again: stop every resource (the server sends them again).
 void reset();
 // resmon (the F8 console): each running resource, what its Lua took per frame on average over the last whole second,

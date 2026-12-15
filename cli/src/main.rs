@@ -93,8 +93,9 @@ play options:
                        server says; story: your save as it is
   --console x|s        --data DIR --cache DIR   the layer's save and cache folders
   --save               freeroam starting from your save (default in freeroam: a new game, its prologue
-                       ended, in a data folder of VI:MP's own, <larp>\\vimp\\<name>\\data or, for VIctory
-                       and Darner, %LOCALAPPDATA%\\ViMP\\<layer>\\<name>\\data, made once from the layer's
+                       ended, in a data folder of VI:MP's own, <larp>\\vimp\\<name>\\data or, for VIctory,
+                       Darner and a layer built from its source, %LOCALAPPDATA%\\ViMP\\<layer>\\<name>\\data,
+                       made once from the layer's
                        without the saves; settings and profile kept, the game's saves there cleared on
                        every start; your story is never touched)
   --base-save          freeroam from VI:MP's base save instead of a new game (base-save beside vimp.exe,

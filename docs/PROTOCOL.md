@@ -160,7 +160,8 @@ server passes the event on as any other; an older client ignores it.
 
 The world's clock and weather (0.3.0; on by default: the server's `vimp_world`, the client's `world_sync`). The clock (`vimp_time`) is a time of day that runs at `vimp_time_scale` real ms a game minute (2000,
 the game's own; 0 stands still), the real time (`real`: the server's UTC clock plus `vimp_time_utc_offset` hours; sent
-as 60000 ms a minute), or none (`off`, flags bit 1). The weather (`vimp_weather`) is one id, a list that changes
+as 60000 ms a minute), or none (`off`, flags bit 1). Changing the scale while the clock is `real` or `off` retains that
+mode and stores the scale for a later fixed clock. The weather (`vimp_weather`) is one id, a list that changes
 every `vimp_weather_cycle` minutes ("am_sunny:30, am_clouds:10, am_rain": id and weight; in order, or at random by
 weight and never the same twice with `vimp_weather_random`), or none. Every one of them may change while the server
 runs (SetConvar), and the console commands worldtime HH:MM, worldweather <id|none|auto> (a hand pick stops the
@@ -436,6 +437,14 @@ choice of key was made before HELLO.
 
 ## Rules
 
+- Distance rates (after 0.3.3-beta.3, `vimp_distance_rates`, on by default): with `vimp_relay instant` the server passes a
+  player every pose of what is within 50 m of it, and of what is farther one every 50 ms of the poses' own times to
+  150 m, every 100 ms to 300 m and every 200 ms past it (`entities::rate_interval_ms`, `rate_due`: on average, so 30
+  a second thinned to 20 sends two of three), and every pose of what it aims at (its WEAPON node aims within 12 m of
+  the entity). A pose held back goes at no tick either. Vehicles are left out unless `vimp_distance_rates_vehicles`.
+  Nothing changes on the wire: a receiver measures each sender's interval itself (`adaptive_delay`). A game
+  (after 0.3.3-beta.3, `pose_near=1`) sends its pose `vimp_pose_hz_near` (30) times a second while another player's copy is
+  within `vimp_pose_near_m` (50) and it is on foot; an older server passes all of them on.
 - Range: an entity enters your view within 300 m and leaves beyond 350 m (`--range`). A player with
   no pose yet sees every entity that has one. Entering sends ENTITY and then every node; leaving
   sends GONE.

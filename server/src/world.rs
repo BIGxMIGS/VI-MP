@@ -126,12 +126,19 @@ impl Clock {
 
     /// The pace from `now` on, keeping the time of day it is.
     pub fn set_scale(&mut self, now: u64, ms_per_minute: u16) {
-        let (h, m, _) = self.time(now).unwrap_or((12, 0, 0));
-        let mode = self.mode;
+        let current = if self.mode == TimeMode::Fixed { self.time(now) } else { None };
         self.ms_per_minute = ms_per_minute;
-        self.set_time(now, h, m);
-        if mode == TimeMode::Real {
-            self.mode = TimeMode::Real;
+        if let Some((h, m, _)) = current {
+            self.set_time(now, h, m);
+        }
+    }
+
+    pub fn describe_scale(&self, ms_per_minute: u16) -> String {
+        match self.mode {
+            TimeMode::Off => format!("scale {ms_per_minute} ms saved for a fixed clock; the clock is off"),
+            TimeMode::Real => format!("scale {ms_per_minute} ms saved for a fixed clock; the clock uses real time"),
+            TimeMode::Fixed if ms_per_minute == 0 => "the clock stands still".into(),
+            TimeMode::Fixed => format!("a game minute lasts {ms_per_minute} ms"),
         }
     }
 
@@ -262,7 +269,7 @@ impl Clock {
             "vimp_time_scale" => {
                 let ms = v.parse::<u16>().map_err(|_| format!("vimp_time_scale {v} is not the real ms a game minute lasts (2000; 0 stands still)"))?;
                 self.set_scale(now, ms);
-                Ok(if ms == 0 { "the clock stands still".into() } else { format!("a game minute lasts {ms} ms") })
+                Ok(self.describe_scale(ms))
             }
             "vimp_time_utc_offset" => {
                 let h = v.parse::<f64>().ok().filter(|h| (-14.0..=14.0).contains(h)).ok_or_else(|| format!("vimp_time_utc_offset {v} is not hours from -14 to 14"))?;
@@ -405,6 +412,49 @@ mod tests {
         let mut short = blob::world(&m);
         short.truncate(10);
         assert_eq!(blob::read_world(&short).map(|w| w.blend_s), Some(0), "a 10-byte WORLD has no blend");
+    }
+
+    #[test]
+    fn configured_day_lengths_and_runtime_scale_changes() {
+        for (scale, day_minutes) in [(2000_u16, 48_u64), (4000, 96), (6000, 144)] {
+            let mut c = Clock::default();
+            c.convar(0, "vimp_time_scale", &scale.to_string()).unwrap();
+            c.set_time(0, 23, 59);
+            assert_eq!(c.time(u64::from(scale)), Some((0, 0, 0)));
+            assert_eq!(c.time(day_minutes * 60_000 / 2), Some((11, 59, 0)));
+            assert_eq!(c.time(day_minutes * 60_000), Some((23, 59, 0)));
+            assert_eq!(c.message(0).ms_per_minute, scale);
+        }
+
+        let mut c = Clock::default();
+        c.set_time(0, 23, 59);
+        c.convar(1_000, "vimp_time_scale", "0").unwrap();
+        assert_eq!(c.time(10_000), Some((23, 59, 0)));
+        assert!(c.message(10_000).frozen);
+        c.convar(10_000, "vimp_time_scale", "4000").unwrap();
+        assert_eq!(c.time(14_000), Some((0, 0, 0)));
+        assert!(!c.message(14_000).frozen);
+        assert!(c.convar(14_000, "vimp_time_scale", "65536").is_err());
+        assert!(c.convar(14_000, "vimp_time_scale", "-1").is_err());
+        assert_eq!(c.message(14_000).ms_per_minute, 4000);
+        c.convar(14_000, "vimp_time", "off").unwrap();
+        let said = c.convar(14_000, "vimp_time_scale", "6000").unwrap();
+        assert!(said.contains("clock is off"));
+        assert_eq!(c.time(14_000), None);
+        assert!(c.message(14_000).no_clock);
+        c.convar(14_000, "vimp_time", "23:59").unwrap();
+        assert_eq!(c.time(20_000), Some((0, 0, 0)));
+
+        c.set_unix(0);
+        c.convar(20_000, "vimp_time", "real").unwrap();
+        let before = c.time(20_000);
+        let said = c.convar(20_000, "vimp_time_scale", "0").unwrap();
+        assert!(said.contains("clock uses real time"));
+        assert_eq!(c.mode, TimeMode::Real);
+        assert_eq!(c.time(20_000), before);
+        assert_eq!(c.time(120_000), Some((0, 2, 0)));
+        assert_eq!(c.message(120_000).ms_per_minute, 60_000);
+        assert!(!c.message(120_000).frozen);
     }
 
     #[test]

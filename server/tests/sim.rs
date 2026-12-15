@@ -3188,6 +3188,54 @@ fn games_are_told_the_servers_clock_and_weather() {
     assert!(!w2.cl[b].blobs.iter().any(|(k, _)| *k == blob::KIND_WORLD));
 }
 
+#[test]
+fn clock_scale_changes_reach_both_capable_clients() {
+    use vimp_proto::blob;
+    let mut w = World::new(Conditions::PERFECT, 34);
+    let a = w.add("Ana");
+    let b = w.add("Bea");
+    w.run(500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    w.cl[a].send_blob(blob::KIND_HELLO_WORLD, &[]);
+    w.cl[b].send_blob(blob::KIND_HELLO_WORLD, &[]);
+    w.run(500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    for (scale, frozen) in [(4000, false), (6000, false), (0, true), (2000, false)] {
+        assert!(w.core.world_convar("vimp_time_scale", &scale.to_string()));
+        w.run(500, |w| {
+            w.walk(a, at(0.0));
+            w.walk(b, at(5.0));
+        });
+        let last_world = |client: usize| {
+            w.cl[client].blobs.iter().rev()
+                .find_map(|(kind, data)| (*kind == blob::KIND_WORLD).then(|| blob::read_world(data)).flatten())
+                .unwrap()
+        };
+        let first = last_world(a);
+        assert_eq!(first, last_world(b));
+        assert_eq!((first.ms_per_minute, first.frozen), (scale, frozen));
+    }
+    assert!(w.core.world_convar("vimp_time", "off"));
+    assert!(w.core.world_convar("vimp_time_scale", "4000"));
+    let response = vimp_server::admin::run(&mut w.core, &["worldscale".into(), "6000".into()], "console");
+    assert!(response[0].contains("clock is off"));
+    w.run(500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    for client in [a, b] {
+        let world = w.cl[client].blobs.iter().rev()
+            .find_map(|(kind, data)| (*kind == blob::KIND_WORLD).then(|| blob::read_world(data)).flatten())
+            .unwrap();
+        assert!(world.no_clock, "scale change must not take control of an off clock");
+        assert_eq!(world.ms_per_minute, 6000);
+    }
+}
+
 /// Phase 0 (N1/N2/N3/N12): HELLO_NET negotiation, REL_BATCH, SNAPSHOT_QUANT and TOKEN_WRAP spoof drop.
 #[test]
 fn phase0_hello_net_batch_quant_and_session_token_spoof_protection() {
@@ -3452,4 +3500,64 @@ fn spawn_resources_load_and_compile() {
             mlua::Lua::new().load(&src).set_name(*f).into_function().unwrap_or_else(|e| panic!("{name}/{f}: {e}"));
         }
     }
+}
+
+/// Distance rates: how many of A's poses reach B (30 m away) and C (`far` m away) in 10 s, with C aiming at A or not.
+fn poses_by_distance(rates: bool, far: f32, c_aims: bool) -> (usize, usize) {
+    let mut cfg = Config::default();
+    cfg.distance_rates = rates;
+    let mut w = World::with(cfg, Conditions { loss: 0.0, duplicate: 0.0, delay_ms: 20, jitter_ms: 0 }, 31);
+    let (a, b, c) = (w.add("Ana"), w.add("Beto"), w.add("Caro"));
+    let ida = w.id(a);
+    // C comes into range (300 m) first: past it, up to 350 m, it keeps seeing A.
+    w.run(3000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(30.0));
+        w.walk(c, at(far.min(290.0)));
+    });
+    let place = |w: &mut World| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(30.0));
+        w.walk(c, at(far));
+    };
+    w.run(1000, place);
+    if c_aims {
+        let idc = w.id(c);
+        let mut d = 0xA2719263u64.to_le_bytes().to_vec();
+        d.push(1);
+        for v in [1.0f32, 0.0, 0.0] {
+            d.extend(v.to_le_bytes());
+        }
+        w.cl[c].set_node(idc, vimp_proto::NODE_WEAPON, d);
+        w.run(1000, place);
+    }
+    let (mut nb, mut nc, mut lb, mut lc) = (0, 0, None, None);
+    w.run(10_000, |w| {
+        place(w);
+        let tb = w.cl[b].remotes.get(&ida).and_then(|r| r.timeline.last_t());
+        let tc = w.cl[c].remotes.get(&ida).and_then(|r| r.timeline.last_t());
+        if tb.is_some() && tb != lb {
+            nb += 1;
+            lb = tb;
+        }
+        if tc.is_some() && tc != lc {
+            nc += 1;
+            lc = tc;
+        }
+    });
+    (nb, nc)
+}
+
+#[test]
+fn far_players_get_fewer_poses_and_near_ones_all() {
+    let (near, far) = poses_by_distance(true, 200.0, false);
+    let (_, edge) = poses_by_distance(true, 320.0, false);
+    let (_, aimed) = poses_by_distance(true, 200.0, true);
+    let (_, off) = poses_by_distance(false, 200.0, false);
+    eprintln!("A's poses in 10 s (20 a second sent): 30 m {near}, 200 m {far}, 320 m {edge}, 200 m aiming at A {aimed}, rates off {off}");
+    assert!(near >= 190, "near: {near}");
+    assert!((90..=110).contains(&far), "200 m: {far}");
+    assert!((40..=60).contains(&edge), "320 m: {edge}");
+    assert!(aimed >= 190, "aiming at A: {aimed}");
+    assert!(off >= 190, "rates off: {off}");
 }

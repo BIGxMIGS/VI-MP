@@ -35,6 +35,7 @@
 #include "interp.h"
 #include "netlost.h"
 #include "roster.h"
+#include "gamehud.h"
 #include "screenproj.h"
 #include "serverui.h"
 #include "chatedit.h"
@@ -82,6 +83,7 @@ struct Settings {
     float tagHeight = 1.0f;
     int delayMs = 70;                        // interpolation delay (with adaptive_delay: the least); 120 before 0.2.7-beta.5
     bool adaptiveDelay = true;               // adaptive_delay=1: each sender drawn as far behind as its poses need (jitter.h)
+    bool poseNear = true;                    // pose_near=1: more poses while another player is near and we are on foot
     int delayMaxMs = 400;                    // delay_max_ms: the most adaptive_delay goes to
     int delayStallMs = 150;                  // delay_stall_ms: poses read after a pause of ours this long are not lateness
     float teleportM = 8.0f;
@@ -242,6 +244,7 @@ struct Settings {
     bool pointSync = false;                  // point_sync=1: point_key held on foot points, and the others see it
     int pointKey = 'B';                      // point_key: the key held to point (none: off)
     // What a player wears, between games (outfitsync.h).
+    bool outfitPiece = false;
     bool outfitEdit = false;                 // experimental local wardrobe edits
     bool outfitSync = true;                  // outfit_sync=0: our clothes are not sent, copies not dressed
     int outfitBody = 1;                      // outfit_body: 1 the copy's body first, items with a slot; 2 also fit; 0 all
@@ -1088,6 +1091,7 @@ void loadSettings() {
     g_cfg.gadgetSync = iniString("gadget_sync", "0") == "1";
     g_cfg.pointSync = iniString("point_sync", "0") == "1";
     g_cfg.pointKey = keyByName(iniString("point_key", "B"));
+    g_cfg.outfitPiece = iniString("outfit_piece", "0") == "1";
     g_cfg.outfitEdit = iniString("outfit_edit", "0") == "1";
     g_cfg.outfitSync = iniString("outfit_sync", "1") != "0";
     g_cfg.outfitBody = std::clamp(std::atoi(iniString("outfit_body", "1").c_str()), 0, 2);
@@ -1107,6 +1111,7 @@ void loadSettings() {
     g_cfg.tagHeight = static_cast<float>(std::atof(iniString("tag_height", "1.0").c_str()));
     g_cfg.delayMs = std::atoi(iniString("delay_ms", "70").c_str());
     g_cfg.adaptiveDelay = iniString("adaptive_delay", "1") != "0";
+    g_cfg.poseNear = iniString("pose_near", "1") != "0";
     g_cfg.delayMaxMs = std::max(g_cfg.delayMs, std::atoi(iniString("delay_max_ms", "400").c_str()));
     g_cfg.delayStallMs = std::max(0, std::atoi(iniString("delay_stall_ms", "150").c_str()));
     g_cfg.teleportM = static_cast<float>(std::atof(iniString("teleport_m", "8").c_str()));
@@ -1407,6 +1412,7 @@ struct Remote {
     uint64_t diagLast = 0;
     uint64_t carSince = 0, carPrevT = 0;
     float carPrevZ = 0;
+    float carRideH = 0.0f;                // observed height above ground when resting on all wheels (driveVehicle)
     float carPrevYaw = 0;                 // its copy's heading last frame (car_spin's measure)
     bool carHaveYaw = false;
     uint64_t carAirSince = 0;             // car_air: off its wheels since (0: on them)
@@ -1546,6 +1552,16 @@ double g_nextPose = 0;  // when our next pose goes: every g_poseEvery ms on aver
 // Read once a second (applyServerSync); back to 50 ms and vimp.ini's delay when the server sets none.
 int g_poseMs = 50;          // that interval rounded, for the delay (jitter.h)
 double g_poseEvery = 50.0;  // and exact: 128 Hz is 7.8125 ms, not 8 (125 Hz)
+// Near rate (pose_near=1, the default; after 0.3.3-beta.3): while another player is within g_nearM and we are on foot, our pose goes
+// every g_nearEvery ms (30 a second) instead, as GTA V sends more of what is near. The server passes all of them on
+// to whoever is within 50 m and fewer to whoever is farther (vimp_distance_rates), so the far ones cost no more.
+//   vimp_pose_hz_near 0..128: poses a second while someone is near (default 30; 0, or not above vimp_pose_hz: off).
+//   vimp_pose_near_m 10..300: how near (default 50 m).
+// In a vehicle our pose (and the car's, which goes with it) stays at vimp_pose_hz.
+double g_nearEvery = 1000.0 / 30;
+float g_nearM = 50.0f;
+bool g_nearNow = false;     // on our last pose: on foot, with another player within g_nearM
+uint64_t g_nearLogAt = 0;   // its changes are logged at most every 30 s
 // What the server says each kind of sync data goes at (syncrates.h: vimp_sync_hz, vimp_pose_hz, vimp_npc_rate...).
 syncrates::Rates g_rates = syncrates::read([](const char*) { return std::string(); });
 int g_iniDelayMs = -1;    // vimp.ini's delay_ms, kept while a server's vimp_delay_ms is in force
@@ -1632,7 +1648,12 @@ int convarInt(const char* name, int lo, int hi) {
 // the values above; nothing off once we leave (the convars go with the server).
 serverui::Off g_srvUi;
 void voiceFollowServer(uint64_t now);  // voice chat follows the server's voice resource (below, with the voice)
+uint8_t g_gamePacksOff = 0;
 void applyServerUi() {
+    uint8_t packs = 0;
+    for (int p = 0; p < gamehud::kPackCount; ++p)
+        if (serverui::says(scripts::serverConvar(gamehud::kPackConvar[p])) == 0) packs |= static_cast<uint8_t>(1u << p);
+    g_gamePacksOff = packs;
     serverui::Off o = serverui::read([](const char* name) { return scripts::serverConvar(name); });
     if (o == g_srvUi) return;
     if (o.any()) logf("ui: off on this server: %s (resources it does not run, or its vimp_builtin_ui / vimp_ui_* convars)", o.list().c_str());
@@ -1779,6 +1800,17 @@ float mbrForSpeed(float v) {
     return std::fmin(3.0f, 2.0f + (v - 4.2f) / 2.3f);
 }
 
+// Whether a copy of another player (not the mirror's) was last placed within `m` metres of `pos`.
+bool playerWithin(const float pos[3], float m) {
+    for (const auto& [net, r] : g_remotes) {
+        if (r.kind != ENTITY_PLAYER || r.localClock || r.samples.empty()) continue;
+        const Pose& q = r.samples.back().second;
+        float dx = q.pos[0] - pos[0], dy = q.pos[1] - pos[1], dz = q.pos[2] - pos[2];
+        if (dx * dx + dy * dy + dz * dz <= m * m) return true;
+    }
+    return false;
+}
+
 void applyServerSync(uint64_t now) {
     if (now < g_syncReadAt) return;
     g_syncReadAt = now + 1000;
@@ -1797,6 +1829,21 @@ void applyServerSync(uint64_t now) {
              g_rates.server[syncrates::kPose] ? "the server's" : "default");
         g_poseEvery = every;
         g_poseMs = std::max(1, static_cast<int>(every + 0.5));
+    }
+    int nearHz = g_cfg.poseNear ? convarInt("vimp_pose_hz_near", 0, 128) : 0;
+    if (nearHz < 0) nearHz = 30;  // the server sets none: the default
+    if (nearHz > 0 && nearHz < 10) nearHz = 10;
+    double nearEvery = nearHz > 0 ? 1000.0 / nearHz : 0.0;
+    int nearM = convarInt("vimp_pose_near_m", 10, 300);
+    float nearMf = nearM > 0 ? static_cast<float>(nearM) : 50.0f;
+    if (nearEvery != g_nearEvery || nearMf != g_nearM) {
+        if (nearEvery > 0 && nearEvery < g_poseEvery)
+            logf("sync: poses %d a second while another player is within %.0f m and we are on foot", nearHz, nearMf);
+        else
+            logf("sync: no more poses when someone is near (%s)", !g_cfg.poseNear ? "pose_near=0"
+                 : nearEvery > 0 ? "vimp_pose_hz is already as high" : "the server's vimp_pose_hz_near 0");
+        g_nearEvery = nearEvery;
+        g_nearM = nearMf;
     }
     int d = convarInt("vimp_delay_ms", 30, 400);
     if (d > 0) {
@@ -3966,6 +4013,45 @@ uint32_t carTime(const Remote& rm, uint64_t now) {
     return tdiff(t, rt) > 0 ? t : rt;
 }
 
+bool guardedSpeedVec(Vehicle v, Vector3& out) {
+    static int state = 0;  // 0: untried, 1: ok, -1: faulted
+    if (state < 0) return false;
+    __try {
+        out = vh::invoke<Vector3>(0x95BE623A0D24F67Eull, v, FALSE);  // GET_ENTITY_SPEED_VECTOR (world space)
+        if (state == 0) {
+            state = 1;
+            logf("vehicle: GET_ENTITY_SPEED_VECTOR ok (using physics velocity)");
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (state == 0) {
+            state = -1;
+            logf("vehicle: GET_ENTITY_SPEED_VECTOR faulted: falling back");
+        }
+        return false;
+    }
+}
+
+bool guardedGroundZ(float x, float y, float z, float& gz) {
+    static int state = 0;  // 0: untried, 1: ok, -1: faulted
+    if (state < 0) return false;
+    __try {
+        Vector3 normal{};
+        BOOL ok = vh::invoke<BOOL>(0x9CE61954D5D63565ull, vec(x, y, z), &gz, &normal);  // GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD
+        if (state == 0) {
+            state = 1;
+            logf("vehicle: GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD ok");
+        }
+        return ok != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (state == 0) {
+            state = -1;
+            logf("vehicle: GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD faulted: falling back");
+        }
+        return false;
+    }
+}
+
 void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     if (!ENTITY::DOES_ENTITY_EXIST(rm.ped)) {
         logf("vehicle %u: the game removed our copy; creating it again", id);
@@ -4002,44 +4088,90 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     // body, not its wheels, put each time exactly at the driver's car's height (its wheels start in the road) and
     // its pitch, roll and heading written every frame against its springs: the thud. Now it is put 0.3 m above its
     // pose and drops onto its wheels, and its rotation is written only when it is off by more than 2 degrees.
+    bool wheels = vh::invoke<BOOL>(0xD69AB11FF2A2EE6Aull, rm.ped) != 0;  // IS_VEHICLE_ON_ALL_WHEELS
+    float curAgl = ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(rm.ped, FALSE);
+    if (wheels && curAgl >= 0.20f && curAgl <= 1.5f) {
+        rm.carRideH = rm.carRideH > 0.0f ? rm.carRideH * 0.9f + curAgl * 0.1f : curAgl;
+    }
+    if (rm.carBoat < 0) rm.carBoat = vh::invoke<BOOL>(0xA48BC4EA86630383ull, static_cast<uint32_t>(modelOf(rm.ped))) ? 1 : 0;  // IS_THIS_MODEL_A_BOAT
+    bool isBoat = rm.carBoat == 1;
+    // Near ground and not rising/falling steeply: keep wheels on our terrain rather than snapping into it or
+    // driving suspension downward into bump-stops.
+    bool nearGround = curAgl >= 0.0f && curAgl < 1.35f;
+    bool grounded = !isBoat && (wheels || (nearGround && p.vel[2] > -2.5f && p.vel[2] < 2.5f && dz < 1.0f));
+    float poseHoriz = std::hypot(p.vel[0], p.vel[1]);
+    float poseSpeed = std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1] + p.vel[2] * p.vel[2]);
+
     bool snap = !rm.carPlaced || errH > g_cfg.carSnap || std::fabs(dz) > 3.0f;
     if (snap) {
-        // car_snap_lift (standing) and car_snap_lift_moving: a moving car put back 0.3 m up came down off its wheels
-        // (0 % on all wheels, 1.1-1.2 m above the ground against its pose's 0.8, 21:25 with a real player at 15 m/s):
-        // a bounce every time it was put back.
-        float lift = std::hypot(p.vel[0], p.vel[1]) > 2.0f ? g_cfg.carSnapLiftMoving : g_cfg.carSnapLift;
-        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2] + lift), FALSE, FALSE, FALSE, -1.0f);
+        // car_snap_lift (standing) and car_snap_lift_moving: keep above local ground without lifting low cars
+        // to 0.78 m or hovering standing cars 0.30 m above elevated props.
+        bool moving = poseHoriz > 2.0f;
+        float wantLift = moving ? g_cfg.carSnapLiftMoving : std::min(g_cfg.carSnapLift, 0.05f);
+        float placeZ = p.pos[2] + wantLift;
+        if (!isBoat) {
+            float gz = 0.0f;
+            if (guardedGroundZ(p.pos[0], p.pos[1], p.pos[2] + 2.0f, gz) && std::fabs(p.pos[2] - gz) < 2.0f) {
+                float rideMin = rm.carRideH > 0.0f ? rm.carRideH : 0.22f;
+                placeZ = std::max(placeZ, gz + rideMin + (moving ? 0.02f : 0.04f));
+            }
+        }
+        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], placeZ), FALSE, FALSE, FALSE, -1.0f);
+        cur.z = placeZ;
+        dz = p.pos[2] - cur.z;
+        err = std::sqrt(dx * dx + dy * dy + dz * dz);
         if (rm.carPlaced) ++rm.car.snaps;
         rm.carPlaced = true;
         rm.carStill = false;
     }
-    bool rotOff = true;
+    bool rotOff = true, pitchRollLarge = std::fabs(p.rot[0]) >= 0.35f || std::fabs(p.rot[1]) >= 0.35f;
+    bool rampTilt = std::fabs(p.rot[0]) >= 0.04f || std::fabs(p.rot[1]) >= 0.04f;
+    Vector3 rRot{};
+    float rotScale = g_cfg.carRot == 1 ? 57.29578f : 1.0f;
+    if (g_cfg.carRot != 2) rRot = vh::invoke<Vector3>(0x3CD34B701F635079ull, rm.ped, 2);  // GET_ENTITY_ROTATION
     if (!snap && g_cfg.carRot != 2) {
-        Vector3 r = vh::invoke<Vector3>(0x3CD34B701F635079ull, rm.ped, 2);  // GET_ENTITY_ROTATION
-        float k = g_cfg.carRot == 1 ? 57.29578f : 1.0f, lim = 2.0f / 57.29578f * k, full = 6.2831853f / 57.29578f * k;
+        float lim = 2.0f / 57.29578f * rotScale, full = 6.2831853f / 57.29578f * rotScale;
         auto off = [&](float a, float b) {
             float d = std::fmod(std::fabs(a - b), full);
             return std::min(d, full - d) > lim;
         };
-        rotOff = off(r.x, p.rot[0] * k) || off(r.y, p.rot[1] * k) || off(r.z, p.heading * k);
+        if (grounded && !pitchRollLarge && !rampTilt) {
+            // Flat grounded turns: compare yaw with GET_ENTITY_HEADING so minor suspension roll won't skew Euler yaw.
+            float limRad = 2.0f / 57.29578f;
+            float d = std::fmod(std::fabs(ENTITY::GET_ENTITY_HEADING(rm.ped) - p.heading), 6.2831853f);
+            rotOff = std::min(d, 6.2831853f - d) > limRad;
+        } else {
+            rotOff = off(rRot.x, p.rot[0] * rotScale) || off(rRot.y, p.rot[1] * rotScale) || off(rRot.z, p.heading * rotScale);
+        }
     }
+    auto setHeadingRad = [&](float hRad) {
+        float h = std::fmod(hRad, 6.2831853f);
+        if (h < 0.0f) h += 6.2831853f;
+        ENTITY::SET_ENTITY_HEADING(rm.ped, h);
+    };
     if (g_cfg.carRot == 2) {
-        ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
+        setHeadingRad(p.heading);
     } else if (rotOff) {
-        float k = g_cfg.carRot == 1 ? 57.29578f : 1.0f;
-        vh::invoke<void>(0x0121BBE16337CEB2ull, rm.ped, vec(p.rot[0] * k, p.rot[1] * k, p.heading * k), 2, TRUE);  // SET_ENTITY_ROTATION
+        bool localTilted = std::fabs(rRot.x) >= 0.04f || std::fabs(rRot.y) >= 0.04f;
+        if (grounded && !snap && !pitchRollLarge && !rampTilt && !localTilted) {
+            setHeadingRad(p.heading);
+        } else {
+            // Preserve local suspension tilt on bumps when pose is flat; apply pose ramp/stunt pitch & roll otherwise.
+            float setPitch = (grounded && !snap && !pitchRollLarge && !rampTilt) ? rRot.x : p.rot[0] * rotScale;
+            float setRoll = (grounded && !snap && !pitchRollLarge && !rampTilt) ? rRot.y : p.rot[1] * rotScale;
+            vh::invoke<void>(0x0121BBE16337CEB2ull, rm.ped, vec(setPitch, setRoll, p.heading * rotScale), 2,
+                             TRUE);  // SET_ENTITY_ROTATION
+        }
         ++rm.car.rotSet;
     }
-    // Beta 4: the copy sat about 0.2 m lower than its driver's car and, standing, hit the ground and bounced with a
-    // thud. Every frame its velocity was written with our own gravity added (-0.32 m/s), even with its wheels on
-    // the ground, pushing it into its springs. Now: on all four wheels, no gravity of ours (its springs hold it); at
-    // rest where it should be (pose under 0.3 m/s, within 0.3 m), its velocity is not written at all.
-    bool wheels = vh::invoke<BOOL>(0xD69AB11FF2A2EE6Aull, rm.ped) != 0;  // IS_VEHICLE_ON_ALL_WHEELS
-    float poseSpeed = std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1] + p.vel[2] * p.vel[2]);
-    // At rest: in under 0.3 m/s and 0.3 m, out over 0.6 m/s or 0.6 m (no flicker between the two each frame).
+    // At rest: in under 0.3 m/s and 0.3 m across (and settled near wheels or pose height), out over 0.6 m/s or 0.6 m.
+    float rideMax = (rm.carRideH > 0.0f ? rm.carRideH : 0.82f) + 0.14f;
+    bool settled = isBoat || wheels || std::fabs(dz) < 0.15f || (nearGround && curAgl <= rideMax);
+    bool stillBoundIn = grounded ? (settled && errH < 0.3f && std::fabs(dz) < 1.2f) : (err < 0.3f);
+    bool stillBoundOut = grounded ? (errH < 0.6f && std::fabs(dz) < 1.5f) : (err < 0.6f);
     if (snap) rm.carStill = false;
-    else if (rm.carStill) rm.carStill = poseSpeed < 0.6f && err < 0.6f;
-    else rm.carStill = poseSpeed < 0.3f && err < 0.3f;
+    else if (rm.carStill) rm.carStill = poseSpeed < 0.6f && stillBoundOut;
+    else rm.carStill = poseSpeed < 0.3f && stillBoundIn;
     bool still = rm.carStill;
     float vx = p.vel[0], vy = p.vel[1], vz = p.vel[2];
     if (!snap) {
@@ -4047,24 +4179,29 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
         if (c > 12.f) { cx *= 12.f / c; cy *= 12.f / c; }
         vx += cx;
         vy += cy;
-        // Its own fall or climb, from its height last frame (this build has no GET_ENTITY_VELOCITY in our table).
-        float own = rm.carPrevT && now > rm.carPrevT ? (cur.z - rm.carPrevZ) * 1000.f / static_cast<float>(now - rm.carPrevT) : 0.f;
-        vz = std::fabs(dz) > 1.0f ? p.vel[2] + dz * pull : wheels ? own : own - 9.8f * 0.033f;  // near: its wheels, else gravity
-        // car_air=pose: a helicopter, a plane or a boat is never on its wheels, and our gravity each frame sank its
-        // copy until a metre off, then pulled it back up: it bobbed a metre under its driver's. Off its wheels over
-        // 0.5 s (no car's jump is cut short by that), or a boat: its height follows the pose's. gravity: as before.
-        if (g_cfg.carAirPose) {
-            if (rm.carBoat < 0) rm.carBoat = vh::invoke<BOOL>(0xA48BC4EA86630383ull, static_cast<uint32_t>(modelOf(rm.ped))) ? 1 : 0;  // IS_THIS_MODEL_A_BOAT
-            if (wheels) rm.carAirSince = 0;
-            else if (!rm.carAirSince) rm.carAirSince = now;
-            if (rm.carBoat == 1 || (rm.carAirSince && now - rm.carAirSince > 500)) {
+        Vector3 curVel{};
+        bool haveVel = guardedSpeedVec(rm.ped, curVel);
+        float dtReal = rm.carPrevT && now > rm.carPrevT ? std::clamp(static_cast<float>(now - rm.carPrevT) / 1000.f, 0.004f, 0.1f) : 0.033f;
+        float ownZ = haveVel ? curVel.z : (rm.carPrevT && now > rm.carPrevT ? (cur.z - rm.carPrevZ) / dtReal : 0.f);
+        if (grounded) {
+            rm.carAirSince = 0;
+            // Let suspension & gravity handle vertical motion naturally so tires stay planted without hopping or sinking.
+            vz = ownZ;
+            // Safety: if somehow pushed well below resting clearance while pose is higher, gently lift out only.
+            float tooLow = rm.carRideH > 0.0f ? rm.carRideH * 0.6f : 0.18f;
+            if (curAgl >= 0.0f && curAgl < tooLow && dz > 0.15f) vz = std::max(vz, std::min(dz * 2.0f, 1.5f));
+            // Allow optional car_lift upward only if configured above 0 and wheels are on ground below a higher pose
+            // (never drive vz downward into pavement).
+            if (g_cfg.carLift > 0.0f && wheels && dz > 0.15f && dz <= 1.0f) vz += std::clamp(dz * g_cfg.carLift, 0.0f, 1.0f);
+        } else {
+            if (!rm.carAirSince) rm.carAirSince = now;
+            if (g_cfg.carAirPose && (isBoat || (rm.carAirSince && now - rm.carAirSince > 500))) {
                 vz = p.vel[2] + std::clamp(dz * pull, -6.0f, 6.0f);
                 ++rm.carAirN;
+            } else {
+                vz = haveVel ? curVel.z : ownZ - 9.8f * dtReal;
             }
         }
-        // Beta 4c: moving, the copy rode about 8 cm lower than its driver's car (a wheel sunk in the road): on its
-        // wheels nothing took it to its pose's height. Now a gentle pull there, 2/s and 1 m/s at most, past 5 cm.
-        if (std::fabs(dz) <= 1.0f && wheels && std::fabs(dz) > 0.05f) vz += std::clamp(dz * g_cfg.carLift, -1.0f, 1.0f);
     }
     if (!still) vh::invoke<void>(0x91692E90E3664484ull, rm.ped, vec(vx, vy, vz));  // SET_ENTITY_VELOCITY
     // car_spin: turned at its owner's spin by itself (SET_ENTITY_ANGULAR_VELOCITY), with a pull toward its pose's
@@ -4073,15 +4210,14 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     // its own physics between them. Not when put back at once, at rest, or with car_rot=flat (pitch and roll are its
     // wheels' there). Rad/s whatever car_rot says. The 2-degree writes above stay, for when it is off all the same.
     {
-        float k = g_cfg.carRot == 1 ? 57.29578f : 1.0f;
         Vector3 rn = vh::invoke<Vector3>(0x3CD34B701F635079ull, rm.ped, 2);  // GET_ENTITY_ROTATION
-        float yawNow = rn.z / k;
+        float yawNow = rn.z / rotScale;
         // car_spin_write=0 (default since 12-13): not written. In 0.2.9-beta.4 two players could not get out of their
         // cars while it was written on the other's copy near them (the door opened, the leave was cancelled; the one
         // leave that worked came while nothing was written), and ViceHook has this native as inferred, not checked.
         // The spin still shapes the angles between poses and past the newest (above).
         if (g_cfg.carSpin && g_cfg.carSpinWrite && p.hasSpin && !snap && !still && g_cfg.carRot != 2) {
-            float off[3] = {std::remainder(p.rot[0] - rn.x / k, 6.2831853f), std::remainder(p.rot[1] - rn.y / k, 6.2831853f),
+            float off[3] = {std::remainder(p.rot[0] - rn.x / rotScale, 6.2831853f), std::remainder(p.rot[1] - rn.y / rotScale, 6.2831853f),
                             std::remainder(p.heading - yawNow, 6.2831853f)};
             float w[3];
             interp::angularVelocity(yawNow, p.spin, off, g_cfg.carSpinPull, 2.0f, g_cfg.carSpin == 1, w);
@@ -4101,7 +4237,7 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     rm.carPrevT = now;
     rm.lastErr = err;
     // The measure, once a second per car: "car N: off its pose ... above the ground ...".
-    float agl = ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(rm.ped, FALSE);
+    float agl = curAgl;
     auto& cs = rm.car;
     ++cs.n;
     cs.errSum += errH;
@@ -7534,6 +7670,57 @@ void observeStep(Ped me, uint64_t now) {
 #include "clearworld.h"
 #include "mapreveal.h"
 #include "pausekeep.h"
+
+gamehud::Hold g_gameHud;
+bool g_gameHudFault = false;
+uint8_t g_gameHudShown = 0;
+uintptr_t g_gameHudGetter = 0;
+
+int guardedGameHud(uint8_t packsOff) {
+    __try {
+        uintptr_t base = reinterpret_cast<uintptr_t>(getGameBase());
+        uintptr_t holder = *reinterpret_cast<uintptr_t*>(base + gamehud::kProfileHolder);
+        if (!holder) return 0;
+        uintptr_t settings = *reinterpret_cast<uintptr_t*>(holder + 8);
+        if (!settings) return 0;
+        uintptr_t vt = *reinterpret_cast<uintptr_t*>(settings);
+        if (!vt) return -1;
+        g_gameHudGetter = *reinterpret_cast<uintptr_t*>(vt + gamehud::kGetterSlot * sizeof(uintptr_t)) - base;
+        if (g_gameHudGetter != gamehud::kSettingsGetter) return -1;
+        return g_gameHud.apply(reinterpret_cast<uint8_t*>(settings + gamehud::kSettingsAt), packsOff) ? 1 : -1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+
+void gameHudStep() {
+    const uint8_t off = g_gamePacksOff;
+    if (g_gameHudFault || (!off && !g_gameHudShown)) return;
+    if (getGameVersion() != gamehud::kBuild) {
+        g_gameHudFault = true;
+        logf("gamehud: vimp_game_*: only game build 1.0.2.1 is known, the game's own displays stay");
+        return;
+    }
+    const int r = guardedGameHud(off);
+    if (r < 0) {
+        g_gameHudFault = true;
+        logf("gamehud: vimp_game_*: the game's settings are not where build 1.0.2.1 has them (getter +0x%llX), the game's own displays stay",
+             static_cast<unsigned long long>(g_gameHudGetter));
+        return;
+    }
+    if (r == 0 || off == g_gameHudShown) return;
+    g_gameHudShown = off;
+    if (!off) {
+        logf("gamehud: the player's own interface settings are back");
+        return;
+    }
+    std::string names;
+    for (int p = 0; p < gamehud::kPackCount; ++p)
+        if (off & (1u << p)) names += std::string(names.empty() ? "" : ", ") + gamehud::kPackConvar[p];
+    logf("gamehud: off on this server: %s (%zu of the player's interface settings)", names.c_str(), gamehud::countOff(off));
+}
+
+void gameHudRestore() {
+    if (g_gameHud.any() && !g_gameHudFault) guardedGameHud(0);
+}
 // The entity of a vehicle of this game that the others see too (ours, shared traffic, a remote's copy). shared: it
 // is one of those; 0 with shared: its CLAIM has no answer yet. Defined after trafficsync.h.
 uint16_t sharedVehicleNet(Vehicle v, bool& shared);
@@ -7719,6 +7906,8 @@ void tick() {
 
 void tickBody() {
     uint64_t now = nowMs();
+    ui::prepareFrame(now);
+    scripts::beginDrawFrame();
     Ped me = PLAYER::PLAYER_PED_ID();
     g_step = "pause";
     pausekeep::step(me, now);
@@ -7731,6 +7920,7 @@ void tickBody() {
     console::step(now);  // and in the F8 console
     g_step = "freeroam";
     freeroam::step(me, now);
+    gameHudStep();
     phone::step(me, now);
     playerModelKeep(me, now);
     population::step(me, now);
@@ -7827,10 +8017,12 @@ void tickBody() {
     }
     g_step = "our pose";
     applyServerSync(now);
+    // Near rate: more poses while another player is near and we are on foot (g_nearNow, from our last pose).
+    double poseEvery = g_nearNow && g_nearEvery > 0 && g_nearEvery < g_poseEvery ? g_nearEvery : g_poseEvery;
     if (me.valid() && now >= g_nextPose) {
         // 20 Hz on average (g_poseEvery 50): at 60 fps every third frame; at 45 fps 44 then 66 ms, not 66 every time (15
         // Hz). Above the frame rate: one a frame (the next is already due).
-        g_nextPose = std::max(g_nextPose + g_poseEvery, static_cast<double>(now) + g_poseEvery / 2);
+        g_nextPose = std::max(g_nextPose + poseEvery, static_cast<double>(now) + poseEvery / 2);
         Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
         Pose p;
         p.pos[0] = at.x;
@@ -7863,6 +8055,13 @@ void tickBody() {
         bool jumped = false;
         p.flags = ourMotion(me, p.flags, p.vel[2], now, jumped);
         g_lastLocalFlags = p.flags;
+        bool nearNow = g_cfg.poseNear && g_nearEvery > 0 && !(p.flags & 0x20) && playerWithin(p.pos, g_nearM);
+        if (nearNow != g_nearNow && now - g_nearLogAt >= 30000) {
+            g_nearLogAt = now;
+            logf(nearNow ? "sync: a player within %.0f m: our poses %.0f a second" : "sync: no player within %.0f m: our poses %.0f a second",
+                 g_nearM, 1000.0 / (nearNow && g_nearEvery < g_poseEvery ? g_nearEvery : g_poseEvery));
+        }
+        g_nearNow = nearNow;
         if (g_myId >= 0) {
             Writer w(MOVE);
             w.put<uint16_t>(static_cast<uint16_t>(g_myId));
@@ -8069,6 +8268,19 @@ void tickBody() {
     ui::draw(me, me.valid(), now);
     // Voice, bottom right: are we talking, does the server pass it on, who else talks (voice_ui.h).
     if (!g_srvUi.part[serverui::kVoice] && !ui::g_pauseHud) voiceui::draw(now);
+    if (!ui::g_pauseHud) {
+        for (const auto& c : scripts::drawCommands()) {
+            const float x = kit::u(c.x), y = kit::u(c.y);
+            if (c.kind == resource_draw::Command::Rect) {
+                kit::rect(x, y, kit::u(c.width), kit::u(c.height), c.colour, c.alpha);
+            } else {
+                const float size = kit::u(c.size);
+                const float width = kit::plainMeasure(c.text, size);
+                const float left = c.align == 1 ? x - width / 2 : (c.align == 2 ? x - width : x);
+                kit::plain(c.text, left, y, size, c.colour, c.alpha);
+            }
+        }
+    }
     // The settings menu (menu_key, F2) on top, and vimp.ini changes while playing (settings.h).
     g_step = "settings";
     settings::frame(now);
@@ -8131,6 +8343,10 @@ void scriptMain() {
             logf("outfit: a resource dressed us in %zu items: %s", l.size(), ok ? "asked" : why);
             return ok ? 1 : 0;
         };
+        env.setOutfitPiece = [](uint32_t hash, uint32_t variant, bool remove) -> const char* {
+            if (!g_cfg.outfitEdit || !g_cfg.outfitPiece) return "disabled";
+            return osync::changeLocalPiece(PLAYER::PLAYER_PED_ID(), hash, variant, remove);
+        };
         env.replaceOutfitItem = [](uint32_t hash, uint32_t variant) -> const char* {
             if (!g_cfg.outfitEdit) return "disabled";
             if (!osync::on() || !osync::g_body || !ometa::ready()) return "not available";
@@ -8162,6 +8378,10 @@ void scriptMain() {
         // Resource pages (nui.h): the vimp.exe that started the game says where it is (VIMP_NUI_HOST).
         env.nuiHost = iniString("nui_host", "");
         env.pauseMenu = []() { return pausekeep::menuUp(); };
+        env.resourceDrawing = iniString("resource_drawing", "0") == "1";
+        env.measureResourceText = [](const std::string& text, float size) {
+            return kit::plainMeasure(text, kit::u(size)) / kit::U;
+        };
         // Convars the client sets for its resources (vimp_client_*): what it already does itself.
         env.clientConvar = [](const std::string& name) -> std::string {
             (void)name;  // none now (vimp_client_player_blips went with the playerblips script)
@@ -8232,6 +8452,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         }
         scriptUnregister(module);
         if (g_sock != INVALID_SOCKET) closesocket(g_sock);
+        if (!reserved) gameHudRestore();
         if (!reserved) pads::restore();  // unloaded while the game goes on: its imports point back at XInput
         if (!reserved) keyfilter::restore();  // and GetAsyncKeyState's at user32 (phone_key)
         if (!reserved) nui::shutdown();  // and the page window goes (ViceHook's reload: else two of each page)
