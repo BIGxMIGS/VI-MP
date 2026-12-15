@@ -63,7 +63,7 @@ and `ui_scale`.
 | `chat` | The text chat; the server relays chat lines. Without it only commands get through (the F8 console sends them) | Says who joins, who leaves and who dies ("Ana killed Beto", "Ana ran over Beto", "Beto died") |
 | `playerlist` | The player list (`players_key`, F3) | nothing: a manifest only |
 | `playernames` | Name tags over the other players | nothing: a manifest only |
-| `playerblips` | A blip on every other player in range (`vimp_range`, 300 m by default), minimap and map | nothing: a manifest only |
+| `playerblips` | A blip on every other player in range (`vimp_range`, 300 m by default), minimap and map; when `vimp_global_blips` is on, coordinate blips for all live players | nothing: a manifest only |
 | `voice` | Voice chat ([VOICE.md](VOICE.md)): the server relays voice. Without it no voice is relayed and no player's microphone opens. `pma-voice` (or a resource that provides `mumble-voip`, `tokovoip` or `toko-voip`) turns voice on too | nothing: a manifest only |
 | `pvp` | The commands `/passive`, `/pvp` and `/team` (the rule itself is `vimp_pvp`) | Registers them and hands them to the server (`VimpPvpCommand`) |
 
@@ -73,6 +73,11 @@ a player joins and again whenever a resource starts or stops. So a chat of your 
 default one by being named `chat` or saying `provide 'chat'` (the native chat window shows with it; add
 `setr vimp_ui_chat off` to hide the native one and draw yours). A resource with another name that draws its own
 tags or blips needs nothing: leave `playernames` or `playerblips` out.
+
+`vimp_global_blips` is off by default. When enabled in `server.cfg`, clients that support the feature receive fresh
+positions for every live player once a second, even outside `vimp_range`; nearby copies keep their ordinary attached
+blips instead of getting a duplicate coordinate marker. This discloses every player's position to every participating
+client, so enable it only when that is appropriate for the server.
 
 A server started without a `server.cfg` runs no resources and says nothing: everything is on there, as on a
 server older than 0.3.1. A client older than this change does not read `vimp_features` and keeps its own
