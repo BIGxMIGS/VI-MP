@@ -1,5 +1,9 @@
 // nui_surface.cpp: in-game resource pages (nui_surface.h), the window and thread side.
 //
+// The pages are drawn into the game's own frame by nui_frame.cpp (a Present hook); this file's thread then only
+// watches that drawing (nui_frame.h: Fallback) and keeps the game window, the input hook and the cursor up to date.
+// When the frame drawing cannot work (nui_draw=overlay, or it fails), the same thread shows the pages as before:
+//
 // One thread of our own (made with CreateThread, so nothing of ours runs after it returns: see stop()) shows the
 // newest picture of the helper's section in a layered window on the game's client area: WS_EX_LAYERED |
 // WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, so it never takes the foreground nor a click (the game window keeps both),
@@ -19,6 +23,7 @@
 #include "nui_surface.h"
 
 #include "gamewindow.h"
+#include "nui_frame.h"
 
 #include <climits>
 #include <string>
@@ -30,6 +35,9 @@ namespace {
 // ---- shared between the script thread, our thread and the game window's thread --------------------------------
 std::atomic<bool> g_kb{false}, g_cursorFocus{false}, g_keep{false}, g_shown{false};
 std::atomic<bool> g_stop{false}, g_threadDone{false}, g_relative{false}, g_failed{false};
+std::atomic<bool> g_drawInFrame{true};  // setDrawInFrame (nui_draw)
+std::atomic<bool> g_want{false};       // a page is open and the game's window is there (the pages' thread says)
+std::atomic<bool> g_drawCursor{false}; // our cursor is to be drawn (a page holds the cursor, the game hides Windows')
 std::atomic<int> g_cursorMode{0};  // setCursorMode
 std::atomic<int> g_inHook{0};
 std::atomic<uint8_t*> g_ring{nullptr};  // the input ring, mapped once and kept until stop()
@@ -44,6 +52,9 @@ struct Pending {
     uint32_t gen = 0;
 } g_pending;
 Cursor g_cur;
+struct Reader {
+    uint32_t gen = 0, front = 2;
+} g_reader;  // the triple buffer's reader slot (noteFront), handed from the frame drawing to the overlay
 std::vector<std::string> g_logLines;
 std::string g_failWhy;
 
@@ -380,6 +391,32 @@ HWND makeWindow(const wchar_t* cls, HINSTANCE inst) {
                            WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, inst, nullptr);
 }
 
+// The file a session leaves beside vimp.asi while drawing in the game's frame is new to this PC: deleted once it is
+// confirmed (kConfirmDraws frames) or given up cleanly. Still there at the next start: that session crashed, froze or
+// was killed during the trial, and the pages go to the overlay window until the file is deleted.
+std::wstring trialMark() {
+    wchar_t path[MAX_PATH] = {};
+    const DWORD n = GetModuleFileNameW(selfModule(), path, MAX_PATH);
+    std::wstring p(path, n);
+    p = p.substr(0, p.find_last_of(L"\\/") + 1);
+    return p + L"vimp-nui-frame-trial.txt";
+}
+std::string narrow(const std::wstring& w) {
+    std::string s;
+    for (wchar_t c : w) s += c < 128 ? static_cast<char>(c) : '?';
+    return s;
+}
+void writeMark(const std::wstring& path) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    const char text[] = "VI:MP was trying to draw resource pages in the game's frame (nui_draw=frame). If this file is still here\r\n"
+                        "when the game starts, that session ended during the trial, and pages are shown in a window over the game\r\n"
+                        "instead. Delete it to try the frame drawing again; set nui_draw=overlay in vimp.ini to stop trying.\r\n";
+    DWORD wrote = 0;
+    WriteFile(f, text, sizeof text - 1, &wrote, nullptr);
+    CloseHandle(f);
+}
+
 DWORD WINAPI surfaceMain(void*) {
     HINSTANCE inst = selfModule();
     WNDCLASSEXW wc{sizeof wc};
@@ -389,9 +426,34 @@ DWORD WINAPI surfaceMain(void*) {
     RegisterClassExW(&wc);
     wc.lpszClassName = kCursorClass;
     RegisterClassExW(&wc);
+    // The overlay's windows are made in both modes (hidden): the overlay is the frame drawing's fallback.
     HWND me = makeWindow(kClass, inst);
     HWND cur = makeWindow(kCursorClass, inst);
-    if (!me || !cur) fail("cannot make the pages' window (error " + std::to_string(GetLastError()) + ")");
+    const bool overlayBroken = !me || !cur;
+    const std::string overlayWhy = "cannot make the pages' window (error " + std::to_string(GetLastError()) + ")";
+
+    // Where the pages are drawn (nui_frame.h: Fallback).
+    nuiframe::Fallback fb;
+    const std::wstring mark = trialMark();
+    {
+        std::string why;
+        const bool wantFrame = g_drawInFrame.load(std::memory_order_relaxed);
+        fb.mode = nuiframe::initialMode(wantFrame, GetFileAttributesW(mark.c_str()) != INVALID_FILE_ATTRIBUTES, why);
+        if (fb.mode == nuiframe::Draw::Overlay && wantFrame)
+            say("in-game pages: " + why + " (" + narrow(mark) + " is there: delete it to try again); the pages are shown in a window over the game");
+        if (fb.mode == nuiframe::Draw::Frame) {
+            writeMark(mark);
+            if (nuiframe::install(why)) {
+                say("in-game pages: the game's Present is hooked; pages are drawn into the game's frame (nui_draw=frame)");
+            } else {
+                DeleteFileW(mark.c_str());
+                say("in-game pages: cannot draw in the game's frame (" + why + "); the pages are shown in a window over the game");
+                fb.mode = nuiframe::Draw::Overlay;
+            }
+        }
+    }
+    if (fb.mode == nuiframe::Draw::Overlay && overlayBroken) fail(overlayWhy);
+    bool confirmed = false;
 
     // The cursor's picture, drawn once.
     BITMAPINFO bi{};
@@ -415,6 +477,7 @@ DWORD WINAPI surfaceMain(void*) {
 
     while (!g_stop.load(std::memory_order_acquire) && !g_failed.load(std::memory_order_acquire)) {
         const uint64_t now = GetTickCount64();
+        const bool frameMode = fb.mode == nuiframe::Draw::Frame;
         // The game's window (it can make a new one), and the hook on its thread.
         HWND game = g_game.load(std::memory_order_relaxed);
         if (now >= nextLook || !game || !IsWindow(game)) {
@@ -426,29 +489,91 @@ DWORD WINAPI surfaceMain(void*) {
                 hookGame(found);
             }
         }
-        // A new picture section.
+        // A new picture section (the overlay opens its own view; the frame drawing opens one on the render thread).
         Pending p;
+        uint32_t announced = 0;
         {
             Locked l;
-            if (g_pending.gen != s.gen) p = g_pending;
+            announced = g_pending.gen;
+            if (!frameMode && g_pending.gen != s.gen) p = g_pending;
         }
         if (p.gen && p.gen != s.gen) {
-            if (s.open(p)) say("in-game pages: showing " + p.section + " (" + std::to_string(p.w) + "x" + std::to_string(p.h) + ")");
+            if (s.open(p)) {
+                {
+                    Locked l;
+                    if (g_reader.gen == p.gen) s.front = g_reader.front;  // carry on from the frame drawing's slot
+                }
+                say("in-game pages: showing " + p.section + " (" + std::to_string(p.w) + "x" + std::to_string(p.h) + ") in a window over the game");
+            }
         }
         RECT cr{};
-        const bool want = g_shown.load(std::memory_order_relaxed) && s.header && game && IsWindowVisible(game) &&
-                          !IsIconic(game) && GetClientRect(game, &cr);
-        if (!want) {
+        const bool gameThere = game && IsWindowVisible(game) && !IsIconic(game) && GetClientRect(game, &cr);
+        const bool want = g_shown.load(std::memory_order_relaxed) && announced && gameThere;
+        g_want.store(want, std::memory_order_relaxed);
+        POINT pos{0, 0};
+        if (gameThere) {
+            ClientToScreen(game, &pos);
+            Locked l;
+            g_cur.size(cr.right - cr.left, cr.bottom - cr.top);
+        }
+        // The page's cursor: Windows' own when the game shows it, else ours, moved by the raw mouse.
+        const bool cursorFocus = g_cursorFocus.load(std::memory_order_relaxed);
+        if (want && cursorFocus && (!wasCursor || now >= nextMode)) {
+            nextMode = now + 250;
+            CURSORINFO ci{sizeof ci};
+            const bool osShown = GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && ci.hCursor;
+            const int mode = g_cursorMode.load(std::memory_order_relaxed);
+            const bool rel = mode == 2 || (mode == 0 && !osShown);
+            if (rel != g_relative.load(std::memory_order_relaxed) || !wasCursor) {
+                {
+                    Locked l;
+                    if (rel && !g_relative.load(std::memory_order_relaxed)) g_cur.center();
+                    g_cur.relative = rel;
+                    g_relative.store(rel, std::memory_order_relaxed);
+                }
+                say(rel ? "in-game pages: the game hides the mouse: the page's cursor follows the raw mouse"
+                        : "in-game pages: the page follows Windows' cursor");  // takes the lock itself
+            }
+        }
+        if (want) wasCursor = cursorFocus;
+        g_drawCursor.store(want && cursorFocus && g_relative.load(std::memory_order_relaxed), std::memory_order_relaxed);
+
+        if (frameMode) {
+            // The game's renderer draws the pages; this thread only watches it.
+            nuiframe::Fallback::In in;
+            in.now = now;
+            in.want = want;
+            in.lastReady = nuiframe::lastReady();
+            std::string why;
+            in.frameFailed = nuiframe::failed(why);
+            in.overlayFailed = overlayBroken;
+            if (fb.step(in, why)) {
+                uint32_t gen = 0, front = 0;
+                nuiframe::disable(gen, front);
+                if (gen) {
+                    Locked l;
+                    g_reader.gen = gen;
+                    g_reader.front = front;
+                }
+                DeleteFileW(mark.c_str());  // given up cleanly: not a crash
+                say("in-game pages: drawing in the game's frame stopped (" + why + "); the pages are shown in a window over the game");
+                s.gen = 0;  // the overlay opens the section now
+                if (overlayBroken) fail(overlayWhy);
+            } else if (!confirmed && nuiframe::draws() >= nuiframe::kConfirmDraws) {
+                confirmed = true;
+                DeleteFileW(mark.c_str());
+                say("in-game pages: drawing in the game's frame works (" + std::to_string(nuiframe::kConfirmDraws) + " frames with a page)");
+            }
+        } else if (!want || !s.header) {
             if (visible) ShowWindow(me, SW_HIDE), visible = false, s.needFull = true;
             if (curVisible) ShowWindow(cur, SW_HIDE), curVisible = false;
         } else {
-            POINT pos{0, 0};
-            ClientToScreen(game, &pos);
-            {
-                Locked l;
-                g_cur.size(cr.right - cr.left, cr.bottom - cr.top);
-            }
             int slot = take(s.middle(), s.front);
+            if (slot >= 0) {
+                Locked l;
+                g_reader.gen = s.gen;
+                g_reader.front = s.front;
+            }
             if (slot < 0 && (s.needFull || pos.x != lastPos.x || pos.y != lastPos.y)) slot = static_cast<int>(s.front);
             if (slot >= 0) {
                 Rect d = s.needFull || pos.x != lastPos.x || pos.y != lastPos.y ? Rect{0, 0, static_cast<int32_t>(s.w), static_cast<int32_t>(s.h)}
@@ -480,30 +605,10 @@ DWORD WINAPI surfaceMain(void*) {
                 nextStack = now + 100;
                 stack(me, game);
             }
-            // The page's cursor: Windows' own when the game shows it, else ours, moved by the raw mouse.
-            const bool cursorFocus = g_cursorFocus.load(std::memory_order_relaxed);
-            if (cursorFocus && (!wasCursor || now >= nextMode)) {
-                nextMode = now + 250;
-                CURSORINFO ci{sizeof ci};
-                const bool osShown = GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && ci.hCursor;
-                const int mode = g_cursorMode.load(std::memory_order_relaxed);
-                const bool rel = mode == 2 || (mode == 0 && !osShown);
-                if (rel != g_relative.load(std::memory_order_relaxed) || !wasCursor) {
-                    {
-                        Locked l;
-                        if (rel && !g_relative.load(std::memory_order_relaxed)) g_cur.center();
-                        g_cur.relative = rel;
-                        g_relative.store(rel, std::memory_order_relaxed);
-                    }
-                    say(rel ? "in-game pages: the game hides the mouse: the page's cursor follows the raw mouse"
-                            : "in-game pages: the page follows Windows' cursor");  // takes the lock itself
-                }
-            }
-            wasCursor = cursorFocus;
             // Ours is topmost: only while the game is in front (not over another program after Alt+Tab).
             DWORD fgPid = 0;
             GetWindowThreadProcessId(GetForegroundWindow(), &fgPid);
-            if (cursorFocus && g_relative.load(std::memory_order_relaxed) && curBits && fgPid == GetCurrentProcessId()) {
+            if (g_drawCursor.load(std::memory_order_relaxed) && curBits && fgPid == GetCurrentProcessId()) {
                 POINT at;
                 {
                     Locked l;
@@ -533,6 +638,13 @@ DWORD WINAPI surfaceMain(void*) {
         while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
     }
 
+    if (fb.mode == nuiframe::Draw::Frame && !g_stop.load(std::memory_order_acquire)) {
+        // Ended in the frame mode because the input hook failed: the drawing stops with it (nui.cpp goes to the
+        // window mode). When unloading, stop() has already put the vtables back, and nothing is released then.
+        uint32_t gen = 0, front = 0;
+        nuiframe::disable(gen, front);
+        DeleteFileW(mark.c_str());
+    }
     unhook();
     if (curDc) {
         SelectObject(curDc, curOld);
@@ -597,6 +709,33 @@ void setFocus(const Focus& f) {
 
 void setCursorMode(int mode) { g_cursorMode.store(mode, std::memory_order_relaxed); }
 
+void setDrawInFrame(bool frame) { g_drawInFrame.store(frame, std::memory_order_relaxed); }
+
+void frameView(FrameView& v) {
+    Locked l;
+    v.shown = g_want.load(std::memory_order_relaxed);
+    if (v.gen != g_pending.gen) {
+        v.section = g_pending.section;
+        v.w = g_pending.w;
+        v.h = g_pending.h;
+        v.gen = g_pending.gen;
+    }
+    v.game = g_game.load(std::memory_order_relaxed);
+    v.cursor = g_drawCursor.load(std::memory_order_relaxed);
+    v.cx = g_cur.x;
+    v.cy = g_cur.y;
+    v.cw = g_cur.w;
+    v.ch = g_cur.h;
+}
+
+void noteFront(uint32_t gen, uint32_t front) {
+    Locked l;
+    g_reader.gen = gen;
+    g_reader.front = front;
+}
+
+void note(const std::string& line) { say(line.rfind("nui: ", 0) == 0 ? line.substr(5) : line); }
+
 void setShown(bool any) { g_shown.store(any, std::memory_order_relaxed); }
 
 bool cursorPos(int& x, int& y) {
@@ -645,6 +784,7 @@ bool failed(std::string& why) {
 }
 
 void stop() {
+    nuiframe::stop();  // the vtables first: the game calls them from its own threads
     if (!g_thread) return;
     g_stop.store(true, std::memory_order_release);
     // The thread unhooks, destroys its windows and returns (into kernel32); it takes no loader lock before that,

@@ -6,8 +6,10 @@
 //
 // - `vimp nui --surface` (cli/src/nui_surface.rs) keeps its WebView2 window off every monitor, captures its
 //   picture (Windows.Graphics.Capture) into a shared section of three slots and announces it with FROM_SURFACE.
-//   nui_surface.cpp shows the newest slot in a layered, never-activated, click-through window placed on the game's
-//   client area, updating only the rectangle that changed.
+//   vimp.asi draws the newest slot INTO the game's own frame (nui_frame.h / nui_frame.cpp: a Present hook on the
+//   game's Direct3D 12 swap chain, uploading only the rectangle that changed), so exclusive fullscreen and Game
+//   Capture see it. If that cannot work (vimp.ini nui_draw=overlay, or any failure), nui_surface.cpp shows the slot
+//   in a layered, never-activated, click-through window placed on the game's client area instead, as before.
 // - A message hook on the game window's thread (WH_GETMESSAGE) takes the keys, characters and mouse messages a
 //   page with the focus should get out of the game's queue (the game does not see them) and puts them in a second
 //   shared section, a ring the helper reads and gives to the page (DevTools protocol). Every message counts: no
@@ -217,7 +219,11 @@ inline void drawArrow(uint32_t* px, int w, int h) {
 }
 
 // ---- the running part (nui_surface.cpp) -------------------------------------------------------------------
-// Called by nui.cpp on the script thread, except stop() (DllMain).
+// Called by nui.cpp on the script thread, except stop() (DllMain) and the three for nui_frame.cpp below.
+
+// vimp.ini nui_draw: true (frame, the default) draws the pages into the game's frame, false (overlay) in the layered
+// window. Before the first open().
+void setDrawInFrame(bool frame);
 
 // FROM_SURFACE: the helper made a picture section (a new one for each size). The first call starts the thread
 // that shows it and the hook that takes the game's input.
@@ -240,5 +246,22 @@ void takeLog(void (*log)(const char*));
 bool failed(std::string& why);
 // vimp.asi is being unloaded (DllMain): the hook goes and the thread ends. No lock, no allocation.
 void stop();
+
+// ---- for nui_frame.cpp (the game's render thread) ------------------------------------------------------------
+// What to draw this frame. `section` is copied only when the generation is not the one `v` already has.
+struct FrameView {
+    bool shown = false;                  // a page is open and the game's window is there
+    std::string section;                 // the picture's section
+    uint32_t w = 0, h = 0, gen = 0;      // its size and generation (0: none yet)
+    HWND game = nullptr;                 // the game's window
+    bool cursor = false;                 // draw the page's cursor (a page holds the cursor, the game hides Windows')
+    int cx = 0, cy = 0, cw = 1, ch = 1;  // where, in pixels of the client area (cw x ch)
+};
+void frameView(FrameView& v);
+// The triple buffer's reader slot (take()) now held for picture generation `gen`, so the overlay can carry on
+// from it if the frame drawing gives up.
+void noteFront(uint32_t gen, uint32_t front);
+// A line for vimp.log (any thread).
+void note(const std::string& line);
 
 }  // namespace nuisurf

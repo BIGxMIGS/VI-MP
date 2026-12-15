@@ -171,8 +171,13 @@ ui_scale=1
 ; window and get the game's keys and mouse from it, so the game never leaves the foreground when a page takes or
 ; gives back the keyboard (no hitch, no key lost). Needs a vimp.exe that knows it; otherwise, or if Windows cannot
 ; capture the page window, the pages stay in their window over the game (nui_mode=window) and vimp.log says why.
-; Neither mode shows pages over exclusive fullscreen: play borderless (windowed fullscreen).
 nui_mode=window
+; With nui_mode=ingame, how the pages are drawn: frame (the default) paints them into the game's own picture, like
+; FiveM, so exclusive fullscreen, recordings and OBS's Game Capture show them; overlay shows them in a click-through
+; window over the game (seen only borderless or windowed). frame falls back to overlay by itself when it cannot work
+; (vimp.log says why), and stays on overlay after a session that crashed while trying it, until the file
+; vimp-nui-frame-trial.txt beside vimp.asi is deleted.
+nui_draw=frame
 ; With nui_mode=ingame, the page's cursor: auto (Windows' cursor while the game shows it, else one drawn by VI:MP that
 ; the raw mouse moves), windows (always Windows' cursor) or own (always ours).
 nui_cursor=auto

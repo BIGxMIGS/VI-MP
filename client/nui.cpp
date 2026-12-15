@@ -215,12 +215,15 @@ std::string sanitizeLog(const std::string& s) {
 
 }  // namespace
 
-void init(const std::string& hostExe, void (*logFn)(const char*), bool ingame, int cursorMode) {
+void init(const std::string& hostExe, void (*logFn)(const char*), bool ingame, int cursorMode, bool inFrame) {
     g_exe = hostExe;
     g_log = logFn;
     g_ingameWanted = ingame;
     nuisurf::setCursorMode(cursorMode);
-    if (ingame) log("nui_mode=ingame: resource pages are drawn in the game's window once the page window can");
+    nuisurf::setDrawInFrame(inFrame);
+    if (ingame)
+        log(std::string("nui_mode=ingame: resource pages are drawn in the game's window once the page window can (nui_draw=") +
+            (inFrame ? "frame: into the game's own frame" : "overlay: in a window over the game") + ")");
 }
 
 bool ingame() { return g_ingame; }

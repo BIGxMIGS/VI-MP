@@ -8143,6 +8143,9 @@ void scriptMain() {
             const std::string c = iniString("nui_cursor", "auto");
             env.nuiCursor = c == "windows" ? 1 : c == "own" ? 2 : 0;
         }
+        // nui_draw=frame (default): in-game pages are drawn into the game's own frame (a Present hook, nui_frame.h);
+        // overlay: in a layered window over it. The frame drawing falls back to the overlay by itself.
+        env.nuiFrame = iniString("nui_draw", "frame") != "overlay";
         env.pauseMenu = []() { return pausekeep::menuUp(); };
         // Convars the client sets for its resources (vimp_client_*): what it already does itself.
         env.clientConvar = [](const std::string& name) -> std::string {

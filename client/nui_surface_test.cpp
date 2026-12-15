@@ -1,6 +1,11 @@
 // nui_surface_test: in-game pages without the game or the helper (nui_surface.h): the picture's triple buffer and
-// changed rectangles, the input ring, which messages a page with the focus takes, and the page's cursor.
+// changed rectangles, the input ring, which messages a page with the focus takes, and the page's cursor; and the
+// drawing into the game's frame without Direct3D (nui_frame.h): the changed rectangle's upload, premultiplied
+// blending, where the quads go, the back buffer formats, finding the game's queue, falling back.
 #include "nui_surface.h"
+#include "nui_frame.h"
+
+#include <cmath>
 
 #include <cstdio>
 #include <vector>
@@ -170,6 +175,138 @@ int main() {
         drawArrow(px.data(), 32, 32);
         check(px[0] == 0xFF000000u && px[2 * 32 + 1] == 0xFFFFFFFFu && px[31] == 0 && px[31 * 32 + 31] == 0,
               "the arrow: black edge, white fill, clear around");
+    }
+
+    // ---- nui_frame.h ---------------------------------------------------------------------------------------
+    {
+        using namespace nuiframe;
+        // A changed rectangle of a 1920-wide picture: rows padded to 256 bytes in the upload buffer.
+        const Upload u = uploadFor(Rect{10, 20, 110, 25}, 1920 * 4);
+        check(u.x == 10 && u.y == 20 && u.w == 100 && u.h == 5, "upload: the rectangle");
+        check(u.rowBytes == 400 && u.pitch == 512, "upload: 400 bytes a row, pitch 512 (256-aligned)");
+        check(u.bytes == 512ull * 4 + 400, "upload: the last row unpadded");
+        check(u.srcOffset == 20ull * 1920 * 4 + 10 * 4, "upload: where it starts in the slot");
+        const Upload whole = uploadFor(Rect{0, 0, 1920, 1080}, 1920 * 4);
+        check(whole.pitch == 7680 && whole.bytes == 7680ull * 1080, "upload: a whole 1080p picture, no padding (7680 = 30 x 256)");
+        const Upload odd = uploadFor(Rect{0, 0, 1366, 1}, 1366 * 4);
+        check(odd.pitch == 5632 && odd.bytes == 5464, "upload: 1366 wide pads to 5632");
+        check(uploadFor(Rect{5, 5, 5, 9}, 64).empty() && uploadFor(Rect{}, 64).empty(), "upload: nothing for an empty rectangle");
+        check(alignUp(0, 512) == 0 && alignUp(1, 512) == 512 && alignUp(512, 512) == 512 && alignUp(513, 512) == 1024, "alignUp");
+
+        // copyRows: only the rectangle, at the pitch.
+        const uint32_t W = 70, H = 9, stride = W * 4;
+        std::vector<uint8_t> slot(stride * H);
+        for (size_t i = 0; i < slot.size(); ++i) slot[i] = static_cast<uint8_t>(i * 7 + 3);
+        const Upload c = uploadFor(clampDirty(Rect{3, 2, 68, 7}, W, H), stride);
+        std::vector<uint8_t> up(c.bytes, 0xEE);
+        copyRows(slot.data(), stride, up.data(), c);
+        bool same = true;
+        for (uint32_t y = 0; y < c.h; ++y)
+            same = same && std::memcmp(&up[y * c.pitch], &slot[(2 + y) * stride + 3 * 4], c.rowBytes) == 0;
+        check(same, "copyRows: each row of the rectangle lands at its pitch");
+        check(c.pitch == 512 && up[c.rowBytes] == 0xEE, "copyRows: the padding is left alone");
+        // A broken rectangle from the section becomes the whole picture (clampDirty), never a copy outside it.
+        const Upload b = uploadFor(clampDirty(Rect{-50, 3, 9999, 2}, W, H), stride);
+        check(b.x == 0 && b.y == 0 && b.w == W && b.h == H, "a broken rectangle uploads the whole picture");
+        const Upload b2 = uploadFor(clampDirty(Rect{60, 0, 9999, 9999}, W, H), stride);
+        check(b2.x == 60 && b2.w == 10 && b2.h == H && b2.srcOffset + (b2.h - 1ull) * stride + b2.rowBytes <= slot.size(),
+              "a rectangle past the edge is cut to the picture");
+
+        // Premultiplied colour: the blend ONE / INV_SRC_ALPHA.
+        check(premultiply(0x80FF0000u) == 0x80800000u, "premultiply: half-alpha red");
+        check(premultiply(0xFF123456u) == 0xFF123456u && premultiply(0x00FFFFFFu) == 0, "premultiply: opaque unchanged, clear to 0");
+        check(premultipliedOk(0x80800000u) && !premultipliedOk(0x80FF0000u), "a premultiplied pixel has no colour above alpha");
+        check(over(0xFF00FF00u, 0x00000000u) == 0xFF00FF00u, "over: a clear page leaves the game as it is");
+        check(over(0xFF00FF00u, 0xFFFF0000u) == 0xFFFF0000u, "over: an opaque page covers it");
+        const uint32_t mixed = over(0xFF0000FFu, premultiply(0x80FF0000u));
+        check(((mixed >> 16) & 0xFF) == 0x80 && (mixed & 0xFF) == 0x7F && (mixed >> 24) == 0xFF, "over: half red on blue");
+        bool arrowOk = true;
+        std::vector<uint32_t> ar(32 * 32);
+        drawArrow(ar.data(), 32, 32);
+        for (uint32_t v : ar) arrowOk = arrowOk && premultipliedOk(v);
+        check(arrowOk, "the cursor's arrow is premultiplied");
+
+        // Quads in clip space.
+        const Quad f = full();
+        check(f.x0 == -1 && f.y0 == 1 && f.x1 == 1 && f.y1 == -1, "the page covers the back buffer");
+        const Quad q = clip(0, 0, 960, 540, 1920, 1080);
+        check(q.x0 == -1 && q.y0 == 1 && q.x1 == 0 && q.y1 == 0, "clip: the top-left quarter");
+        const Quad cq = cursorQuad(960, 540, 1920, 1080, 3840, 2160, 32);
+        check(std::fabs(cq.x0 - 0) < 1e-6 && std::fabs(cq.y0 - 0) < 1e-6 && std::fabs(cq.x1 - 64.0f / 3840 * 2) < 1e-6,
+              "the cursor: client pixels scaled to a bigger back buffer");
+        const Quad cz = cursorQuad(0, 0, 0, 0, 0, 0, 32);
+        check(std::isfinite(cz.x0) && std::isfinite(cz.y1), "the cursor: no division by zero on an empty size");
+
+        // Back buffer formats.
+        check(targetOf(FMT_B8G8R8A8_UNORM, CS_UNKNOWN) == Target::Sdr && targetOf(FMT_R8G8B8A8_UNORM, CS_SRGB) == Target::Sdr, "8-bit: as it is");
+        check(targetOf(FMT_R10G10B10A2_UNORM, CS_UNKNOWN) == Target::Sdr, "10-bit, colour space not seen: SDR");
+        check(targetOf(FMT_R10G10B10A2_UNORM, CS_HDR10) == Target::Hdr10, "10-bit HDR10: not drawn");
+        check(targetOf(FMT_R16G16B16A16_FLOAT, CS_SCRGB) == Target::Linear, "FP16: linearised");
+        check(targetOf(2 /* R32G32B32A32_FLOAT */, CS_UNKNOWN) == Target::Unsupported && targetOf(91 /* B8G8R8A8_SRGB */, 0) == Target::Unsupported,
+              "anything else: not drawn");
+
+        // Finding the game's queue.
+        const uintptr_t devA = 0xA000, devB = 0xB000;
+        Candidate cs[3] = {{0x1000, devA, 8000}, {0x2000, devA, 9900}, {0x3000, devB, 9950}};
+        uintptr_t words[4] = {0x55, 0x2008, 0x77, 0};
+        uintptr_t got = 0;
+        check(pickQueue(cs, 3, devA, words, 4, Candidate{}, 10000, got) == Found::InSwapChain && got == 0x2000,
+              "queue: the one the swap chain holds (another interface of it, 8 bytes on)");
+        uintptr_t words2[2] = {0x3000, 0};
+        check(pickQueue(cs, 3, devA, words2, 2, Candidate{}, 10000, got) == Found::OnlyOne && got == 0x2000,
+              "queue: one of another device in the chain does not count; the only recent one of ours does");
+        check(pickQueue(cs, 3, devA, words2, 2, Candidate{0x1000, devA, 9990}, 10000, got) == Found::ThisThread && got == 0x1000,
+              "queue: the presenting thread's last one");
+        check(pickQueue(cs, 3, devA, words2, 2, Candidate{0x1000, devA, 5000}, 10000, got) == Found::OnlyOne && got == 0x2000,
+              "queue: the thread's last one, but stale: the only recent one");
+        Candidate two[2] = {{0x1000, devA, 9900}, {0x2000, devA, 9900}};
+        check(pickQueue(two, 2, devA, nullptr, 0, Candidate{}, 10000, got) == Found::None && got == 0, "queue: two recent ones and no other sign: none");
+        check(pickQueue(cs, 0, devA, nullptr, 0, Candidate{}, 10000, got) == Found::None, "queue: nothing seen yet");
+
+        // Falling back.
+        std::string why;
+        check(initialMode(true, false, why) == Draw::Frame && why.empty(), "start: in the frame");
+        check(initialMode(false, false, why) == Draw::Overlay, "start: nui_draw=overlay");
+        check(initialMode(true, true, why) == Draw::Overlay && !why.empty(), "start: a trial file left by a session that died: overlay");
+
+        Fallback fb;
+        Fallback::In in;
+        in.now = 1000;
+        check(!fb.step(in, why) && fb.mode == Draw::Frame, "nothing shown: stays");
+        in.now = 100000;
+        check(!fb.step(in, why) && fb.mode == Draw::Frame, "a long time with nothing shown does not count");
+        in.want = true;
+        in.now = 200000;
+        check(!fb.step(in, why), "a page wants showing: the clock starts");
+        in.now = 200000 + kNotReadyMs;
+        check(!fb.step(in, why), "5 s exactly: still waiting");
+        in.lastReady = 204000;
+        in.now = 208000;
+        check(!fb.step(in, why) && fb.mode == Draw::Frame, "ready lately: fine");
+        in.now = 204000 + kNotReadyMs + 1;
+        check(fb.step(in, why) && fb.mode == Draw::Overlay && why.find("stopped") != std::string::npos, "ready, then no frame for over 5 s: overlay");
+
+        Fallback never;
+        Fallback::In n2;
+        n2.want = true;
+        n2.now = 50;
+        never.step(n2, why);
+        n2.now = 50 + kNotReadyMs + 1;
+        check(never.step(n2, why) && never.mode == Draw::Overlay && why.find("no frame") != std::string::npos, "never ready in 5 s: overlay");
+
+        Fallback broke;
+        Fallback::In n3;
+        n3.frameFailed = true;
+        why = "the game's swap chain is not Direct3D 12";
+        check(broke.step(n3, why) && broke.mode == Draw::Overlay && why == "the game's swap chain is not Direct3D 12",
+              "the drawing failed: overlay, with its own reason");
+        n3.frameFailed = false;
+        check(!broke.step(n3, why) && broke.mode == Draw::Overlay, "the overlay stays while it works");
+        n3.overlayFailed = true;
+        check(broke.step(n3, why) && broke.mode == Draw::Window, "the overlay failed too: the window mode");
+        n3.overlayFailed = false;
+        n3.frameFailed = true;
+        check(!broke.step(n3, why) && broke.mode == Draw::Window, "never back up from the window mode");
     }
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
