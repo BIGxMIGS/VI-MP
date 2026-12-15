@@ -1330,6 +1330,8 @@ struct Remote {
     Ped aimPed;
     uint64_t aimCheckAt = 0;   // when to look whether the gun task took
     int jumpWay = -1;          // the way of the jump playing now
+    float jumpSpeed = 0;
+    float jumpRise = 0;        // the most its copy rose over jumpZ (the jump test line)       // its player's speed on the ground when the jump came (the jump test line)
     follow::State follow;      // walk orders and standing (follow.h)
     float prevZ = 0;
     uint64_t prevZT = 0;
@@ -1705,6 +1707,7 @@ struct ServerSyncIni {
     int reloadSync = -1, drivebySync = -1, vehBikes = -1, vehBoats = -1, vehAircraft = -1;
     int vehDamageSync = -1, pedPropsSync = -1, injuredWalkSync = -1, projectileSync = -1, parachuteSync = -1;
     int syncScoreboard = -1;
+    int jumpStyle = -1;
 } g_srvIni;
 
 // TASK_GO_STRAIGHT_TO_COORD as the game reads it (rp-beta6 probe 7, from the exe: handler 0x44C5BE0 copies argument
@@ -1813,6 +1816,9 @@ void applyServerSync(uint64_t now) {
     serverSwitch("vimp_catchup_mode", "snap", "slide", g_cfg.catchupSnap, g_iniSnap);
     serverSwitch("vimp_walk_order", "straight", "anymeans", g_cfg.walkStraight, g_iniStraight);
     serverSwitch("vimp_ahead_cap", "1", "0", g_cfg.aheadCap, g_iniAheadCap);
+    // vimp_jump_style <0-15>: how a remote player's jump is played (jump_mode's ways, kJumpWays), for A/B from the
+    // server (the jumptest resource goes through them); empty: vimp.ini's jump_mode.
+    serverInt("vimp_jump_style", 0, 15, g_cfg.jumpMode, g_srvIni.jumpStyle);
     // World mode (vimp_world_mode -> players_only / empty_world).
     bool worldChanged = serverBool("players_only", g_cfg.playersOnly, g_srvIni.playersOnly);
     worldChanged |= serverBool("empty_world", g_cfg.emptyWorld, g_srvIni.emptyWorld);
@@ -4658,15 +4664,18 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (rm.jumpVariant >= 0) {
         if (PED::IS_PED_JUMPING(rm.ped) || PED::IS_PED_CLIMBING(rm.ped)) rm.jumpAnim = true;
         if (cur.z - rm.jumpZ > 0.3f) rm.jumpSeen = true;
+        rm.jumpRise = std::max(rm.jumpRise, cur.z - rm.jumpZ);
         if (now - rm.lastJump > 1000) {
             JumpStats& js = g_jumps[rm.jumpVariant];
             ++js.tried;
             if (rm.jumpSeen) ++js.jumped;
             if (rm.jumpAnim) ++js.anim;
-            logf("jump test: way %d (%s) %s | so far:%s", rm.jumpVariant, kJumpWays[rm.jumpVariant],
+            logf("jump test: player %u (%s) %s at %.1f m/s: way %d (%s) %s, rose %.2f m | so far:%s", id, rm.name.c_str(),
+                 rm.jumpSpeed < 0.5f ? "standing" : (rm.jumpSpeed < 2.5f ? "walking" : "running"), rm.jumpSpeed,
+                 rm.jumpVariant, kJumpWays[rm.jumpVariant],
                  rm.jumpAnim ? (rm.jumpSeen ? "JUMPED with the jump animation" : "jump animation, no height")
                              : (rm.jumpSeen ? "rose (no jump animation)" : "did not jump"),
-                 jumpSummary().c_str());
+                 rm.jumpRise, jumpSummary().c_str());
             rm.jumpVariant = -1;
         }
     }
@@ -4732,6 +4741,8 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         rm.jumpVariant = way;
         rm.jumpWay = way;
         rm.jumpZ = cur.z;
+        rm.jumpRise = 0;
+        rm.jumpSpeed = speed;
         rm.jumpSeen = false;
         rm.jumpAnim = false;
         rm.lastJump = now;

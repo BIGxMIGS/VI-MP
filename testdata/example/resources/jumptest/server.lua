@@ -1,0 +1,96 @@
+-- jumptest: /jumptest [styles...]. Needs one bot started with `vimp-bot --jumptest` (it joins as "jumpbot").
+-- For each style (vimp_jump_style, one of the client's jump ways) the bot does a round of 3 standing, 3 walking
+-- and 3 running jumps in front of the player who typed it; that player's game measures each jump of the bot's
+-- copy (client.lua) and prints PASS/FAIL per jump and a summary per style.
+
+-- The ways compared by default (client/vimp.cpp kJumpWays): 5 the current default, follow the sender's height;
+-- 15 TASK_JUMP with no clearing; 6 TASK_CLIMB; 9 TASK_CLIMB and follow the height; 8 _TASK_JUMP_2 and follow it.
+local DEFAULT_STYLES = { 5, 15, 6, 9, 8 }
+
+local run = nil -- { tester, bot, styles, i }
+local lastTester = nil -- the summary comes after the run ends
+
+local function say(target, text)
+    print(text) -- the server log names the resource
+    if target and target > 0 then
+        TriggerClientEvent('chat:addMessage', target, '[jumptest] ' .. text)
+    end
+end
+
+local function findBot()
+    for _, p in ipairs(GetPlayers()) do
+        local n = GetPlayerName(p)
+        if n and n:lower():find('^jumpbot') then return tonumber(p) end
+    end
+end
+
+local function finish(why)
+    if not run then return end
+    SetConvarReplicated('vimp_jump_style', '')
+    lastTester = run.tester
+    TriggerClientEvent('jumptest:done', run.tester, why)
+    say(run.tester, 'over (' .. why .. '); jumps are played your own way again')
+    run = nil
+end
+
+local function nextRound()
+    if not run then return end
+    run.i = run.i + 1
+    local style = run.styles[run.i]
+    if not style then return finish('all styles done') end
+    SetConvarReplicated('vimp_jump_style', tostring(style))
+    TriggerClientEvent('jumptest:round', run.tester, run.bot, style, run.i, #run.styles)
+    -- A moment for the style to reach the player's game, then the bot goes.
+    SetTimeout(1500, function()
+        if run then TriggerClientEvent('jumptest:go', run.bot, run.tester) end
+    end)
+end
+
+RegisterCommand('jumptest', function(src, args)
+    local tester = src
+    if src == 0 then
+        tester = tonumber(table.remove(args, 1) or '')
+        if not tester or not GetPlayerName(tester) then
+            return print('from the console: jumptest <player id> [styles...]')
+        end
+    end
+    if args[1] == 'stop' then return finish('stopped') end
+    local bot = findBot()
+    if not bot then
+        return say(tester, 'no bot: start `vimp-bot --jumptest --server <this server>` first (it joins as jumpbot)')
+    end
+    local styles = {}
+    for _, a in ipairs(args) do
+        local n = tonumber(a)
+        if n and n >= 0 and n <= 15 then styles[#styles + 1] = math.floor(n) end
+    end
+    if #styles == 0 then styles = DEFAULT_STYLES end
+    if run then finish('started again') end
+    run = { tester = tester, bot = bot, styles = styles, i = 0 }
+    say(tester, ('%d style(s): %s. Stand still and look at the bot (5 m in front of you).'):format(#styles, table.concat(styles, ', ')))
+    nextRound()
+end, false)
+
+RegisterNetEvent('jumptest:jump', function(kind, n, height)
+    if run and source == run.bot then
+        TriggerClientEvent('jumptest:jump', run.tester, kind, n, height)
+    end
+end)
+
+RegisterNetEvent('jumptest:roundend', function()
+    -- After the client's last measurement (1.8 s).
+    if run and source == run.bot then SetTimeout(2500, nextRound) end
+end)
+
+RegisterNetEvent('jumptest:result', function(line)
+    local src = source
+    if type(line) == 'string' and (run and src == run.tester or src == lastTester) then say(src, line:sub(1, 300)) end
+end)
+
+AddEventHandler('playerDropped', function()
+    if run and (source == run.tester or source == run.bot) then finish('a player left') end
+end)
+
+AddEventHandler('onResourceStop', function(name)
+    if name == GetCurrentResourceName() then SetConvarReplicated('vimp_jump_style', '') end
+end)
