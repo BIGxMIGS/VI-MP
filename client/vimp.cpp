@@ -246,8 +246,8 @@ struct Settings {
     bool outfitAllow = true;                 // outfit_allow=0: the game's list of allowed bodies is left alone
     int outfitMode = 0;                      // outfit_mode: 0 pool, 1 metaped (Kerosene), 2 auto pool then metaped
     // outfit_ref (outfitsync.h): a player's copy dressed from the outfit asset its player's ped was dressed from, as
-    // npc_outfit_ref does for shared people. 0: from the items, as before; 1: the asset alone; 2: the asset, then the items.
-    int outfitRef = 0;
+    // npc_outfit_ref does for shared people. 1 (default): the asset alone; 2: the asset, then the items; 0: from the items.
+    int outfitRef = 1;
     // PvP (combatsync.h).
     bool copyTarget = true;                  // copy_target=0: copies stay invincible and in their own group
     bool damageSync = true;                  // damage_sync=0: no hits sent, no hurts taken
@@ -1059,7 +1059,7 @@ void loadSettings() {
     g_cfg.outfitBody = std::clamp(std::atoi(iniString("outfit_body", "1").c_str()), 0, 2);
     g_cfg.outfitAllow = iniString("outfit_allow", "1") != "0";
     g_cfg.outfitMode = std::clamp(std::atoi(iniString("outfit_mode", "0").c_str()), 0, 2);
-    g_cfg.outfitRef = std::clamp(std::atoi(iniString("outfit_ref", "0").c_str()), 0, 2);
+    g_cfg.outfitRef = std::clamp(std::atoi(iniString("outfit_ref", "1").c_str()), 0, 2);
     g_cfg.copyTarget = iniString("copy_target", "1") != "0";
     g_cfg.damageSync = iniString("damage_sync", "1") != "0";
     g_cfg.damageByMe = std::clamp(std::atoi(iniString("damage_by_me", "1").c_str()), 0, 2);

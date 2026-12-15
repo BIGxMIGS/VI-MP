@@ -34,7 +34,7 @@
 // contributors), with OutfitRef_Stream's address and first bytes from viper (crates/viper-layout/src/game.rs, commit
 // 0983f67, GPL-3.0-or-later, Copyright (c) the viper contributors). Not done (ReVIved found it crashed the game):
 // writing references into an outfit.
-// Players (outfit_ref, the server's vimp_player_outfit_ref; 0 by default): we send the outfit assets our own ped was
+// Players (outfit_ref, the server's vimp_player_outfit_ref; 1 by default, 0 turns it off): we send the outfit assets our own ped was
 // dressed from in the same node (one empty reference when it has none), and a player's copy is dressed from the first
 // of them the same way before any item is put on. For players on people's models (SetPlayerModel), whose copies the
 // item dressing leaves short of a third of their list. When that player's item list changes afterwards (they changed
