@@ -10,6 +10,7 @@
 //! car (activities.rs).
 
 mod activities;
+mod jumptest;
 
 mod scenario;
 
@@ -66,6 +67,9 @@ struct Cfg {
     /// --drops: weapons on the ground (blobs 20-24): the bots take turns dropping --gun every 15 s where they
     /// walk, and ask for any other's drop they pass within 4 m of.
     drops: bool,
+    /// --jumptest: one bot ("jumpbot") that jumps standing, walking and running in front of a player each time the
+    /// `jumptest` resource sends it `jumptest:go` (jumptest.rs).
+    jumptest: bool,
 }
 
 fn usage() -> ! {
@@ -76,6 +80,7 @@ fn usage() -> ! {
          \x20        [--degrees]   (headings in degrees, as before; radians by default, as the game reads them)\n\
          \x20        [--scripts] [--event name:hex] [--latent name:bytes[:rate]]\n\
          \x20        [--drops [--gun 0x362C337E]]   (drop a weapon every 15 s, pick up the others')\n\
+         \x20        [--jumptest]   (one bot that jumps in front of you when the jumptest resource says /jumptest)\n\
          \x20        [--ghost <player name> [--delay 3] [--offset 1.5,0]]   (one bot that repeats that player)
 \n                  [--replay vimp-rec-<name>.csv [--offset 1.5,0]]   (one bot that plays a recording, in a loop)\n\
          \x20        --scenario car --for <player> [--name botcar] [--path line|circle|park] [--speed 5] [--drive 30] [--car-model 0x..] [--wait 300]"
@@ -108,6 +113,7 @@ fn cfg() -> Cfg {
         gun: 0x362C_337E,
         latents: Vec::new(),
         drops: false,
+        jumptest: false,
     };
     let mut a = std::env::args().skip(1);
     while let Some(k) = a.next() {
@@ -125,6 +131,14 @@ fn cfg() -> Cfg {
         }
         if k == "--activities" {
             c.activities = true;
+            continue;
+        }
+        if k == "--jumptest" {
+            c.jumptest = true;
+            c.count = 1;
+            if c.names.is_empty() {
+                c.names = vec!["jumpbot".into()];
+            }
             continue;
         }
         if k == "--drops" {
@@ -243,6 +257,8 @@ struct Bot {
     ground: std::collections::BTreeMap<u32, ([f32; 3], u16)>,
     asked: std::collections::BTreeSet<u32>,
     drop_turn: u64,
+    /// --jumptest: its round of jumps.
+    jt: jumptest::JumpTest,
 }
 
 /// The gait flags a client sends (bits 0-1: 1 walk, 2 run, 3 sprint).
@@ -341,6 +357,7 @@ fn main() {
                 ground: Default::default(),
                 asked: Default::default(),
                 drop_turn: u64::MAX,
+                jt: jumptest::JumpTest::new(),
             }
         })
         .collect();
@@ -423,6 +440,11 @@ fn main() {
                 if c.drops {
                     b.cl.send_blob(blob::KIND_HELLO_DROPS, &[]);
                 }
+                if c.jumptest && !c.scripts {
+                    // Script events both ways: `jumptest:go` comes, `jumptest:jump` goes.
+                    b.cl.send_blob(blob::KIND_HELLO_SCRIPTS, &[]);
+                    println!("{}: waiting for /jumptest (ensure jumptest on the server)", b.cl.name);
+                }
             }
             // Latent events wait for the server to say it puts them together.
             if b.cl.latent && !b.latent_sent {
@@ -435,6 +457,35 @@ fn main() {
             for (kind, body) in std::mem::take(&mut b.cl.blobs) {
                 let hex = |x: &[u8]| x.iter().take(48).map(|v| format!("{v:02x}")).collect::<String>();
                 match kind {
+                    blob::KIND_EVENT if c.jumptest && blob::read_event(&body).is_some_and(|(n, _)| n == "jumptest:go") => {
+                        let a = blob::read_event(&body).map(|e| e.1).unwrap_or_default();
+                        let who = jumptest::first_int(&a).and_then(|v| u16::try_from(v).ok());
+                        b.jt.tester = who.or(b.jt.tester);
+                        // In front of that player as they stand now: where the server says (its poses do not reach us
+                        // beyond vimp_range, as after freeroam moves them to the spawn point), else their last pose here.
+                        let at = b.jt.tester.and_then(|t| b.cl.remotes.get(&t)).and_then(|r| r.timeline.last_t().and_then(|t| r.timeline.at(t)));
+                        let nums = jumptest::numbers(&a);
+                        if nums.len() >= 4 {
+                            let pos = [nums[1] as f32, nums[2] as f32, nums[3] as f32];
+                            let heading = match nums.get(4) {
+                                Some(&h) if h >= 0.0 => (h as f32).to_radians(),
+                                _ => at.as_ref().map(|p| p.heading).unwrap_or(0.0),
+                            };
+                            println!("{}: the player is at {:.1} {:.1} {:.1}, heading {:.2} rad", b.cl.name, pos[0], pos[1], pos[2], heading);
+                            b.jt.place_before(pos, heading);
+                        } else if let Some(p) = at {
+                            b.jt.place_before(p.pos, p.heading);
+                        }
+                        if b.jt.busy() {
+                            println!("{}: jumptest:go during a round: starting over", b.cl.name);
+                        }
+                        if b.jt.placed() {
+                            println!("{}: jumptest:go from player {:?}", b.cl.name, b.jt.tester);
+                            b.jt.go(now);
+                        } else {
+                            println!("{}: jumptest:go, but no player to jump in front of yet", b.cl.name);
+                        }
+                    }
                     blob::KIND_EVENT => {
                         if let Some((n, a)) = blob::read_event(&body) {
                             println!("{}: event {n} ({} bytes) {}", b.cl.name, a.len(), hex(&a));
@@ -551,7 +602,19 @@ fn main() {
             let name_of = |cl: &Client, net: u16| {
                 cl.remotes.get(&net).and_then(|r| r.nodes.get(&NODE_IDENTITY)).map(|n| String::from_utf8_lossy(&n.1).into_owned())
             };
-            if let Some(rows) = &recording {
+            if c.jumptest {
+                if !b.jt.placed() {
+                    let human = b.cl.remotes.iter().find(|(&n, r)| {
+                        !r.timeline.is_empty() && name_of(&b.cl, n).is_some_and(|s| !s.starts_with(&c.prefix) && !c.names.contains(&s))
+                    });
+                    if let Some((&n, r)) = human {
+                        let p = r.timeline.at(r.timeline.last_t().unwrap()).unwrap();
+                        println!("jumptest: standing in front of {} (net {n})", name_of(&b.cl, n).unwrap_or_default());
+                        b.jt.place_before(p.pos, p.heading);
+                    }
+                }
+                b.jt.step(&mut b.cl, id, now);
+            } else if let Some(rows) = &recording {
                 let rs = *replay_start.get_or_insert(now);
                 let len = rows.last().unwrap().0.max(1);
                 // A loop, with a 1 s pause on the last pose.

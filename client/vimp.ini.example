@@ -327,7 +327,10 @@ enter_lock_door=1
 enter_keep=1
 leave_flags=1
 ; Jumps: rising faster than jump_vz m/s on foot counts as a jump too (IS_PED_JUMPING misses some; 0: only it).
-; jump_mode=15: a remote jumps with TASK_JUMP and is left alone jump_hold_ms. [jump:] [jump test:]
+; jump_mode=18 (default): a remote jumps with TASK_JUMP and is left alone jump_hold_ms; with no jump animation after
+; 400 ms it follows its player's height instead (16: after 150 ms; 5: only the height, the old default; 15: only
+; TASK_JUMP). A copy standing still seldom takes TASK_JUMP (1 of 3 in game): it rises without the animation.
+; The server can set it for everyone (vimp_jump_style). [jump:] [jump test:]
 jump_vz=2.5
 jump_hold_ms=800
 ; Stances of remote players, off by default: stance_sync=1 turns on all three, or each on its own:
