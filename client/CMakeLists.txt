@@ -190,6 +190,10 @@ target_compile_options(serverkeys_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(roster_test roster_test.cpp)
 target_compile_options(roster_test PRIVATE /W4 /EHsc /utf-8)
 
+# globalblips.h: atomic, bounded global position snapshots and map-blip transitions, no game.
+add_executable(globalblips_test globalblips_test.cpp)
+target_compile_options(globalblips_test PRIVATE /W4 /EHsc /utf-8)
+
 # personal_test: personal.h (the player's own pages and themes: the folder, the colours, the feed), no game.
 add_executable(personal_test personal_test.cpp)
 target_compile_options(personal_test PRIVATE /W4 /EHsc /utf-8)

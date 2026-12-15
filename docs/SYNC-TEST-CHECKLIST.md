@@ -78,3 +78,13 @@ communication is not covered.
 - **S32**: `cargo test -p vimp-server --test sim soak_one_hour_keeps_counters_bounded` passes (1 simulated hour, bounded queues & tables).
 - **S33**: 32- and 64-player runs verified in `docs/NETBENCH-PHASE0.md`.
 - **S34**: Set `set vimp_sync_scoreboard on` in `server.cfg` and press **F4** in game (`scoreboard_key` in `vimp.ini`, default `F4`) to log a live `scoreboard(F4):` summary of RTT, remotes, vehicles, NPCs, traffic, objects, and crime state.
+
+## Phase 7 — Global Player Map Blips (S35)
+
+Keep the feature off unless the server intentionally shares every live player's position with every participating
+client. With two players and `ensure playerblips`, set `vimp_global_blips on`; put the players farther apart than
+`vimp_range` and verify each sees a coordinate blip for the other. Walk into and back out of range and verify the
+marker changes between the coordinate blip and the nearby-copy blip without duplication. Kill/respawn, disconnect,
+and stop/restart `playerblips`; verify dead, stale, departed, and disabled-resource markers disappear. Check
+`vimp.log` for the 60-second `blips: global summary` counters and zero errors. Repeat with an older client: it must
+not receive `GLOBAL_BLIPS` datagrams. This game-level test remains required before enabling the convar by default.

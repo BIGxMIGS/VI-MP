@@ -169,6 +169,9 @@ pub struct Config {
     /// vimp_world (on by default): the server's clock and weather go to every game that takes them
     /// (KIND_HELLO_WORLD), so all show the same time and sky. Off: each game keeps its own, as before.
     pub world: bool,
+    /// vimp_global_blips (off by default): send fresh positions of up to 255 players to clients that negotiated
+    /// global map blips while the playerblips resource is running.
+    pub global_blips: bool,
     /// server.cfg's world convars (`world::CONVARS`: vimp_time, vimp_weather, ...), in order, applied at the start.
     pub world_settings: Vec<(String, String)>,
     /// vimp_recv_batch: datagrams read in one pass of the server's loop, those already waiting after the first
@@ -253,6 +256,7 @@ impl Default for Config {
             npc_damage: true,
             vehicle_keep_ms: DEFAULT_VEHICLE_KEEP_MS,
             world: true,
+            global_blips: false,
             world_settings: Vec::new(),
             net_batch: false,
             net_rto: false,
@@ -326,6 +330,8 @@ struct Player {
     chat: bool,
     /// It said it lists every player (HELLO_PLAYERS): it is sent KIND_PLAYERS then and at every join and leave.
     roster: bool,
+    /// It supports global map blips (HELLO_GLOBAL_BLIPS): it is sent periodic GLOBAL_BLIPS snapshots when enabled.
+    global_blips: bool,
     /// When its last chat lines arrived (for the rate limit).
     said: VecDeque<u64>,
     /// Voice: the channel this player is in (0: none), the ones they listen to, and the rate limit
@@ -543,6 +549,8 @@ struct Entity {
     owner: u16,
     kind: u8,
     pose: Option<(u32, Pose)>,
+    /// When the latest pose arrived, for bounded freshness checks independent of range replication.
+    last_pose_at: Option<u64>,
     /// The poses that came since the last tick, older than `pose` (at most FRESH_KEPT): a game sends when its frames
     /// come, not in step with the tick, so two MOVEs often land between two ticks. Each snapshot carries them before
     /// `pose`, so no pose the owner sent is lost on the way (they were: one in five on a perfect network).
@@ -579,6 +587,7 @@ impl Entity {
             owner,
             kind,
             pose: None,
+            last_pose_at: None,
             fresh: Vec::new(),
             fresh_since_tick: false,
             relayed: false,
@@ -614,6 +623,8 @@ pub struct Core {
     entities: BTreeMap<u16, Entity>,
     next_id: u16,
     tick: u32,
+    global_blips_seq: u32,
+    global_blips_sent_at: Option<u64>,
     out: Vec<(SocketAddr, Vec<u8>)>,
     /// relay_instant: poses waiting for their batch, by the player they go to, with when it goes; when each player
     /// was last sent a batch; and the soonest batch.
@@ -726,6 +737,8 @@ impl Core {
             entities: BTreeMap::new(),
             next_id: 0,
             tick: 0,
+            global_blips_seq: 0,
+            global_blips_sent_at: None,
             out: Vec::new(),
             relay_out: HashMap::new(),
             relay_last: HashMap::new(),
@@ -1436,6 +1449,7 @@ impl Core {
                 e.fresh_since_tick = true;
                 e.relayed = instant;
                 e.pose = Some((t, pose));
+                e.last_pose_at = Some(now);
 
                 if reported {
                     let what = if e.kind == ENTITY_PED { "npc" } else { "vehicle" };
@@ -1527,6 +1541,57 @@ impl Core {
     pub fn poll(&mut self, now: u64) {
         if self.relay_due.is_some_and(|d| now >= d) {
             self.flush_relay(now);
+        }
+        self.global_blips_step(now);
+    }
+
+    fn global_blips_step(&mut self, now: u64) {
+        const EVERY_MS: u64 = 1000;
+        const MAX_POSE_AGE_MS: u64 = 2000;
+
+        if !self.cfg.global_blips || !self.features.playerblips {
+            self.global_blips_sent_at = None;
+            return;
+        }
+        let recipients: Vec<(u16, SocketAddr, u32)> = self
+            .players
+            .iter()
+            .filter(|(_, p)| p.global_blips)
+            .map(|(&id, p)| (id, p.addr, p.session_token))
+            .collect();
+        if recipients.is_empty() || self.global_blips_sent_at.is_some_and(|last| now.saturating_sub(last) < EVERY_MS) {
+            return;
+        }
+        self.global_blips_sent_at = Some(now);
+        self.global_blips_seq = self.global_blips_seq.wrapping_add(1);
+        let seq = self.global_blips_seq;
+        let positions: Vec<(u16, [f32; 3])> = self
+            .players
+            .iter()
+            .filter_map(|(&id, p)| {
+                if p.dead {
+                    return None;
+                }
+                let e = self.entities.get(&id)?;
+                if now.saturating_sub(e.last_pose_at?) > MAX_POSE_AGE_MS {
+                    return None;
+                }
+                let (_, pose) = e.pose?;
+                pose.pos.iter().all(|v| v.is_finite()).then_some((id, pose.pos))
+            })
+            .take(vimp_proto::GLOBAL_BLIPS_MAX_PLAYERS)
+            .collect();
+        for (recipient, addr, token) in recipients {
+            let visible: Vec<_> = positions.iter().copied().filter(|(id, _)| *id != recipient).collect();
+            let parts = visible.len().div_ceil(vimp_proto::GLOBAL_BLIPS_PER_PACKET).max(1) as u8;
+            for (part, players) in visible.chunks(vimp_proto::GLOBAL_BLIPS_PER_PACKET).enumerate() {
+                let dgram = Msg::GlobalBlips { seq, part: part as u8, parts, players: players.to_vec() }.encode();
+                self.send_player_raw(addr, token, dgram);
+            }
+            if visible.is_empty() {
+                let dgram = Msg::GlobalBlips { seq, part: 0, parts: 1, players: Vec::new() }.encode();
+                self.send_player_raw(addr, token, dgram);
+            }
         }
     }
 
@@ -1814,6 +1879,7 @@ impl Core {
                 offered: HashSet::new(),
                 chat: false,
                 roster: false,
+                global_blips: false,
                 said: VecDeque::new(),
                 voice_channel: 0,
                 voice_listens: HashSet::new(),
@@ -2044,6 +2110,10 @@ impl Core {
                         p.roster = true;
                         let body = self.roster();
                         self.blob_to(id, blob::KIND_PLAYERS, &body);
+                    }
+                    blob::KIND_HELLO_GLOBAL_BLIPS if self.cfg.global_blips && !p.global_blips => {
+                        p.global_blips = true;
+                        self.blob_to(id, blob::KIND_HELLO_GLOBAL_BLIPS, &[]);
                     }
                     blob::KIND_HELLO_VEHICLES if !p.vehicles => {
                         p.vehicles = true;

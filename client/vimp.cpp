@@ -31,6 +31,7 @@
 #include "natives.h"
 #include "trace.h"
 #include "wire.h"
+#include "globalblips.h"
 #include "follow.h"
 #include "interp.h"
 #include "netlost.h"
@@ -1522,6 +1523,10 @@ std::string gaitMatrix(const MirrorStats& m, const MirrorStats* base = nullptr, 
 }  // g_mtotal: never reset (autotest parts)
 
 int g_myId = -1;
+globalblips::State g_globalBlipPositions;
+bool g_srvGlobalBlips = false;
+uint32_t g_globalBlipsSent = 0, g_globalBlipsReceived = 0, g_globalBlipsApplied = 0, g_globalBlipsErrors = 0;
+uint64_t g_globalBlipsLogAt = 0;
 // When the server last sent us something of the game (a welcome, a snapshot, a player's details).
 uint64_t g_lastFromServer = 0;
 // The connection-lost box (netlost.h): when the server last sent anything at all (a pong too), whether it ever let us
@@ -2731,6 +2736,11 @@ void onItem(const Item& it, uint64_t now) {
             g_blobKind = 0;
             if (it.blobKind == 8) ui::onChat(body);  // KIND_CHAT
             else if (it.blobKind == roster::KIND_PLAYERS) ui::onRoster(body);
+            else if (it.blobKind == globalblips::kHello && body.empty()) {
+                g_srvGlobalBlips = true;
+                g_globalBlipPositions.reset();
+                logf("blips: global player positions negotiated");
+            }
             else if (it.blobKind == 37) console::onResmon(body);  // KIND_RESMON
             else if (vehicleBlob(it.blobKind, body, now)) {
             }
@@ -3003,6 +3013,22 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
     }
     Reader r{b + 3, n - 3};
     switch (b[2]) {
+    case GLOBAL_BLIPS: {
+        ++g_globalBlipsReceived;
+        if (!g_srvGlobalBlips) break;
+        globalblips::Packet packet;
+        if (!globalblips::parse(b, n, packet)) {
+            ++g_globalBlipsErrors;
+            break;
+        }
+        switch (g_globalBlipPositions.accept(packet, now)) {
+        case globalblips::ApplyResult::Applied: ++g_globalBlipsApplied; break;
+        case globalblips::ApplyResult::Invalid: ++g_globalBlipsErrors; break;
+        case globalblips::ApplyResult::Ignored:
+        case globalblips::ApplyResult::Pending: break;
+        }
+        break;
+    }
     case WELCOME: {
         uint16_t id = r.get<uint16_t>();
         r.get<uint16_t>();  // tick rate
@@ -3020,6 +3046,10 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
         g_connecting.clear();
         if (g_myId != id) {
             g_myId = id;
+            g_srvGlobalBlips = false;
+            g_globalBlipPositions.reset();
+            g_globalBlipsSent = g_globalBlipsReceived = g_globalBlipsApplied = g_globalBlipsErrors = 0;
+            g_globalBlipsLogAt = now;
             // A new session: the server sends the resources again once we say we run scripts.
             scripts::reset();
             g_blob.clear();
@@ -3046,6 +3076,8 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             sendBlob(9, {});                     // KIND_HELLO_CHAT: send us chat lines
             ui::rosterReset();                   // until this server sends its list:
             sendBlob(roster::KIND_HELLO_PLAYERS, {});  // every player, for the player list
+            sendBlob(globalblips::kHello, {});  // global map positions, if this server enables them
+            ++g_globalBlipsSent;
             g_srvVehicles = false;               // until this server answers:
             g_srvParks = false;
             g_vehInfo.clear();
@@ -7644,6 +7676,8 @@ void netDisconnect(uint64_t now) {
         it = g_remotes.erase(it);
     }
     g_myId = -1;
+    g_srvGlobalBlips = false;
+    pblips::clearGlobal();
     g_lastFromServer = 0;
     g_everJoined = false;
     g_lateness.clear();
@@ -7822,6 +7856,8 @@ void tickBody() {
             it = g_remotes.erase(it);
         }
         g_myId = -1;
+        g_srvGlobalBlips = false;
+        pblips::clearGlobal();
         g_lastFromServer = 0;
         g_lateness.clear();        // the ids start over too
         g_session = newSession();  // our lanes start over: a new session on the server too
