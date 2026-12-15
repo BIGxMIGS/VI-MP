@@ -169,6 +169,14 @@ void emptyWorld() {
         } else if (!guardedPopSphere(id)) {
             g_empty.sphereBroken = true;
             logf("population: _INSERT_POP_MULTIPLIER_SPHERE faulted (guarded): not called again");
+        } else if (id < 0) {
+            // The game gave no sphere (2026-12-15 log: "id -1" every minute, and people still everywhere). The hash
+            // is GTA V's guess: the hash database names no such native in VI, and names another remove
+            // (REMOVE_POP_MULTIPLIER_SPHERE 0x1ACBD22F4F52F0C1). Said once and not asked again; world_sweep_new
+            // takes the people away instead.
+            g_empty.sphereBroken = true;
+            logf("population: the game made no population sphere (id %d): people are not stopped from spawning; "
+                 "world_sweep and world_sweep_new remove them", id);
         } else {
             g_empty.sphere = id;
             logf("population: a population sphere over the whole map, no people and no traffic (id %d)", id);

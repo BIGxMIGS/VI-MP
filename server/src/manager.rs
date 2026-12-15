@@ -43,6 +43,10 @@ struct Watch {
 /// The name of the file that says a resource's `ui_page` to the client (client/nui.cpp).
 pub const UI_PAGE_FILE: &str = "__vimp_ui_page";
 
+pub fn is_net_dll(path: &str) -> bool {
+    path.len() > 8 && path[path.len() - 8..].eq_ignore_ascii_case(".net.dll")
+}
+
 /// The client side of a resource, read from disk: its files, and which of them are Lua scripts.
 /// Files that cannot be read go to `log` and are left out.
 pub fn client_resource(r: &Resource, log: &mut Vec<String>) -> ClientResource {
@@ -58,7 +62,7 @@ pub fn client_resource(r: &Resource, log: &mut Vec<String>) -> ClientResource {
     if let Some(page) = r.manifest.first("ui_page") {
         files.push((r.name.clone(), UI_PAGE_FILE.to_string(), page.into_bytes().into()));
     }
-    let scripts = r.client_scripts().into_iter().filter(|s| s.ends_with(".lua")).collect();
+    let scripts = r.client_scripts().into_iter().filter(|s| s.ends_with(".lua") || s.ends_with(".js") || is_net_dll(s)).collect();
     ClientResource { name: r.name.clone(), files, scripts, cached: Vec::new() }
 }
 

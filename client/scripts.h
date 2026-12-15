@@ -46,6 +46,8 @@ struct Env {
     // of other players are dressed (outfit_metaped.h). 1 asked of the game, 0 the game refused, -1 this game has
     // no dressing path. What the ped wears after is read and sent to the others as any change of clothes is.
     int (*setOutfit)(const std::vector<uint32_t>& items) = nullptr;
+    // Null result means the game accepted the request, otherwise a reason.
+    const char* (*replaceOutfitItem)(uint32_t hash, uint32_t variant) = nullptr;
     // GetPlayerOutfit: what the player's own ped wears as last read (outfitsync.h, once a second): the item's hash,
     // its variant and its category, each.
     std::vector<std::array<uint32_t, 3>> (*myOutfit)() = nullptr;
@@ -58,12 +60,23 @@ struct Env {
     bool (*pauseMenu)() = nullptr;
     // scripts=0 in vimp.ini: onBlob takes nothing.
     bool enabled = true;
+    bool js = false;
+    std::string jsDir;
+    bool cs = false;
+    // Whether this server's C# may run here (`cs` in vimp.ini names it, or is 1). Asked before each resource's C#
+    // is loaded, whatever the server announced: a server that sends .net.dll files without HELLO_CS still gets
+    // nothing run. None: no C# runs.
+    bool (*csAllowed)() = nullptr;
+    std::string csDir;
+    std::string dotnetDir;
 };
 
 void init(const Env& env, const std::string& dataDir);
 // Whether we keep the server's files on disk (VIMP_CACHE_DIR): then we say KIND_HELLO_CACHE before HELLO_SCRIPTS,
 // and the server sends the files' hashes (KIND_FILE_REF) for us to take from the cache or ask for.
 bool caching();
+bool javascript();
+bool csharp();
 // A whole blob from the server (KIND_FILE, KIND_START, KIND_STOP, KIND_EVENT, KIND_STATE, KIND_CONVAR,
 // KIND_HELLO_LATENT, KIND_LATENT).
 void onBlob(uint8_t kind, const std::vector<uint8_t>& body);

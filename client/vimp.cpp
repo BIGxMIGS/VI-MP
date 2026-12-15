@@ -130,6 +130,8 @@ struct Settings {
     bool voiceHud = true;                    // voice_hud=0: no voice chip and talkers, bottom right
     bool voiceTestTone = false;              // voice_test_tone=1 (dev): a tone instead of the microphone, talking 3 s of 5
     bool scripts = true;                     // scripts=0: do not run the server's resources (no HELLO_SCRIPTS)
+    bool js = false;
+    std::string cs;
     bool serverKeys = true;                  // server_keys=0: the install's key to every server, as before 0.3.1-beta.5 (serverkeys.h)
     bool observe =
 #ifdef VIMP_TEST_BUILD
@@ -241,10 +243,14 @@ struct Settings {
     bool pointSync = false;                  // point_sync=1: point_key held on foot points, and the others see it
     int pointKey = 'B';                      // point_key: the key held to point (none: off)
     // What a player wears, between games (outfitsync.h).
+    bool outfitEdit = false;                 // experimental local wardrobe edits
     bool outfitSync = true;                  // outfit_sync=0: our clothes are not sent, copies not dressed
     int outfitBody = 1;                      // outfit_body: 1 the copy's body first, items with a slot; 2 also fit; 0 all
     bool outfitAllow = true;                 // outfit_allow=0: the game's list of allowed bodies is left alone
     int outfitMode = 0;                      // outfit_mode: 0 pool, 1 metaped (Kerosene), 2 auto pool then metaped
+    // outfit_ref (outfitsync.h): a player's copy dressed from the outfit asset its player's ped was dressed from, as
+    // npc_outfit_ref does for shared people. 1 (default): the asset alone; 2: the asset, then the items; 0: from the items.
+    int outfitRef = 1;
     // PvP (combatsync.h).
     bool copyTarget = true;                  // copy_target=0: copies stay invincible and in their own group
     bool damageSync = true;                  // damage_sync=0: no hits sent, no hurts taken
@@ -285,6 +291,10 @@ struct Settings {
     // are deleted around us (clearworld.h), quietly, so every player sees the same world: players and their cars.
     int worldSweep = 2;
     float worldSweepRadius = 300.0f;         // world_sweep_radius: metres around us
+    // world_sweep_new (clearworld.h), with players_only=1 and empty_world=1: every frame, a person the game has just
+    // made (a pointer new in its ped pool) is deleted at once, wherever it is, before it is seen walking about.
+    // The server's vimp_world_sweep_new sets it for everyone.
+    bool worldSweepNew = true;
     // npc_sync=1 (npcsync.h), with a server that says HELLO_NPCS: the game's own people near us are shared, and the
     // others' shown. 0: each game keeps its people, as before.
     bool npcSync = true;
@@ -425,6 +435,7 @@ Entity personOf(uint16_t net);
 }  // namespace npcsync
 namespace passenger {
 int reportSeat(Vehicle v, int seat);
+void noteLeaving(Ped me, uint64_t now, const char* why);
 }
 namespace carry {
 void onNode(uint16_t carrier, const std::vector<uint8_t>& d);
@@ -628,6 +639,30 @@ void loadServerKeySecret() {
     }
 }
 
+std::string runtimeDir(const char* name) {
+    char buf[MAX_PATH];
+    DWORD got = GetEnvironmentVariableA("VIMP_NUI_HOST", buf, sizeof buf);
+    if (got > 0 && got < sizeof buf) {
+        std::string host(buf, got);
+        std::string dir = host.substr(0, host.find_last_of("\\/") + 1) + name + "\\";
+        if (GetFileAttributesA(dir.c_str()) != INVALID_FILE_ATTRIBUTES) return dir;
+    }
+    return g_dir + name + "\\";
+}
+
+bool csharpFor(const std::string& list, const std::string& server) {
+    if (list == "1") return true;
+    const std::string want = serverkeys::normalize(server);
+    size_t at = 0;
+    while (at <= list.size() && !want.empty()) {
+        size_t comma = list.find(',', at);
+        if (comma == std::string::npos) comma = list.size();
+        if (serverkeys::normalize(list.substr(at, comma - at)) == want) return true;
+        at = comma + 1;
+    }
+    return false;
+}
+
 // What HELLO says about keys for g_cfg.server, worked out once per server.
 const serverkeys::Choice& helloKeys() {
     static std::string forServer;
@@ -787,6 +822,8 @@ void loadSettings() {
     }
     g_cfg.promptDebug = iniString("prompt_debug", "0") == "1";
     g_cfg.scripts = iniString("scripts", "1") != "0";
+    g_cfg.js = iniString("js", "0") == "1";
+    g_cfg.cs = iniString("cs", "0");
     g_cfg.serverKeys = iniString("server_keys", "1") != "0";
     g_cfg.voice = iniString("voice", "1") != "0";
     {
@@ -1003,6 +1040,7 @@ void loadSettings() {
     g_cfg.pauseHideHud = iniString("pause_hide_hud", "1") != "0";
     g_cfg.worldSweep = std::max(0, std::atoi(iniString("world_sweep", "2").c_str()));
     g_cfg.worldSweepRadius = std::max(50.0f, std::min(1000.0f, static_cast<float>(std::atof(iniString("world_sweep_radius", "300").c_str()))));
+    g_cfg.worldSweepNew = iniString("world_sweep_new", "0") == "1";  // off until tried in a game (AGENTS.md)
     g_cfg.weaponDropOnDeath = iniString("weapon_drop_on_death", "1") != "0";
     g_cfg.weaponDropKey = keyByName(iniString("weapon_drop_key", "none"));
     g_cfg.weaponPickupKey = keyByName(iniString("weapon_pickup_key", "E"));
@@ -1052,10 +1090,12 @@ void loadSettings() {
     g_cfg.gadgetSync = iniString("gadget_sync", "0") == "1";
     g_cfg.pointSync = iniString("point_sync", "0") == "1";
     g_cfg.pointKey = keyByName(iniString("point_key", "B"));
+    g_cfg.outfitEdit = iniString("outfit_edit", "0") == "1";
     g_cfg.outfitSync = iniString("outfit_sync", "1") != "0";
     g_cfg.outfitBody = std::clamp(std::atoi(iniString("outfit_body", "1").c_str()), 0, 2);
     g_cfg.outfitAllow = iniString("outfit_allow", "1") != "0";
     g_cfg.outfitMode = std::clamp(std::atoi(iniString("outfit_mode", "0").c_str()), 0, 2);
+    g_cfg.outfitRef = std::clamp(std::atoi(iniString("outfit_ref", "1").c_str()), 0, 2);
     g_cfg.copyTarget = iniString("copy_target", "1") != "0";
     g_cfg.damageSync = iniString("damage_sync", "1") != "0";
     g_cfg.damageByMe = std::clamp(std::atoi(iniString("damage_by_me", "1").c_str()), 0, 2);
@@ -1699,9 +1739,9 @@ void serverFloat(const char* name, float lo, float hi, float& value, float& ini)
 
 // Saved vimp.ini values while a server's replicated sync/net convars are in force (-1: none).
 struct ServerSyncIni {
-    int delayMaxMs = -1, maxDgramBytes = -1, npcOutfitRef = -1;
+    int delayMaxMs = -1, maxDgramBytes = -1, npcOutfitRef = -1, outfitRef = -1;
     float trafficRadius = -1.0f;
-    int playersOnly = -1, emptyWorld = -1;
+    int playersOnly = -1, emptyWorld = -1, worldSweepNew = -1;
     int netRto = -1, netFastRetransmit = -1;
     int pedActivitySync = -1, vehHorn = -1, vehIndicators = -1, vehEngine = -1, vehSiren = -1, vehRadio = -1, vehLocks = -1;
     int npcReactions = -1, npcDedup = -1, npcInVehicles = -1;
@@ -1824,6 +1864,7 @@ void applyServerSync(uint64_t now) {
     // World mode (vimp_world_mode -> players_only / empty_world).
     bool worldChanged = serverBool("players_only", g_cfg.playersOnly, g_srvIni.playersOnly);
     worldChanged |= serverBool("empty_world", g_cfg.emptyWorld, g_srvIni.emptyWorld);
+    serverBool("vimp_world_sweep_new", g_cfg.worldSweepNew, g_srvIni.worldSweepNew);
     if (worldChanged && g_cfg.playersOnly) population::emptyWorld();
     // Phase 0 (client-side transport tuning from server.cfg).
     serverInt("vimp_delay_max_ms", 100, 2000, g_cfg.delayMaxMs, g_srvIni.delayMaxMs);
@@ -1835,6 +1876,7 @@ void applyServerSync(uint64_t now) {
     g_relSend.fastRetransmit = g_cfg.netFastRetransmit;
     // Phases 1-6 sync plan switches (replicated automatically from server.cfg so vimp.ini edits are not required).
     serverInt("vimp_npc_outfit_ref", 0, 2, g_cfg.npcOutfitRef, g_srvIni.npcOutfitRef);
+    serverInt("vimp_player_outfit_ref", 0, 2, g_cfg.outfitRef, g_srvIni.outfitRef);
     serverBool("vimp_ped_activity_sync", g_cfg.pedActivitySync, g_srvIni.pedActivitySync);
     serverBool("vimp_veh_horn", g_cfg.vehHorn, g_srvIni.vehHorn);
     serverBool("vimp_veh_indicators", g_cfg.vehIndicators, g_srvIni.vehIndicators);
@@ -2494,6 +2536,7 @@ void seatStep(Ped me, uint64_t now) {
         g_jacked.due = false;
         Vehicle mine = vehicleFor(g_jacked.net);
         if (mine.valid() && PED::IS_PED_IN_VEHICLE(me, mine, FALSE, FALSE, FALSE)) {
+            passenger::noteLeaving(me, now, "seat taken");
             TASK::TASK_LEAVE_VEHICLE(me, mine, g_cfg.jackedLeave, Entity{}, 0, 0);
             noteEnterStop("seatStep: another player took our seat");
             logf("seat: getting out of vehicle %u (seat %d taken by #%u), flags %d", g_jacked.net, g_jacked.seat, g_jacked.by,
@@ -2514,6 +2557,7 @@ void seatStep(Ped me, uint64_t now) {
         g_seatAsk.refused = false;
         Vehicle asked = vehicleFor(g_seatAsk.net);
         if (asked.valid() && PED::IS_PED_IN_VEHICLE(me, asked, FALSE, FALSE, FALSE)) {
+            passenger::noteLeaving(me, now, "seat refused");
             TASK::TASK_LEAVE_VEHICLE(me, asked, 0, Entity{}, 0, 0);
             noteEnterStop("seatStep: the server refused the seat, we get out");
             logf("seat: refused after we sat down: getting out of vehicle %u", g_seatAsk.net);
@@ -2994,6 +3038,8 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             if (g_cfg.scripts) {
                 sendBlob(14, {});                 // KIND_HELLO_LATENT: before the scripts, so none is sent whole
                 if (scripts::caching()) sendBlob(32, {});  // KIND_HELLO_CACHE: the files' hashes, not the files
+                if (scripts::javascript()) sendBlob(50, {});
+                if (scripts::csharp() && csharpFor(g_cfg.cs, g_cfg.server)) sendBlob(51, {});
                 sendBlob(1, {});                  // KIND_HELLO_SCRIPTS
             }
             sendBlob(9, {});                     // KIND_HELLO_CHAT: send us chat lines
@@ -5036,9 +5082,8 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
 }
 
 // Name tags. The game's GET_SCREEN_COORD_FROM_WORLD_COORD answers in this build (screenproj.h) and is what
-// places the tags when they need no lead (nativeScreen, below). What follows is our own projection from the
-// rendered camera: it stays for the tags that are moved ahead in time (tag_lead_ms, the overlay window draws
-// late) and as the fallback when the native does not answer. Which component of GET_FINAL_RENDERED_CAM_ROT is
+// places the tags (nativeScreen, below). What follows is our own projection from the rendered camera: it stays
+// as the fallback when the native does not answer, and for the weapons on the ground (drops.h). Which component of GET_FINAL_RENDERED_CAM_ROT is
 // the yaw and which the pitch, and in what unit, is not known for this build (the first guess put the tags
 // anywhere), so 24 readings are tried on our own head: the one that keeps it near the middle of the screen in
 // third person wins (calibration; the log says which). Until then, the GTA V reading.
@@ -8061,6 +8106,29 @@ void scriptMain() {
             logf("outfit: a resource dressed us in %zu items: %s", l.size(), ok ? "asked" : why);
             return ok ? 1 : 0;
         };
+        env.replaceOutfitItem = [](uint32_t hash, uint32_t variant) -> const char* {
+            if (!g_cfg.outfitEdit) return "disabled";
+            if (!osync::on() || !osync::g_body || !ometa::ready()) return "not available";
+            static uint64_t nextEdit = 0;
+            const auto now = GetTickCount64();
+            if (now < nextEdit) return "busy";
+            Ped me = PLAYER::PLAYER_PED_ID();
+            if (!me.valid() || !osync::hasClothes(me)) return "no clothing component";
+            const uint32_t slot = osync::nSlot(hash);
+            if (!slot) return "unknown item";
+            outfit::List body, worn;
+            uint32_t h = 0;
+            if (!osync::nCreate(h)) return "no outfit handle";
+            const bool captured = osync::nBody(me, h) && osync::items(h, body);
+            osync::nRelease(h);
+            if (!captured || !osync::wears(me, worn)) return "capture failed";
+            for (auto& item : body) item.cat = osync::nSlot(item.hash);
+            for (auto& item : worn) item.cat = osync::nSlot(item.hash);
+            if (const char* error = outfit::replaceWornItem(body, worn, {hash, variant, slot})) return error;
+            const char* why = "";
+            nextEdit = now + 1500;
+            return ometa::dressPed(me, worn, &why, true) ? nullptr : why;
+        };
         env.myOutfit = []() {
             std::vector<std::array<uint32_t, 3>> v;
             for (const outfit::Item& it : osync::mine()) v.push_back({it.hash, it.variant, it.cat});
@@ -8075,6 +8143,14 @@ void scriptMain() {
             return std::string();
         };
         env.enabled = g_cfg.scripts;
+        env.js = g_cfg.js;
+        env.jsDir = runtimeDir("v8");
+        // .NET starts only when this session's server is one `cs` allows; each resource's C# is checked again
+        // before it loads (scripts.cpp), so a server cannot get C# run by sending it without HELLO_CS.
+        env.cs = g_cfg.cs != "0" && !g_cfg.cs.empty() && csharpFor(g_cfg.cs, g_cfg.server);
+        env.csAllowed = []() { return g_cfg.cs != "0" && !g_cfg.cs.empty() && csharpFor(g_cfg.cs, g_cfg.server); };
+        env.csDir = runtimeDir("cs");
+        env.dotnetDir = runtimeDir("dotnet");
         scripts::init(env, g_dir);
     }
     voiceStart();

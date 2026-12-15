@@ -10,8 +10,10 @@ vimp-server --cfg server.cfg [--resources folder]
 
 `server.cfg`: `ensure`/`start`/`stop`, `set`/`setr`/`sets` (convars; `setr` also reaches the clients), `exec`.
 `[category]` folders inside `resources\` are walked as in FiveM. What you type in the server window runs as a
-command (`RegisterCommand`, source 0). `testdata\example` is a small working example, with the default
-resources below; the release zip's `server\` folder is made from it.
+command (`RegisterCommand`, source 0). `server-data\` is a small working example, with the default
+resources below; the release zip's `server\` folder is made from it. It is the
+[VI-MP/server-data](https://github.com/VI-MP/server-data) repo, included here as a git submodule: change the
+resources there, then move the submodule to the new commit.
 
 ## The server decides: chat, player list, name tags, blips
 
