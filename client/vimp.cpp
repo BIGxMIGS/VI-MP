@@ -2554,8 +2554,14 @@ void onItem(const Item& it, uint64_t now) {
         polishsync::forget(it.net);
         g_controlsVersion.erase(it.net);  // its nodes follow
         if (it.owner == g_myId && it.local) {
-            if (npcsync::onEntity(it.net, it.local)) break;  // one of the people we share
-            if (trafficsync::onEntity(it.net, it.local)) break;  // S13/S14: shared traffic/parked car
+            // By kind, not by number: a person's CLAIM numbers (0x1000 and up) cover a traffic car's (0x5000 and
+            // up), and npcsync took every car's answer for a person it had dropped and sent GONE for it, so no
+            // traffic or parked car was ever shared (beta 6: "claimed 52", "sharing 0 driven").
+            if (it.entityKind == ENTITY_PED) {
+                if (npcsync::onEntity(it.net, it.local)) break;  // one of the people we share
+            } else if (trafficsync::onEntity(it.net, it.local)) {
+                break;  // S13/S14: shared traffic/parked car
+            }
             auto mv = g_myVehicles.find(it.local);
             if (mv != g_myVehicles.end()) {
                 mv->second.net = it.net;
@@ -7374,10 +7380,33 @@ void observeStep(Ped me, uint64_t now) {
 #include "population.h"
 #include "clearworld.h"
 #include "pausekeep.h"
+// The entity of a vehicle of this game that the others see too (ours, shared traffic, a remote's copy). shared: it
+// is one of those; 0 with shared: its CLAIM has no answer yet. Defined after trafficsync.h.
+uint16_t sharedVehicleNet(Vehicle v, bool& shared);
 #include "npcsync.h"
 #include "objsync.h"
 #include "pedactivity.h"
 #include "trafficsync.h"
+uint16_t sharedVehicleNet(Vehicle v, bool& shared) {
+    shared = false;
+    if (!v.valid()) return 0;
+    for (auto& [local, mv] : g_myVehicles)
+        if (mv.veh == v) {
+            shared = true;
+            return mv.net;
+        }
+    for (auto& [local, sv] : trafficsync::g.mine)
+        if (sv.ref == v) {
+            shared = true;
+            return sv.net;
+        }
+    for (auto& [net, rm] : g_remotes)
+        if (rm.kind == ENTITY_VEHICLE && rm.spawned && !rm.left && rm.ped == v && net < 0xFF00) {
+            shared = true;
+            return net;
+        }
+    return 0;
+}
 #include "crimesync.h"
 #include "polishsync.h"
 #include "passenger.h"
