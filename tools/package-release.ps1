@@ -6,6 +6,10 @@
 # Writes <Out>\VI-MP-v<Version>-windows-x64\ and its .zip, and prints the
 # SHA-256 of the zip and of every file in it (also saved as <Out>\SHA256SUMS.txt).
 # The auto-updater (cli/src/update.rs) needs exactly this: one *-windows-x64.zip with vimp.exe inside one folder.
+# The runtimes for JavaScript and C# (V8, Node.js, .NET: about 88 MB zipped) go into a zip of their own,
+# <Out>\VI-MP-runtimes-v<Version>-x64.zip, so every update does not download them: only someone who turns JS or C#
+# on takes it, once, and extracts it into the VI:MP folder (the updater adds and replaces files, it never removes
+# them). Its name must not end with -windows-x64.zip: the updater takes the first asset that does.
 param(
   [Parameter(Mandatory)][string]$Version,
   [Parameter(Mandatory)][string]$ViceHook,
@@ -17,9 +21,13 @@ if (-not [IO.Path]::IsPathRooted($Out)) { $Out = Join-Path $root $Out }
 $name = "VI-MP-v$Version-windows-x64"
 $dir = Join-Path $Out $name
 $zip = "$dir.zip"
-if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
-if (Test-Path $zip) { Remove-Item -Force $zip }
+$rtName = "VI-MP-runtimes-v$Version-x64"
+$rt = Join-Path $Out $rtName
+$rtZip = "$rt.zip"
+foreach ($old in $dir, $rt) { if (Test-Path $old) { Remove-Item -Recurse -Force $old } }
+foreach ($old in $zip, $rtZip) { if (Test-Path $old) { Remove-Item -Force $old } }
 New-Item -ItemType Directory -Force $dir, "$dir\licenses", "$dir\loader", "$dir\server\resources" | Out-Null
+New-Item -ItemType Directory -Force $rt, "$rt\licenses", "$rt\node" | Out-Null
 
 function Copy-Need($from, $to) {
   if (-not (Test-Path $from)) { throw "missing: $from" }
@@ -39,6 +47,17 @@ Copy-Need "$ViceHook\build\Release\xinput1_4.dll" "$dir\loader"
 # The base save freeroam starts from (past the prologue, so the pause map opens): cli/src/main.rs put_base_save.
 if (-not (Get-ChildItem "$root\assets\base-save" -Directory -Filter 'SARC*' -ErrorAction SilentlyContinue)) { throw "missing: $root\assets\base-save\SARC*" }
 Copy-Item "$root\assets\base-save" "$dir\base-save" -Recurse
+foreach ($need in "$root\build\client\Release\v8\v8.dll", "$root\build\client\Release\cs\CitizenFX.Core.Client.dll",
+                  "$root\target\release\cs\CitizenFX.Core.Server.dll", "$root\third_party\node\node.exe", "$root\third_party\dotnet\dotnet.exe") {
+  if (-not (Test-Path $need)) { throw "missing: $need" }
+}
+# The C# API (client and server, about 2 MB) is built with this version, so it stays in the main zip.
+Copy-Item "$root\build\client\Release\cs" "$dir\cs" -Recurse
+Copy-Item "$root\target\release\cs\CitizenFX.Core.Server.*" "$dir\cs"
+# The runtimes are pinned third-party builds: their own zip.
+Copy-Item "$root\build\client\Release\v8" "$rt\v8" -Recurse
+Copy-Item "$root\third_party\node\node.exe" "$rt\node"
+Copy-Item "$root\third_party\dotnet" "$rt\dotnet" -Recurse
 
 # Settings and docs (text files with Windows line endings, as people open them in Notepad)
 function Write-Crlf($from, $to, [hashtable]$replace = @{}) {
@@ -60,6 +79,11 @@ $minhook = Get-ChildItem "$ViceHook\build\_deps" -Recurse -Filter LICENSE.txt -E
 if (-not $minhook) { throw "MinHook's LICENSE.txt not found under $ViceHook\build\_deps" }
 Write-Crlf $minhook.FullName "$dir\licenses\LICENSE-MinHook.txt"
 Write-Crlf "$root\third_party\opus\COPYING" "$dir\licenses\LICENSE-opus.txt"
+Write-Crlf "$root\third_party\node\LICENSE" "$rt\licenses\LICENSE-Node.js.txt"
+Write-Crlf "$root\third_party\dotnet\LICENSE.txt" "$rt\licenses\LICENSE-dotnet.txt"
+Write-Crlf "$root\third_party\dotnet\ThirdPartyNotices.txt" "$rt\licenses\NOTICE-dotnet.txt"
+Write-Crlf "$root\packaging\NOTICE-V8.txt" "$rt\licenses\NOTICE-V8.txt"
+Write-Crlf "$root\packaging\README-RUNTIMES.txt" "$rt\README-RUNTIMES.txt" @{ '@VERSION@' = $Version }
 foreach ($f in 'OFL-Barlow.txt', 'OFL-BarlowCondensed.txt', 'OFL-MrDafoe.txt') {
   Write-Crlf "$root\assets\fonts\$f" "$dir\licenses\$f"
 }
@@ -69,11 +93,11 @@ if (-not $copied) { throw "no licence files in $root\third_party\licenses" }
 foreach ($f in $copied) { Write-Crlf $f.FullName "$dir\licenses\$($f.Name)" }
 
 # Example server: server.cfg, the default resources and the hello example
-$cfg = [IO.File]::ReadAllText("$root\testdata\example\server.cfg") -replace "`r`n", "`n"
+$cfg = [IO.File]::ReadAllText("$root\server-data\server.cfg") -replace "`r`n", "`n"
 $cfg = $cfg -replace '(?m)^# Example: .*$', '# Example: vimp-server --cfg server\server.cfg --bind 0.0.0.0:7788'
 [IO.File]::WriteAllText("$dir\server\server.cfg", ($cfg -replace "`n", "`r`n"), (New-Object Text.UTF8Encoding $false))
 foreach ($resource in 'hello', 'sessionmanager', 'spawnmanager', 'basic-gamemode', 'hardcap', 'chat', 'playerlist', 'playernames', 'playerblips', 'pvp', 'admin', 'oxmysql', 'mysql-async', 'vimp-speedometer') {
-  $from = "$root\testdata\example\resources\$resource"
+  $from = "$root\server-data\resources\$resource"
   Get-ChildItem $from -Recurse -File | ForEach-Object {
     $rel = $_.FullName.Substring($from.Length + 1)
     $to = Join-Path "$dir\server\resources\$resource" $rel
@@ -93,6 +117,9 @@ $digestLines += "$((Get-FileHash (Join-Path $dir 'loader\xinput1_4.dll') -Algori
 # Zip with the folder at its root (tar.exe makes standard zips with forward slashes)
 Push-Location $Out
 try { tar.exe -a -c -f "$name.zip" $name; if ($LASTEXITCODE) { throw "tar failed" } } finally { Pop-Location }
+# The runtimes zip has its files at its root: it is extracted straight into the VI:MP folder.
+Push-Location $rt
+try { tar.exe -a -c -f $rtZip *; if ($LASTEXITCODE) { throw "tar failed (runtimes)" } } finally { Pop-Location }
 
 # Checksums
 $lines = @()
@@ -104,7 +131,17 @@ Get-ChildItem $dir -Recurse -File | Sort-Object { $_.FullName.Substring($dir.Len
   $rel = $_.FullName.Substring($dir.Length + 1).Replace('\', '/')
   $lines += "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $rel"
 }
+$lines += ''
+$lines += "$((Get-FileHash $rtZip -Algorithm SHA256).Hash.ToLower())  $rtName.zip"
+$lines += ''
+$lines += "Files in the runtimes zip (extracted into the VI:MP folder):"
+$lines += ''
+Get-ChildItem $rt -Recurse -File | Sort-Object { $_.FullName.Substring($rt.Length + 1).Replace('\', '/') } -Culture ([Globalization.CultureInfo]::InvariantCulture) | ForEach-Object {
+  $rel = $_.FullName.Substring($rt.Length + 1).Replace('\', '/')
+  $lines += "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $rel"
+}
 $sums = Join-Path $Out 'SHA256SUMS.txt'
 [IO.File]::WriteAllLines($sums, $lines)
 $lines | ForEach-Object { Write-Host $_ }
 Write-Host "Release zip: $zip"
+Write-Host "Runtimes zip: $rtZip"

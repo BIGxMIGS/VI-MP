@@ -67,6 +67,8 @@ VH_API uint64_t* nativeCall() {
     return g_cells;
 }
 VH_API BOOL nativeExists(uint64_t) { return TRUE; }
+// SetGameKeyboardBlocked asks ViceHook to block the game's keys each frame; nothing to block here.
+VH_API void blockGameInput(uint32_t) {}
 
 namespace {
 
@@ -114,6 +116,8 @@ void receive() {
                 g_id = got;
                 printf("welcome, id %d\n", g_id);
                 sendBlob(14, {});  // HELLO_LATENT
+                if (scripts::javascript()) sendBlob(50, {});
+                if (scripts::csharp()) sendBlob(51, {});
                 sendBlob(1, {});   // HELLO_SCRIPTS
             }
             break;
@@ -156,6 +160,7 @@ void receive() {
 }  // namespace
 
 int main(int argc, char** argv) {
+    setvbuf(stdout, nullptr, _IONBF, 0);
     std::string addr = argc > 1 ? argv[1] : "127.0.0.1:7799";
     int seconds = argc > 2 ? atoi(argv[2]) : 12;
     WSADATA wsa;
@@ -197,6 +202,29 @@ int main(int argc, char** argv) {
     };
     char tmp[MAX_PATH];
     GetTempPathA(MAX_PATH, tmp);
+    if (getenv("VIMP_TEST_JS")) {
+        char exe[MAX_PATH];
+        GetModuleFileNameA(nullptr, exe, MAX_PATH);
+        std::string dir = exe;
+        env.js = true;
+        env.jsDir = dir.substr(0, dir.find_last_of("\\/") + 1) + "v8\\";
+    }
+    if (getenv("VIMP_TEST_CS")) {
+        char exe[MAX_PATH];
+        GetModuleFileNameA(nullptr, exe, MAX_PATH);
+        std::string dir = exe;
+        env.cs = true;
+        // VIMP_TEST_CS_DENY: the test server is not one C# may run for (cs= names another): its .net.dll files
+        // must be left out, as a server that sends C# to a game whose player did not name it.
+        env.csAllowed = getenv("VIMP_TEST_CS_DENY") ? +[]() { return false; } : +[]() { return true; };
+        env.csDir = dir.substr(0, dir.find_last_of("\\/") + 1) + "cs\\";
+        if (const char* root = getenv("VIMP_TEST_DOTNET")) {
+            // hostfxr is loaded by full path: a relative one (third_party\dotnet, as CSHARP.md says) is made whole here.
+            char full[MAX_PATH];
+            const DWORD got = GetFullPathNameA(root, MAX_PATH, full, nullptr);
+            env.dotnetDir = got > 0 && got < MAX_PATH ? full : root;
+        }
+    }
     scripts::init(env, tmp);
 
     uint64_t start = GetTickCount64(), lastHello = 0, lastPing = 0;

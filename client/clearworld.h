@@ -304,8 +304,105 @@ bool guardedDelete(Entity ref, bool vehicle) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
+// world_sweep_new: a person the game has just made goes at once. Every frame the ped pool is walked (pointers only,
+// a few hundred slots); a pointer not there the frame before is new, and if it is the game's own person (not ours,
+// not a remote player's copy or a person in one of their cars, not shared, not a mission entity, not a player) it is
+// deleted that same frame, wherever it is: no radius, so none is seen walking far off either. Up to kNewPerFrame a
+// frame; the rest the next. world_sweep stays for whatever this misses. "world sweep new:" every 60 s in the log.
+constexpr int kNewPerFrame = 16;
+struct NewPeds {
+    std::unordered_set<uintptr_t> seen;
+    std::vector<uintptr_t> waiting;   // new ones not looked at yet (over kNewPerFrame)
+    uint64_t saidAt = 0;
+    int deleted = 0, kept = 0, failed = 0, failSaid = 0;
+    bool startSaid = false;
+} g_new;
+
+void newPedsStep(Ped me, uint64_t now) {
+    if (!g_cfg.worldSweepNew || !g_cfg.playersOnly || !g_cfg.emptyWorld || g_refBroken) return;
+    if (freeroam::g.on && freeroam::g.peds >= 0) return;  // freeroam_peds sets the people: they stay
+    if (getGameVersion() != 1794606036u) {
+        if (!g_new.startSaid) logf("world sweep new: only build 1.0.2.1 is known (0x2A6520); off");
+        g_new.startSaid = true;
+        return;
+    }
+    // Our own ped's reference first, as start() checks: else the reference function is not what we read.
+    if (!g_new.startSaid) {
+        uintptr_t mine = resolveEntity(&me);
+        Entity back;
+        if (!mine || !guardedMakeRef(mine, back) || back != me) {
+            g_refBroken = true;
+            logf("world sweep new: our ped's reference did not come back as PLAYER_PED_ID(): off");
+            return;
+        }
+        g_new.startSaid = true;
+        g_new.saidAt = now;
+        logf("world sweep new: on (a new person of the game's own is deleted the frame it appears, %d a frame at most)", kNewPerFrame);
+    }
+    std::unordered_set<uintptr_t> now_;
+    for (uintptr_t p : poolEntries(3, 8192)) {
+        now_.insert(p);
+        if (!g_new.seen.count(p)) g_new.waiting.push_back(p);
+    }
+    g_new.seen = std::move(now_);
+    if (!g_new.waiting.empty()) {
+        int keptN = 0;
+        std::unordered_set<uintptr_t> ours;
+        auto keep = keptPointers(me, keptN, ours);
+        int done = 0;
+        size_t i = 0;
+        for (; i < g_new.waiting.size() && done < kNewPerFrame; ++i) {
+            uintptr_t p = g_new.waiting[i];
+            if (!g_new.seen.count(p)) continue;  // gone already
+            ++done;
+            if (keep.count(p) || (npcsync::active() && npcsync::shares(p))) {
+                ++g_new.kept;
+                continue;
+            }
+            Entity ref;
+            if (!refOf(p, ref)) {
+                ++g_new.kept;
+                continue;
+            }
+            bool mission = false, player = false;
+            if (!guardedBool(0xB24B442EEC7E6F09ull, ref, mission) || mission ||   // IS_ENTITY_A_MISSION_ENTITY
+                !guardedBool(0x73934974EDACB3CBull, ref, player) || player) {     // IS_PED_A_PLAYER
+                ++g_new.kept;
+                continue;
+            }
+            if (PED::IS_PED_IN_ANY_VEHICLE(ref, FALSE, FALSE, FALSE)) {
+                Entity v = vh::invoke<Entity>(0xE5D157829F6B52FEull, ref, FALSE);  // GET_VEHICLE_PED_IS_USING
+                uintptr_t vp = v.valid() ? resolveEntity(&v) : 0;
+                if (vp && (keep.count(vp) || trafficsync::shares(vp))) {
+                    ++g_new.kept;
+                    continue;
+                }
+            }
+            if (!guardedDelete(ref, false) || ENTITY::DOES_ENTITY_EXIST(ref)) {
+                ++g_new.failed;
+                if (g_new.failSaid++ < 5) logf("world sweep new: a new person (model 0x%016llX) could not be deleted", (unsigned long long)modelOf(ref));
+                continue;
+            }
+            ++g_new.deleted;
+        }
+        g_new.waiting.erase(g_new.waiting.begin(), g_new.waiting.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+    if (now - g_new.saidAt >= 60000) {
+        if (g_new.deleted || g_new.failed)
+            logf("world sweep new: %d new people deleted as they appeared in the last %llu s (%d kept: ours, players' or "
+                 "shared; %d failed; %zu waiting)", g_new.deleted, (unsigned long long)((now - g_new.saidAt) / 1000), g_new.kept,
+                 g_new.failed, g_new.waiting.size());
+        g_new.saidAt = now;
+        g_new.deleted = g_new.kept = g_new.failed = 0;
+    }
+}
+
 // Every frame, from tick().
 void step(Ped me, uint64_t now) {
+    {
+        bool upNew = me.valid() && !DLC::GET_IS_LOADING_SCREEN_ACTIVE() && CAM::IS_SCREEN_FADED_IN();
+        if (upNew) newPedsStep(me, now);
+    }
     if (g.on) {
         for (int k = 0; k < kPerFrame && g.at < g.list.size(); ++k, ++g.at) {
             Target& t = g.list[g.at];

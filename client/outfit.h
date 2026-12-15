@@ -110,6 +110,37 @@ struct Item {
 };
 using List = std::vector<Item>;
 
+// Inputs have their categories resolved locally. Preserve worn order and variants,
+// adding missing base layers only where the capture has no item in that slot.
+inline const char* replaceWornItem(const List& body, List& worn, Item next) {
+    if (body.empty() || worn.empty() || !next.hash || !next.cat) return "incomplete outfit";
+    if (body.size() > kMax || worn.size() > kMax) return "outfit too large";
+    size_t index = worn.size();
+    for (size_t i = 0; i < worn.size(); ++i) {
+        if (!worn[i].hash || !worn[i].cat) return "unknown worn slot";
+        if (worn[i].cat != next.cat) continue;
+        if (index != worn.size()) return "ambiguous slot";
+        index = i;
+    }
+    if (index == worn.size()) return "slot not worn";
+    List missing;
+    for (const Item& base : body) {
+        if (!base.hash || !base.cat) return "unknown body slot";
+        if (base.cat == next.cat) return "body slot";
+        bool present = false;
+        for (const Item& item : worn) {
+            if (item.cat != base.cat) continue;
+            if (!item.samePiece(base)) return "conflicting body layer";
+            present = true;
+        }
+        if (!present) missing.push_back(base);
+    }
+    if (missing.size() + worn.size() > kMax) return "outfit too large";
+    worn[index] = next;
+    worn.insert(worn.begin(), missing.begin(), missing.end());
+    return nullptr;
+}
+
 // FNV-1a of the list (its order counts), never 0: says whether two lists are the same, and ties the parts together.
 inline uint32_t fold(const List& l) {
     uint32_t h = 2166136261u;
@@ -250,6 +281,12 @@ inline int missingStrict(const List& want, const List& worn) {
     return n;
 }
 
+// A later pass has nothing to add when the copy already wears every item it would put on. Such a pass is not
+// applied: the game takes clothes off the copy with it (12-15, three players on people's models: after pass 1 the
+// copies wore 20 of 31, 23 of 38 and 17 of 26 items; pass 2 was built from exactly those worn items, the items still
+// missing having no slot by then, and left 9, 8 and 8 on: every copy stood undressed).
+inline bool nothingToAdd(const List& put, const List& worn) { return !put.empty() && missing(put, worn) == 0; }
+
 // Dressing one copy. The game side asks next(), does that, and tells the result.
 enum Do : uint8_t {
     NOTHING,  // wait
@@ -351,6 +388,12 @@ struct Dress {
             return;
         }
         if (last <= 0 && pass > 0) succeeded = true;
+        phase = FINISHED;
+    }
+    // BUILD of a later pass that has nothing to add (nothingToAdd): the copy stays as the pass before left it. Nothing
+    // is held then.
+    void keep() {
+        again = false;
         phase = FINISHED;
     }
     // After DONE: whether every item was put on (or, if it could not be read, the outfit was applied).

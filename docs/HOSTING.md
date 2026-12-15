@@ -116,7 +116,7 @@ The settings most servers touch (all of them, with defaults, are in
 
 | Convar | Default | What it does |
 |---|---|---|
-| `sv_hostname` | `VI:MP` | The name in server lists |
+| `sv_hostname` | `VI:MP` | The name in server lists: up to 64 characters (a launcher from before 0.3.2 shows the first 32 bytes) |
 | `sv_maxclients` | `32` | Most players at once (1 to 255) |
 | `load_server_icon` | none | The picture server lists show before the name: `load_server_icon icon.png`, a file beside the cfg. A square PNG, 16 to 256 pixels a side (96x96 is the usual), 64 KiB at most; another file is refused with a line in the log. The server gives it at `/icon.png`, and info.json says which one it is (`iconVersion`) |
 | `load_server_banner` | none | The wide picture a list shows over the server's details: `load_server_banner banner.png`, a file beside the cfg. A PNG 480 to 1920 pixels wide and 120 to 600 high, at least twice as wide as high (1280x400 is a good one), 512 KiB at most. Given at `/banner.png`; info.json says which one it is (`bannerVersion`), and the launcher asks for it only when a player looks at the server |
@@ -136,6 +136,8 @@ The settings most servers touch (all of them, with defaults, are in
 | `vimp_db` | `vimp.db` | Where resources keep their data (SQLite) |
 | `vimp_db_strict` | `1` | Keeps a resource's SQL inside the database: no other files (`ATTACH`, `VACUUM`), no `load_extension`, no `vimp_kvp`. Resources still share all their tables. `0` only for a resource that needs it |
 | `vimp_server_keys` | `1` | Players with per-server keys keep their license and cannot be impersonated with a key taken elsewhere ([SERVER-KEYS.md](SERVER-KEYS.md)) |
+| `vimp_js` | `0` | `1` runs the resources' server JavaScript, in the Node.js of the `node` folder beside `vimp-server` ([JAVASCRIPT.md](JAVASCRIPT.md)) |
+| `vimp_csharp` | `0` | `1` runs the resources' server C#, in the .NET of the `dotnet` folder beside `vimp-server`, with the C# host of its `cs` folder ([CSHARP.md](CSHARP.md)) |
 
 VI:MP itself gives players no commands to make cars or teleport, and the `empty` world has no traffic: a freeroam
 server that wants them adds a resource (`CreateVehicle`, `SetEntityCoords`), for example the trainer, `vimp-trainer`.
@@ -172,6 +174,15 @@ the last second and its memory. Admins see the same in the game: F8, then `resmo
 `kick <id> [reason]`, `ban <id|identifier> [minutes] [reason]` (no minutes or 0: for good),
 `unban <identifier|#n>`, `banlist`. A ban covers the player's install (`license:`) and network address (`ip:`).
 Bans are kept in `bans.json` beside `server.cfg`.
+
+**Chat moderation.** With the `admin` resource running, `/mute <id|name>` blocks ordinary chat and
+`/unmute <id|name>` restores it. Mutes do not affect commands or voice and are cleared on disconnect.
+Grant moderators these ACE permissions:
+
+```
+add_ace group.admin command.mute allow
+add_ace group.admin command.unmute allow
+```
 
 **Per-server keys.** Players who use them keep their `license:`, and a key taken from another server cannot be used
 to be them on yours. There is nothing to set up. `license_links`, `license_link` and `license_unlink` help a player
@@ -261,7 +272,7 @@ same number. Give it 1 GB of RAM and 2 GB of disk for the build.
 To build it by hand on Linux: install Rust and `g++`, then
 
 ```
-git clone https://github.com/VI-MP/VI-MP.git
+git clone --recurse-submodules https://github.com/VI-MP/VI-MP.git
 cd VI-MP
 cargo build --release --locked -p vimp-server
 ./target/release/vimp-server --cfg /path/to/server.cfg --bind 0.0.0.0:7788

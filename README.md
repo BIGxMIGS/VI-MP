@@ -397,6 +397,17 @@ player download again. More in [docs/HOSTING.md](docs/HOSTING.md#6-resources-and
   `tools\fetch-vicehook.ps1` gets it the way a release does (the commit `release.yml` pins, with
   `third_party\vicehook-patches` applied) and builds it in `vicehook` beside this repo (or `-Dest <folder>`).
 - libopus for the voice chat: `tools\fetch-opus.ps1`.
+- The example server, a submodule (`server-data`, from [VI-MP/server-data](https://github.com/VI-MP/server-data)):
+  clone with `--recurse-submodules`, or run `git submodule update --init` once. The server's tests and
+  `tools\package-release.ps1` read it.
+- Only for client JavaScript (`-DVIMP_JS=ON`, as the release builds it): V8, with `tools\fetch-v8.ps1`
+  ([docs/JAVASCRIPT.md](docs/JAVASCRIPT.md)).
+- Only for C# (`-DVIMP_CSHARP=ON`, as the release builds it): the .NET 10 SDK. `tools\build.cmd` then builds the
+  server's C# host into `target\release\cs`, and a client built with C# gets its API in a `cs` folder
+  ([docs/CSHARP.md](docs/CSHARP.md)).
+- For a release: Node.js and the .NET runtime, with `tools\fetch-node.ps1` and `tools\fetch-dotnet.ps1`. They and
+  V8 go into the release's runtimes zip (`VI-MP-runtimes-v<version>-x64.zip`), apart from the main zip, so updates
+  stay small; whoever turns JavaScript or C# on extracts it once into the VI:MP folder.
 
 ### Build and install
 
@@ -445,8 +456,9 @@ VI-MP/
 |-- bot/            vimp-bot, test players
 |-- packaging/      what the release zip adds: server.cfg.example, README-RELEASE.txt
 |-- examples/       other ways to run the server (Pterodactyl)
-|-- tools/          build, install, fetch ViceHook and libopus, package a release, test scripts
-|-- testdata/       an example server with the default resources, test configs
+|-- tools/          build, install, fetch ViceHook, libopus and V8, package a release, test scripts
+|-- server-data/    the example server and its default resources (submodule: VI-MP/server-data)
+|-- testdata/       test configs and recordings
 |-- docs/           hosting, protocol, resources, FiveM compatibility, UI, voice, security, updates, releases
 |-- design/         identity sources and screenshots
 |-- assets/fonts/   Barlow, Barlow Condensed, Mr Dafoe
@@ -461,6 +473,8 @@ VI-MP/
 | [docs/CONSOLE.md](docs/CONSOLE.md) | The in-game F8 console and `resmon` profiler |
 | [docs/FIVEM-COMPAT.md](docs/FIVEM-COMPAT.md), [docs/FIVEM-NATIVES.md](docs/FIVEM-NATIVES.md) | What of FiveM works, counted from the code |
 | [docs/RESOURCES.md](docs/RESOURCES.md), [docs/NUI.md](docs/NUI.md) | Resources, scripts and their pages |
+| [docs/JAVASCRIPT.md](docs/JAVASCRIPT.md) | JavaScript: server in Node.js (`vimp_js`), client in V8 (`VIMP_JS`); both off by default |
+| [docs/CSHARP.md](docs/CSHARP.md) | C# in .NET: server (`vimp_csharp`), client (`VIMP_CSHARP`, `cs`); both off by default |
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | The wire protocol |
 | [docs/RUNTIMES.md](docs/RUNTIMES.md) | The game layers ("builds") VI:MP runs under |
 | [docs/UI.md](docs/UI.md), [docs/IDENTITY.md](docs/IDENTITY.md) | The in-game interface and the identity |

@@ -159,6 +159,17 @@ function Citizen.Await(p)
 	return p.value
 end
 
+local function settle(...)
+	local first = ...
+	if select('#', ...) ~= 1 or type(first) ~= 'table' or rawget(first, '__cfx_async_retval') == nil then return ... end
+	if not current or coroutine.running() ~= current.co or not coroutine.isyieldable() then return ... end
+	local p = promise.new()
+	first.__cfx_async_retval(function(r, e)
+		if r then p:resolve(r) elseif e then p:reject(e) end
+	end)
+	return table.unpack(Citizen.Await(p))
+end
+
 -- ---- function references -------------------------------------------------------------------------
 -- A function passed to another resource (or over the network) travels as "resource:id".
 local refs, nextRef = {}, 0
@@ -174,7 +185,7 @@ function __vimp_callref(id, payload)
 end
 local ref_mt = {
 	__call = function(self, ...)
-		return msgpack.unpack_args(host.call_ref(self.__cfx_functionReference, msgpack.pack_args(...)))
+		return settle(msgpack.unpack_args(host.call_ref(self.__cfx_functionReference, msgpack.pack_args(...))))
 	end,
 }
 function __vimp_makeref(r)
@@ -344,9 +355,9 @@ exports = setmetatable({}, {
 					if res == RES then
 						local fn = myExports[fname]
 						if not fn then error(('no such export %s in resource %s'):format(fname, res), 2) end
-						return fn(table.unpack(args, 1, args.n))
+						return settle(fn(table.unpack(args, 1, args.n)))
 					end
-					return msgpack.unpack_args(host.call_export(res, fname, msgpack.pack_args(table.unpack(args, 1, args.n))))
+					return settle(msgpack.unpack_args(host.call_export(res, fname, msgpack.pack_args(table.unpack(args, 1, args.n)))))
 				end
 			end,
 		})
@@ -481,6 +492,10 @@ if IS_SERVER then
 	function GetPlayerEndpoint(id) return host.player_endpoint(tonumber(id) or 0) end
 	function GetPlayerPing(id) return 0 end
 	function DropPlayer(id, reason) host.drop_player(tonumber(id) or 0, tostring(reason or '')) end
+	-- The name the others see on a player: its name tag, the player list, players.json (a roleplay character's name,
+	-- say). At most 32 bytes; '' or nil gives the player's own name back. GetPlayerName, the identifiers, the log and
+	-- bans keep going by the name the player connected with.
+	function SetPlayerDisplayName(id, name) host.set_player_shown_name(tonumber(id) or 0, tostring(name or '')) end
 	-- Voice: a muted player's voice reaches no one (docs/VOICE.md).
 	local muted = {}
 	function MumbleSetPlayerMuted(id, m)
@@ -491,6 +506,22 @@ if IS_SERVER then
 	-- VI:MP: the PvP commands of a player (the pvp resource): '/passive', '/pvp', '/team 2', '/pvp status'.
 	function VimpPvpCommand(id, line) host.pvp_command(tonumber(id) or 0, tostring(line or '')) end
 	function MumbleIsPlayerMuted(id) return muted[tonumber(id) or 0] == true end
+	local function chat_mute(id, m, actor)
+		local n = (type(id) == 'number' or type(id) == 'string') and tonumber(id)
+		id = n and math.tointeger(n)
+		if not id or id < 1 or id > 65535 then return false, 'invalid player id' end
+		if type(m) ~= 'boolean' then return false, 'muted must be a boolean' end
+		if not host.chat_mute(id, m, actor) then return false, 'player is not connected' end
+		return true
+	end
+	function SetPlayerChatMuted(id, m) return chat_mute(id, m, nil) end
+	-- The bundled admin resource asks the server to report the result after it applies the request.
+	function VimpModeratePlayerChat(actor, id, m)
+		local n = (type(actor) == 'number' or type(actor) == 'string') and tonumber(actor)
+		actor = n and math.tointeger(n)
+		if not actor or actor < 0 or actor > 65535 then return false, 'invalid actor id' end
+		return chat_mute(id, m, actor)
+	end
 end
 
 -- ---- players, voice, keys, NUI (client) ----------------------------------------------------------
@@ -778,6 +809,10 @@ if not IS_SERVER then
 	-- ("refused", "not available": a client older than this, or a game build it has no dressing path for). The others
 	-- see the change within a second or two, as any change of clothes. GetPlayerOutfit gives what the ped wears now,
 	-- as the client last read it (once a second): { { hash = , variant = , category = }, ... }.
+	function SetPlayerOutfitItem(hash, variant)
+		if not host.replace_outfit_item then return false, 'not available' end
+		return host.replace_outfit_item(hash, variant)
+	end
 	function SetPlayerOutfit(items)
 		if not host.set_player_outfit then return false, 'not available' end
 		if type(items) ~= 'table' then return false, 'refused' end
@@ -810,6 +845,9 @@ if not IS_SERVER then
 
 	-- Keys: RegisterKeyMapping('+cmd', desc, 'keyboard', 'LMENU') runs +cmd on press and -cmd on release.
 	function RegisterKeyMapping(cmd, desc, mapper, key) host.key_mapping(cmd, tostring(mapper or 'keyboard'), tostring(key or '')) end
+	-- VI:MP: the game reads no keyboard while true (a page that takes only the mouse, so the game window stays in
+	-- front: an inventory, a phone, a chat whose keys come through RegisterRawKeymap). Keys bound by scripts still work.
+	function SetGameKeyboardBlocked(on) host.block_keys(on and true or false) end
 	local rawKeys = {}
 	function RegisterRawKeymap(name, onDown, onUp, vk)
 		rawKeys[name] = { down = onDown, up = onUp }
