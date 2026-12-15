@@ -529,3 +529,26 @@ What it builds on (full notices in [THIRD_PARTY.md](THIRD_PARTY.md)):
 - Other ideas, not code, come from FiveM/OneSync, alt:V and gta6-coop (MIT).
 
 No game files are included. Grand Theft Auto and Rockstar Games are trademarks of Take-Two Interactive.
+
+## Credits
+
+VI:MP is made by its community. Thanks to everyone who has sent code, tests and ideas:
+
+- [@bcortezf](https://github.com/bcortezf): started VI:MP and leads it; most of the core, the sync, the server and
+  the releases.
+- [@Atomik0](https://github.com/Atomik0): the launcher and its design, the resource hub (resources.vimp.app),
+  vimp.app, the website's guides, the release process and much of the sync work.
+- [@ultimateroleplayragemp](https://github.com/ultimateroleplayragemp): script events and natives for servers
+  (`chatMessage`, `SetPlayerModel`, `SetPlayerDisplayName`, weapons, deaths), turning off the built-in interface,
+  server icons, banners, regions and long names in the list, outfit fixes, the full map in freeroam.
+- [@marquezlale-creator](https://github.com/marquezlale-creator): smoother remote players on foot, sync settings from
+  the server, pages that behave like a game's interface, opening links from pages, the passenger key.
+- [@CardoneZ](https://github.com/CardoneZ): the Windows installer, `vimp://` links, the OFFICIAL badge, Favorites and
+  Recent tabs, the launcher at small window sizes.
+- [@zGxgTa](https://github.com/zGxgTa): JavaScript and C# for resources.
+- [@SirKingg](https://github.com/SirKingg): chat moderation, ACE permission fixes, safe UTF-8 in the SQL layer.
+- [@BIGxMIGS](https://github.com/BIGxMIGS): `SetPlayerOutfitItem`, changing one piece of the player's clothes.
+- [@T0YY](https://github.com/T0YY): a fix to how the game's outfit functions are called.
+
+Want to be on this list? See [AGENTS.md](AGENTS.md) for how a change gets in: branch from `develop` and open a pull
+request.

@@ -217,6 +217,12 @@ clear_world_every=0
 ; does not set them, cars only when freeroam_cars does not. vimp.log: "world sweep:" every 60 s. [clearworld:]
 world_sweep=2
 world_sweep_radius=300
+; world_sweep_new=1 (with players_only=1 and empty_world=1): every frame, a person the game has just made is deleted
+; that same frame, wherever it is, so none is seen walking about or far off (world_sweep alone left them for up to
+; 2 s, and beyond its radius). 0 (the default, until it is tried in a game): world_sweep only. A server sets it for
+; everyone with vimp_world_sweep_new.
+; [world sweep new:]
+world_sweep_new=0
 ; The game's pause menu (Escape). It stops the game's scripts, ours with them: the other players stood frozen and
 ; jumped when it closed. pause_keep_running=1: the game script our pass runs in is set not to pause, so the other
 ; players keep coming; 0: we stop with the game, as before. pause_world_runs=1: while we are in a game with others,
@@ -258,9 +264,9 @@ npc_outfit_ref=0
 ; outfit_ref: the same for players. We send the outfit asset our own ped was dressed from, and a player's copy is dressed
 ; from it before any item is put on (1: the asset alone, until that player changes clothes; 2: the asset, then the items
 ; on top). For servers that give players people's models (SetPlayerModel): from the items alone such a copy was left
-; short of a third of its clothes. A ped with no asset is dressed from the items, as before. 0: always from the items.
-; A server sets it for everyone with vimp_player_outfit_ref. [outfit:]
-outfit_ref=1
+; short of a third of its clothes. A ped with no asset is dressed from the items, as before. 0 (the default, until it is
+; tried in a game): always from the items. A server sets it for everyone with vimp_player_outfit_ref. [outfit:]
+outfit_ref=0
 ; carry_sync=1: a body a player picks up from the ground is seen carried in the other games too (before, it stayed
 ; where it lay there until it was put down). 0: as before. [carry:]
 carry_sync=1
@@ -394,6 +400,13 @@ passenger_key=G
 ; map_key (DOWN; none: off): that key; map_show_s (8): how long the badge and the chat stay up after it;
 ; map_lift (200; 0: as before): how far they go up, in 1080p pixels. [hud: the minimap key]
 map_key=DOWN
+; big_map_key: opens and closes the game's full map, also in freeroam with no save, where the pause menu has no
+; map tab. none (the default, until it is tried in a game): off; M or another key: on. Game 1.0.2.1 only. [map:]
+big_map_key=none
+; map_reveal=1: the fog over the map is lifted everywhere, a little each frame, 2 s after the screen is up and again
+; every 5 minutes. 0 (the default, until it is tried in a game): the map stays as the game uncovers it. Game
+; 1.0.2.1 only. [map:]
+map_reveal=0
 map_show_s=8
 map_lift=200
 ; In a vehicle the game shows its minimap the whole time, with status icons over its top: the badge and the chat stay

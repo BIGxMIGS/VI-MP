@@ -116,6 +116,15 @@
   // The community, in the footer: [name sent in 'open', label, address shown on hover]. The host keeps the
   // same list (LINKS in cli/src/window.rs).
   const LINKS = [['discord', 'Discord', 'discord.gg/PAAVfqVw6M'], ['fluxer', 'Fluxer', 'fluxer.gg/d1mOVKb1'], ['github', 'GitHub', 'github.com/VI-MP/VI-MP']];
+  // A server's icon (load_server_icon in its server.cfg), first in its row: `s.icon` is the address the host gives
+  // the picture at, once it has it (cli/src/window.rs). The same space without one, so the names line up.
+  const icon = (s) =>
+    s.icon
+      ? `<span class="sicon" style="background-image:url('${esc(s.icon)}')"></span>`
+      : `<span class="sicon none" aria-hidden="true">${esc((Array.from((s.name || '').trim())[0] || '·').toUpperCase())}</span>`;
+  // An icon for the design sample (the page opened in a browser, with no host): two letters on a colour.
+  const sampleBanner = (from, to) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient></defs><rect width="1280" height="400" fill="url(#g)"/><circle cx="980" cy="150" r="90" fill="#ffd27a" opacity=".85"/><path d="M0 330 L160 250 300 300 470 210 640 300 800 240 960 310 1120 260 1280 320 V400 H0z" fill="#0b0914" opacity=".55"/></svg>`);
+  const sampleIcon = (colour, text) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="${colour}"/><text x="48" y="62" font-family="Arial" font-weight="700" font-size="40" text-anchor="middle" fill="#fff">${text}</text></svg>`);
   // ---- flags: a server's region (sets region "UK") as a small flag before its name --------------------------
   // Drawn here, 30 x 20: Windows has no flag emoji, and the launcher carries no picture files for them. Flags of
   // plain bands are a line each; the others are drawn by hand, simplified (no coats of arms, few stars). A region
@@ -181,10 +190,11 @@
       return regionNames.of(code) || code;
     } catch { return code; }
   };
-  // The flag of a server's region before its name; the same space when it names none, so the names line up.
+  // The flag of a server's region, in a column of its own between the players and the ping (the only picture
+  // before a name is the server's icon); nothing when it names none.
   const flag = (s) => {
     const code = /^[A-Z]{2}$/.test(s.region || '') ? s.region : '';
-    if (!code) return '<span class="flag none"></span>';
+    if (!code) return '';
     const art = flagArt(code), name = regionName(code);
     return art
       ? `<svg class="flag" viewBox="0 0 30 20" role="img" aria-label="${esc(name)}"><title>${esc(name)}</title>${art}</svg>`
@@ -193,11 +203,12 @@
   // A server's mode: [its name, its css class]. The three known ones are translated; any other is shown as it comes.
   const modeOf = (k) => (['rp', 'free', 'races'].includes(k) ? [t(`mode.${k}`), k] : [k || '', '']);
   // [id, filter]: the label is t('filter.<id>').
-  const FILTERS = [
-    ['all', () => true], ['rp', (s) => s.mode === 'rp'], ['free', (s) => s.mode === 'free'],
-    ['races', (s) => s.mode === 'races'], ['room', (s) => s.players < s.slots],
-    ['open', (s) => !s.locked],
-  ];
+  // The Mode column's menu. st.filter is a mode ('all', one of MODES or any other mode a server announces);
+  // st.room and st.open are the two switches under it (has room, no password).
+  const MODES = ['rp', 'free', 'races'];
+  const TOGGLES = [['room', (s) => s.players < s.slots], ['open', (s) => !s.locked]];
+  const byMode = (m) => (m === 'all' ? () => true : (s) => (s.mode || '') === m);
+  const byToggles = (s) => TOGGLES.every(([k, f]) => !st[k] || f(s));
   // Servers' tabs: by where a server comes from (Public, Added, Local), then your own lists (Favorites,
   // Recent). A server can be in more than one (a public server you also added and starred).
   // [id, filter]: the label is t('source.<id>').
@@ -239,38 +250,56 @@
   };
 
   function visible() {
-    const f = FILTERS.find((x) => x[0] === st.filter)[1];
     const q = st.q.trim().toLowerCase();
     return st.servers
       .filter(inView)
-      .filter(f)
+      .filter(byMode(st.filter))
+      .filter(byToggles)
       .filter((s) => !q || [s.name, s.sub, s.addr, ...(s.resources || [])].join(' ').toLowerCase().includes(q))
-      .sort((a, b) => alive(b) - alive(a) || !!b.official - !!a.official || !!b.fav - !!a.fav || b.players - a.players);
+      .sort((a, b) => alive(b) - alive(a) || bySort(a, b) || !!b.official - !!a.official || !!b.fav - !!a.fav || b.players - a.players);
   }
+  // A click on Players or Ping sorts by it (players most first, ping lowest first), a second click turns it round,
+  // a third goes back to the usual order. Servers that do not answer stay at the bottom either way.
+  const SORTS = { players: (a, b) => b.players - a.players, ping: (a, b) => (a.ping ?? 1e9) - (b.ping ?? 1e9) };
+  const bySort = (a, b) => (st.sort ? SORTS[st.sort](a, b) * (st.sortRev ? -1 : 1) : 0);
+  const cycleSort = (k) => {
+    if (st.sort !== k) { st.sort = k; st.sortRev = false; } else if (!st.sortRev) st.sortRev = true; else st.sort = null;
+    drawList();
+  };
+  const drawSortHeads = () => document.querySelectorAll('th[data-sort]').forEach((h) => {
+    h.classList.toggle('sorted', st.sort === h.dataset.sort);
+    h.classList.toggle('rev', st.sort === h.dataset.sort && !!st.sortRev);
+  });
 
   function drawList() {
     const rows = visible();
     if (!rows.some((s) => s.id === st.sel)) st.sel = rows.length ? rows[0].id : null;
     const inAdded = st.view === 'all' && st.src === 'added';
-    $('#rows').innerHTML = rows.map((s) => {
+    const firstDead = rows.findIndex((s) => !alive(s));
+    const dead = firstDead < 0 ? 0 : rows.length - firstDead;
+    $('#rows').innerHTML = rows.map((s, i) => {
       const m = modeOf(s.mode);
-      const full = s.players >= s.slots;
+      const full = alive(s) && s.players >= s.slots;
+      // A line above the servers that do not answer, when some do.
+      const gap = i === firstDead && i > 0 ? `<tr class="gap"><td colspan="7">${esc(t('list.noanswer', { n: dead }))}</td></tr>` : '';
+      const play = alive(s) && !full ? `<span class="play" data-play title="${esc(t('detail.connect'))}">${esc(t('list.play'))}</span>` : '';
       const rm = removable(s) ? `<span class="rm" data-rm title="${esc(t(inRecent() ? 'list.rm.recent' : 'list.rm.added'))}">✕</span>` : '';
-      return `<tr data-id="${esc(s.id)}" class="${s.id === st.sel ? 'sel' : ''} ${alive(s) ? '' : 'offline'}">
+      return `${gap}<tr data-id="${esc(s.id)}" class="${s.id === st.sel ? 'sel' : ''} ${alive(s) ? '' : 'offline'}">
         <td><span class="fav ${s.fav ? 'on' : ''}" data-fav title="${esc(t(s.fav ? 'list.fav.off' : 'list.fav.on'))}">${s.fav ? '★' : '☆'}</span></td>
-        <td class="name">${flag(s)}<b>${esc(s.name)}</b>${s.official ? `<span class="tag official" title="${esc(t('tag.official.title'))}">${esc(t('tag.official'))}</span>` : ''}${s.locked ? `<span class="lock">${esc(t('tag.locked'))}</span>` : ''}${s.otherVersion ? `<span class="tag warn" title="${th('list.otherversion', { version: s.version, mine: st.info.clientVersion || t('list.otherversion.unknown') })}">v${esc(s.version)}</span>` : ''}${s.manual && !inAdded ? `<span class="tag" title="${esc(t('tag.added.title'))}">${esc(t('tag.added'))}</span>` : ''}<small>${esc(s.sub || s.addr)}${s.version && !s.otherVersion ? ` · v${esc(s.version)}` : ''}</small></td>
-        <td class="mode ${m[1]}">${esc(m[0])}</td>
-        <td><div class="players"><span class="num">${alive(s) ? `${s.players}<em>/${s.slots}</em>` : '–'}</span>
-          <div class="slots ${full ? 'full' : ''}"><i style="width:${alive(s) ? Math.round((100 * s.players) / Math.max(1, s.slots)) : 0}%"></i></div></div></td>
+        <td class="name"><div class="nrow">${icon(s)}<div class="ntext"><div class="nl"><b title="${esc(s.name)}">${esc(s.name)}</b>${s.official ? `<span class="tag official" title="${esc(t('tag.official.title'))}">${esc(t('tag.official'))}</span>` : ''}${s.locked ? `<span class="lock" title="${esc(t('tag.locked'))}">${LOCK}</span>` : ''}${s.manual && !inAdded ? `<span class="tag" title="${esc(t('tag.added.title'))}">${esc(t('tag.added'))}</span>` : ''}</div><small>${esc(s.sub || s.addr)}</small></div></div></td>
+        <td class="mode"><i class="mdot ${m[1]}"></i>${esc(m[0])}</td>
+        <td><div class="players ${full ? 'full' : ''}"><span class="num">${alive(s) ? `${s.players}<em>/${s.slots}</em>` : '–'}</span>${full ? `<span class="fulltag">${esc(t('list.full'))}</span>` : ''}</div></td>
+        <td class="reg">${flag(s)}</td>
         <td class="r"><span class="ping ${pingClass(s.ping)}">${alive(s) ? `${s.ping}<small>${esc(t('unit.ms'))}</small>` : '–'}</span></td>
-        <td class="x">${rm}</td></tr>`;
+        <td class="x">${play}${rm}</td></tr>`;
     }).join('');
     const empty = $('#empty');
     empty.hidden = rows.length > 0;
     if (!rows.length) empty.innerHTML = emptyText();
     const shown = st.servers.filter(inView), on = shown.filter(alive);
     $('#count').textContent = t('list.count', { online: on.length, playing: on.reduce((n, s) => n + s.players, 0) });
-    $('#filters').innerHTML = FILTERS.map((f) => `<span data-f="${f[0]}" class="${f[0] === st.filter ? 'on' : ''}">${esc(t(`filter.${f[0]}`))}</span>`).join('');
+    drawModes(shown);
+    drawSortHeads();
     $('#sources').hidden = st.view !== 'all';
     // (After the first state: until then the tab is not picked yet.)
     const pubOn = !!st.got && st.view === 'all' && (st.src || 'public') === 'public';
@@ -281,11 +310,37 @@
     const clr = $('#btn-clear');
     const n = shown.filter(removable).length;
     clr.hidden = !n;
-    clr.textContent = t(inRecent() ? 'list.clear.recent' : 'list.clear.added');
+    // A trash icon; its words are the tooltip (and what the confirm line under it says).
+    clr.innerHTML = TRASH; clr.title = t(inRecent() ? 'list.clear.recent' : 'list.clear.added');
     if (!n && st.confirm) st.confirm = null;
     drawConfirm();
     drawDetail();
   }
+  const TRASH = '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M5 1h4l.5 1H12v1.5H2V2h2.5zM3 4.5h8l-.6 8.5H3.6z" fill="currentColor"/></svg>';
+  const LOCK = '<svg viewBox="0 0 12 14" aria-hidden="true"><path d="M3 6V4a3 3 0 0 1 6 0v2h1.5v8h-9V6H3zm1.6 0h2.8V4a1.4 1.4 0 0 0-2.8 0v2z" fill="currentColor"/></svg>';
+  const FUNNEL = '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M1 2h12L8.5 7.5V12l-3 1.5v-6z" fill="currentColor"/></svg>';
+  // The Mode column's header: its name, the mode picked, and a button that opens the menu with each mode's count
+  // (in the tab, with the two switches applied) and the two switches.
+  function drawModes(shown) {
+    const pool = shown.filter(byToggles);
+    const extra = [...new Set(pool.map((s) => s.mode || '').filter((m) => m && !MODES.includes(m)))].sort();
+    const list = ['all', ...MODES, ...extra];
+    if (!list.includes(st.filter)) st.filter = 'all';
+    const label = (m) => (m === 'all' ? t('filter.all') : modeOf(m)[0]);
+    const active = st.filter !== 'all' || TOGGLES.some(([k]) => st[k]);
+    $('#modepick').innerHTML = `<span>${esc(t('list.mode'))}</span>${st.filter !== 'all' ? `<b class="mode ${modeOf(st.filter)[1]}">${esc(label(st.filter))}</b>` : ''}`
+      + `<i class="fbtn ${active ? 'on' : ''}" title="${esc(t('list.mode.filter'))}">${FUNNEL}</i>`;
+    $('#modemenu').innerHTML = list.map((m) => {
+      const n = pool.filter(byMode(m)).length;
+      return `<a data-mode="${esc(m)}" class="${m === st.filter ? 'on' : ''} ${n ? '' : 'none'}"><span class="mode ${m === 'all' ? '' : modeOf(m)[1]}">${esc(label(m))}</span><em>${n}</em></a>`;
+    }).join('')
+      + `<hr>` + TOGGLES.map(([k]) => `<a data-tog="${k}" class="tog ${st[k] ? 'on' : ''}"><i></i>${esc(t(`filter.${k}`))}</a>`).join('');
+  }
+  const toggleModes = (on) => { $('#modemenu').hidden = !(on ?? $('#modemenu').hidden); };
+  const toggleDirect = (on) => {
+    $('#directbox').hidden = !on;
+    if (on) setTimeout(() => $('#direct').focus(), 0);
+  };
   // Public's number: the list's own, the last one fetched while the tab is closed (nothing until it is opened).
   const publicCount = () => {
     const p = st.info.publicList || {};
@@ -300,7 +355,7 @@
     return t(`note.${['added', 'favorites', 'recent'].includes(st.src) ? st.src : 'local'}`);
   }
   function emptyText() {
-    const searching = st.q.trim() || st.filter !== 'all';
+    const searching = st.q.trim() || st.filter !== 'all' || TOGGLES.some(([k]) => st[k]);
     // empty.<case> is the title, empty.<case>.sub the line under it.
     const say = (k, v) => `<b>${esc(t(`empty.${k}`))}</b>${th(`empty.${k}.sub`, v)}`;
     if (searching && st.servers.some(inView)) return say('nomatch');
@@ -351,6 +406,7 @@
     drawList();
   };
 
+  const bannersAsked = new Set();
   // The game Connect started, as the host follows it (window.vimp.session): starting (no second Connect until it
   // is in or gone), ingame, running (it runs, and the server does not say whether the player got there).
   const starting = () => !!st.session && st.session.stage === 'starting';
@@ -387,27 +443,32 @@
     // Up to 10 names (two columns of five); the ping only when the server gives one.
     const shown = who.slice(0, 10);
     const more = Math.max(s.players || 0, who.length) - shown.length;
+    // Its banner (load_server_banner): `s.banner` is the one it says it has, `s.photo` the picture once the host
+    // has it. Asked for here, once for each, when the server is first looked at: the list does not carry banners.
+    if (s.banner && !s.photo && !bannersAsked.has(`${s.addr}|${s.banner}`)) {
+      bannersAsked.add(`${s.addr}|${s.banner}`);
+      send({ cmd: 'banner', addr: s.addr });
+    }
     d.innerHTML = `
-      <div class="photo" style="${s.photo ? `background-image:url('${esc(s.photo)}')` : ''}"><div class="over"><div class="mode">${esc([m[0], s.language].filter(Boolean).join(' · '))}${s.official ? `<span class="tag official">${esc(t('tag.official'))}</span>` : ''}</div><h2>${esc(s.name)}</h2></div></div>
+      <div class="photo" style="${s.photo ? `background-image:url('${esc(s.photo)}')` : ''}"><div class="over"><div class="mode dmode"><i class="mdot ${m[1]}"></i>${esc([m[0], s.language].filter(Boolean).join(' · '))}${s.official ? `<span class="tag official">${esc(t('tag.official'))}</span>` : ''}</div><div class="title">${s.icon ? icon(s) : ''}<h2>${esc(s.name)}</h2></div></div></div>
       <div class="stripe"><i></i><i></i><i></i></div>
       <div class="body-pane">
         <div class="stats">
           <div><small>${esc(t('stat.players'))}</small><b>${alive(s) ? `${s.players}<em>/${s.slots}</em>` : '–'}</b></div>
           <div><small>${esc(t('stat.ping'))}</small><b class="${pingClass(s.ping)}">${alive(s) ? `${s.ping}<em> ${esc(t('unit.ms'))}</em>` : '–'}</b></div>
-          <div><small>${esc(t('stat.resources'))}</small><b>${res.length}</b></div>
           <div><small>${esc(t('stat.version'))}</small><b class="${s.otherVersion ? 'warn' : ''}" style="font-size:20px">${s.version ? esc(s.version) : '–'}</b></div>
         </div>
         <p>${esc(s.description || t(alive(s) ? 'detail.nodesc' : 'detail.noanswer'))}</p>
         ${s.otherVersion && s.version ? serverVersion(s) : ''}
-        ${res.length ? `<div><h3>${esc(t('detail.resources'))}</h3><div class="resources">${res.slice(0, 5).map((r) => `<span>${esc(r)}</span>`).join('')}${res.length > 5 ? `<span>+${res.length - 5}</span>` : ''}</div></div>` : ''}
+        ${res.length ? `<div><h3>${esc(t('detail.resources'))} <em>${res.length}</em></h3><div class="resources">${res.slice(0, 5).map((r) => `<span>${esc(r)}</span>`).join('')}${res.length > 5 ? `<span>+${res.length - 5}</span>` : ''}</div></div>` : ''}
         ${shown.length ? `<div><h3>${esc(t('detail.playing'))}</h3><div class="who">${shown.map((p) => `<div>${esc(p.name)}${p.ping > 0 ? ` <span>${p.ping} ${esc(t('unit.ms'))}</span>` : ''}</div>`).join('')}${more > 0 ? `<div>${esc(tn('detail.more', more))}</div>` : ''}</div></div>` : ''}
       </div>
       <div class="enter">
         ${s.locked && can ? `<label class="field pw"><input id="join-pw" type="password" placeholder="${esc(t('detail.password'))}" spellcheck="false"></label>` : ''}
         ${connectButton(s, can)}
         <div class="btn2" id="copy">${esc(t('detail.copy'))}</div>
-        ${inRecent() && s.recent ? `<div class="btn2 rm" id="rm-one" title="${esc(t('list.rm.recent'))}">${esc(t('detail.forget'))}</div>`
-          : s.manual ? `<div class="btn2 rm" id="rm-one" title="${esc(t('detail.remove.title'))}">${esc(t('common.remove'))}</div>` : ''}
+        ${inRecent() && s.recent ? `<div class="btn2 rm" id="rm-one" title="${esc(t('detail.forget'))}: ${esc(t('list.rm.recent'))}">${TRASH}</div>`
+          : s.manual ? `<div class="btn2 rm" id="rm-one" title="${esc(t('common.remove'))}: ${esc(t('detail.remove.title'))}">${TRASH}</div>` : ''}
       </div>`;
   }
 
@@ -1229,12 +1290,12 @@
   const refresh = () => {
     if (st.refreshing) return;
     st.refreshing = setTimeout(doneRefresh, 5000);
-    $('#btn-refresh').classList.add('busy'); $('#btn-refresh span').textContent = t('list.refreshing');
+    $('#btn-refresh').classList.add('busy');
     send({ cmd: 'refresh' });
   };
   const doneRefresh = () => {
     clearTimeout(st.refreshing); st.refreshing = null;
-    $('#btn-refresh').classList.remove('busy'); $('#btn-refresh span').textContent = t('common.refresh');
+    $('#btn-refresh').classList.remove('busy');
   };
   const toggleAdd = (on) => {
     const el = $('#addsrv'); el.hidden = on === undefined ? !el.hidden : !on;
@@ -1261,7 +1322,7 @@
     const a = l.addr.toLowerCase();
     const s = st.servers.find((x) => [x.addr, x.id, x.manual].some((v) => (v || '').toLowerCase() === a));
     if (s) {
-      st.q = ''; $('#search').value = ''; st.filter = 'all';
+      st.q = ''; $('#search').value = ''; st.filter = 'all'; st.room = false; st.open = false;
       if (st.view !== 'all') showView('all');
       st.sel = s.id;
       setSource(s.public ? 'public' : s.manual ? 'added' : (s.local || s.lan) && s.from !== 'recent' ? 'local' : s.fav ? 'favorites' : 'recent');
@@ -1278,12 +1339,13 @@
     if ((st.src || 'public') !== 'public') setSource('public');
     if (Date.now() - l.at < 10000) return;
     st.link = null;
-    $('#direct').value = l.addr; $('#direct').focus();
+    $('#direct').value = l.addr; toggleDirect(true);
     window.vimp.notice({ kind: 'info', text: t('toast.link.direct', { addr: l.addr }) });
   };
   const direct = () => {
     const a = $('#direct').value.trim();
     if (!a || waitForGame(null)) return;
+    toggleDirect(false);
     startJoin({ name: a, addr: a, resources: [] });
     send({ cmd: 'direct', addr: a, serverName: a });
   };
@@ -1297,13 +1359,25 @@
       return;
     }
     if (tg.closest('#s-setup') || tg.closest('#f-setup')) return openSetup(true);
+    // Direct connect's window: its two buttons, or a click outside the card closes it.
+    if (!$('#directbox').hidden) {
+      if (tg.closest('#direct-go')) return direct();
+      if (tg.closest('#direct-cancel') || !tg.closest('.modal-card')) toggleDirect(false);
+      return;
+    }
+    // The Mode column's menu: a mode picks it and closes the menu, a switch stays open; anywhere else closes it.
+    if (tg.closest('[data-mode]')) { st.filter = tg.closest('[data-mode]').dataset.mode; toggleModes(false); drawList(); return; }
+    if (tg.closest('[data-tog]')) { const k = tg.closest('[data-tog]').dataset.tog; st[k] = !st[k]; drawList(); return; }
+    if (tg.closest('#modepick')) return toggleModes();
+    if (!tg.closest('#modemenu')) toggleModes(false);
     const tr = tg.closest('tr[data-id]');
     if (tg.closest('[data-fav]') && tr) {
       const s = st.servers.find((x) => x.id === tr.dataset.id); s.fav = !s.fav; send({ cmd: 'fav', id: s.id, on: s.fav, name: s.name }); drawList(); return;
     }
+    if (tg.closest('[data-play]') && tr) { st.sel = tr.dataset.id; drawList(); return connect(); }
+    if (tg.closest('th[data-sort]')) return cycleSort(tg.closest('th[data-sort]').dataset.sort);
     if (tg.closest('[data-rm]') && tr) return removeOne(st.servers.find((x) => x.id === tr.dataset.id));
     if (tr) { st.sel = tr.dataset.id; drawList(); return; }
-    if (tg.closest('[data-f]')) { st.filter = tg.closest('[data-f]').dataset.f; drawList(); return; }
     if (tg.closest('[data-src]')) return setSource(tg.closest('[data-src]').dataset.src);
     if (tg.closest('[data-open]')) return send({ cmd: 'open', link: tg.closest('[data-open]').dataset.open });
     if (tg.closest('#btn-clear')) { st.confirm = st.confirm ? null : inRecent() ? 'recent' : 'added'; drawConfirm(); return; }
@@ -1379,7 +1453,7 @@
     $('#profiles').hidden = true;
     if (tg.closest('#connect')) return connect();
     if (tg.closest('#copy')) { const s = st.servers.find((x) => x.id === st.sel); if (s) send({ cmd: 'copy', text: s.addr }); return; }
-    if (tg.closest('#btn-direct')) return direct();
+    if (tg.closest('#btn-direct')) return toggleDirect(true);
     if (tg.closest('#btn-refresh')) return refresh();
     if (tg.closest('#btn-add')) return toggleAdd();
     if (tg.closest('#add-ok')) return addServer();
@@ -1411,7 +1485,8 @@
   document.addEventListener('keydown', (e) => {
     if (st.setup) { if (e.key === 'Enter') { e.preventDefault(); suNext(); } return; }
     if (e.ctrlKey && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); return; }
-    if (e.target.id === 'direct') { if (e.key === 'Enter') direct(); return; }
+    if (!$('#directbox').hidden) { if (e.key === 'Enter') direct(); if (e.key === 'Escape') toggleDirect(false); return; }
+    if (e.key === 'Escape' && !$('#modemenu').hidden) { toggleModes(false); return; }
     if (e.target.id === 'new-profile') {
       if (e.key === 'Enter' && e.target.value.trim()) { send({ cmd: 'profile', name: e.target.value.trim() }); $('#profiles').hidden = true; }
       if (e.key === 'Escape') $('#profiles').hidden = true;
@@ -1610,18 +1685,19 @@
     const kind = new URLSearchParams(location.search).get('sample') || '';
     const pub = (x) => ({ public: true, from: 'public', ...x });
     const servers = kind === 'empty' ? [] : [
+      // (the sample's icons: drawn here; a real one is the server's PNG)
       { id: 'home', name: 'Home', addr: '192.168.1.10:7788', sub: '192.168.1.10:7788 · local network', mode: 'free', players: 3, slots: 32, ping: 2, fav: true, recent: true, lan: true, from: 'fav' },
-      pub({ id: 'stable', official: true, version: '0.2.8-beta.5', name: 'VI:MP Public Server #1 (Stable)', addr: '201.188.198.177:7788', sub: '201.188.198.177:7788 · internet', mode: 'free', players: 4, slots: 32, ping: 62 }),
-      pub({ id: 'leonida', version: '0.2.8-beta.5', name: 'Leonida Roleplay', addr: '203.0.113.7:7788', sub: '203.0.113.7:7788 · internet', mode: 'rp', language: 'English', players: 48, slots: 64, ping: 38, fav: true, recent: true, from: 'fav',
+      pub({ id: 'stable', official: true, region: 'US', icon: sampleIcon('#ff4fa3', 'VI'), version: '0.2.8-beta.5', name: 'VI:MP Public Server #1 (Stable)', addr: '201.188.198.177:7788', sub: '201.188.198.177:7788 · internet', mode: 'free', players: 4, slots: 32, ping: 62 }),
+      pub({ id: 'leonida', region: 'GB', icon: sampleIcon('#27d3c3', 'LR'), banner: 'sample', photo: sampleBanner('#1b2a6b', '#ff4fa3'), version: '0.2.8-beta.5', name: 'Leonida Roleplay', addr: '203.0.113.7:7788', sub: '203.0.113.7:7788 · internet', mode: 'rp', language: 'English', players: 48, slots: 64, ping: 38, fav: true, recent: true, from: 'fav',
         description: 'Roleplay across all of Leonida. Proximity voice, radio and phone. Bring your character or make one when you arrive.',
         resources: ['pma-voice', 'chat', 'spawnmanager', 'economy', 'jobs', ...Array(18).fill('x')],
         who: [{ name: 'Lucia', ping: 12 }, { name: 'Mateo', ping: 44 }, { name: 'Sofia', ping: 31 }, { name: 'Tomas R.', ping: 58 }, { name: 'Vale', ping: 27 }] }),
       { id: 'friend', name: "Lucia's server", addr: 'play.example.com:7788', sub: 'play.example.com:7788 · internet', mode: 'free', players: 2, slots: 32, ping: 74, manual: 'play.example.com:7788', from: 'manual' },
       { id: 'm2', name: '198.51.100.40:7788', addr: '198.51.100.40:7788', sub: '198.51.100.40:7788 · internet', mode: 'free', players: 0, slots: 0, ping: null, manual: '198.51.100.40:7788', from: 'manual' },
       { id: 'm3', name: 'Garage (Nico)', addr: '198.51.100.77:7790', sub: '198.51.100.77:7790 · internet', mode: 'free', players: 0, slots: 0, ping: null, manual: '198.51.100.77:7790', from: 'manual', fav: true },
-      pub({ id: 'ocean', version: '0.2.7', name: 'Ocean Beach Freeroam', addr: '203.0.113.9:7788', sub: 'no police · free cars · events every hour', mode: 'free', players: 31, slots: 48, ping: 61, manual: '203.0.113.9:7788' }),
-      pub({ id: 'drag', name: 'Port Gellhorn Drag Club', addr: '203.0.113.3:7788', sub: 'quarter-mile races · leaderboard', mode: 'races', players: 16, slots: 16, ping: 112, locked: true }),
-      pub({ id: 'grass', version: '0.2.8-beta.7', name: 'Grassrivers Survival', addr: '198.51.100.2:7788', sub: 'swamp · survival', mode: 'Survival', players: 22, slots: 40, ping: 148 }),
+      pub({ id: 'ocean', region: 'BR', version: '0.2.7', name: 'Ocean Beach Freeroam', addr: '203.0.113.9:7788', sub: 'no police · free cars · events every hour', mode: 'free', players: 31, slots: 48, ping: 61, manual: '203.0.113.9:7788' }),
+      pub({ id: 'drag', region: 'DE', icon: sampleIcon('#ff9a4d', 'DC'), name: 'Port Gellhorn Drag Club', addr: '203.0.113.3:7788', sub: 'quarter-mile races · leaderboard', mode: 'races', players: 16, slots: 16, ping: 112, locked: true }),
+      pub({ id: 'grass', icon: sampleIcon('#7a5cff', 'GS'), version: '0.2.8-beta.7', name: 'Grassrivers Survival', addr: '198.51.100.2:7788', sub: 'swamp · survival', mode: 'Survival', players: 22, slots: 40, ping: 148 }),
       pub({ id: 'nights', name: 'Vice City Nights', addr: '198.51.100.1:7788', sub: 'serious roleplay · waiting list', mode: 'rp', players: 20, slots: 64, ping: 203 }),
       { id: 'local', name: 'Test server', addr: '127.0.0.1:7799', sub: '127.0.0.1:7799 · this PC', mode: 'free', players: 3, slots: 8, ping: 0, recent: true, local: true, from: 'scan' },
       pub({ id: 'keys', name: 'Keys Cruisers', addr: '198.51.100.22:7788', sub: 'no answer since yesterday', mode: 'free', players: 0, slots: 32, ping: null, fav: true, from: 'fav' }),

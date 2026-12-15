@@ -242,6 +242,7 @@ struct Settings {
     bool pointSync = false;                  // point_sync=1: point_key held on foot points, and the others see it
     int pointKey = 'B';                      // point_key: the key held to point (none: off)
     // What a player wears, between games (outfitsync.h).
+    bool outfitEdit = false;                 // experimental local wardrobe edits
     bool outfitSync = true;                  // outfit_sync=0: our clothes are not sent, copies not dressed
     int outfitBody = 1;                      // outfit_body: 1 the copy's body first, items with a slot; 2 also fit; 0 all
     bool outfitAllow = true;                 // outfit_allow=0: the game's list of allowed bodies is left alone
@@ -289,6 +290,10 @@ struct Settings {
     // are deleted around us (clearworld.h), quietly, so every player sees the same world: players and their cars.
     int worldSweep = 2;
     float worldSweepRadius = 300.0f;         // world_sweep_radius: metres around us
+    // world_sweep_new (clearworld.h), with players_only=1 and empty_world=1: every frame, a person the game has just
+    // made (a pointer new in its ped pool) is deleted at once, wherever it is, before it is seen walking about.
+    // The server's vimp_world_sweep_new sets it for everyone.
+    bool worldSweepNew = true;
     // npc_sync=1 (npcsync.h), with a server that says HELLO_NPCS: the game's own people near us are shared, and the
     // others' shown. 0: each game keeps its people, as before.
     bool npcSync = true;
@@ -1033,6 +1038,7 @@ void loadSettings() {
     g_cfg.pauseHideHud = iniString("pause_hide_hud", "1") != "0";
     g_cfg.worldSweep = std::max(0, std::atoi(iniString("world_sweep", "2").c_str()));
     g_cfg.worldSweepRadius = std::max(50.0f, std::min(1000.0f, static_cast<float>(std::atof(iniString("world_sweep_radius", "300").c_str()))));
+    g_cfg.worldSweepNew = iniString("world_sweep_new", "0") == "1";  // off until tried in a game (AGENTS.md)
     g_cfg.weaponDropOnDeath = iniString("weapon_drop_on_death", "1") != "0";
     g_cfg.weaponDropKey = keyByName(iniString("weapon_drop_key", "none"));
     g_cfg.weaponPickupKey = keyByName(iniString("weapon_pickup_key", "E"));
@@ -1082,11 +1088,12 @@ void loadSettings() {
     g_cfg.gadgetSync = iniString("gadget_sync", "0") == "1";
     g_cfg.pointSync = iniString("point_sync", "0") == "1";
     g_cfg.pointKey = keyByName(iniString("point_key", "B"));
+    g_cfg.outfitEdit = iniString("outfit_edit", "0") == "1";
     g_cfg.outfitSync = iniString("outfit_sync", "1") != "0";
     g_cfg.outfitBody = std::clamp(std::atoi(iniString("outfit_body", "1").c_str()), 0, 2);
     g_cfg.outfitAllow = iniString("outfit_allow", "1") != "0";
     g_cfg.outfitMode = std::clamp(std::atoi(iniString("outfit_mode", "0").c_str()), 0, 2);
-    g_cfg.outfitRef = std::clamp(std::atoi(iniString("outfit_ref", "1").c_str()), 0, 2);
+    g_cfg.outfitRef = std::clamp(std::atoi(iniString("outfit_ref", "0").c_str()), 0, 2);  // off until tried in a game (#112)
     g_cfg.copyTarget = iniString("copy_target", "1") != "0";
     g_cfg.damageSync = iniString("damage_sync", "1") != "0";
     g_cfg.damageByMe = std::clamp(std::atoi(iniString("damage_by_me", "1").c_str()), 0, 2);
@@ -1733,7 +1740,7 @@ void serverFloat(const char* name, float lo, float hi, float& value, float& ini)
 struct ServerSyncIni {
     int delayMaxMs = -1, maxDgramBytes = -1, npcOutfitRef = -1, outfitRef = -1;
     float trafficRadius = -1.0f;
-    int playersOnly = -1, emptyWorld = -1;
+    int playersOnly = -1, emptyWorld = -1, worldSweepNew = -1;
     int netRto = -1, netFastRetransmit = -1;
     int pedActivitySync = -1, vehHorn = -1, vehIndicators = -1, vehEngine = -1, vehSiren = -1, vehRadio = -1, vehLocks = -1;
     int npcReactions = -1, npcDedup = -1, npcInVehicles = -1;
@@ -1857,6 +1864,7 @@ void applyServerSync(uint64_t now) {
     // World mode (vimp_world_mode -> players_only / empty_world).
     bool worldChanged = serverBool("players_only", g_cfg.playersOnly, g_srvIni.playersOnly);
     worldChanged |= serverBool("empty_world", g_cfg.emptyWorld, g_srvIni.emptyWorld);
+    serverBool("vimp_world_sweep_new", g_cfg.worldSweepNew, g_srvIni.worldSweepNew);
     if (worldChanged && g_cfg.playersOnly) population::emptyWorld();
     // Phase 0 (client-side transport tuning from server.cfg).
     serverInt("vimp_delay_max_ms", 100, 2000, g_cfg.delayMaxMs, g_srvIni.delayMaxMs);
@@ -7524,6 +7532,7 @@ void observeStep(Ped me, uint64_t now) {
 #include "freeroam.h"
 #include "population.h"
 #include "clearworld.h"
+#include "mapreveal.h"
 #include "pausekeep.h"
 // The entity of a vehicle of this game that the others see too (ours, shared traffic, a remote's copy). shared: it
 // is one of those; 0 with shared: its CLAIM has no answer yet. Defined after trafficsync.h.
@@ -7726,6 +7735,7 @@ void tickBody() {
     playerModelKeep(me, now);
     population::step(me, now);
     clearworld::step(me, now);
+    mapreveal::step(me, now);
     npcsync::step(me, now);
     carry::step(me, now);
     gearsync::step(me, g_heldItem, now);
@@ -8120,6 +8130,29 @@ void scriptMain() {
             const bool ok = ometa::dressPed(me, l, &why);
             logf("outfit: a resource dressed us in %zu items: %s", l.size(), ok ? "asked" : why);
             return ok ? 1 : 0;
+        };
+        env.replaceOutfitItem = [](uint32_t hash, uint32_t variant) -> const char* {
+            if (!g_cfg.outfitEdit) return "disabled";
+            if (!osync::on() || !osync::g_body || !ometa::ready()) return "not available";
+            static uint64_t nextEdit = 0;
+            const auto now = GetTickCount64();
+            if (now < nextEdit) return "busy";
+            Ped me = PLAYER::PLAYER_PED_ID();
+            if (!me.valid() || !osync::hasClothes(me)) return "no clothing component";
+            const uint32_t slot = osync::nSlot(hash);
+            if (!slot) return "unknown item";
+            outfit::List body, worn;
+            uint32_t h = 0;
+            if (!osync::nCreate(h)) return "no outfit handle";
+            const bool captured = osync::nBody(me, h) && osync::items(h, body);
+            osync::nRelease(h);
+            if (!captured || !osync::wears(me, worn)) return "capture failed";
+            for (auto& item : body) item.cat = osync::nSlot(item.hash);
+            for (auto& item : worn) item.cat = osync::nSlot(item.hash);
+            if (const char* error = outfit::replaceWornItem(body, worn, {hash, variant, slot})) return error;
+            const char* why = "";
+            nextEdit = now + 1500;
+            return ometa::dressPed(me, worn, &why, true) ? nullptr : why;
         };
         env.myOutfit = []() {
             std::vector<std::array<uint32_t, 3>> v;

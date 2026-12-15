@@ -15,6 +15,41 @@ resources below; the release zip's `server\` folder is made from it. It is the
 [VI-MP/server-data](https://github.com/VI-MP/server-data) repo, included here as a git submodule: change the
 resources there, then move the submodule to the new commit.
 
+## Lua, JavaScript and C#
+
+Lua is the language every VI:MP server runs. A resource may also have JavaScript and C#, as in FiveM, with FiveM's
+APIs; both are **off by default** on servers and in games until they have been tried with real resources.
+
+| | Lua | JavaScript | C# |
+|---|---|---|---|
+| Server | always | `set vimp_js 1` (Node.js) | `set vimp_csharp 1` (.NET 10) |
+| Players' games | always | the player's `js=1` (V8) | only for the servers the player names in `cs=` |
+| Needs | nothing | the release's runtimes zip, on the server and for client JS on each player's PC | the same zip |
+
+A resource names its files in `fxmanifest.lua` the same way, whatever the language:
+
+```lua
+fx_version 'cerulean'
+game 'common'
+
+server_scripts { 'server.lua', 'server.js', 'MyResource.Server.net.dll' }
+client_scripts { 'client.lua', 'client.js', 'MyResource.Client.net.dll' }
+```
+
+- **One resource, one state.** JavaScript and C# run on top of the resource's Lua: the same events, exports,
+  commands, state bags and KVP. A JS `on('x')` sees a Lua `TriggerEvent('x')`, and a C# export is called from Lua
+  like any other (`exports.myres:triple(5)`).
+- **Where it is off, it is skipped, not broken.** A server with `vimp_js 0` starts the resource's Lua and says in the
+  console that its JavaScript was left out; the same in a game with `js=0`. So keep what a server cannot do without
+  (checks, saving, permissions) in Lua or on the server side, and let JS or C# add to it.
+- **Client C# is not sandboxed**: a `.net.dll` in the game can read the player's files. That is why it runs only for
+  servers each player names, and why most players will not run it. Prefer Lua or JavaScript for client code.
+- **Publishing on resources.vimp.app:** a server resource may hold `.js` files. Compiled C# (`.dll`) is not accepted
+  there, nor installed from there by the launcher, for now: share C# resources as source, or from your own site.
+- The guides: [JAVASCRIPT.md](JAVASCRIPT.md) (Node and npm packages, the client's V8, what is supported) and
+  [CSHARP.md](CSHARP.md) (`CitizenFX.Core`, building a `.net.dll`, what is supported). Running them on a server:
+  [HOSTING.md](HOSTING.md#javascript-and-c-resources).
+
 ## The server decides: chat, player list, name tags, blips, voice
 
 Chat, the player list, the name tags, the player blips and voice chat are run by the client itself (native, so they

@@ -71,8 +71,16 @@ tbody tr.sel td { background: var(--night-2); }
 tbody tr.sel td:first-child { box-shadow: inset 4px 0 0 var(--flamingo); }
 tbody tr.offline td:not(.x) { opacity: .45; }
 .name b { font-weight: 600; font-size: 15px; }
+/* A server's icon (load_server_icon), first on its name's line; a server with none gets the first letter of its
+   name on the same square, so every name starts at the same place. */
+.sicon { display: inline-block; flex: none; width: 30px; height: 30px; border-radius: 6px; background: var(--night-2) center / cover no-repeat; box-shadow: 0 0 0 1px rgba(255, 255, 255, .08); }
+.sicon.none { display: inline-flex; align-items: center; justify-content: center; font: 800 14px/1 var(--display); color: var(--mist); opacity: .55; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08); }
+/* The region's flag: its own column, between the players and the ping. */
+th.reg, td.reg { text-align: center; padding: 0; white-space: nowrap; }
+td.reg .flag { margin: 0; vertical-align: middle; }
+/* A small window: the flag is 24 px, so the column needs little more; the name gets the rest. */
+@media (max-width: 1439px) { thead th.reg { width: 60px !important; letter-spacing: 0; overflow: visible; } }
 .flag { display: inline-block; width: 24px; height: 16px; margin-right: 10px; vertical-align: -2px; border-radius: 2px; overflow: hidden; box-shadow: 0 0 0 1px rgba(255, 255, 255, .12); }
-.flag.none { box-shadow: none; }
 .flag.code { font: 700 10px/16px var(--display); text-align: center; letter-spacing: .04em; color: var(--mist); background: var(--night-2); }
 .name small { display: block; }
 .name small { color: var(--mist); font-size: 12px; }
@@ -93,6 +101,9 @@ tbody tr.offline td:not(.x) { opacity: .45; }
 .photo::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(11,9,20,0) 35%, rgba(11,9,20,.92) 100%); }
 .photo .over { position: absolute; left: 26px; right: 26px; bottom: 16px; z-index: 1; }
 .photo .mode { color: var(--aqua); font-size: 14px; }
+.photo .title { display: flex; align-items: flex-end; gap: 12px; margin-top: 2px; }
+.photo .title .sicon { width: 48px; height: 48px; margin: 0 0 3px; border-radius: 8px; box-shadow: 0 0 0 1px rgba(255, 255, 255, .18); }
+.photo .title h2 { min-width: 0; overflow-wrap: anywhere; }
 .photo h2 { font-family: var(--display); font-weight: 900; font-style: italic; text-transform: uppercase; font-size: 46px; line-height: .95; margin-top: 2px; }
 .detail .stripe { height: 5px; margin-right: -8px; overflow: hidden; }
 .body-pane { padding: 20px 26px 0; display: flex; flex-direction: column; gap: 18px; min-height: 0; flex: 1; }
@@ -524,3 +535,220 @@ main.only-res .list, main.only-res .detail { display: none; }
 .news-card p { color: var(--mist); font-size: 14px; line-height: 1.5; }
 .news-more { align-self: flex-start; color: var(--flamingo); font-size: 13px; font-weight: 600; cursor: pointer; }
 .news-more:hover { color: var(--sand); }
+
+/* ======== Redesign (draft): cleaner server list ======== */
+/* Title, count and search on one line; Direct connect moved next to Add server. */
+.bar { padding: 22px 28px 18px; gap: 14px; flex-wrap: nowrap; }
+.bar .field { flex: 0 1 340px; width: 340px; height: 36px; }
+/* The tabs and the list's buttons share one line. */
+.sources-row { display: flex; align-items: flex-end; gap: 16px; padding: 0 28px; border-bottom: 1px solid var(--night-3); }
+.sources-row .sources { padding: 0; margin: 0; border: 0; flex: 1; min-width: 0; }
+.sources-row .src-note { display: none; }
+.sources-row .tools { margin-left: 0; padding-bottom: 9px; gap: 8px; flex: none; }
+.btn2.sm { height: 30px; }
+.btn2.icon { width: 30px; padding: 0; justify-content: center; font-size: 16px; }
+.btn2:hover { border-color: var(--mist); }
+.confirm, .addsrv { margin-top: 14px; }
+/* Table: more air, a calmer header. */
+thead th { padding: 11px 0; }
+thead th:first-child, tbody td:first-child { padding-left: 28px; width: 46px; }
+th:last-child, td:last-child { padding-right: 28px; }
+tbody td { height: 60px; }
+/* Name and address start at the same edge: no empty flag slot when a server has no flag (a real flag sits before
+   the name only). The tags sit centred on the name, with room to breathe. */
+.name .flag.none { display: none; }
+.name .flag { vertical-align: -2px; }
+.name b { font-size: 16px; font-weight: 600; vertical-align: middle; }
+.name small { margin-top: 4px; color: var(--mist-2); font-size: 12.5px; }
+.name .tag { font-size: 12px; line-height: 1; padding: 4px 8px 3px; margin-left: 14px; border-radius: 2px; vertical-align: middle; }
+.name .lock { vertical-align: middle; margin-left: 10px; }
+tbody td:first-child { text-align: center; padding-left: 24px; }
+.fav { font-size: 17px; }
+.lock { border: 0; padding: 0; margin-left: 8px; color: var(--mist); display: inline-flex; }
+.lock svg { width: 11px; height: 13px; }
+.players .num { font-family: var(--display); font-weight: 600; font-size: 18px; }
+.players.full .num { color: var(--flamingo); }
+.players.full .num em { color: rgba(255, 79, 139, .6); }
+/* The Mode column's header: its name, the mode picked and the filter button, with the menu under it. */
+th.modeh { position: sticky; width: 180px; }
+.modepick { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.modepick:hover span, .modepick:hover .fbtn { color: var(--sand); }
+.modepick b.mode { font-size: 12px; letter-spacing: .12em; }
+.modepick b.mode::before { content: "· "; color: var(--mist-2); }
+.fbtn { width: 22px; height: 22px; display: inline-grid; place-items: center; border: 1px solid var(--night-3); color: var(--mist); font-style: normal; }
+.fbtn svg { width: 11px; height: 11px; }
+.fbtn.on { border-color: var(--flamingo); color: var(--flamingo); }
+.modemenu { position: absolute; top: calc(100% + 4px); left: -12px; width: 230px; z-index: 5; background: var(--night-1); border: 1px solid var(--line);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, .55); padding: 6px 0; text-transform: none; letter-spacing: 0; }
+.modemenu[hidden] { display: none; }
+.modemenu a { display: flex; align-items: center; gap: 10px; padding: 8px 14px; cursor: pointer; color: var(--mist); }
+.modemenu a:hover { background: var(--night-2); }
+.modemenu a .mode { font-size: 13px; flex: 1; }
+.modemenu a.on { background: var(--night-2); box-shadow: inset 3px 0 0 var(--flamingo); }
+.modemenu a.on .mode:not(.rp):not(.free):not(.races) { color: var(--sand); }
+.modemenu a em { font-style: normal; font-family: var(--display); font-weight: 700; font-size: 13px; color: var(--mist-2); min-width: 22px; text-align: right; }
+.modemenu a.on em { color: var(--aqua); }
+.modemenu a.none { opacity: .45; }
+.modemenu hr { border: 0; border-top: 1px solid var(--night-3); margin: 6px 0; }
+.modemenu a.tog { font-family: var(--display); font-weight: 700; font-size: 13px; letter-spacing: .1em; text-transform: uppercase; }
+.modemenu a.tog i { width: 14px; height: 14px; border: 1px solid var(--line); flex: none; display: grid; place-items: center; }
+.modemenu a.tog.on { box-shadow: none; background: none; color: var(--sand); }
+.modemenu a.tog.on i { background: var(--flamingo); border-color: var(--flamingo); }
+.modemenu a.tog.on i::after { content: ""; width: 6px; height: 3px; border: solid var(--night-0); border-width: 0 0 2px 2px; transform: rotate(-45deg) translate(1px, -1px); }
+/* Direct connect: a small window over the launcher. */
+.modal { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; background: rgba(11, 9, 20, .72); }
+.modal[hidden] { display: none; }
+.modal-card { width: 420px; background: var(--night-1); border: 1px solid var(--line); border-top: 4px solid var(--flamingo); padding: 24px 26px 22px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, .6); display: flex; flex-direction: column; gap: 12px; }
+.modal-card h3 { font-family: var(--display); font-weight: 900; font-style: italic; font-size: 30px; text-transform: uppercase; line-height: 1; color: var(--sand); }
+.modal-card p { color: var(--mist); font-size: 13px; line-height: 1.45; margin-top: -4px; }
+.modal-card .field { width: auto; flex: none; height: 44px; font-family: var(--display); font-weight: 600; font-size: 20px; letter-spacing: .04em; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+.btn2.primary { background: var(--flamingo); border-color: var(--flamingo); color: var(--night-0); }
+.btn2.primary:hover { background: var(--sand); border-color: var(--sand); }
+@media (max-width: 1439px) {
+  .bar { flex-wrap: nowrap; }
+  .bar .count { flex: 1 1 auto; }
+  .bar .field:not(.direct) { flex: 0 1 280px; }
+  /* Narrow: smaller tabs, and Add server shrinks to its + so the tabs and the buttons keep one line. */
+  .sources-row { flex-wrap: wrap; column-gap: 12px; }
+  .sources-row .sources { flex: 0 0 auto; }
+  .sources a { font-size: 16px; margin-right: 4px; padding-right: 6px; gap: 5px; }
+  .sources a em { font-size: 12px; }
+  .sources-row .tools { gap: 6px; margin-left: auto; }
+  #btn-direct { padding: 0 10px; }
+  #btn-add { width: 30px; padding: 0; justify-content: center; font-size: 0; }
+  #btn-add::before { content: "+"; font-size: 18px; }
+}
+/* The name keeps one line: the table's columns are fixed, so a long name is cut with … instead of wrapping. */
+.list table { table-layout: fixed; }
+th.x, td.x { width: 44px; }
+.name { white-space: nowrap; overflow: hidden; }
+.name b { display: inline-block; max-width: calc(100% - 130px); overflow: hidden; text-overflow: ellipsis; }
+.name small { overflow: hidden; text-overflow: ellipsis; }
+
+/* The name's line is one centred row: flag, name and tags share the same middle, whatever their own heights.
+   Tags are a fixed 20 px box with their text centred in it. */
+.name .nl { display: flex; align-items: center; gap: 10px; min-width: 0; height: 22px; }
+/* The icon on the left of both lines (the name and the one under it). */
+.name .nrow { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.name .ntext { flex: 1 1 auto; min-width: 0; }
+.name .nrow > .sicon { width: 34px; height: 34px; }
+.name .nl .flag { flex: none; margin: 0; vertical-align: 0; }
+.name .nl b { display: block; flex: 0 1 auto; min-width: 0; max-width: none; overflow: hidden; text-overflow: ellipsis; line-height: 22px; vertical-align: 0; }
+.name .nl .tag, .name .nl .lock { flex: none; margin: 0; vertical-align: 0; }
+.name .nl .tag { height: 20px; padding: 0 8px; display: inline-flex; align-items: center; line-height: 1; font-size: 12px; letter-spacing: .1em; border-radius: 2px; }
+.name .nl .tag:first-of-type { margin-left: 4px; }
+.name .nl .lock { height: 20px; align-items: center; }
+/* Favourite star: its own column with room on the right, so the names do not crowd it. */
+thead th:first-child, tbody td:first-child { width: 68px; box-sizing: border-box; padding: 0 22px 0 28px; text-align: left; }
+/* Badges: solid fill with dark text, one colour per kind. */
+.name .nl .tag { border: 0; color: var(--night-0); background: var(--aqua); font-weight: 800; padding: 0 9px; }
+.name .nl .tag.official { background: var(--flamingo); }
+.name .nl .tag.warn { background: var(--warn); }
+/* Players: header and numbers centred in their column. */
+th.c { text-align: center; }
+.players { justify-content: center; }
+
+/* ======== Calmer list (round 2) ======== */
+/* 1. Mode: neutral text; its colour only in a small dot before it. */
+td.mode { color: var(--mist); font-size: 13px; }
+.mdot { display: inline-block; width: 7px; height: 7px; margin-right: 9px; vertical-align: 1px; background: var(--mist-2); transform: skewX(-12deg); }
+.mdot.rp { background: var(--aqua); } .mdot.free { background: var(--sunset); } .mdot.races { background: var(--flamingo); }
+/* 2. Ping: neutral when it is good; colour only warns. */
+tbody .ping.p-ok { color: var(--sand); }
+tbody .ping.p-warn { color: var(--warn); } tbody .ping.p-bad { color: var(--danger); }
+/* 3. Pink is for the selected row and Connect (and the one OFICIAL tag): a full server is greyed with a word,
+   the active tab and the active filter use the light colour. */
+.players.full .num, .players.full .num em { color: var(--mist-2); }
+.fulltag { font-family: var(--display); font-weight: 700; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--mist-2);
+  border: 1px solid var(--night-3); padding: 2px 5px 1px; margin-left: 8px; }
+.sources a.on::after { background: var(--sand); }
+.fbtn.on { border-color: var(--sand); color: var(--sand); }
+.modemenu a.on { box-shadow: inset 3px 0 0 var(--sand); }
+.modemenu a.tog.on i { background: var(--sand); border-color: var(--sand); }
+/* 4. The line above the servers that do not answer. */
+tbody tr.gap td { height: 34px; padding: 0 28px; font-family: var(--display); font-weight: 700; font-size: 12px; letter-spacing: .14em; text-transform: uppercase;
+  color: var(--mist-2); background: var(--night-0); border-bottom: 0; cursor: default; }
+tbody tr.gap:hover td { background: var(--night-0); }
+/* 5. Sortable headers: a small arrow on the one in use. */
+th.sortable { cursor: pointer; } th.sortable:hover { color: var(--sand); }
+th.sortable span::after { content: ""; display: inline-block; width: 0; height: 0; margin-left: 6px; vertical-align: 2px; border: 4px solid transparent; opacity: 0; }
+th.sorted { color: var(--sand); }
+th.sorted span::after { opacity: 1; border-top-color: var(--sand); border-bottom: 0; }
+th.sorted.rev span::after { border-top: 0; border-bottom: 4px solid var(--sand); }
+/* 6. Softer separators: the hover and the selection do the work. */
+tbody td { border-bottom: 1px solid rgba(255, 255, 255, .035); }
+tbody tr:hover td { background: rgba(255, 255, 255, .025); }
+tbody tr.sel td { background: var(--night-2); }
+/* 7. Play: on the row under the mouse (or the selected one), at its right end. */
+th.x, td.x { width: 96px; text-align: right; }
+td.x .play { display: inline-flex; align-items: center; height: 26px; padding: 0 12px; background: var(--flamingo); color: var(--night-0); cursor: pointer;
+  font-family: var(--display); font-weight: 800; font-style: italic; font-size: 14px; letter-spacing: .06em; text-transform: uppercase; visibility: hidden;
+  clip-path: polygon(0 0, 100% 0, calc(100% - 6px) 100%, 0 100%); padding-right: 16px; }
+td.x .play:hover { background: var(--sand); }
+tbody tr:hover td.x .play { visibility: visible; }
+td.x .rm { margin-left: 4px; }
+/* 8. Details pane: three figures without dividing lines (the resource count moved to its heading), ping neutral
+   unless it warns, quieter resource chips and player list. */
+.detail .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); border: 0; gap: 0 18px; padding: 4px 0 2px; }
+.detail .stats div { border: 0; padding: 0; }
+.detail .stats small { font-size: 11px; margin-bottom: 2px; }
+.detail .stats b { font-size: 26px; }
+.detail .stats b.p-ok { color: var(--sand); }
+.detail .body-pane { gap: 22px; padding-top: 22px; }
+.detail .body-pane > p { color: var(--mist); }
+.detail h3 em { font-style: normal; color: var(--mist); margin-left: 4px; }
+.detail .resources span { background: none; border: 1px solid var(--night-3); color: var(--mist); font-size: 13px; padding: 2px 8px; }
+.detail .who div { border-bottom: 0; padding: 3px 0; }
+@media (max-width: 1439px) { .detail .stats { grid-template-columns: repeat(2, minmax(0, 1fr)) auto; } }
+/* Narrow windows: the fixed columns give room back to the server's name. */
+@media (max-width: 1439px) {
+  th.modeh { width: 132px; }
+  th.sortable[data-sort="players"] { width: 92px !important; }
+  th.sortable[data-sort="ping"] { width: 76px !important; }
+  th.x, td.x { width: 78px; }
+  td.x .play { padding: 0 12px 0 9px; font-size: 13px; }
+  thead th:first-child, tbody td:first-child { width: 58px; padding: 0 16px 0 24px; }
+  th:last-child, td:last-child { padding-right: 16px; }
+}
+/* Details header: the mode as in the list (its colour in the dot, the word neutral), and the same solid tag. */
+.photo .mode.dmode { display: flex; align-items: center; color: var(--mist); font-size: 13px; }
+.photo .mode.dmode .tag { height: 20px; padding: 0 9px; margin-left: 12px; display: inline-flex; align-items: center; line-height: 1; border: 0; border-radius: 2px;
+  font-size: 12px; font-weight: 800; letter-spacing: .1em; color: var(--night-0); background: var(--flamingo); vertical-align: 0; }
+/* Logo: the same as vimp.app (sunset VI, the two dots, MP), a little bigger in the title bar. */
+.titlebar .vimp { font-size: 26px; }
+/* Full: the number stays centred in its column, with a small solid badge under it in the same style as the
+   name's tags (neutral, so it informs without shouting). */
+.players.full { flex-direction: column; gap: 4px; }
+.players.full .num { line-height: 1; }
+.fulltag { height: 16px; padding: 0 7px; margin: 0; display: inline-flex; align-items: center; line-height: 1; border: 0; border-radius: 2px;
+  background: var(--night-3); color: var(--sand); font-size: 10px; font-weight: 800; letter-spacing: .14em; }
+tbody tr.sel .fulltag, tbody tr:hover .fulltag { background: var(--line); }
+/* Row backgrounds on the row, not its cells: a server that does not answer fades its cells (not the remove
+   button), and a faded cell would also fade its own background, leaving the remove cell a lighter block. */
+tbody tr td, tbody tr:hover td, tbody tr.sel td { background: transparent; }
+tbody tr:hover { background: rgba(255, 255, 255, .025); }
+tbody tr.sel { background: var(--night-2); }
+tbody tr.gap, tbody tr.gap:hover { background: var(--night-0); }
+tbody tr.gap td { background: transparent; }
+/* Tabs never sit under the buttons: when an extra button (Remove all, Clear) does not fit, the buttons go to a
+   line of their own instead of covering the last tab. */
+.sources-row { flex-wrap: wrap; }
+.sources-row .sources { flex: 0 0 auto; }
+.sources-row .tools { margin-left: auto; }
+/* Tabs a little closer, and Remove all / Clear as a trash icon: tabs and buttons keep one line. */
+.sources a { margin-right: 4px; padding-right: 12px; }
+#btn-clear { width: 30px; padding: 0; justify-content: center; }
+#btn-clear svg { width: 13px; height: 13px; }
+#btn-clear:hover { background: var(--danger); color: var(--night-0); }
+/* Connect's row keeps inside the pane with a third button (Forget, Remove): Connect may shrink, and then drops its
+   Enter hint; the side buttons take less padding. */
+.enter .connect { min-width: 0; }
+.enter .btn2 { padding: 0 12px; }
+.enter:has(#rm-one) .connect small { display: none; }
+/* Forget / Remove next to Connect: a square trash button (its words in the tooltip), so Connect keeps its word. */
+.enter #rm-one { width: 58px; padding: 0; justify-content: center; flex: none; }
+.enter #rm-one svg { width: 18px; height: 18px; }
+.enter #rm-one:hover { background: var(--danger); border-color: var(--danger); color: var(--night-0); }
+@media (max-width: 1439px) { .enter:has(#rm-one) .connect { font-size: 26px; padding: 0 18px; } }

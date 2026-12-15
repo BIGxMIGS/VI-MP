@@ -37,6 +37,24 @@ bool roundTrip(const outfit::List& l, size_t parts, const char* what) {
 
 int main() {
     using namespace outfit;
+    {
+        const List body{{1, 11, 101}, {2, 22, 102}};
+        const List before{{2, 22, 102}, {3, 0xC6AAD2B1u, 103}, {4, 0xFF123456u, 104}};
+        const Item shirt{5, 0xFEDCBA98u, 103};
+        List worn = before;
+        check(!replaceWornItem(body, worn, shirt) &&
+              worn == List{body[0], body[1], shirt, before[2]}, "replace just the shirt and restore missing body layer");
+        worn = before;
+        check(replaceWornItem(body, worn, {6, 0, 102}) && worn == before, "refuse to edit a body layer");
+        check(replaceWornItem(body, worn, {6, 0, 105}) && worn == before, "refuse an absent slot");
+        check(replaceWornItem({}, worn, shirt) && worn == before, "refuse a missing body capture");
+        check(replaceWornItem({{2, 23, 102}}, worn, shirt) && worn == before, "refuse conflicting variants");
+        worn.push_back({7, 1, 103});
+        check(replaceWornItem(body, worn, shirt) != nullptr, "refuse ambiguous shirt slot");
+        worn = before;
+        worn.resize(kMax, {9, 1, 109});
+        check(replaceWornItem(body, worn, shirt) && worn.size() == kMax, "never truncate the combined outfit");
+    }
     check(isNode(9) && isNode(11) && !isNode(8) && !isNode(12), "nodes 9, 10 and 11 are the outfit's");
     check(fold(list(3)) != fold(list(3, 1)) && fold(list(3)) == fold(list(3)) && fold({}) != 0, "the fold tells lists apart");
     {
