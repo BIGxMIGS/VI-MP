@@ -397,6 +397,9 @@ player download again. More in [docs/HOSTING.md](docs/HOSTING.md#6-resources-and
   `tools\fetch-vicehook.ps1` gets it the way a release does (the commit `release.yml` pins, with
   `third_party\vicehook-patches` applied) and builds it in `vicehook` beside this repo (or `-Dest <folder>`).
 - libopus for the voice chat: `tools\fetch-opus.ps1`.
+- The example server, a submodule (`server-data`, from [VI-MP/server-data](https://github.com/VI-MP/server-data)):
+  clone with `--recurse-submodules`, or run `git submodule update --init` once. The server's tests and
+  `tools\package-release.ps1` read it.
 - Only for client JavaScript (`-DVIMP_JS=ON`, as the release builds it): V8, with `tools\fetch-v8.ps1`
   ([docs/JAVASCRIPT.md](docs/JAVASCRIPT.md)).
 - Only for C# (`-DVIMP_CSHARP=ON`, as the release builds it): the .NET 10 SDK. `tools\build.cmd` then builds the
@@ -453,7 +456,8 @@ VI-MP/
 |-- packaging/      what the release zip adds: server.cfg.example, README-RELEASE.txt
 |-- examples/       other ways to run the server (Pterodactyl)
 |-- tools/          build, install, fetch ViceHook, libopus and V8, package a release, test scripts
-|-- testdata/       an example server with the default resources, test configs
+|-- server-data/    the example server and its default resources (submodule: VI-MP/server-data)
+|-- testdata/       test configs and recordings
 |-- docs/           hosting, protocol, resources, FiveM compatibility, UI, voice, security, updates, releases
 |-- design/         identity sources and screenshots
 |-- assets/fonts/   Barlow, Barlow Condensed, Mr Dafoe

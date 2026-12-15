@@ -34,9 +34,8 @@
 //                    { cmd: 'mic_test', on, input, output, monitor, gain } -> window.vimp.level(0..1) 25 times a second (-1: failed)
 //                    { cmd: 'sound_test', output }   a two-note chime on those speakers
 //   The game Connect started -> window.vimp.session({ stage, addr, name }) or (null) once it is gone.
-//                    stage: starting (it runs and is not on the server yet: Connect waits) | ingame (the server
-//                    lists the player) | running (it runs; the server does not say). A game that closes before
-//                    it got there comes as a `bad` notice.
+//                    stage: starting (`vimp play` returned, the game's .exe is not open yet: Connect waits) |
+//                    ingame (the game's .exe is open) | running (older hosts: it runs, the server does not say).
 //   Updates (GitHub releases): { cmd: 'update_check' } | { cmd: 'update_install' } | { cmd: 'update_restart' }
 //                    | { cmd: 'update_resume' }   (a pinned version: the pin goes and updates are back on)
 //                    -> window.vimp.update({ status, current, latest, beta, page, notes, progress, error, mode, channel })
@@ -443,6 +442,7 @@
     ['trace_snapshot_hz', [['', t('opt.auto.debug')], ...[0, 1, 2, 5, 10].map((v) => [String(v), v ? t('unit.hz', { n: v }) : t('opt.off')])]],
     ['trace_legacy_log', ONOFF()],
     ['trace_csv', [['', t('opt.auto.vista')], ['1', t('opt.on')], ['0', t('opt.off')]]],
+    ['native_tags', ONOFF()],
   ];
   const gamePick = (g, [k, opts]) => {
     const cur = g[k] ?? '', label = esc(t(`game.${k}`)), hint = `game.${k}.hint` in I18N.en ? esc(t(`game.${k}.hint`)) : '';
@@ -1636,7 +1636,7 @@
     const d = st.sample;
     // ?setup: a first run, with the quick setup.
     if (st.sampleSetup == null) st.sampleSetup = new URLSearchParams(location.search).has('setup');
-    window.vimp.state({ profile: 'Alex', setup: st.sampleSetup, settings: { language: st.sampleLang ?? I18N.pref, name: 'Alex', update_channel: (st.update || {}).channel || 'stable', ingame: { debug: '0', tag_range: '150', ui_scale: '1', voice: '1', voice_mode: 'ptt', voice_volume: '1', mic_gain: '1', voice_input_device: 'mic-2', voice_output_device: '', trace: '', trace_level: 'info', trace_snapshot_hz: '', trace_legacy_log: '1', trace_csv: '' } },
+    window.vimp.state({ profile: 'Alex', setup: st.sampleSetup, settings: { language: st.sampleLang ?? I18N.pref, name: 'Alex', update_channel: (st.update || {}).channel || 'stable', ingame: { debug: '0', tag_range: '150', ui_scale: '1', voice: '1', voice_mode: 'ptt', voice_volume: '1', mic_gain: '1', voice_input_device: 'mic-2', voice_output_device: '', trace: '', trace_level: 'info', trace_snapshot_hz: '', trace_legacy_log: '1', trace_csv: '', native_tags: '0' } },
       // ?client=missing (or other, changed, absent): the footer's word for the client.
       ...((c) => (c ? { game: 'vodka · vodka-release', client: `vimp.asi ${c === 'missing' ? 'missing, installs on Connect' : c}`, vicehook: c === 'missing' ? 'missing, installs on Connect' : 'ready', clientParts: [{ name: 'ViceHook', state: c === 'missing' ? 'missing' : 'ready' }, { name: 'vimp.asi', state: c }] }
         : { game: 'larp 1.3.0 · GTA VI 1.0.2.1', client: 'vimp.asi ready', vicehook: 'ready', clientParts: [{ name: 'ViceHook', state: 'ready' }, { name: 'vimp.asi', state: 'ready' }] }))(new URLSearchParams(location.search).get('client')),
@@ -1764,12 +1764,12 @@
   }
   // What the host would do with a message, on the sample data.
   function sample(m) {
-    // Connect in the browser: the join panel, then a game that "starts" for ten seconds and is "in" for ten more.
+    // Connect in the browser: the join panel, then a game that "starts" for three seconds (the .exe opening) and is "in" until 22.6 s.
     if (m.cmd === 'play' || m.cmd === 'direct') {
       const x = st.sample && st.sample.servers.find((v) => v.id === m.id);
       const sess = { addr: x ? x.addr : m.addr || m.id, name: m.serverName || (x && x.name) || m.addr };
       setTimeout(() => { window.vimp.join({ active: false }); window.vimp.session({ ...sess, stage: 'starting' }); }, 2600);
-      setTimeout(() => { window.vimp.session({ ...sess, stage: 'ingame' }); window.vimp.notice({ kind: 'ok', text: `You are in ${sess.name}.` }); }, 12600);
+      setTimeout(() => { window.vimp.session({ ...sess, stage: 'ingame' }); }, 5600);
       setTimeout(() => window.vimp.session(null), 22600);
       return;
     }

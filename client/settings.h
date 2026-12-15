@@ -58,10 +58,6 @@ std::vector<Choice> numbers(std::initializer_list<float> vs, const std::function
 
 std::string percent(float v) { return std::to_string(static_cast<int>(std::lround(v * 100))) + "%"; }
 std::string metresLabel(float v) { return std::to_string(static_cast<int>(v)) + " m"; }
-std::string msLabel(float v) {
-    int ms = static_cast<int>(std::lround(v));
-    return ms == 0 ? "0 ms (as reported)" : (ms > 0 ? "+" : "") + std::to_string(ms) + " ms";
-}
 
 Opt toggle(const char* key, const char* group, const char* label, const char* hint, bool* flag,
            std::function<void(bool)> after = nullptr) {
@@ -299,9 +295,9 @@ std::vector<Opt>& opts() {
                        &g_cfg.debug, [](bool on) { if (on) g_debugShown = true; }));
     o.push_back(number("tag_range", "Interface", "Name tag distance", "Players further away get no tag.", &ui::s.tagRange,
                        numbers({50, 100, 150, 250, 500}, metresLabel)));
-    o.push_back(number("tag_lead_ms", "Interface", "Name tag timing",
-                       "Turn the camera: if the tags trail their players, raise it; if they run ahead, lower it.",
-                       &ui::s.leadMs, numbers({-100, -67, -33, 0, 17, 33, 50, 67, 100, 133}, msLabel)));
+    o.push_back(toggle("native_tags", "Interface", "Native name tags (test)",
+                       "Names drawn by the game's own interface, inside its picture. Game build 1.0.2.1 only; else as before.",
+                       &ui::s.nativeTags));
     {
         Opt c{"chat_style", "Interface", "Chat look", "New: plates, wrapped lines, times and commands. Classic: as before.",
               {{"new", "New"}, {"classic", "Classic"}}, false, false};
