@@ -517,6 +517,7 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     "vimp_max_dgram_bytes",
     // Phase 1 (cheap & visible)
     "vimp_npc_outfit_ref",
+    "vimp_player_outfit_ref",
     "vimp_ped_activity_sync",
     "vimp_veh_horn",
     "vimp_veh_indicators",
