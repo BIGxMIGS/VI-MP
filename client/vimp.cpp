@@ -425,6 +425,7 @@ Entity personOf(uint16_t net);
 }  // namespace npcsync
 namespace passenger {
 int reportSeat(Vehicle v, int seat);
+void noteLeaving(Ped me, uint64_t now, const char* why);
 }
 namespace carry {
 void onNode(uint16_t carrier, const std::vector<uint8_t>& d);
@@ -2494,6 +2495,7 @@ void seatStep(Ped me, uint64_t now) {
         g_jacked.due = false;
         Vehicle mine = vehicleFor(g_jacked.net);
         if (mine.valid() && PED::IS_PED_IN_VEHICLE(me, mine, FALSE, FALSE, FALSE)) {
+            passenger::noteLeaving(me, now, "seat taken");
             TASK::TASK_LEAVE_VEHICLE(me, mine, g_cfg.jackedLeave, Entity{}, 0, 0);
             noteEnterStop("seatStep: another player took our seat");
             logf("seat: getting out of vehicle %u (seat %d taken by #%u), flags %d", g_jacked.net, g_jacked.seat, g_jacked.by,
@@ -2514,6 +2516,7 @@ void seatStep(Ped me, uint64_t now) {
         g_seatAsk.refused = false;
         Vehicle asked = vehicleFor(g_seatAsk.net);
         if (asked.valid() && PED::IS_PED_IN_VEHICLE(me, asked, FALSE, FALSE, FALSE)) {
+            passenger::noteLeaving(me, now, "seat refused");
             TASK::TASK_LEAVE_VEHICLE(me, asked, 0, Entity{}, 0, 0);
             noteEnterStop("seatStep: the server refused the seat, we get out");
             logf("seat: refused after we sat down: getting out of vehicle %u", g_seatAsk.net);
