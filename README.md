@@ -158,7 +158,8 @@ The vimp.app website and the masterlist live in their own repositories: [VI-MP/w
 
 By default you start in online freeroam from a new game with its prologue ended: no story, so no texts, calls or
 objectives, the same for everyone, at the server's spawn point (the prologue locks the pause map, though). VI:MP uses
-a data folder of its own (`<larp>\vimp\<name>\data`), cleared of saves before each start, so your story save is never
+a data folder of its own (`<larp>\vimp\<name>\data`, or `%LOCALAPPDATA%\ViMP\<layer>\<name>\data` for VIctory,
+Darner and a layer built from its source), cleared of saves before each start, so your story save is never
 touched. Settings > "Start from" > Base save (or `--base-save`) starts from VI:MP's base save instead (`base-save`
 beside `vimp.exe`, past the prologue: the map opens, but the story's texts and objectives come with it); `--save`
 starts from your own save.
