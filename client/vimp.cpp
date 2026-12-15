@@ -129,6 +129,8 @@ struct Settings {
     bool voiceHudChip = false;               // voice_hud_style=chip: the old chip ("PUSH N TO TALK") above the prompts
     bool voiceTestTone = false;              // voice_test_tone=1 (dev): a tone instead of the microphone, talking 3 s of 5
     bool scripts = true;                     // scripts=0: do not run the server's resources (no HELLO_SCRIPTS)
+    bool js = false;
+    std::string cs;
     bool serverKeys = true;                  // server_keys=0: the install's key to every server, as before 0.3.1-beta.5 (serverkeys.h)
     bool observe =
 #ifdef VIMP_TEST_BUILD
@@ -244,6 +246,9 @@ struct Settings {
     int outfitBody = 1;                      // outfit_body: 1 the copy's body first, items with a slot; 2 also fit; 0 all
     bool outfitAllow = true;                 // outfit_allow=0: the game's list of allowed bodies is left alone
     int outfitMode = 0;                      // outfit_mode: 0 pool, 1 metaped (Kerosene), 2 auto pool then metaped
+    // outfit_ref (outfitsync.h): a player's copy dressed from the outfit asset its player's ped was dressed from, as
+    // npc_outfit_ref does for shared people. 1 (default): the asset alone; 2: the asset, then the items; 0: from the items.
+    int outfitRef = 1;
     // PvP (combatsync.h).
     bool copyTarget = true;                  // copy_target=0: copies stay invincible and in their own group
     bool damageSync = true;                  // damage_sync=0: no hits sent, no hurts taken
@@ -628,6 +633,30 @@ void loadServerKeySecret() {
     }
 }
 
+std::string runtimeDir(const char* name) {
+    char buf[MAX_PATH];
+    DWORD got = GetEnvironmentVariableA("VIMP_NUI_HOST", buf, sizeof buf);
+    if (got > 0 && got < sizeof buf) {
+        std::string host(buf, got);
+        std::string dir = host.substr(0, host.find_last_of("\\/") + 1) + name + "\\";
+        if (GetFileAttributesA(dir.c_str()) != INVALID_FILE_ATTRIBUTES) return dir;
+    }
+    return g_dir + name + "\\";
+}
+
+bool csharpFor(const std::string& list, const std::string& server) {
+    if (list == "1") return true;
+    const std::string want = serverkeys::normalize(server);
+    size_t at = 0;
+    while (at <= list.size() && !want.empty()) {
+        size_t comma = list.find(',', at);
+        if (comma == std::string::npos) comma = list.size();
+        if (serverkeys::normalize(list.substr(at, comma - at)) == want) return true;
+        at = comma + 1;
+    }
+    return false;
+}
+
 // What HELLO says about keys for g_cfg.server, worked out once per server.
 const serverkeys::Choice& helloKeys() {
     static std::string forServer;
@@ -787,6 +816,8 @@ void loadSettings() {
     }
     g_cfg.promptDebug = iniString("prompt_debug", "0") == "1";
     g_cfg.scripts = iniString("scripts", "1") != "0";
+    g_cfg.js = iniString("js", "0") == "1";
+    g_cfg.cs = iniString("cs", "0");
     g_cfg.serverKeys = iniString("server_keys", "1") != "0";
     g_cfg.voice = iniString("voice", "1") != "0";
     {
@@ -1055,6 +1086,7 @@ void loadSettings() {
     g_cfg.outfitBody = std::clamp(std::atoi(iniString("outfit_body", "1").c_str()), 0, 2);
     g_cfg.outfitAllow = iniString("outfit_allow", "1") != "0";
     g_cfg.outfitMode = std::clamp(std::atoi(iniString("outfit_mode", "0").c_str()), 0, 2);
+    g_cfg.outfitRef = std::clamp(std::atoi(iniString("outfit_ref", "1").c_str()), 0, 2);
     g_cfg.copyTarget = iniString("copy_target", "1") != "0";
     g_cfg.damageSync = iniString("damage_sync", "1") != "0";
     g_cfg.damageByMe = std::clamp(std::atoi(iniString("damage_by_me", "1").c_str()), 0, 2);
@@ -1699,7 +1731,7 @@ void serverFloat(const char* name, float lo, float hi, float& value, float& ini)
 
 // Saved vimp.ini values while a server's replicated sync/net convars are in force (-1: none).
 struct ServerSyncIni {
-    int delayMaxMs = -1, maxDgramBytes = -1, npcOutfitRef = -1;
+    int delayMaxMs = -1, maxDgramBytes = -1, npcOutfitRef = -1, outfitRef = -1;
     float trafficRadius = -1.0f;
     int playersOnly = -1, emptyWorld = -1;
     int netRto = -1, netFastRetransmit = -1;
@@ -1836,6 +1868,7 @@ void applyServerSync(uint64_t now) {
     g_relSend.fastRetransmit = g_cfg.netFastRetransmit;
     // Phases 1-6 sync plan switches (replicated automatically from server.cfg so vimp.ini edits are not required).
     serverInt("vimp_npc_outfit_ref", 0, 2, g_cfg.npcOutfitRef, g_srvIni.npcOutfitRef);
+    serverInt("vimp_player_outfit_ref", 0, 2, g_cfg.outfitRef, g_srvIni.outfitRef);
     serverBool("vimp_ped_activity_sync", g_cfg.pedActivitySync, g_srvIni.pedActivitySync);
     serverBool("vimp_veh_horn", g_cfg.vehHorn, g_srvIni.vehHorn);
     serverBool("vimp_veh_indicators", g_cfg.vehIndicators, g_srvIni.vehIndicators);
@@ -3022,6 +3055,8 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             if (g_cfg.scripts) {
                 sendBlob(14, {});                 // KIND_HELLO_LATENT: before the scripts, so none is sent whole
                 if (scripts::caching()) sendBlob(32, {});  // KIND_HELLO_CACHE: the files' hashes, not the files
+                if (scripts::javascript()) sendBlob(50, {});
+                if (scripts::csharp() && csharpFor(g_cfg.cs, g_cfg.server)) sendBlob(51, {});
                 sendBlob(1, {});                  // KIND_HELLO_SCRIPTS
             }
             sendBlob(9, {});                     // KIND_HELLO_CHAT: send us chat lines
@@ -8100,6 +8135,14 @@ void scriptMain() {
             return std::string();
         };
         env.enabled = g_cfg.scripts;
+        env.js = g_cfg.js;
+        env.jsDir = runtimeDir("v8");
+        // .NET starts only when this session's server is one `cs` allows; each resource's C# is checked again
+        // before it loads (scripts.cpp), so a server cannot get C# run by sending it without HELLO_CS.
+        env.cs = g_cfg.cs != "0" && !g_cfg.cs.empty() && csharpFor(g_cfg.cs, g_cfg.server);
+        env.csAllowed = []() { return g_cfg.cs != "0" && !g_cfg.cs.empty() && csharpFor(g_cfg.cs, g_cfg.server); };
+        env.csDir = runtimeDir("cs");
+        env.dotnetDir = runtimeDir("dotnet");
         scripts::init(env, g_dir);
     }
     // Voice starts once we are in a server that has it (voiceFollowServer).
