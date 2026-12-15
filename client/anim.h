@@ -257,7 +257,9 @@ constexpr uint8_t NODE_CONTROLS = 7;
 // weapon, f32 x y z where we are.
 constexpr uint8_t EVENT_MELEE = 5;
 
-enum : uint8_t { MB_DUCK = 1, MB_ENTERING = 2, MB_INJURED = 4 };
+// MB_CHUTE_OPEN (with M_PARACHUTE): the chute is open; without it, free fall. A receiver that does not know it reads
+// any parachute motion as free fall.
+enum : uint8_t { MB_DUCK = 1, MB_ENTERING = 2, MB_INJURED = 4, MB_CHUTE_OPEN = 8 };
 
 struct MotionNode {
     uint8_t motion = 0, bits = 0;

@@ -524,7 +524,7 @@ Optional `SNAPSHOT` tail `SNAP_ACK` (`u8 2`, `u32 upto`, `u32 mask`) rides after
 
 | Node | Name | Data | Feature |
 |---|---|---|---|
-| 14 | `ACTIVITY` | `u8 kind` (0 none, 1 scenario, 2 phone, 3 converse), `u32 scenario_hash`, `u16 target_net`, `u8 flags` | S5 (`ped_activity_sync`) |
+| 14 | `ACTIVITY` | `u8 kind` (0 none, 1 scenario, 2 phone, 3 converse), `u32 scenario_hash`, `u16 target_net`, `u8 flags` | S5 (`ped_activity_sync`). A player sends kind 1 while its ped is in a scenario, with the hash of the one a resource asked for (`TaskStartScenarioInPlaceHash`, `TaskStartScenarioAtPosition`), else 0; a receiver plays a non-zero hash on the copy while it lasts and leaves 0 alone |
 | 15 | `NPC_REACT` | `u8 reaction` (0..5 flinch/knockdown/hands_up/flee/cower), `u16 actor_net`, `u32 t` | S9 (`npc_reactions`) |
 | 16 | `TRAFFIC` | `u8 kind` (0 player, 1 driven, 2 parked), `u16 driver_npc_net` | S13–S16 (`traffic_sync`, `parked_sync`) |
 | 17 | `WANTED` | `u8 stars`, `u32 score`, `f32 x, y, z`, `u8 flags` | S17 (`wanted_sync`) |
@@ -533,6 +533,6 @@ Optional `SNAPSHOT` tail `SNAP_ACK` (`u8 2`, `u32 upto`, `u32 mask`) rides after
 | 20 | `PED_PROPS` | `u32 prop_model`, `u16 bone`, `u8 flags`, `u32 hair_hash` | S28 (`ped_props_sync`) |
 
 - `VEHSTATE` (`flags2` trailing byte) adds bits 1 `kHorn`, 2 `kEngineOn`, 3 `kSirenAudio`, 4 `kDoorsLocked`, 5 `kRadioKnown` (followed by `u32 radioStation`).
-- `MOTION` adds state 12 (`MOTION_PARACHUTE`, S31) and bit 2 (`MB_INJURED`, S29).
+- `MOTION` adds state 12 (`MOTION_PARACHUTE`, S31), bit 2 (`MB_INJURED`, S29) and, after 0.3.3-beta.6, bit 3 (`MB_CHUTE_OPEN`): with state 12, the chute is open; without it, free fall. A receiver that does not know the bit reads state 12 alone.
 - `EVENT_RELOAD` (8): `u64 weapon_hash` (S22).
 - `EVENT_PROJECTILE` (9): `u32 weapon_hash`, `f32 x, y, z`, `f32 vx, vy, vz` (S30).

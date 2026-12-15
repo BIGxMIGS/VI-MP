@@ -349,7 +349,10 @@ uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
     s.gait = flags & GAIT_MASK;
     anim::MotionNode m;
     m.motion = anim::motionOf(s);
-    if (g_cfg.parachuteSync && polishsync::isChuting()) m.motion = anim::M_PARACHUTE;
+    if (g_cfg.parachuteSync && polishsync::isChuting()) {
+        m.motion = anim::M_PARACHUTE;
+        if (polishsync::chuteOpen()) m.bits |= anim::MB_CHUTE_OPEN;
+    }
     if (flags & F_DUCK) m.bits |= anim::MB_DUCK;
     if (g_cfg.injuredWalkSync && polishsync::isInjured()) m.bits |= anim::MB_INJURED;
     if (!inVeh) {
@@ -430,6 +433,60 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         rm.follow.lastTask = 0;
         rm.follow.standing = false;
     };
+    // Parachute (parachute_sync): free fall is TASK_SKY_DIVE, the open chute TASK_PARACHUTE and
+    // FORCE_PED_TO_OPEN_PARACHUTE (polishsync.h). The task would fly the copy its own way: it is put at its pose every
+    // frame while it lasts. Landed (any other motion): its tasks are cleared and it walks again.
+    if (g_cfg.parachuteSync && m == anim::M_PARACHUTE && rm.stance != 1) {
+        uint8_t want = (rm.motionShown.bits & anim::MB_CHUTE_OPEN) ? 2 : 1;
+        if (rm.stance != 4 || rm.chute != want) {
+            if (!pedOrdersOk(rm.ped)) return false;
+            bb(id, want == 2 ? "chute-open" : "sky-dive");
+            if (polishsync::chute(rm.ped, want)) {
+                if (rm.stance != 4) clearTo(4, want == 2 ? "opens its parachute: TASK_PARACHUTE" : "free falls: TASK_SKY_DIVE");
+                else logf("stance: player %u (%s) opens its parachute: TASK_PARACHUTE", id, rm.name.c_str());
+                rm.chute = want;
+            } else {
+                return false;
+            }
+        }
+        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+        ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
+        return true;
+    }
+    if (rm.stance == 4) {
+        if (pedOrdersOk(rm.ped)) {
+            bb(id, "chute-end");
+            TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+        }
+        rm.chute = 0;
+        clearTo(0, "lands (parachute over)");
+        return false;
+    }
+    // A scenario a resource started on its player (ped_activity_sync, pedactivity.h): the same scenario where it
+    // stands, held while its player stays in it and does not move off.
+    uint32_t scen = g_cfg.pedActivitySync ? pedactivity::scenarioFor(id) : 0;
+    if (rm.stance == 5) {
+        if (scen && scen == rm.scenario && speed < 1.0f) return true;
+        if (pedOrdersOk(rm.ped)) {
+            bb(id, "scenario-end");
+            TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+        }
+        rm.scenario = 0;
+        clearTo(0, "scenario over");
+        return false;
+    }
+    if (scen && rm.stance == 0 && m <= anim::M_WALK && speed < 0.5f) {
+        if (!pedOrdersOk(rm.ped)) return false;
+        bb(id, "scenario");
+        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+        ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
+        if (!pedactivity::start(rm.ped, scen)) return false;
+        rm.scenario = scen;
+        char why[64];
+        std::snprintf(why, sizeof why, "scenario 0x%08X: TASK_START_SCENARIO_IN_PLACE_HASH", scen);
+        clearTo(5, why);
+        return true;
+    }
     // Down.
     if (rm.stance == 1) {
         if (downNow) return true;
