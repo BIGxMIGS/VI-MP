@@ -76,6 +76,9 @@ pub const MIN_RANGE: f32 = 50.0;
 pub const MAX_RANGE: f32 = 1000.0;
 pub const RANGE_HYSTERESIS: f32 = 50.0;
 pub const MAX_NAME: usize = 32;
+/// The most bytes of a server's whole name in an INFO_REPLY (`ServerInfo`): room for the 64 characters the
+/// masterlist keeps. Every other string, a player's name among them, stays at `MAX_NAME`.
+pub const MAX_SERVER_NAME: usize = 128;
 /// The most bytes of the whole reason of a REFUSE (`Msg::refuse_with_text`).
 pub const MAX_REFUSE_TEXT: usize = 512;
 /// The most bytes of data in one node or event.
@@ -470,10 +473,15 @@ impl W {
 
 /// A name cut to `MAX_NAME` bytes on a character boundary.
 pub fn clip(s: &str) -> &str {
-    if s.len() <= MAX_NAME {
+    clip_to(s, MAX_NAME)
+}
+
+/// `s` cut to `max` bytes on a character boundary.
+pub fn clip_to(s: &str, max: usize) -> &str {
+    if s.len() <= max {
         return s;
     }
-    let mut end = MAX_NAME;
+    let mut end = max;
     while !s.is_char_boundary(end) {
         end -= 1;
     }
@@ -1322,7 +1330,9 @@ pub fn read_info_request(b: &[u8]) -> Option<u64> {
 
 impl ServerInfo {
     /// INFO_REPLY: u64 t, u16 version, string name, u8 players, u8 max, u8 has spawn, then if so 4 × f32,
-    /// then u8 locked (older clients stop before it).
+    /// then u8 locked (older clients stop before it), then, only when the name is longer than `MAX_NAME`
+    /// bytes, u8 length and the whole name (at most `MAX_SERVER_NAME` bytes). The first name is still the
+    /// one cut to `MAX_NAME`: a client from before the whole name reads that and stops before the rest.
     pub fn encode(&self) -> Vec<u8> {
         let mut w = W::new(INFO_REPLY);
         w.u64(self.t);
@@ -1340,6 +1350,11 @@ impl ServerInfo {
             None => w.u8(0),
         }
         w.u8(self.locked as u8);
+        if self.name.len() > MAX_NAME {
+            let b = clip_to(&self.name, MAX_SERVER_NAME).as_bytes();
+            w.u8(b.len() as u8);
+            w.0.extend_from_slice(b);
+        }
         w.0
     }
 
@@ -1351,6 +1366,12 @@ impl ServerInfo {
         let (t, version, name, players, max) = (r.u64()?, r.u16()?, r.str()?, r.u8()?, r.u8()?);
         let spawn = if r.u8()? != 0 { Some([r.f32()?, r.f32()?, r.f32()?, r.f32()?]) } else { None };
         let locked = r.u8().unwrap_or(0) != 0;
+        // The whole name, if the server sent one: taken only if it is sound (longer than the short one, within
+        // the limit, UTF-8, and beginning as the short one does); else the short name stands.
+        let whole = r.u8().map(|n| n as usize).filter(|n| *n > name.len() && *n <= MAX_SERVER_NAME).and_then(|n| {
+            String::from_utf8(r.take(n)?.to_vec()).ok().filter(|w| w.starts_with(name.as_str()) && !w.chars().any(|c| c.is_control()))
+        });
+        let name = whole.unwrap_or(name);
         Some(ServerInfo { t, version, name, players, max, spawn, locked })
     }
 }
@@ -2088,6 +2109,36 @@ mod tests {
             assert_eq!(ServerInfo::decode(&old).map(|x| x.locked), Some(false));
         }
         assert_eq!(Msg::decode(&info_request(1)), None);
+    }
+
+    #[test]
+    fn server_info_carries_a_whole_name() {
+        let long = "Ultimate Roleplay | Serious RP, Voice+Text | UL-RP.COM";
+        assert!(long.len() > MAX_NAME);
+        let i = ServerInfo { t: 9, version: VERSION, name: long.into(), players: 1, max: 64, spawn: Some([1.0, 2.0, 3.0, 4.0]), locked: true };
+        let b = i.encode();
+        // A newer client reads the whole name, and the rest as before.
+        assert_eq!(ServerInfo::decode(&b), Some(i.clone()));
+        // The first name in the reply is the short one: what a client from before reads (it stops after locked).
+        let short = clip(long);
+        assert_eq!(b[3 + 8 + 2] as usize, short.len());
+        assert_eq!(&b[3 + 8 + 2 + 1..3 + 8 + 2 + 1 + short.len()], short.as_bytes());
+        let old = &b[..b.len() - 1 - long.len()];
+        assert_eq!(ServerInfo::decode(old).map(|x| (x.name, x.locked)), Some((short.to_string(), true)));
+        // A name that fits is sent once, as before.
+        let fits = ServerInfo { name: "Home".into(), ..i.clone() };
+        assert_eq!(fits.encode().len(), 3 + 8 + 2 + 1 + 4 + 2 + 1 + 16 + 1);
+        // Longer than the limit: cut on a character boundary, never in the middle of one.
+        let huge = ServerInfo { name: "é".repeat(100), ..i.clone() };
+        let got = ServerInfo::decode(&huge.encode()).unwrap().name;
+        assert_eq!(got, "é".repeat(MAX_SERVER_NAME / 2));
+        // A whole name cut short in transit, or one that is not the short name's continuation: the short one stands.
+        let cut = &b[..b.len() - 3];
+        assert_eq!(ServerInfo::decode(cut).map(|x| x.name), Some(short.to_string()));
+        let mut other = b.clone();
+        let at = other.len() - long.len();
+        other[at] = b'X';
+        assert_eq!(ServerInfo::decode(&other).map(|x| x.name), Some(short.to_string()));
     }
 
     #[test]
