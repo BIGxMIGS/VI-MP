@@ -111,10 +111,13 @@ Nothing else is contacted: no analytics, no telemetry, no crash reporting, no ac
   nobody connects to it from outside, and only the server's resources reach it. The `oxmysql` and `mysql-async`
   resources that come with VI:MP are VI:MP's own, small Lua over that file. They are not FiveM's packages and hold no
   connection string.
-- **A resource's SQL is kept to its tables** (`vimp_db_strict`, on by default, `server/src/db.rs`). It cannot open or
-  write other files (ATTACH, VACUUM INTO), use PRAGMAs but to read a table's shape, load extensions, or read another
-  resource's KVP. Several statements in one query are allowed only for a schema, so a query that pastes a player's
-  text (`'; DROP TABLE users; --`) fails. Parameters (`?`, `@name`) are never read as SQL.
+- **A resource's SQL stays inside the database** (`vimp_db_strict`, on by default, `server/src/db.rs`). It cannot
+  open or write other files (ATTACH, DETACH, VACUUM), load extensions, or read another resource's KVP (the
+  `vimp_kvp` table, and `PRAGMA writable_schema`, which would get around that).
+- **Resources are not kept apart inside the database.** They share every table, as on one MySQL database: any
+  resource can read or change another's. A query may hold several statements, so a resource that pastes a player's
+  text into its SQL (`'; DROP TABLE users; --`) is open to injection, as on FiveM. Parameters (`?`, `@name`) are
+  never read as SQL. Which resources to trust is the server owner's call.
 - **A resource is code with the server's rights**, as in FiveM: its Lua can read and write files and start
   programs on the machine. Install resources from people you trust, and read what a new one does.
 - **Admin rights by name or address**: `identifier.vimp:<name>` is whatever name a player types, and

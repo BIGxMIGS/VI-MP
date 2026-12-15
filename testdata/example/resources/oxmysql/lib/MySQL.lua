@@ -81,7 +81,10 @@ local function shaped(kind)
 			params, cb = args(params, cb)
 			local ok, r = pcall(fn, sql, params)
 			if not ok then
-				print(('^1[oxmysql] %s: %s^7'):format(kind, r))
+				-- As oxmysql: the error is printed and the callback is not called. With the query, so that a
+				-- callback that never comes is not a mystery.
+				local q = type(sql) == 'string' and sql:gsub('%s+', ' '):sub(1, 200) or tostring(sql)
+				print(('^1[oxmysql] %s failed, its callback will not run: %s\n  query: %s^7'):format(kind, r, q))
 				return nil
 			end
 			if cb then SetTimeout(0, function() cb(r) end) end
