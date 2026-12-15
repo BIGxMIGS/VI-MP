@@ -65,14 +65,19 @@ impl Family {
         }
     }
 
-    /// The program's file names (larp's forks that renamed it too).
-    fn exe_names(self) -> &'static [&'static str] {
+    /// The program's file names: those of every known build of the family ([`BUILDS`]).
+    fn exe_names(self) -> Vec<&'static str> {
+        BUILDS.iter().filter(|b| b.family == self).flat_map(|b| b.exes.iter().copied()).collect()
+    }
+
+    /// The family's name for people.
+    pub fn name(self) -> &'static str {
         match self {
-            Family::Larp => &["larp.exe", "vodka.exe", "minixs.exe"],
-            Family::Victory => &["victory.exe"],
-            Family::Bogdy => &["victory-amd.exe", "bogdy.exe"],
-            Family::Darner => &["darner.exe"],
-            Family::Custom => &[],
+            Family::Larp => "larp",
+            Family::Victory => "VIctory",
+            Family::Bogdy => "VIctory Bogdy",
+            Family::Darner => "Darner",
+            Family::Custom => "a custom layer",
         }
     }
 
@@ -92,6 +97,48 @@ impl Family {
     pub fn has_dlss_path(self) -> bool {
         matches!(self, Family::Larp | Family::Darner | Family::Bogdy)
     }
+}
+
+/// A known build ("port"): one row per build in [`BUILDS`]. A new port of a family VI:MP already knows is one row
+/// there and nothing else: the family says how it starts, where its mods and files go and which variables it
+/// reads. A port that is not in the table still plays when its program reads a family's `<PREFIX>DATA_DIR`
+/// ([`family_by_signature`]); the row only gives it its name and lets VI:MP find it by its file name.
+pub struct Build {
+    /// What people call it: "VODKA", "VIctory Raptor"...
+    pub name: &'static str,
+    pub family: Family,
+    /// Its program's file names, lower case. Empty for a port that kept its family's program name: it is then
+    /// told by its folder's name.
+    pub exes: &'static [&'static str],
+    /// Words in its folder's name (lower case): how a port that kept its family's program name is named, and
+    /// which folders the quick setup looks into on this PC.
+    pub words: &'static [&'static str],
+}
+
+/// Every build VI:MP knows by name. Ports that kept the program name of their family go before the family's own
+/// row (their folder name is what tells them apart).
+pub const BUILDS: &[Build] = &[
+    Build { name: "larp-amd", family: Family::Larp, exes: &[], words: &["larp-amd", "larp_amd"] },
+    Build { name: "GIMZZY", family: Family::Larp, exes: &[], words: &["gimzzy"] },
+    Build { name: "larp", family: Family::Larp, exes: &["larp.exe"], words: &["larp"] },
+    Build { name: "VODKA", family: Family::Larp, exes: &["vodka.exe"], words: &["vodka"] },
+    Build { name: "minixs", family: Family::Larp, exes: &["minixs.exe"], words: &["minixs"] },
+    Build { name: "VIctory Bogdy", family: Family::Bogdy, exes: &["victory-amd.exe", "bogdy.exe"], words: &["bogdy"] },
+    Build { name: "VIctory Raptor", family: Family::Victory, exes: &[], words: &["raptor"] },
+    Build { name: "VIcious Scarlett", family: Family::Victory, exes: &[], words: &["vicious"] },
+    Build { name: "VIctory", family: Family::Victory, exes: &["victory.exe"], words: &["victory"] },
+    Build { name: "Darner", family: Family::Darner, exes: &["darner.exe"], words: &["darner"] },
+];
+
+/// The known build a program of `family` in `root` is: a port named in the folder's name first (it kept the
+/// family's program name), else the one whose program it is.
+pub fn build_of(family: Family, exe: &Path, root: &Path) -> Option<&'static Build> {
+    let folder = root.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let program = exe.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let mine = || BUILDS.iter().filter(move |b| b.family == family);
+    mine()
+        .find(|b| b.exes.is_empty() && b.words.iter().any(|w| folder.contains(w)))
+        .or_else(|| mine().find(|b| b.exes.contains(&program.as_str())))
 }
 
 /// The layer VI:MP plays with.
@@ -182,10 +229,7 @@ fn root_of(exe: &Path) -> PathBuf {
 /// Which family a program is: by its file name, else by its signature.
 fn family_of_exe(exe: &Path) -> Option<Family> {
     let n = exe.file_name()?.to_string_lossy().to_ascii_lowercase();
-    [Family::Larp, Family::Bogdy, Family::Victory, Family::Darner]
-        .into_iter()
-        .find(|f| f.exe_names().contains(&n.as_str()))
-        .or_else(|| family_by_signature(exe))
+    BUILDS.iter().find(|b| b.exes.contains(&n.as_str())).map(|b| b.family).or_else(|| family_by_signature(exe))
 }
 
 /// Finds the layer in `path` (its folder, or its program): the family asked for, else the first that is there
@@ -279,11 +323,19 @@ impl Runtime {
         self.exe.file_stem().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_else(|| self.family.word().into())
     }
 
-    /// A short name for people: "larp · Larp", "vodka · vodka-win64", "victory · VIctory-Raptor".
+    /// The build's name for people: a known build's ("VODKA", "VIctory Raptor"), else its program's and family's
+    /// ("newfork (larp)") for a port VI:MP found by its signature.
+    pub fn build_name(&self) -> String {
+        match self.family {
+            Family::Custom => "custom".into(),
+            f => build_of(f, &self.exe, &self.root).map(|b| b.name.to_string()).unwrap_or_else(|| format!("{} ({})", self.variant(), f.name())),
+        }
+    }
+
+    /// A short name for people: "larp · Larp", "VODKA · vodka-win64", "VIctory Raptor · VIctory-Raptor".
     pub fn label(&self) -> String {
         let folder = self.root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| self.root.display().to_string());
-        let what = if self.family == Family::Custom { "custom".into() } else { self.variant() };
-        format!("{what} · {folder}")
+        format!("{} · {folder}", self.build_name())
     }
 
     /// The layer's own name for a setting (`DATA_DIR` -> `LARP_DATA_DIR`); None when it has no such variable.
@@ -628,6 +680,23 @@ mod tests {
     }
 
     #[test]
+    fn names_each_build() {
+        let name = |family, exe: &str, root: &str| build_of(family, Path::new(exe), Path::new(root)).map(|b| b.name);
+        assert_eq!(name(Family::Larp, "C:/G/Larp/bin/larp.exe", "C:/G/Larp"), Some("larp"));
+        assert_eq!(name(Family::Larp, "C:/G/larp-amd/bin/larp.exe", "C:/G/larp-amd"), Some("larp-amd"));
+        assert_eq!(name(Family::Larp, "C:/G/GIMZZY-larp/bin/larp.exe", "C:/G/GIMZZY-larp"), Some("GIMZZY"));
+        assert_eq!(name(Family::Larp, "C:/G/vodka-win64/vodka.exe", "C:/G/vodka-win64"), Some("VODKA"));
+        assert_eq!(name(Family::Victory, "C:/G/VIctory-Raptor/victory.exe", "C:/G/VIctory-Raptor"), Some("VIctory Raptor"));
+        assert_eq!(name(Family::Victory, "C:/G/VIctory/victory.exe", "C:/G/VIctory"), Some("VIctory"));
+        assert_eq!(name(Family::Bogdy, "C:/G/VIctory Bogdy/victory-amd.exe", "C:/G/VIctory Bogdy"), Some("VIctory Bogdy"));
+        assert_eq!(name(Family::Larp, "C:/G/x/newfork.exe", "C:/G/x"), None);
+        // Every program name belongs to one build only, so a program's name alone says its family.
+        let mut seen = std::collections::HashSet::new();
+        assert!(BUILDS.iter().flat_map(|b| b.exes.iter()).all(|e| seen.insert(*e)));
+        assert_eq!(Family::Larp.exe_names(), ["larp.exe", "vodka.exe", "minixs.exe"]);
+    }
+
+    #[test]
     fn finds_each_layout() {
         let larp = tmp("larp");
         std::fs::create_dir_all(larp.join("bin")).unwrap();
@@ -670,7 +739,7 @@ mod tests {
         assert_eq!(rt.family, Family::Larp);
         assert_eq!(rt.mods, vodka.join("mods"));
         assert!(!rt.loader);
-        assert!(rt.label().starts_with("vodka · "));
+        assert!(rt.label().starts_with("VODKA · "));
         assert_eq!(Runtime::open(&vodka.join("vodka.exe"), None, None, None).unwrap().root, vodka);
         let _ = std::fs::remove_dir_all(&vodka);
 
