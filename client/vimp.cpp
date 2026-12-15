@@ -5259,6 +5259,7 @@ void drawDebug(Ped me, uint64_t now) {
     if (worldToScreen(head, sx, sy)) drawText("YO", sx, sy, 0.022f, 0x40FFFFFFu, 1);
 }
 
+#include "gfx.h"
 #include "ui.h"
 #include "drops.h"
 

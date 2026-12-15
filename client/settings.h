@@ -299,6 +299,9 @@ std::vector<Opt>& opts() {
                        &g_cfg.debug, [](bool on) { if (on) g_debugShown = true; }));
     o.push_back(number("tag_range", "Interface", "Name tag distance", "Players further away get no tag.", &ui::s.tagRange,
                        numbers({50, 100, 150, 250, 500}, metresLabel)));
+    o.push_back(toggle("native_tags", "Interface", "Native name tags (test)",
+                       "Names drawn by the game's own interface, inside its picture. Game build 1.0.2.1 only; else as before.",
+                       &ui::s.nativeTags));
     o.push_back(number("tag_lead_ms", "Interface", "Name tag timing",
                        "Turn the camera: if the tags trail their players, raise it; if they run ahead, lower it.",
                        &ui::s.leadMs, numbers({-100, -67, -33, 0, 17, 33, 50, 67, 100, 133}, msLabel)));
