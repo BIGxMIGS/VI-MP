@@ -4019,7 +4019,7 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     // pose and drops onto its wheels, and its rotation is written only when it is off by more than 2 degrees.
     bool wheels = vh::invoke<BOOL>(0xD69AB11FF2A2EE6Aull, rm.ped) != 0;  // IS_VEHICLE_ON_ALL_WHEELS
     float curAgl = ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(rm.ped, FALSE);
-    if (wheels && curAgl >= 0.35f && curAgl <= 1.5f) {
+    if (wheels && curAgl >= 0.20f && curAgl <= 1.5f) {
         rm.carRideH = rm.carRideH > 0.0f ? rm.carRideH * 0.9f + curAgl * 0.1f : curAgl;
     }
     if (rm.carBoat < 0) rm.carBoat = vh::invoke<BOOL>(0xA48BC4EA86630383ull, static_cast<uint32_t>(modelOf(rm.ped))) ? 1 : 0;  // IS_THIS_MODEL_A_BOAT
@@ -4033,17 +4033,16 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
 
     bool snap = !rm.carPlaced || errH > g_cfg.carSnap || std::fabs(dz) > 3.0f;
     if (snap) {
-        // car_snap_lift (standing) and car_snap_lift_moving: keep above local ground + ride clearance so snapping
-        // never buries the car's wheels or chassis into the pavement, nor drops it from 30 cm when ground Z is known.
+        // car_snap_lift (standing) and car_snap_lift_moving: keep above local ground without lifting low cars
+        // to 0.78 m or hovering standing cars 0.30 m above elevated props.
         bool moving = poseHoriz > 2.0f;
-        float lift = moving ? g_cfg.carSnapLiftMoving : g_cfg.carSnapLift;
-        float placeZ = p.pos[2] + lift;
+        float wantLift = moving ? g_cfg.carSnapLiftMoving : std::min(g_cfg.carSnapLift, 0.05f);
+        float placeZ = p.pos[2] + wantLift;
         if (!isBoat) {
             float gz = 0.0f;
             if (guardedGroundZ(p.pos[0], p.pos[1], p.pos[2] + 2.0f, gz) && std::fabs(p.pos[2] - gz) < 2.0f) {
-                float rideMin = rm.carRideH > 0.0f ? rm.carRideH : 0.78f;
-                float wantLift = moving ? g_cfg.carSnapLiftMoving : 0.04f;
-                placeZ = std::max(p.pos[2] + wantLift, gz + rideMin + (moving ? 0.02f : 0.04f));
+                float rideMin = rm.carRideH > 0.0f ? rm.carRideH : 0.22f;
+                placeZ = std::max(placeZ, gz + rideMin + (moving ? 0.02f : 0.04f));
             }
         }
         ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], placeZ), FALSE, FALSE, FALSE, -1.0f);
@@ -4055,6 +4054,7 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
         rm.carStill = false;
     }
     bool rotOff = true, pitchRollLarge = std::fabs(p.rot[0]) >= 0.35f || std::fabs(p.rot[1]) >= 0.35f;
+    bool rampTilt = std::fabs(p.rot[0]) >= 0.04f || std::fabs(p.rot[1]) >= 0.04f;
     Vector3 rRot{};
     float rotScale = g_cfg.carRot == 1 ? 57.29578f : 1.0f;
     if (g_cfg.carRot != 2) rRot = vh::invoke<Vector3>(0x3CD34B701F635079ull, rm.ped, 2);  // GET_ENTITY_ROTATION
@@ -4064,9 +4064,8 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
             float d = std::fmod(std::fabs(a - b), full);
             return std::min(d, full - d) > lim;
         };
-        if (grounded && !pitchRollLarge) {
-            // While tires are on our terrain and the remote isn't steeply pitched/rolled (flip/wheelie/ramp),
-            // compare SET_ENTITY_HEADING's own heading against p.heading so road pitch/roll won't skew Euler yaw.
+        if (grounded && !pitchRollLarge && !rampTilt) {
+            // Flat grounded turns: compare yaw with GET_ENTITY_HEADING so minor suspension roll won't skew Euler yaw.
             float limRad = 2.0f / 57.29578f;
             float d = std::fmod(std::fabs(ENTITY::GET_ENTITY_HEADING(rm.ped) - p.heading), 6.2831853f);
             rotOff = std::min(d, 6.2831853f - d) > limRad;
@@ -4082,17 +4081,21 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     if (g_cfg.carRot == 2) {
         setHeadingRad(p.heading);
     } else if (rotOff) {
-        if (grounded && !snap && !pitchRollLarge) {
+        bool localTilted = std::fabs(rRot.x) >= 0.04f || std::fabs(rRot.y) >= 0.04f;
+        if (grounded && !snap && !pitchRollLarge && !rampTilt && !localTilted) {
             setHeadingRad(p.heading);
         } else {
-            vh::invoke<void>(0x0121BBE16337CEB2ull, rm.ped, vec(p.rot[0] * rotScale, p.rot[1] * rotScale, p.heading * rotScale), 2,
+            // Preserve local suspension tilt on bumps when pose is flat; apply pose ramp/stunt pitch & roll otherwise.
+            float setPitch = (grounded && !snap && !pitchRollLarge && !rampTilt) ? rRot.x : p.rot[0] * rotScale;
+            float setRoll = (grounded && !snap && !pitchRollLarge && !rampTilt) ? rRot.y : p.rot[1] * rotScale;
+            vh::invoke<void>(0x0121BBE16337CEB2ull, rm.ped, vec(setPitch, setRoll, p.heading * rotScale), 2,
                              TRUE);  // SET_ENTITY_ROTATION
         }
         ++rm.car.rotSet;
     }
-    // At rest: in under 0.3 m/s and 0.3 m across (and settled near wheels/pose height when grounded), out over 0.6 m/s or 0.6 m.
+    // At rest: in under 0.3 m/s and 0.3 m across (and settled near wheels or pose height), out over 0.6 m/s or 0.6 m.
     float rideMax = (rm.carRideH > 0.0f ? rm.carRideH : 0.82f) + 0.14f;
-    bool settled = isBoat || !nearGround || wheels || curAgl <= rideMax || std::fabs(dz) < 0.15f;
+    bool settled = isBoat || wheels || std::fabs(dz) < 0.15f || (nearGround && curAgl <= rideMax);
     bool stillBoundIn = grounded ? (settled && errH < 0.3f && std::fabs(dz) < 1.2f) : (err < 0.3f);
     bool stillBoundOut = grounded ? (errH < 0.6f && std::fabs(dz) < 1.5f) : (err < 0.6f);
     if (snap) rm.carStill = false;
@@ -4113,8 +4116,9 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
             rm.carAirSince = 0;
             // Let suspension & gravity handle vertical motion naturally so tires stay planted without hopping or sinking.
             vz = ownZ;
-            // Safety: if somehow pushed slightly below resting clearance while pose is higher, gently lift out only.
-            if (curAgl >= 0.0f && curAgl < 0.50f && dz > 0.15f) vz = std::max(vz, std::min(dz * 2.0f, 1.5f));
+            // Safety: if somehow pushed well below resting clearance while pose is higher, gently lift out only.
+            float tooLow = rm.carRideH > 0.0f ? rm.carRideH * 0.6f : 0.18f;
+            if (curAgl >= 0.0f && curAgl < tooLow && dz > 0.15f) vz = std::max(vz, std::min(dz * 2.0f, 1.5f));
             // Allow optional car_lift upward only if configured above 0 and wheels are on ground below a higher pose
             // (never drive vz downward into pavement).
             if (g_cfg.carLift > 0.0f && wheels && dz > 0.15f && dz <= 1.0f) vz += std::clamp(dz * g_cfg.carLift, 0.0f, 1.0f);
