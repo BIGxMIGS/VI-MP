@@ -178,6 +178,10 @@ restricted and are also available from the server console. Moderation is off by 
 through `SetConvar` takes effect without restarting the resource. Turning it off prevents new mute requests but keeps
 existing ones until `/unmute` or disconnect. A resource restart does not clear them. Actions are logged with
 actor and target IDs. The admin resource registers both command names even while moderation is off.
+If several connected players have the same case-insensitive name, use the numeric player ID.
+**Do not enable moderation until the server includes and has verified the ACE fix from
+[VI-MP/VI-MP#106](https://github.com/VI-MP/VI-MP/pull/106).** Without that fix, an allow on one
+player principal can override a deny on another; stable 0.3.1 has this bug.
 
 **Per-server keys.** Players who use them keep their `license:`, and a key taken from another server cannot be used
 to be them on yours. There is nothing to set up. `license_links`, `license_link` and `license_unlink` help a player

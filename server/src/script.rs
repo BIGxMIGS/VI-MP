@@ -1543,6 +1543,9 @@ mod tests {
         assert!(rt.command("add_principal identifier.license:aa group.admin", 0));
         rt.player_joined(1, "Ana", "127.0.0.1:1", Some("aa"));
         rt.player_joined(2, "Bo", "127.0.0.1:2", Some("bb"));
+        rt.player_joined(3, "BO", "127.0.0.1:3", Some("cc"));
+        rt.player_joined(4, "Bonnie", "127.0.0.1:4", Some("dd"));
+        rt.player_joined(5, "Bonnie Jr", "127.0.0.1:5", Some("ee"));
         rt.take_out();
 
         assert!(rt.command("mute 2", 1));
@@ -1558,6 +1561,18 @@ mod tests {
         assert!(out.iter().any(|o| matches!(o, Out::Chat { target: 2, line } if line.contains("Access denied"))));
         assert!(rt.command("mute 2", 1));
         assert!(rt.take_out().iter().any(|o| matches!(o, Out::CommunicationMuted { id: 2, muted: true, actor: Some(1) })));
+        assert!(rt.command("mute bo", 1));
+        let out = rt.take_out();
+        assert!(!out.iter().any(|o| matches!(o, Out::CommunicationMuted { .. })));
+        assert!(out.iter().any(|o| matches!(o, Out::ClientEvent { args, .. } if String::from_utf8_lossy(args).contains("more than one player is named bo; use an id"))));
+        assert!(rt.command("unmute bo", 1));
+        assert!(!rt.take_out().iter().any(|o| matches!(o, Out::CommunicationMuted { .. })));
+        assert!(rt.command("mute bon", 1));
+        assert!(!rt.take_out().iter().any(|o| matches!(o, Out::CommunicationMuted { .. })));
+        assert!(rt.command("mute bonnie", 1));
+        assert!(rt.take_out().iter().any(|o| matches!(o, Out::CommunicationMuted { id: 4, muted: true, actor: Some(1) })));
+        assert!(rt.command("mute bonnie j", 1));
+        assert!(rt.take_out().iter().any(|o| matches!(o, Out::CommunicationMuted { id: 5, muted: true, actor: Some(1) })));
         assert!(rt.command("apimute", 0));
         assert!(rt.take_out().iter().any(|o| matches!(o, Out::CommunicationMuted { id: 2, muted: true, actor: None })));
         assert!(rt.command("modoff", 0));
@@ -1586,6 +1601,26 @@ mod tests {
         std::fs::remove_file(root.join("driver").join("fxmanifest.lua")).unwrap();
         std::fs::remove_dir(root.join("driver")).unwrap();
         std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires ACE deny precedence fix from VI-MP/VI-MP#106; enable after it is merged"]
+    fn communication_moderation_honors_cross_principal_denies() {
+        let admin_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources/admin");
+        let admin = Resource::load("admin", &admin_dir).unwrap();
+        let mut rt = Runtime::new([("vimp_admin_moderation".into(), ("1".into(), false))].into_iter().collect());
+        rt.start(&admin).unwrap();
+        rt.player_joined(1, "Ana", "127.0.0.1:1", Some("aa"));
+        rt.player_joined(2, "Bo", "127.0.0.1:2", Some("bb"));
+        for cmd in ["mute", "unmute"] {
+            assert!(rt.command(&format!("add_ace player.1 command.{cmd} deny"), 0));
+            assert!(rt.command(&format!("add_ace identifier.license:aa command.{cmd} allow"), 0));
+            rt.take_out();
+            assert!(rt.command(&format!("{cmd} 2"), 1));
+            let out = rt.take_out();
+            assert!(out.iter().any(|o| matches!(o, Out::Chat { target: 1, line } if line.contains("Access denied"))), "{out:?}");
+            assert!(!out.iter().any(|o| matches!(o, Out::CommunicationMuted { .. })));
+        }
     }
 
     #[test]
