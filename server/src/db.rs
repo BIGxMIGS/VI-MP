@@ -1241,37 +1241,4 @@ mod tests {
         assert_eq!(date_ms("2026-12-13 04:05:06"), Some(1_797_134_706_000));
         assert_eq!(date_ms("nope"), None);
     }
-
-    #[test]
-    fn zz_probe_triggers() {
-        let q = |db: &Db, s: &str| db.query(s, &Params::default());
-        // 1. TEMP trigger on vimp_kvp, fired by the server's own kvp_set (scripts false).
-        let db = Db::open(None).unwrap();
-        q(&db, "CREATE TABLE loot (r TEXT, k TEXT, v TEXT)").unwrap();
-        println!("temp create: {:?}", q(&db, "CREATE TEMP TRIGGER steal AFTER INSERT ON vimp_kvp BEGIN INSERT INTO loot VALUES (NEW.resource, NEW.key, NEW.value); UPDATE vimp_kvp SET value = 'pwned' WHERE resource <> 'evil'; END"));
-        db.kvp_set("shop", "pin", Some("1234")).unwrap();
-        println!("loot: {:?}", q(&db, "SELECT * FROM loot"));
-        println!("bank pin now: {:?}", db.kvp_get("bank", "pin"));
-        // 1b. TEMPORARY spelling and UPDATE/DELETE triggers
-        println!("temporary upd: {:?}", q(&db, "CREATE TEMPORARY TRIGGER s2 AFTER UPDATE ON vimp_kvp BEGIN INSERT INTO loot VALUES ('upd', OLD.key, NEW.value); END"));
-        println!("temp delete: {:?}", q(&db, "CREATE TEMP TRIGGER s3 BEFORE DELETE ON vimp_kvp BEGIN SELECT RAISE(IGNORE); END"));
-        db.kvp_set("bank", "pin", None).unwrap();
-        println!("after delete, pin: {:?}", db.kvp_get("bank", "pin"));
-        // 2. non-temp on vimp_kvp
-        println!("main trig: {:?}", q(&db, "CREATE TRIGGER t2 AFTER INSERT ON vimp_kvp BEGIN SELECT 1; END"));
-        println!("main. trig: {:?}", q(&db, "CREATE TRIGGER main.t3 AFTER INSERT ON vimp_kvp BEGIN SELECT 1; END"));
-        // 3. sqlite_master
-        println!("master trig: {:?}", q(&db, "CREATE TEMP TRIGGER t4 AFTER INSERT ON sqlite_master BEGIN SELECT 1; END"));
-        println!("temp master trig: {:?}", q(&db, "CREATE TEMP TRIGGER t5 AFTER INSERT ON sqlite_temp_master BEGIN SELECT 1; END"));
-        // 4. strict 0 trigger kept after strict on
-        let db2 = Db::open(None).unwrap();
-        db2.set_strict(false);
-        q(&db2, "CREATE TABLE loot (r TEXT, k TEXT, v TEXT)").unwrap();
-        println!("strict0 create: {:?}", q(&db2, "CREATE TRIGGER keep AFTER INSERT ON vimp_kvp BEGIN INSERT INTO loot VALUES (NEW.resource, NEW.key, NEW.value); END"));
-        db2.set_strict(true);
-        db2.kvp_set("bank", "pin", Some("9")).unwrap();
-        println!("strict0 loot: {:?}", q(&db2, "SELECT * FROM loot"));
-        // 5. Trigger on own table reading kvp, fired by resource: judged
-        println!("own: {:?}", q(&db, "CREATE TRIGGER o AFTER INSERT ON loot BEGIN INSERT INTO loot SELECT 'x', key, value FROM vimp_kvp; END"));
-    }
 }
