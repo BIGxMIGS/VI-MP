@@ -243,6 +243,7 @@ struct Settings {
     bool pointSync = false;                  // point_sync=1: point_key held on foot points, and the others see it
     int pointKey = 'B';                      // point_key: the key held to point (none: off)
     // What a player wears, between games (outfitsync.h).
+    bool outfitEdit = false;                 // experimental local wardrobe edits
     bool outfitSync = true;                  // outfit_sync=0: our clothes are not sent, copies not dressed
     int outfitBody = 1;                      // outfit_body: 1 the copy's body first, items with a slot; 2 also fit; 0 all
     bool outfitAllow = true;                 // outfit_allow=0: the game's list of allowed bodies is left alone
@@ -1084,6 +1085,7 @@ void loadSettings() {
     g_cfg.gadgetSync = iniString("gadget_sync", "0") == "1";
     g_cfg.pointSync = iniString("point_sync", "0") == "1";
     g_cfg.pointKey = keyByName(iniString("point_key", "B"));
+    g_cfg.outfitEdit = iniString("outfit_edit", "0") == "1";
     g_cfg.outfitSync = iniString("outfit_sync", "1") != "0";
     g_cfg.outfitBody = std::clamp(std::atoi(iniString("outfit_body", "1").c_str()), 0, 2);
     g_cfg.outfitAllow = iniString("outfit_allow", "1") != "0";
@@ -8095,6 +8097,29 @@ void scriptMain() {
             const bool ok = ometa::dressPed(me, l, &why);
             logf("outfit: a resource dressed us in %zu items: %s", l.size(), ok ? "asked" : why);
             return ok ? 1 : 0;
+        };
+        env.replaceOutfitItem = [](uint32_t hash, uint32_t variant) -> const char* {
+            if (!g_cfg.outfitEdit) return "disabled";
+            if (!osync::on() || !osync::g_body || !ometa::ready()) return "not available";
+            static uint64_t nextEdit = 0;
+            const auto now = GetTickCount64();
+            if (now < nextEdit) return "busy";
+            Ped me = PLAYER::PLAYER_PED_ID();
+            if (!me.valid() || !osync::hasClothes(me)) return "no clothing component";
+            const uint32_t slot = osync::nSlot(hash);
+            if (!slot) return "unknown item";
+            outfit::List body, worn;
+            uint32_t h = 0;
+            if (!osync::nCreate(h)) return "no outfit handle";
+            const bool captured = osync::nBody(me, h) && osync::items(h, body);
+            osync::nRelease(h);
+            if (!captured || !osync::wears(me, worn)) return "capture failed";
+            for (auto& item : body) item.cat = osync::nSlot(item.hash);
+            for (auto& item : worn) item.cat = osync::nSlot(item.hash);
+            if (const char* error = outfit::replaceWornItem(body, worn, {hash, variant, slot})) return error;
+            const char* why = "";
+            nextEdit = now + 1500;
+            return ometa::dressPed(me, worn, &why, true) ? nullptr : why;
         };
         env.myOutfit = []() {
             std::vector<std::array<uint32_t, 3>> v;

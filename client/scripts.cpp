@@ -1642,6 +1642,19 @@ int h_player_model_state(lua_State* L) {
     lua_pushinteger(L, g_env.playerModelState ? g_env.playerModelState() : 0);
     return 1;
 }
+int h_replace_outfit_item(lua_State* L) {
+    const lua_Integer hash = luaL_checkinteger(L, 1);
+    const lua_Integer variant = luaL_optinteger(L, 2, 0);
+    luaL_argcheck(L, hash > 0 && hash <= UINT32_MAX, 1, "expected nonzero uint32");
+    luaL_argcheck(L, variant >= 0 && variant <= UINT32_MAX, 2, "expected uint32");
+    const char* reason = g_env.replaceOutfitItem
+        ? g_env.replaceOutfitItem(static_cast<uint32_t>(hash), static_cast<uint32_t>(variant))
+        : "not available";
+    lua_pushboolean(L, !reason);
+    if (!reason) return 1;
+    lua_pushstring(L, reason);
+    return 2;
+}
 // SetPlayerOutfit({item, ...}): each an item hash, a number or "0x..." text; at most 64 (outfit.h's kMax).
 int h_set_player_outfit(lua_State* L) {
     luaL_checktype(L, 1, LUA_TTABLE);
@@ -1877,6 +1890,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"nui_message", h_nui_message}, {"nui_focus", h_nui_focus}, {"nui_keep_input", h_nui_keep_input},
         {"nui_is_focused", h_nui_is_focused}, {"nui_is_keeping_input", h_nui_is_keeping_input},
         {"nui_cursor_pos", h_nui_cursor_pos}, {"nui_set_cursor", h_nui_set_cursor}, {"nui_reply", h_nui_reply},
+        {"replace_outfit_item", h_replace_outfit_item},
         {"nui_has_page", h_nui_has_page}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"set_player_outfit", h_set_player_outfit}, {"get_player_outfit", h_get_player_outfit}, {"spawn_result", h_spawn_result},
         {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model},
         {"set_player_model", h_set_player_model}, {"player_model_state", h_player_model_state}, {"rt_ref", h_rt_ref},

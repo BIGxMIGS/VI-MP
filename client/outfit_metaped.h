@@ -110,8 +110,8 @@ int dressAt(uint64_t ped, const uint32_t* refs, uint32_t count, int* step) {
     }
 }
 
-// Dress `p` from item hashes (style 0 each), the same path Kerosene uses for NPC / wardrobe looks.
-bool dressPed(Ped p, const outfit::List& items, const char** why) {
+// Keep the existing style-zero behaviour unless the caller supplies captured variants.
+bool dressPed(Ped p, const outfit::List& items, const char** why, bool variants = false) {
     static const char* kStep[] = {"no ped slot", "no look inventory", "inventory not tied to ped", "fill", "build not started", "started"};
     if (!ready()) {
         if (why) *why = "metaped path off";
@@ -129,7 +129,7 @@ bool dressPed(Ped p, const outfit::List& items, const char** why) {
     std::vector<uint32_t> refs;
     for (const outfit::Item& it : items) {
         refs.push_back(it.hash);
-        refs.push_back(0u);
+        refs.push_back(variants ? it.variant : 0u);
     }
     int step = 0;
     const int r = dressAt(ped, refs.empty() ? nullptr : refs.data(), uint32_t(items.size()), &step);

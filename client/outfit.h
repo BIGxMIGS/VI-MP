@@ -110,6 +110,37 @@ struct Item {
 };
 using List = std::vector<Item>;
 
+// Inputs have their categories resolved locally. Preserve worn order and variants,
+// adding missing base layers only where the capture has no item in that slot.
+inline const char* replaceWornItem(const List& body, List& worn, Item next) {
+    if (body.empty() || worn.empty() || !next.hash || !next.cat) return "incomplete outfit";
+    if (body.size() > kMax || worn.size() > kMax) return "outfit too large";
+    size_t index = worn.size();
+    for (size_t i = 0; i < worn.size(); ++i) {
+        if (!worn[i].hash || !worn[i].cat) return "unknown worn slot";
+        if (worn[i].cat != next.cat) continue;
+        if (index != worn.size()) return "ambiguous slot";
+        index = i;
+    }
+    if (index == worn.size()) return "slot not worn";
+    List missing;
+    for (const Item& base : body) {
+        if (!base.hash || !base.cat) return "unknown body slot";
+        if (base.cat == next.cat) return "body slot";
+        bool present = false;
+        for (const Item& item : worn) {
+            if (item.cat != base.cat) continue;
+            if (!item.samePiece(base)) return "conflicting body layer";
+            present = true;
+        }
+        if (!present) missing.push_back(base);
+    }
+    if (missing.size() + worn.size() > kMax) return "outfit too large";
+    worn[index] = next;
+    worn.insert(worn.begin(), missing.begin(), missing.end());
+    return nullptr;
+}
+
 // FNV-1a of the list (its order counts), never 0: says whether two lists are the same, and ties the parts together.
 inline uint32_t fold(const List& l) {
     uint32_t h = 2166136261u;
