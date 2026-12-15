@@ -154,6 +154,12 @@ pub struct Config {
     /// PER_PACKET poses), not one per pose. With 32 players a client got ~640 datagrams a second, the server ~20 000;
     /// 10 ms: at most ~100 a second per client, and no wait at all with a few players. 0: each at once.
     pub relay_batch_ms: u64,
+    /// vimp_distance_rates (on by default): a player is sent fewer poses of what is far from it, as GTA V's update
+    /// levels do: every pose within 50 m, 20 a second to 150 m, 10 to 300 m, 5 past it (`entities::rate_interval_ms`),
+    /// but every one of what it aims at. Off: every pose to everyone who sees the entity, as up to 0.3.3-beta.3.
+    pub distance_rates: bool,
+    /// vimp_distance_rates_vehicles (off by default): the same for vehicles; off, a vehicle's poses all go, as before.
+    pub distance_rates_vehicles: bool,
     /// vimp_npc_sync (on by default): players whose game says HELLO_NPCS share the game's own people near them
     /// (ENTITY_PED claims) and see the others'. Off: no answer to HELLO_NPCS, so no one shares any.
     pub npc_sync: bool,
@@ -245,6 +251,8 @@ impl Default for Config {
             server_log_total_mb: 500,
             relay_instant: true,
             relay_batch_ms: 10,
+            distance_rates: true,
+            distance_rates_vehicles: false,
             recv_batch: 64,
             min_client: None,
             server_keys: true,
@@ -619,6 +627,12 @@ pub struct Core {
     /// was last sent a batch; and the soonest batch.
     relay_out: HashMap<u16, (Vec<Moved>, u64)>,
     relay_last: HashMap<u16, u64>,
+    /// Distance rates: (player, entity) -> when the next pose of that entity is due to that player (shared clock).
+    rate_next: HashMap<(u16, u16), u32>,
+    /// Poses relayed and held back by distance rates, for the minute's `rates:` line.
+    rate_sent: u64,
+    rate_held: u64,
+    rate_log_at: u64,
     relay_due: Option<u64>,
     /// Lines for the console, for the caller to take.
     pub log: Vec<String>,
@@ -729,6 +743,10 @@ impl Core {
             out: Vec::new(),
             relay_out: HashMap::new(),
             relay_last: HashMap::new(),
+            rate_next: HashMap::new(),
+            rate_sent: 0,
+            rate_held: 0,
+            rate_log_at: 0,
             relay_due: None,
             log: Vec::new(),
             client_resources: Vec::new(),
@@ -1436,6 +1454,7 @@ impl Core {
                 e.fresh_since_tick = true;
                 e.relayed = instant;
                 e.pose = Some((t, pose));
+                let kind = e.kind;
 
                 if reported {
                     let what = if e.kind == ENTITY_PED { "npc" } else { "vehicle" };
@@ -1454,6 +1473,11 @@ impl Core {
                         self.players.iter().filter(|(&i, p)| i != id && p.sees.contains(&net)).map(|(&i, _)| i).collect();
                     let batch = self.cfg.relay_batch_ms;
                     for i in to {
+                        // Distance rates: fewer of a far one's poses (a pose held back goes at no tick either: the
+                        // entity counts as relayed). The receiver's playback measures each sender's interval itself.
+                        if !self.rate_goes(i, net, kind, t, &pose) {
+                            continue;
+                        }
                         let due = self.relay_last.get(&i).map_or(now, |&l| (l + batch).max(now));
                         let q = self.relay_out.entry(i).or_insert_with(|| (Vec::new(), due));
                         // Older poses of the same entity still waiting go too, oldest first (at most FRESH_KEPT of
@@ -1528,6 +1552,36 @@ impl Core {
         if self.relay_due.is_some_and(|d| now >= d) {
             self.flush_relay(now);
         }
+    }
+
+    /// Distance rates: whether this pose of `net` (taken at `t`) goes on to player `to`.
+    fn rate_goes(&mut self, to: u16, net: u16, kind: u8, t: u32, pose: &Pose) -> bool {
+        if !self.cfg.distance_rates || (kind == ENTITY_VEHICLE && !self.cfg.distance_rates_vehicles) {
+            return true;
+        }
+        let Some(me) = self.entities.get(&to) else { return true };
+        let Some((_, my)) = me.pose else { return true };
+        let mut every = entities::rate_interval_ms(my.dist2(pose));
+        // What it aims at (its WEAPON node: aiming, and the point within 12 m of this one) comes in full.
+        if every > 0 && me.nodes.get(&NODE_WEAPON).and_then(|(_, d)| sync::aim_point(d)).is_some_and(|a| {
+            let d = [a[0] - pose.pos[0], a[1] - pose.pos[1], a[2] - pose.pos[2]];
+            d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= 12.0 * 12.0
+        }) {
+            every = 0;
+        }
+        if every == 0 {
+            self.rate_next.remove(&(to, net));
+            self.rate_sent += 1;
+            return true;
+        }
+        let (go, next) = entities::rate_due(self.rate_next.get(&(to, net)).copied(), t, every);
+        self.rate_next.insert((to, net), next);
+        if go {
+            self.rate_sent += 1;
+        } else {
+            self.rate_held += 1;
+        }
+        go
     }
 
     fn flush_relay(&mut self, now: u64) {
@@ -2679,6 +2733,7 @@ impl Core {
         self.sync.forget(id);
         self.drops.forget(id);
         self.world_objects.forget(id);
+        self.rate_next.retain(|&(to, net), _| to != id && net != id);
         self.log.push(format!("leave: {} (id {id}): {why}", p.name));
         self.roster_news();
         self.script_in.push(ScriptIn::Dropped { id, reason: why.to_string() });
@@ -3150,6 +3205,17 @@ impl Core {
             self.explosions_logged = e;
             self.log.push(format!("explosions: {} told, {} the same one from another game, {} refused (so far)", e.0, e.1, e.2));
         }
+        if self.cfg.distance_rates && now.saturating_sub(self.rate_log_at) >= 60_000 {
+            self.rate_log_at = now;
+            let (sent, held) = (std::mem::take(&mut self.rate_sent), std::mem::take(&mut self.rate_held));
+            if held > 0 {
+                let all = (sent + held).max(1);
+                self.log.push(format!(
+                    "rates: {sent} poses went on, {held} of far entities held back ({}% fewer) in the last minute",
+                    held * 100 / all
+                ));
+            }
+        }
         let o = (self.world_objects.accepted, self.world_objects.deduped, self.world_objects.refused);
         if now.saturating_sub(self.objects_log_at) >= 60_000 && o != self.objects_logged {
             self.objects_log_at = now;
@@ -3234,6 +3300,7 @@ impl Core {
             }
             for &net in p.sees.difference(&sees) {
                 p.tx.push(Item::Gone { net });
+                self.rate_next.remove(&(id, net));
                 p.quant_confirmed.remove(&net);
                 p.prio.forget(net);
                 if self.entities.get(&net).is_some_and(|e| e.kind == ENTITY_PLAYER) {
