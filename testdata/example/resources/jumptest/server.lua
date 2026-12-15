@@ -66,7 +66,7 @@ local function start(tester, args)
     local styles = {}
     for _, a in ipairs(args) do
         local n = tonumber(a)
-        if n and n >= 0 and n <= 16 then styles[#styles + 1] = math.floor(n) end
+        if n and n >= 0 and n <= 18 then styles[#styles + 1] = math.floor(n) end
     end
     if #styles == 0 then styles = DEFAULT_STYLES end
     if run then finish('started again') end
