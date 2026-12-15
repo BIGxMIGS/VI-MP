@@ -2380,7 +2380,7 @@ mod pvp {
 fn hardcap_refuses_past_sv_maxclients() {
     use vimp_server::resources::Resource;
     use vimp_server::script::Runtime;
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources/hardcap");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../server-data/resources/hardcap");
     let mut w = World::new(Conditions::PERFECT, 29);
     w.core.ask_before_joining(true);
     let mut rt = Runtime::new(std::collections::HashMap::from([("sv_maxclients".to_string(), ("1".to_string(), false))]));
@@ -2410,7 +2410,7 @@ fn hardcap_refuses_past_sv_maxclients() {
 fn sessionmanager_lists_who_is_in() {
     use vimp_server::resources::Resource;
     use vimp_server::script::{Out, Runtime};
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources/sessionmanager");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../server-data/resources/sessionmanager");
     let mut rt = Runtime::new(Default::default());
     rt.start(&Resource::load("sessionmanager", &dir).unwrap()).unwrap();
     let said = |rt: &mut Runtime| {
@@ -2436,7 +2436,7 @@ fn chat_and_pvp_resources_and_the_features_they_turn_on() {
     use vimp_server::manager::Manager;
     use vimp_server::resources::Resource;
     use vimp_server::script::{Out, Runtime};
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../server-data/resources");
     let load = |n: &str| Resource::load(n, &root.join(n)).unwrap();
     let mut rt = Runtime::new(Default::default());
     rt.start(&load("chat")).unwrap();
@@ -2473,7 +2473,7 @@ fn chat_and_pvp_resources_and_the_features_they_turn_on() {
 fn admin_commands_need_the_right_and_move_players() {
     use vimp_server::resources::Resource;
     use vimp_server::script::{Out, Runtime};
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources/admin");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../server-data/resources/admin");
     let mut rt = Runtime::new(Default::default());
     rt.start(&Resource::load("admin", &dir).unwrap()).unwrap();
     for line in ["players", "tp", "bring", "announce"] {
@@ -3318,7 +3318,7 @@ fn traffic_claims_expand_vehicle_quota() {
 #[test]
 fn spawn_resources_load_and_compile() {
     use vimp_server::resources::Resource;
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../server-data/resources");
     for (name, files) in [("basic-gamemode", &["config.lua", "client.lua"][..]), ("spawnmanager", &["client.lua"][..])] {
         Resource::load(name, &root.join(name)).unwrap();
         for f in files {

@@ -1484,7 +1484,7 @@ mod tests {
 
     /// The oxmysql resource that comes with the server, copied into `root`.
     fn oxmysql(root: &std::path::Path) -> Resource {
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources/oxmysql");
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../server-data/resources/oxmysql");
         let m = std::fs::read_to_string(src.join("fxmanifest.lua")).unwrap();
         let lib = std::fs::read_to_string(src.join("lib/MySQL.lua")).unwrap();
         let sv = std::fs::read_to_string(src.join("server.lua")).unwrap();

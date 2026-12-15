@@ -392,7 +392,7 @@ A kind's own convar wins over `vimp_sync_hz`.
 
 `vimp_jump_style <0..18>` (replicated, for tests): how each player's game plays the others' jumps, one of the
 client's jump ways (`jump test:` lines in `vimp.log` name them). Empty (the default) leaves each player's own setting.
-The `jumptest` resource (`testdata/example/resources/jumptest`) goes through several and measures each.
+The `jumptest` resource (`server-data/resources/jumptest`) goes through several and measures each.
 
 - Never more than one of each a frame: a game at 60 fps sends 60 even when the server asks 128.
 - Poses are sent once (a lost one is not sent again); aim, controls and motion are nodes, sent reliably, so they stop

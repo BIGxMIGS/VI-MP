@@ -258,7 +258,7 @@ same number. Give it 1 GB of RAM and 2 GB of disk for the build.
 To build it by hand on Linux: install Rust and `g++`, then
 
 ```
-git clone https://github.com/VI-MP/VI-MP.git
+git clone --recurse-submodules https://github.com/VI-MP/VI-MP.git
 cd VI-MP
 cargo build --release --locked -p vimp-server
 ./target/release/vimp-server --cfg /path/to/server.cfg --bind 0.0.0.0:7788
