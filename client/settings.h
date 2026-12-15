@@ -243,10 +243,11 @@ void debugRows(std::vector<Opt>& o) {
     o.push_back(dtoggle("weapon_drop_on_death", W, "Drop on death", "When you die, the weapon you held is dropped.", &g_cfg.weaponDropOnDeath));
     o.push_back(keyRow("weapon_drop_key", W, "Drop key", "Lets the weapon in hand go.", &g_cfg.weaponDropKey));
     o.push_back(keyRow("weapon_pickup_key", W, "Pick up key", "Picks up a weapon on the ground near you.", &g_cfg.weaponPickupKey));
-    o.push_back(dtoggle("loadout_sync", W, "Carried weapons", "Every weapon a player carries is on their copy (test).", &g_cfg.loadoutSync));
+    o.push_back(dtoggle("reload_sync", W, "Reloads", "When a player reloads, their copy reloads too (a server can turn it off).", &g_cfg.reloadSync));
+    o.push_back(dtoggle("loadout_sync", W, "Carried weapons", "Every weapon a player carries is on their copy.", &g_cfg.loadoutSync));
     o.push_back(dtoggle("body_weapons", W, "Weapons on the body", "Carried weapons show on the copy's back and hips.", &g_cfg.bodyWeapons));
-    o.push_back(dtoggle("gadget_sync", W, "Gadget use", "Binoculars raised, a lit flashlight, the rod's stage (test).", &g_cfg.gadgetSync));
-    o.push_back(dtoggle("point_sync", W, "Pointing", "Hold the point key on foot to point; others see it (test).", &g_cfg.pointSync));
+    o.push_back(dtoggle("gadget_sync", W, "Gadget use", "Binoculars raised, a lit flashlight, the rod's stage.", &g_cfg.gadgetSync));
+    o.push_back(dtoggle("point_sync", W, "Pointing", "Hold the point key on foot to point; others see it.", &g_cfg.pointSync));
     o.push_back(keyRow("point_key", W, "Point key", "Held to point where the camera looks.", &g_cfg.pointKey));
 
     const char* V = "Vehicles";
