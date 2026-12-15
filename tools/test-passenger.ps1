@@ -47,16 +47,19 @@ $Tag = "hilo pasajero $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
 
 # The variants: name -> the options of the paxtest line (client\paxtest.h).
 $Variants = [ordered]@{
-    'base'        = 'warp=0 flags=1 speed=1.0 timeout=10000'          # G as it is (passenger_stay=1: with the guard)
+    'base'        = 'warp=0 flags=1 speed=1.0 timeout=10000'          # G as it is (passenger_stay=1: guard 3)
     'noguard'     = 'warp=0 flags=1 speed=1.0 timeout=10000 stay=0'   # passenger_stay=0: no guard
-    'flags0'      = 'warp=0 flags=0 speed=1.0 timeout=10000'
-    'flags8'      = 'warp=0 flags=8 speed=1.0 timeout=10000'
-    'flags16'     = 'warp=0 flags=16 speed=1.0 timeout=10000'
-    'flags262144' = 'warp=0 flags=262144 speed=1.0 timeout=10000'
-    'speed2'      = 'warp=0 flags=1 speed=2.0 timeout=10000'
-    'warp'        = 'warp=1'                                          # SET_PED_INTO_VEHICLE, no animation
-    'wait_driver' = 'warp=0 flags=1 speed=1.0 timeout=10000 wait_driver=1'
+    'g1'          = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=1'  # put back in our seat only
+    'g8'          = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=8'  # the driver's copy in our ped group, nothing else
+    'g16'         = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=16' # our seat as seat preference, nothing else
+    'g7'          = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=7'  # 3 + the copy in our relationship group
+    'g11'         = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=11' # 3 + the copy in our ped group
+    'g19'         = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=19' # 3 + seat preference
+    'warp'        = 'warp=1'                                          # SET_PED_INTO_VEHICLE, no animation (guard 3)
     'nolock'      = 'warp=0 flags=1 speed=1.0 timeout=10000 lock=0'
+    'flags0'      = 'warp=0 flags=0 speed=1.0 timeout=10000'
+    'speed2'      = 'warp=0 flags=1 speed=2.0 timeout=10000'
+    'wait_driver' = 'warp=0 flags=1 speed=1.0 timeout=10000 wait_driver=1'
     'phone0'      = 'warp=0 flags=1 speed=1.0 timeout=10000 phone=0'
 }
 $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })

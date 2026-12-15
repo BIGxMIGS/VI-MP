@@ -21,6 +21,7 @@ struct Run {
     int n = 10;
     passenger::EnterOpts o;
     bool lock = true, stay = true, phone = true;
+    int guard = 3;
 };
 
 struct State {
@@ -36,7 +37,7 @@ struct State {
     bool wasIn = false, sawEntering = false;
     float maxSpeed = 0;
     int lastTask = -1;
-    uint64_t stillSince = 0, jackSince = 0;
+    uint64_t stillSince = 0, jackSince = 0, wheelLostAt = 0;
     int jackSeen = 0;
     std::string traceWas;
     Vehicle car;
@@ -44,6 +45,7 @@ struct State {
     std::map<std::string, int> tally;
     // the settings the run changes, as they were
     bool lockWas = true, stayWas = true, phoneWas = true;
+    int guardWas = 3;
 } g;
 
 Run parse(const std::string& line) {
@@ -69,6 +71,7 @@ Run parse(const std::string& line) {
         else if (k == "lock") r.lock = v != "0";
         else if (k == "stay") r.stay = v != "0";
         else if (k == "phone") r.phone = v != "0";
+        else if (k == "guard") r.guard = std::atoi(v.c_str());
     }
     if (r.name.empty()) r.name = "unnamed";
     return r;
@@ -142,11 +145,12 @@ void startRun() {
     g.k = g.ok = 0;
     g.phase = 0;
     g.tally.clear();
-    g.lockWas = g_cfg.enterLockDoor, g.stayWas = g_cfg.passengerStay, g.phoneWas = g_phoneOff;
+    g.lockWas = g_cfg.enterLockDoor, g.stayWas = g_cfg.passengerStay, g.phoneWas = g_phoneOff, g.guardWas = passenger::g_guardMode;
+    passenger::g_guardMode = g.run.guard;
     g_cfg.enterLockDoor = g.run.lock;
     g_cfg.passengerStay = g.run.stay;
     g_phoneOff = g.run.phone;
-    logf("paxtest: %s: %d tries, %s flags %d speed %.1f timeout %d wait_driver %d lock %d stay %d phone %d", g.run.name.c_str(), g.run.n,
+    logf("paxtest: %s: guard %d, %d tries, %s flags %d speed %.1f timeout %d wait_driver %d lock %d stay %d phone %d", g.run.name.c_str(), g.run.guard, g.run.n,
          g.run.o.warp ? "warp" : "walk", g.run.o.flags, g.run.o.speed, g.run.o.timeoutMs, (int)g.run.o.waitDriver, (int)g.run.lock,
          (int)g.run.stay, (int)g.run.phone);
 }
@@ -168,6 +172,7 @@ void endTry(Ped me, uint64_t now, const char* what, const std::string& detail) {
         for (auto& [w, c] : g.tally) t += (t.empty() ? "" : ", ") + w + " " + std::to_string(c);
         logf("paxtest: %s done %d/%d (%s)", g.run.name.c_str(), g.ok, g.run.n, t.c_str());
         g_cfg.enterLockDoor = g.lockWas, g_cfg.passengerStay = g.stayWas, g_phoneOff = g.phoneWas;
+        passenger::g_guardMode = g.guardWas;
         g.on = false;
     }
     (void)me;
@@ -216,6 +221,7 @@ void step(Ped me, uint64_t now) {
         g.traceWas.clear();
         g.jackSince = 0;
         g.jackSeen = 0;
+        g.wheelLostAt = 0;
         if (!passenger::enterNearest(me, now, g.run.o)) {
             endTry(me, now, "NOCAR", "enterNearest found no seat");
             return;
@@ -253,7 +259,8 @@ void step(Ped me, uint64_t now) {
         guardedDoorOpen(g.car, 0, d0);
         guardedDoorOpen(g.car, 1, d1);
         char t[240];
-        snprintf(t, sizeof t, "wheel %s, copy in car %d being jacked %d | us seat %d jacking %d entering %d | doors open %d %d", who.c_str(),
+        snprintf(t, sizeof t, "wheel %s, rel %d, copy in car %d being jacked %d | us seat %d jacking %d entering %d | doors open %d %d", who.c_str(),
+                 copy.valid() ? vh::invoke<int>(0xF1508EDE145A52C5ull, me, copy) : -1,
                  copy.valid() ? (int)PED::IS_PED_IN_VEHICLE(copy, g.car, FALSE, FALSE, FALSE) : -1,
                  copy.valid() ? (int)vh::invoke<BOOL>(0x20E676EC65B6801Dull, copy) : -1, s, (int)vh::invoke<BOOL>(0xE2049E25B51B006Eull, me),
                  (int)entering, (int)d0, (int)d1);
@@ -266,21 +273,25 @@ void step(Ped me, uint64_t now) {
             logf("paxtest: %s #%d +%llu ms: %s | our tasks:%s", g.run.name.c_str(), g.k + 1, (unsigned long long)(now - g.fired), t, tasks.c_str());
         }
     }
-    bool jacking = in && (vh::invoke<bool>(0xE2049E25B51B006Eull, me) || TASK::GET_IS_TASK_ACTIVE(me, passenger::kTaskJackFromSeat));
-    if (jacking) {
-        if (!g.jackSince) ++g.jackSeen, g.jackSince = now;
-        g.seatedAt = 0;  // pulling the driver out is no ride
-        if (now - g.jackSince >= 2000) return endTry(me, now, "JACK", "pulling the driver out 2 s (seat " + std::to_string(s) + ")");
+    // A pull of the driver: IS_PED_JACKING, counted; the copy off the wheel 1 s while we sit fails the try (PULLED).
+    bool jacking = in && vh::invoke<bool>(0xE2049E25B51B006Eull, me);
+    if (jacking && !g.jackSince) ++g.jackSeen;
+    g.jackSince = jacking ? (g.jackSince ? g.jackSince : now) : 0;
+    bool copyAtWheel = g.traceWas.rfind("wheel copy", 0) == 0;
+    if (in && !copyAtWheel) {
+        if (!g.wheelLostAt) g.wheelLostAt = now;
+        if (now - g.wheelLostAt >= 1000) return endTry(me, now, "PULLED", "the driver's copy off the wheel 1 s while we sit");
     } else {
-        g.jackSince = 0;
+        g.wheelLostAt = 0;
     }
-    if (in && !jacking) {
+    if (in) {
         g.wasIn = true;
         if (s == g.seat) {
             g.wheelAt = 0;
             if (!g.seatedAt) g.seatedAt = now;
-            if (now - g.seatedAt >= 5000)
-                return endTry(me, now, "OK", "in seat " + std::to_string(s) + " 5 s (pulls of the driver started " + std::to_string(g.jackSeen) + ")");
+            if (now - g.seatedAt >= 10000)
+                return endTry(me, now, "OK", "in seat " + std::to_string(s) + " 10 s, the copy at the wheel (pulls started " +
+                                                 std::to_string(g.jackSeen) + ", stopped by the guard " + std::to_string(passenger::g.jackStops) + ")");
         } else {
             g.seatedAt = 0;
             if (s == -1) {
@@ -288,8 +299,6 @@ void step(Ped me, uint64_t now) {
                 if (now - g.wheelAt >= 1500) return endTry(me, now, "WHEEL", "at the wheel 1.5 s (asked seat " + std::to_string(g.seat) + ")");
             }
         }
-    } else if (in) {
-        g.wasIn = true;
     } else if (g.wasIn) {
         return endTry(me, now, "EJECT", "out of the car after sitting in it");
     } else if (!entering && !waiting && !g.run.o.warp && now - g.fired > 400 && (g.lastTask == 7 || g.lastTask < 0) && g.stillSince &&
