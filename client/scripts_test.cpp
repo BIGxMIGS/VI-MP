@@ -67,6 +67,8 @@ VH_API uint64_t* nativeCall() {
     return g_cells;
 }
 VH_API BOOL nativeExists(uint64_t) { return TRUE; }
+// SetGameKeyboardBlocked asks ViceHook to block the game's keys each frame; nothing to block here.
+VH_API void blockGameInput(uint32_t) {}
 
 namespace {
 

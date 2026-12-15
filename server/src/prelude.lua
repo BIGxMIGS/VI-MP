@@ -825,6 +825,9 @@ if not IS_SERVER then
 
 	-- Keys: RegisterKeyMapping('+cmd', desc, 'keyboard', 'LMENU') runs +cmd on press and -cmd on release.
 	function RegisterKeyMapping(cmd, desc, mapper, key) host.key_mapping(cmd, tostring(mapper or 'keyboard'), tostring(key or '')) end
+	-- VI:MP: the game reads no keyboard while true (a page that takes only the mouse, so the game window stays in
+	-- front: an inventory, a phone, a chat whose keys come through RegisterRawKeymap). Keys bound by scripts still work.
+	function SetGameKeyboardBlocked(on) host.block_keys(on and true or false) end
 	local rawKeys = {}
 	function RegisterRawKeymap(name, onDown, onUp, vk)
 		rawKeys[name] = { down = onDown, up = onUp }
