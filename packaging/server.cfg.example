@@ -93,8 +93,9 @@
 #set vimp_weather_cycle 30
 #set vimp_weather_random "on"
 #set vimp_weather_blend 30
-# Where freeroam players start: x,y,z or x,y,z,heading. Default: the game's own start.
-#set vimp_spawn "0.0,0.0,0.0,0.0"
+# Where freeroam players start: x,y,z or x,y,z,heading. Without it, where the game puts them (a new game: its
+# prologue's place). A beach in Vice City:
+set vimp_spawn "-2283.9,-5936.5,2.9,0"
 # Metres within which players see each other. 50 to 1000. Default: 300.
 #set vimp_range 300
 # How poses and events go on: instant (as they come, the least delay) or tick (with the next snapshot, up to
