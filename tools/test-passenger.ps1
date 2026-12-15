@@ -47,18 +47,10 @@ $Tag = "hilo pasajero $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
 
 # The variants: name -> the options of the paxtest line (client\paxtest.h).
 $Variants = [ordered]@{
-    'base'        = 'warp=0 flags=1 speed=1.0 timeout=10000'          # G as it is (passenger_stay=1: guard 3)
+    'base'        = 'warp=0 flags=1 speed=1.0 timeout=10000'          # G as it is (passenger_stay=1: the guard, clear and back in our seat)
     'noguard'     = 'warp=0 flags=1 speed=1.0 timeout=10000 stay=0'   # passenger_stay=0: no guard
-    'g1'          = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=1'  # put back in our seat only
-    'g8'          = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=8'  # the driver's copy in our ped group, nothing else
-    'g16'         = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=16' # our seat as seat preference, nothing else
-    'g7'          = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=7'  # 3 + the copy in our relationship group
-    'g11'         = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=11' # 3 + the copy in our ped group
-    'g19'         = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=19' # 3 + seat preference
-    'g32'         = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=32' # the shuffle and enter controls disabled, nothing else
-    'g64'         = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=64' # the driving controls disabled, nothing else
-    'g96'         = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=96' # both
-    'warp'        = 'warp=1'                                          # SET_PED_INTO_VEHICLE, no animation (guard 3)
+    'g1'          = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=1'  # put back in our seat only, the pull left running
+    'warp'        = 'warp=1'                                          # SET_PED_INTO_VEHICLE, no animation (with the guard)
     'nolock'      = 'warp=0 flags=1 speed=1.0 timeout=10000 lock=0'
     'flags0'      = 'warp=0 flags=0 speed=1.0 timeout=10000'
     'speed2'      = 'warp=0 flags=1 speed=2.0 timeout=10000'

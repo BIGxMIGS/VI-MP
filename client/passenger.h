@@ -151,78 +151,24 @@ void setFlag(Ped me, bool on) {
     g.flagSet = on;
 }
 
-// The game's task, in this build, of a passenger pulling the driver out from inside (the bench's trace, 12-15:
-// 156 159 161 192 start together with IS_PED_JACKING 1.6 s after we sit, then the driver's copy is being jacked).
-constexpr int kTaskJackFromSeat = 156;
-
-// How the guard stops the pull, bits (the bench tries them; 3 by default): 1 put back in our seat with
-// SET_PED_INTO_VEHICLE; 2 our tasks cleared at once first (1 alone left the pull running, 12-15 bench); 4 the
-// driver's copy is given our relationship group while we ride; 8 it joins our ped group (a partner drives us);
-// 16 our seat is set as our seat preference in that car (AITRANSPORT, guessed arguments).
-// 32: the seat shuffle and enter controls disabled each frame; 64: the driving controls too (a passenger asking to
-// drive may be what starts the pull).
-constexpr int kGuardBack = 1, kGuardClear = 2, kGuardRel = 4, kGuardGroup = 8, kGuardPref = 16, kGuardNoShuffleKey = 32,
-              kGuardNoDriveKeys = 64;
-const char* kShuffleKeys[] = {"INPUT_VEH_SHUFFLE", "INPUT_ENTER"};
-const char* kDriveKeys[] = {"INPUT_VEH_ACCELERATE", "INPUT_VEH_BRAKE", "INPUT_VEH_HANDBRAKE", "INPUT_VEH_MOVE_UD", "INPUT_VEH_MOVE_LR",
-                            "INPUT_VEH_MOVE_UP_ONLY", "INPUT_VEH_MOVE_DOWN_ONLY", "INPUT_VEH_HORN"};
-bool guardedDisableHash(Hash h) {
-    __try {
-        for (int group = 0; group < 3; ++group) PAD::DISABLE_CONTROL_ACTION(group, h, TRUE);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
-}
-bool guardedDisableKey(const char* name) { return guardedDisableHash(static_cast<Hash>(joaatName(name))); }
+// How the guard stops the pull (the dev bench, paxtest.h, tries others): 1 put back in our seat with
+// SET_PED_INTO_VEHICLE; 2 our tasks cleared at once first. 12-15 bench in VODKA (parked bot car, 5 tries each, a try
+// good when we sit 10 s in our seat with the driver's copy at the wheel): none 0/5, 1 alone 0/5 (the pull goes on),
+// 1+2 5/5. What did not keep the pull from starting, 0 of 5 or 3 each: the copy in our ped group, our seat as seat
+// preference (AITRANSPORT), the seat shuffle, enter or driving controls disabled (none of them is down when it
+// starts: the game starts it by itself). The copy in our relationship group changed nothing (5/5 with 1+2).
+constexpr int kGuardBack = 1, kGuardClear = 2;
 int g_guardMode = kGuardBack | kGuardClear;
 
-// The driver's copy we changed (kGuardRel, kGuardGroup), and its own group.
-struct RelGive {
-    Ped copy;
-    Hash was = 0;
-    bool grouped = false, pref = false;
-} g_rel;
-
-void relBack() {
-    if (!g_rel.copy.valid() && !g_rel.pref) return;
-    if (g_rel.copy.valid() && ENTITY::DOES_ENTITY_EXIST(g_rel.copy)) {
-        if (g_guardMode & kGuardRel) PED::SET_PED_RELATIONSHIP_GROUP_HASH(g_rel.copy, g_rel.was);
-        if (g_rel.grouped) vh::invoke<void>(0x04EB943D128BFF80ull, g_rel.copy);  // REMOVE_PED_FROM_GROUP
-    }
-    g_rel = RelGive{};
-}
-
-// passenger_stay, every frame while we sit in the car we got in by G (12-15 bench, 0 of 6 without it): 1.6 s after
+// passenger_stay, every frame while we sit in the car we got in by G: 1.6 s after
 // sitting down our ped starts pulling the driver's copy out from our seat to take the wheel; our code seats the
 // copy back and that throws us out. As FiveM's servers did with a loop: the flag again each frame, and the moment the
 // pull starts it is ended and we sit in our seat, the copy at the wheel.
 void guard(Ped me, uint64_t now) {
     if (g_cfg.passengerFlag) PED::SET_PED_CONFIG_FLAG(me, g_cfg.passengerFlag, TRUE);
-    if ((g_guardMode & (kGuardRel | kGuardGroup)) && !g_rel.copy.valid()) {
-        Entity d = pedInSeat(g.car, -1);
-        for (auto& [n, r] : g_remotes)
-            if (d.valid() && r.kind == ENTITY_PLAYER && r.spawned && r.ped == d) {
-                g_rel.copy = d;
-                g_rel.was = vh::invoke<Hash>(0x9D26A0FB82422FB7ull, d);  // GET_PED_RELATIONSHIP_GROUP_HASH
-                if (g_guardMode & kGuardRel) PED::SET_PED_RELATIONSHIP_GROUP_HASH(d, vh::invoke<Hash>(0x9D26A0FB82422FB7ull, me));
-                if (g_guardMode & kGuardGroup) {
-                    int grp = vh::invoke<int>(0x4B18598A0E9D1ECCull, me);  // GET_PED_GROUP_INDEX
-                    vh::invoke<void>(0x9A24CE4A60CB7F01ull, d, grp);      // SET_PED_AS_GROUP_MEMBER
-                    g_rel.grouped = true;
-                }
-                logf("passenger: the driver's copy (%s) while we ride:%s%s", r.name.c_str(),
-                     (g_guardMode & kGuardRel) ? " in our relationship group" : "", (g_guardMode & kGuardGroup) ? " in our ped group" : "");
-            }
-    }
-    if ((g_guardMode & kGuardPref) && !g_rel.pref) {
-        g_rel.pref = true;
-        vh::invoke<void>(0x8D7698A948F860B3ull, me, g.car, g.seat, 0, 1);  // _SET_PED_USE_TRANSPORT_SEAT_PREFERENCE
-        logf("passenger: seat %d set as our seat preference in vehicle %u", g.seat, netOfVehicle(g.car));
-    }
-    if (g_guardMode & kGuardNoShuffleKey)
-        for (const char* k : kShuffleKeys) guardedDisableKey(k);
-    if (g_guardMode & kGuardNoDriveKeys)
-        for (const char* k : kDriveKeys) guardedDisableKey(k);
-    // IS_PED_JACKING alone: task 156 stays on after the pull is stopped (12-15 trace), so it is no sign of one.
+    // IS_PED_JACKING: the pull of the driver (with the game's tasks 156 159 161 192 in this build, 12-15 trace; 156
+    // stays on after the pull is stopped, so it is no sign of one). It starts again about every frame while we sit:
+    // each time it is ended at once.
     bool jacking = vh::invoke<bool>(0xE2049E25B51B006Eull, me);  // IS_PED_JACKING
     if (!jacking || !(g_guardMode & (kGuardBack | kGuardClear))) return;
     Entity at = pedInSeat(g.car, g.seat);
@@ -274,7 +220,6 @@ void stay(Ped me, uint64_t now) {
                 logf("passenger: out of the car; put back in our seat %d time(s), a pull of the driver stopped %d time(s)", g.putBack,
                      g.jackStops);
             g.jackStops = 0;
-            relBack();
             g.car = Vehicle{};
             g.seat = -3;
             g.sat = false;
