@@ -318,6 +318,7 @@ The main `vimp_*` convars (`set` in `server.cfg`; the `setr` ones are also sent 
 | `vimp_npc_damage` | `on` | Hits on a shared person go to its owner; off: copies cannot be hurt. |
 | `vimp_spawn` | the game's start | Where freeroam players start: `x,y,z` or `x,y,z,heading`. |
 | `vimp_range` | `300` | Metres within which players see each other (50 to 1000). |
+| `vimp_global_blips` | `off` | `on`: show coordinate blips for all live players, beyond `vimp_range`; deliberately shares positions server-wide. Requires the `playerblips` resource. |
 | `vimp_tick_hz` | `20` | Snapshots a second the server sends (10 to 128). With `vimp_relay instant` poses do not wait for it. |
 | `vimp_relay` | `instant` | Poses and events go on as they come (`instant`) or with the next snapshot (`tick`). |
 | `vimp_relay_batch_ms` | `10` | With `instant`: poses within this many ms go on together (0 to 50). |

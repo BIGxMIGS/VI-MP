@@ -201,6 +201,9 @@ pub const KIND_CRIME_EVENT: u8 = 48;
 pub const KIND_HELLO_KEYS: u8 = 49;
 pub const KIND_HELLO_JS: u8 = 50;
 pub const KIND_HELLO_CS: u8 = 51;
+/// Client to server, after WELCOME (empty): I can show server-wide player map blips. The server answers only when
+/// `vimp_global_blips` is on; only then does it send `GLOBAL_BLIPS` datagrams.
+pub const KIND_HELLO_GLOBAL_BLIPS: u8 = 52;
 
 pub const CRIME_ROBBERY_START: u8 = 1;
 pub const CRIME_ROBBERY_PROGRESS: u8 = 2;
