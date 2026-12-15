@@ -55,6 +55,9 @@ $Variants = [ordered]@{
     'g7'          = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=7'  # 3 + the copy in our relationship group
     'g11'         = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=11' # 3 + the copy in our ped group
     'g19'         = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=19' # 3 + seat preference
+    'g32'         = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=32' # the shuffle and enter controls disabled, nothing else
+    'g64'         = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=64' # the driving controls disabled, nothing else
+    'g96'         = 'warp=0 flags=1 speed=1.0 timeout=10000 guard=96' # both
     'warp'        = 'warp=1'                                          # SET_PED_INTO_VEHICLE, no animation (guard 3)
     'nolock'      = 'warp=0 flags=1 speed=1.0 timeout=10000 lock=0'
     'flags0'      = 'warp=0 flags=0 speed=1.0 timeout=10000'

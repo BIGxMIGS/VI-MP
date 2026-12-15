@@ -159,7 +159,20 @@ constexpr int kTaskJackFromSeat = 156;
 // SET_PED_INTO_VEHICLE; 2 our tasks cleared at once first (1 alone left the pull running, 12-15 bench); 4 the
 // driver's copy is given our relationship group while we ride; 8 it joins our ped group (a partner drives us);
 // 16 our seat is set as our seat preference in that car (AITRANSPORT, guessed arguments).
-constexpr int kGuardBack = 1, kGuardClear = 2, kGuardRel = 4, kGuardGroup = 8, kGuardPref = 16;
+// 32: the seat shuffle and enter controls disabled each frame; 64: the driving controls too (a passenger asking to
+// drive may be what starts the pull).
+constexpr int kGuardBack = 1, kGuardClear = 2, kGuardRel = 4, kGuardGroup = 8, kGuardPref = 16, kGuardNoShuffleKey = 32,
+              kGuardNoDriveKeys = 64;
+const char* kShuffleKeys[] = {"INPUT_VEH_SHUFFLE", "INPUT_ENTER"};
+const char* kDriveKeys[] = {"INPUT_VEH_ACCELERATE", "INPUT_VEH_BRAKE", "INPUT_VEH_HANDBRAKE", "INPUT_VEH_MOVE_UD", "INPUT_VEH_MOVE_LR",
+                            "INPUT_VEH_MOVE_UP_ONLY", "INPUT_VEH_MOVE_DOWN_ONLY", "INPUT_VEH_HORN"};
+bool guardedDisableHash(Hash h) {
+    __try {
+        for (int group = 0; group < 3; ++group) PAD::DISABLE_CONTROL_ACTION(group, h, TRUE);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool guardedDisableKey(const char* name) { return guardedDisableHash(static_cast<Hash>(joaatName(name))); }
 int g_guardMode = kGuardBack | kGuardClear;
 
 // The driver's copy we changed (kGuardRel, kGuardGroup), and its own group.
@@ -205,6 +218,10 @@ void guard(Ped me, uint64_t now) {
         vh::invoke<void>(0x8D7698A948F860B3ull, me, g.car, g.seat, 0, 1);  // _SET_PED_USE_TRANSPORT_SEAT_PREFERENCE
         logf("passenger: seat %d set as our seat preference in vehicle %u", g.seat, netOfVehicle(g.car));
     }
+    if (g_guardMode & kGuardNoShuffleKey)
+        for (const char* k : kShuffleKeys) guardedDisableKey(k);
+    if (g_guardMode & kGuardNoDriveKeys)
+        for (const char* k : kDriveKeys) guardedDisableKey(k);
     // IS_PED_JACKING alone: task 156 stays on after the pull is stopped (12-15 trace), so it is no sign of one.
     bool jacking = vh::invoke<bool>(0xE2049E25B51B006Eull, me);  // IS_PED_JACKING
     if (!jacking || !(g_guardMode & (kGuardBack | kGuardClear))) return;

@@ -267,10 +267,17 @@ void step(Ped me, uint64_t now) {
         if (g.traceWas != t) {
             g.traceWas = t;
             // The game's tasks running on us (their indices: which one is the seat shuffle in this build).
+            std::string keys;
+            for (const char* k : {"INPUT_VEH_SHUFFLE", "INPUT_ENTER", "INPUT_VEH_EXIT", "INPUT_VEH_ACCELERATE", "INPUT_VEH_BRAKE",
+                                  "INPUT_VEH_HANDBRAKE", "INPUT_VEH_MOVE_UD", "INPUT_VEH_MOVE_LR", "INPUT_JUMP", "INPUT_SPRINT"}) {
+                float v = PAD::GET_CONTROL_NORMAL(0, static_cast<Hash>(joaatName(k)));
+                if (v != 0.0f) keys += " " + std::string(k + 6) + "=" + std::to_string(v).substr(0, 4);
+            }
             std::string tasks;
             for (int i = 0; i < 700; ++i)
                 if (TASK::GET_IS_TASK_ACTIVE(me, i)) tasks += " " + std::to_string(i);
-            logf("paxtest: %s #%d +%llu ms: %s | our tasks:%s", g.run.name.c_str(), g.k + 1, (unsigned long long)(now - g.fired), t, tasks.c_str());
+            logf("paxtest: %s #%d +%llu ms: %s | our tasks:%s | controls:%s", g.run.name.c_str(), g.k + 1, (unsigned long long)(now - g.fired), t,
+                 tasks.c_str(), keys.empty() ? " none" : keys.c_str());
         }
     }
     // A pull of the driver: IS_PED_JACKING, counted; the copy off the wheel 1 s while we sit fails the try (PULLED).
