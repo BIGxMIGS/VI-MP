@@ -46,7 +46,7 @@ tested on the Beta channel; the notes of every release are in [docs/releases/](d
 ```text
   [x] Other players, or bots, walk, drive, aim and shoot in your game
   [x] Name tags, the player list (F3, every player in the server), a connection badge
-  [x] Text chat (T) and voice chat (N to talk, or an open microphone)
+  [x] Text chat (T) and voice chat (N to talk, or an open microphone), each on while the server runs its resource
   [x] Vehicles: drive, get in as a passenger (G), cars made by resources (CreateVehicle)
   [x] PvP rules (on, opt-in, teams, off), weapons dropped for everyone, death messages
   [x] Shared people (NPCs): the same pedestrians, hits and deaths for everyone near
@@ -300,6 +300,7 @@ ensure chat
 ensure playerlist
 ensure playernames
 ensure playerblips
+ensure voice
 ensure pvp
 ensure admin
 ```
@@ -335,7 +336,7 @@ The main `vimp_*` convars (`set` in `server.cfg`; the `setr` ones are also sent 
 | `vimp_server_log` | `off` | Keep this console in a file too, one per start (`server-logs/`). |
 
 The masterlist (`sv_master`, `sv_masterUrl`) is described in [docs/MASTERLIST.md](docs/MASTERLIST.md); resources,
-scripts and the default ones (`sessionmanager`, `spawnmanager`, `hardcap`, `chat`, `playerlist`, `playernames`, `playerblips`, `pvp`, `admin`) in
+scripts and the default ones (`sessionmanager`, `spawnmanager`, `hardcap`, `chat`, `playerlist`, `playernames`, `playerblips`, `voice`, `pvp`, `admin`) in
 [docs/RESOURCES.md](docs/RESOURCES.md); resource pages (NUI) in [docs/NUI.md](docs/NUI.md); voice in
 [docs/VOICE.md](docs/VOICE.md). The console takes `start`/`stop`/`restart`/`ensure <resource>`, `refresh` and
 `say <text>`.

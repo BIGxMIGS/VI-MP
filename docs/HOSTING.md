@@ -106,6 +106,7 @@ ensure chat
 ensure playerlist
 ensure playernames
 ensure playerblips
+ensure voice
 ensure pvp
 ensure admin
 ```

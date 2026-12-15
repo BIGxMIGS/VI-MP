@@ -119,7 +119,7 @@ struct Settings {
     // players_only=1 (default): no people or traffic of the game's own, so what moves is players (population.h).
     bool playersOnly = true;
     // Voice chat (docs/VOICE.md).
-    bool voice = true;                       // voice=0: no microphone, no speakers, no voice
+    bool voice = true;                       // voice=0: no microphone, no speakers, no voice (the player's own switch)
     int voiceKey = 'N';                      // voice_key: push to talk (a letter, F1..F12, or a VK number)
     bool voiceOpen = false;                  // voice_mode=open: talk whenever the microphone is loud enough
     float voiceRange = 15.f;                 // voice_range: metres we are heard at, until a script says
@@ -127,7 +127,6 @@ struct Settings {
     float vadLevel = 0.02f;                  // voice_vad: the loudness that opens the microphone (RMS 0..1)
     std::string voiceIn, voiceOut;           // voice_input_device, voice_output_device: Windows endpoint ids ("": default)
     bool voiceHudChip = false;               // voice_hud_style=chip: the old chip ("PUSH N TO TALK") above the prompts
-    bool voiceHud = true;                    // voice_hud=0: no voice chip and talkers, bottom right
     bool voiceTestTone = false;              // voice_test_tone=1 (dev): a tone instead of the microphone, talking 3 s of 5
     bool scripts = true;                     // scripts=0: do not run the server's resources (no HELLO_SCRIPTS)
     bool serverKeys = true;                  // server_keys=0: the install's key to every server, as before 0.3.1-beta.5 (serverkeys.h)
@@ -806,7 +805,6 @@ void loadSettings() {
     g_cfg.vadLevel = static_cast<float>(atof(iniString("voice_vad", "0.02").c_str()));
     g_cfg.voiceIn = iniString("voice_input_device", "");
     g_cfg.voiceOut = iniString("voice_output_device", "");
-    g_cfg.voiceHud = iniString("voice_hud", "1") != "0";
     g_cfg.voiceHudChip = iniString("voice_hud_style", "icon") == "chip";
     g_cfg.voiceTestTone = iniString("voice_test_tone", "0") == "1";
     g_cfg.autotest = iniString("autotest", "0") == "1";
@@ -1594,6 +1592,7 @@ int convarInt(const char* name, int lo, int hi) {
 // The parts of our own interface this server turned off (serverui.h: setr vimp_builtin_ui / vimp_ui_*), read with
 // the values above; nothing off once we leave (the convars go with the server).
 serverui::Off g_srvUi;
+void voiceFollowServer(uint64_t now);  // voice chat follows the server's voice resource (below, with the voice)
 void applyServerUi() {
     serverui::Off o = serverui::read([](const char* name) { return scripts::serverConvar(name); });
     if (o == g_srvUi) return;
@@ -1745,6 +1744,7 @@ void applyServerSync(uint64_t now) {
     if (now < g_syncReadAt) return;
     g_syncReadAt = now + 1000;
     applyServerUi();
+    voiceFollowServer(now);
     syncrates::Rates rates = syncrates::read([](const char* name) { return scripts::serverConvar(name); });
     if (rates != g_rates) {
         std::string set = syncrates::list(rates);
@@ -2815,6 +2815,31 @@ void voiceStart() {
     g_voiceOn = voice::startDevices(g_voice, [](const char* line) { logf("%s", line); });
     logf("voice: %s, push to talk on key 0x%02X, heard at %.0f m", g_cfg.voiceOpen ? "open microphone" : "push to talk",
          g_cfg.voiceKey, g_cfg.voiceRange);
+}
+
+// The microphone and the speakers off: the server has no voice, or the player turned it off.
+void voiceStop() {
+    if (!g_voiceOn) return;
+    voice::stopDevices();
+    g_voiceOn = false;
+    logf("voice: off (microphone and speakers closed)");
+}
+
+// Once a second: voice runs only while we are in a server that has it (its vimp_features names voice: the voice
+// resource, or pma-voice) and the player has it on. Not before 2 s in the server, so the microphone does not open
+// for a moment before the server's convars arrive. An older server, which sends no vimp_features, has voice.
+uint64_t g_voiceJoinedAt = 0;
+bool g_voiceServerSaid = true;
+void voiceFollowServer(uint64_t now) {
+    if (g_myId < 0) g_voiceJoinedAt = 0;
+    else if (!g_voiceJoinedAt) g_voiceJoinedAt = now;
+    bool server = serverui::hasVoice(scripts::serverConvar(serverui::kFeaturesConvar));
+    if (g_myId >= 0 && server != g_voiceServerSaid)
+        logf("voice: %s", server ? "this server has voice chat (voice resource)" : "this server has no voice chat (it runs no voice resource)");
+    g_voiceServerSaid = server;
+    bool want = g_cfg.voice && g_myId >= 0 && g_voiceJoinedAt && now - g_voiceJoinedAt >= 2000 && server;
+    if (want && !g_voiceOn) voiceStart();
+    else if (!want && g_voiceOn) voiceStop();
 }
 
 float camYawRad();
@@ -8077,7 +8102,7 @@ void scriptMain() {
         env.enabled = g_cfg.scripts;
         scripts::init(env, g_dir);
     }
-    voiceStart();
+    // Voice starts once we are in a server that has it (voiceFollowServer).
     crashwatch::start(g_cfg.crashLog, g_cfg.hangLogMs);
     logsend::previous();
     logf("VI:MP client up (ViceHook 0x%06X, game build stamp %u)", getHookVersion(), getGameVersion());

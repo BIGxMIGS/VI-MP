@@ -34,7 +34,7 @@ std::string status(uint64_t now, uint32_t& colour) {
 }
 
 void draw(uint64_t now) {
-    if (!g_cfg.voice || !g_voiceOn || !g_cfg.voiceHud) return;
+    if (!g_cfg.voice || !g_voiceOn) return;
     const voice::Scripted& sc = voice::scripted();
     kit::VoiceView v;
     v.mic = g_voice.micState.load();

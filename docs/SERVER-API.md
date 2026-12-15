@@ -346,7 +346,7 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 | `vimp_pvp` | `set` | `on` | `on` \| `opt-in` \| `teams` \| `off` | Built-in player damage rule. |
 | `vimp_jacking` | `set` | `on` | `on` \| `off` | Allow pulling another player out of a vehicle seat. |
 | `vimp_weapon_drops` | `set` | `on` | `on` \| `off` | Synced ground weapon drops on death/drop. |
-| `vimp_features` | (automatic) | from the resources | names with commas, or `none` | Replicated by the server itself: which of `chat`, `playerlist`, `playernames`, `playerblips` are on for every client (a started resource of that name, or `provide`). Not for `server.cfg`. |
+| `vimp_features` | (automatic) | from the resources | names with commas, or `none` | Replicated by the server itself: which of `chat`, `playerlist`, `playernames`, `playerblips`, `voice` are on for every client (a started resource of that name, or `provide`). Not for `server.cfg`. |
 | `vimp_builtin_ui` | `setr` | `on` | `on` \| `off` | Turn **all** built-in VI:MP HUD elements off on clients. |
 | `vimp_ui_tags` | `setr` | `on` | `on` \| `off` | Built-in overhead player name tags. |
 | `vimp_ui_players` | `setr` | `on` | `on` \| `off` | Built-in player list (F3). |
@@ -441,6 +441,7 @@ The example server ships optional resources in `resources/`. None of them are bu
 | `admin` | Example ACE-restricted admin chat commands (`/players`, `/tp`, `/bring`, `/announce`). |
 | `chat` | The text chat for everyone while it runs; says who joins, leaves and dies (Lua). |
 | `playerlist`, `playernames`, `playerblips` | Manifest only: the client's native player list, name tags and player blips are on for everyone while each runs. |
+| `voice` | Manifest only: voice chat for everyone while it runs (the server relays voice; without it no microphone opens). pma-voice turns it on too. |
 | `pvp` | `/passive`, `/pvp`, `/team`. |
 | `sessionmanager` | Example session state (`exports.sessionmanager:getSession()`, `GlobalState.sessionPlayers`). |
 | `spawnmanager` | FiveM-compatible `addSpawnPoint` / `spawnPlayer` / `setAutoSpawn` exports. |

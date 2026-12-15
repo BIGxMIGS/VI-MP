@@ -15,12 +15,13 @@ resources below; the release zip's `server\` folder is made from it. It is the
 [VI-MP/server-data](https://github.com/VI-MP/server-data) repo, included here as a git submodule: change the
 resources there, then move the submodule to the new commit.
 
-## The server decides: chat, player list, name tags, blips
+## The server decides: chat, player list, name tags, blips, voice
 
-Chat, the player list, the name tags and the player blips are drawn by the client itself (native, so they look
-like the game), but each is **on only while the server runs its resource**. `ensure chat` and every player has
+Chat, the player list, the name tags, the player blips and voice chat are run by the client itself (native, so they
+look like the game), but each is **on only while the server runs its resource**. `ensure chat` and every player has
 chat; leave it out (or `stop chat` while the server runs) and nobody has it. No setting on a player's side
-brings one back: `vimp.ini` only keeps the keys (`chat_key`, `players_key`) and `ui_scale`.
+brings one back: `vimp.ini` only keeps the keys (`chat_key`, `players_key`, `voice_key`), the voice devices and volumes,
+and `ui_scale`.
 
 | Resource | While it runs, every player has | It also does (Lua, yours to change) |
 |---|---|---|
@@ -28,6 +29,7 @@ brings one back: `vimp.ini` only keeps the keys (`chat_key`, `players_key`) and 
 | `playerlist` | The player list (`players_key`, F3) | nothing: a manifest only |
 | `playernames` | Name tags over the other players | nothing: a manifest only |
 | `playerblips` | A blip on every other player in range (`vimp_range`, 300 m by default), minimap and map | nothing: a manifest only |
+| `voice` | Voice chat ([VOICE.md](VOICE.md)): the server relays voice. Without it no voice is relayed and no player's microphone opens. `pma-voice` (or a resource that provides `mumble-voip`, `tokovoip` or `toko-voip`) turns voice on too | nothing: a manifest only |
 | `pvp` | The commands `/passive`, `/pvp` and `/team` (the rule itself is `vimp_pvp`) | Registers them and hands them to the server (`VimpPvpCommand`) |
 
 How it works: the server looks at the started resources, by name or by what their fxmanifest says they
@@ -39,7 +41,10 @@ tags or blips needs nothing: leave `playernames` or `playerblips` out.
 
 A server started without a `server.cfg` runs no resources and says nothing: everything is on there, as on a
 server older than 0.3.1. A client older than this change does not read `vimp_features` and keeps its own
-`vimp.ini` switches; the server still relays no chat without the `chat` resource.
+`vimp.ini` switches; the server still relays no chat without the `chat` resource, and no voice without `voice`.
+
+A `server.cfg` from before voice became a resource has no `ensure voice`: see [VOICE.md](VOICE.md#updating-a-server-from-before)
+for the line to add (VI:MP's window adds it once to the server it hosts).
 
 ## Default resources
 
@@ -48,7 +53,7 @@ to do without one.
 
 | Resource | What it does |
 |---|---|
-| `chat`, `playerlist`, `playernames`, `playerblips`, `pvp` | The optional parts of VI:MP: see "The server decides" above |
+| `chat`, `playerlist`, `playernames`, `playerblips`, `voice`, `pvp` | The optional parts of VI:MP: see "The server decides" above |
 | `hardcap` | Refuses a player while the server holds `sv_maxclients` players, also when a script lowers it while the server runs |
 | `admin` | `/players` (ids, names, distance), `/tp <id\|name>`, `/bring <id\|name>`, `/announce <text>`. Each needs ACE `command.<name>`; `players` typed in the server window also shows licenses |
 | `sessionmanager` | `exports.sessionmanager:getSession()`, `GlobalState.sessionPlayers`, `session` in the server window, and an answer to the old `hostingSession` event |

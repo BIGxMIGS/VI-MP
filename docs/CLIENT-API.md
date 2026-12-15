@@ -292,13 +292,12 @@ Located in `<game-layer>\mods\vimp.ini` beside `vimp.asi` (see `client/vimp.ini.
 
 | Key | Default | Units / values | Description |
 |---|---|---|---|
-| `voice` | `1` | `0` \| `1` | Enable/disable voice chat completely. |
+| `voice` | `1` | `0` \| `1` | The player's own voice switch. Voice runs only on a server with the `voice` resource (docs/VOICE.md). |
 | `voice_key` | `N` | key / VK code | Push-to-talk key. |
 | `voice_mode` | `ptt` | `ptt` \| `open` | Push-to-talk or voice-activity detection. |
 | `voice_vad` | `0.02` | RMS (`0..1`) | Activation threshold in `open` mode. |
 | `voice_range` | `15` | **meters** | Default proximity voice distance (until overridden by a script). |
 | `voice_volume` / `mic_gain` | `1` / `1` | multiplier | Playback and microphone gain. |
-| `voice_hud` | `1` | `0` \| `1` | Show/hide voice HUD indicator. |
 
 ### Sync, world & gameplay toggles
 

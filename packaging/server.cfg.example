@@ -230,6 +230,9 @@ ensure chat
 ensure playerlist
 ensure playernames
 ensure playerblips
+# Voice chat for every player (docs/VOICE.md). Without it the server relays no voice and no microphone opens;
+# pma-voice turns it on too.
+ensure voice
 # /passive, /pvp and /team for the players.
 ensure pvp
 ensure admin

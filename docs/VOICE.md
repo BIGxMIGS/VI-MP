@@ -4,7 +4,39 @@
 server passes each frame on to the right players. It works on its own as proximity chat. FiveM voice resources such
 as pma-voice can also drive it through the Mumble natives, without changes.
 
-## In the game
+## On a server: the `voice` resource
+
+Voice chat is on only while the server runs the **`voice`** resource (in [VI-MP/server-data](https://github.com/VI-MP/server-data),
+the example server, started with `ensure voice`), like chat, the player list and name tags. Without it:
+
+- the server relays no voice at all;
+- no player's microphone opens, and nothing plays;
+- the F2 menu's *Voice chat* row says that this server has no voice chat (the player's own settings stay for the
+  next server).
+
+`stop voice` in the server console turns voice off for every player within a second, `ensure voice` brings it back.
+The server tells the players in the replicated convar `vimp_features` (`...,voice`), see [RESOURCES.md](RESOURCES.md).
+
+pma-voice turns voice on too: a server that starts `pma-voice` (or a resource that says `provide 'mumble-voip'`,
+`'tokovoip'` or `'toko-voip'`, as pma-voice does) has voice without `ensure voice`. A voice resource of your own: name it
+`voice`, or say `provide 'voice'` in its fxmanifest.lua. A server older than this, which sends no `vimp_features`,
+keeps voice on for everyone, as before.
+
+`setr vimp_ui_voice off` still hides only the voice icon while the voice itself runs (a server with a voice HUD of its own).
+
+### Updating a server from before
+
+Before, voice was always on. A `server.cfg` from then has no `ensure voice`, so after updating its players would have no
+voice: add `ensure voice`, and copy `resources/voice` from server-data (or the release zip's `server\resources`) if your
+resources folder lacks it. VI:MP's window does it once by itself for the `server\server.cfg` it hosts (the Host server
+screen, the installer's example server): it adds the line unless the file already names `voice` (even as
+`#ensure voice`, which is how you keep it off) or `pma-voice`. The release's new `voice` folder reaches that server's
+resources folder with the update.
+
+## In the game (the player's settings)
+
+These are the player's own, in the F2 menu and the launcher's Settings. `voice=0` turns voice off for this player on
+every server; it cannot turn voice on where the server has none.
 
 | `vimp.ini` key | Default | What it does |
 |---|---|---|
@@ -16,7 +48,6 @@ as pma-voice can also drive it through the Mumble natives, without changes.
 | `voice_volume`, `mic_gain` | `1` | Volume of others' voices, and of your own microphone |
 | `voice_input_device` | empty | The microphone: a Windows endpoint id. Empty follows Windows' default |
 | `voice_output_device` | empty | The speakers or headphones, the same way |
-| `voice_hud` | `1` | `0` hides the voice chip and the talking players, on the right above the game's prompts |
 
 ### Seeing that you are heard
 
