@@ -36,6 +36,10 @@ bool roundTrip(const outfit::List& l, size_t parts, const char* what) {
 }  // namespace
 
 int main() {
+    check(outfit::piecePack(0x44E21C90u) == 0 && outfit::piecePack(0) == 0, "piece default pack");
+    check(outfit::piecePack(0xCF0F312Fu) == 0xCF0F312Fu, "piece preserves explicit pack");
+    check(!outfit::pieceExpired(100, 99) && !outfit::pieceExpired(100, 8099) &&
+          outfit::pieceExpired(100, 8100), "piece timeout and earlier frame timestamp");
     using namespace outfit;
     {
         const List body{{1, 11, 101}, {2, 22, 102}};
