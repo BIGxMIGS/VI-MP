@@ -1409,6 +1409,7 @@ struct Remote {
     uint64_t diagLast = 0;
     uint64_t carSince = 0, carPrevT = 0;
     float carPrevZ = 0;
+    float carRideH = 0.0f;                // observed height above ground when resting on all wheels (driveVehicle)
     float carPrevYaw = 0;                 // its copy's heading last frame (car_spin's measure)
     bool carHaveYaw = false;
     uint64_t carAirSince = 0;             // car_air: off its wheels since (0: on them)
@@ -3941,6 +3942,45 @@ uint32_t carTime(const Remote& rm, uint64_t now) {
     return tdiff(t, rt) > 0 ? t : rt;
 }
 
+bool guardedSpeedVec(Vehicle v, Vector3& out) {
+    static int state = 0;  // 0: untried, 1: ok, -1: faulted
+    if (state < 0) return false;
+    __try {
+        out = vh::invoke<Vector3>(0x95BE623A0D24F67Eull, v, FALSE);  // GET_ENTITY_SPEED_VECTOR (world space)
+        if (state == 0) {
+            state = 1;
+            logf("vehicle: GET_ENTITY_SPEED_VECTOR ok (using physics velocity)");
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (state == 0) {
+            state = -1;
+            logf("vehicle: GET_ENTITY_SPEED_VECTOR faulted: falling back");
+        }
+        return false;
+    }
+}
+
+bool guardedGroundZ(float x, float y, float z, float& gz) {
+    static int state = 0;  // 0: untried, 1: ok, -1: faulted
+    if (state < 0) return false;
+    __try {
+        Vector3 normal{};
+        BOOL ok = vh::invoke<BOOL>(0x9CE61954D5D63565ull, vec(x, y, z), &gz, &normal);  // GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD
+        if (state == 0) {
+            state = 1;
+            logf("vehicle: GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD ok");
+        }
+        return ok != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (state == 0) {
+            state = -1;
+            logf("vehicle: GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD faulted: falling back");
+        }
+        return false;
+    }
+}
+
 void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     if (!ENTITY::DOES_ENTITY_EXIST(rm.ped)) {
         logf("vehicle %u: the game removed our copy; creating it again", id);
@@ -3977,44 +4017,87 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     // body, not its wheels, put each time exactly at the driver's car's height (its wheels start in the road) and
     // its pitch, roll and heading written every frame against its springs: the thud. Now it is put 0.3 m above its
     // pose and drops onto its wheels, and its rotation is written only when it is off by more than 2 degrees.
+    bool wheels = vh::invoke<BOOL>(0xD69AB11FF2A2EE6Aull, rm.ped) != 0;  // IS_VEHICLE_ON_ALL_WHEELS
+    float curAgl = ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(rm.ped, FALSE);
+    if (wheels && curAgl >= 0.35f && curAgl <= 1.5f) {
+        rm.carRideH = rm.carRideH > 0.0f ? rm.carRideH * 0.9f + curAgl * 0.1f : curAgl;
+    }
+    if (rm.carBoat < 0) rm.carBoat = vh::invoke<BOOL>(0xA48BC4EA86630383ull, static_cast<uint32_t>(modelOf(rm.ped))) ? 1 : 0;  // IS_THIS_MODEL_A_BOAT
+    bool isBoat = rm.carBoat == 1;
+    // Near ground and not rising/falling steeply: keep wheels on our terrain rather than snapping into it or
+    // driving suspension downward into bump-stops.
+    bool nearGround = curAgl >= 0.0f && curAgl < 1.35f;
+    bool grounded = !isBoat && (wheels || (nearGround && p.vel[2] > -2.5f && p.vel[2] < 2.5f && dz < 1.0f));
+    float poseHoriz = std::hypot(p.vel[0], p.vel[1]);
+    float poseSpeed = std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1] + p.vel[2] * p.vel[2]);
+
     bool snap = !rm.carPlaced || errH > g_cfg.carSnap || std::fabs(dz) > 3.0f;
     if (snap) {
-        // car_snap_lift (standing) and car_snap_lift_moving: a moving car put back 0.3 m up came down off its wheels
-        // (0 % on all wheels, 1.1-1.2 m above the ground against its pose's 0.8, 21:25 with a real player at 15 m/s):
-        // a bounce every time it was put back.
-        float lift = std::hypot(p.vel[0], p.vel[1]) > 2.0f ? g_cfg.carSnapLiftMoving : g_cfg.carSnapLift;
-        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2] + lift), FALSE, FALSE, FALSE, -1.0f);
+        // car_snap_lift (standing) and car_snap_lift_moving: keep above local ground + ride clearance so snapping
+        // never buries the car's wheels or chassis into the pavement, nor drops it from 30 cm when ground Z is known.
+        bool moving = poseHoriz > 2.0f;
+        float lift = moving ? g_cfg.carSnapLiftMoving : g_cfg.carSnapLift;
+        float placeZ = p.pos[2] + lift;
+        if (!isBoat) {
+            float gz = 0.0f;
+            if (guardedGroundZ(p.pos[0], p.pos[1], p.pos[2] + 2.0f, gz) && std::fabs(p.pos[2] - gz) < 2.0f) {
+                float rideMin = rm.carRideH > 0.0f ? rm.carRideH : 0.78f;
+                float wantLift = moving ? g_cfg.carSnapLiftMoving : 0.04f;
+                placeZ = std::max(p.pos[2] + wantLift, gz + rideMin + (moving ? 0.02f : 0.04f));
+            }
+        }
+        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], placeZ), FALSE, FALSE, FALSE, -1.0f);
+        cur.z = placeZ;
+        dz = p.pos[2] - cur.z;
+        err = std::sqrt(dx * dx + dy * dy + dz * dz);
         if (rm.carPlaced) ++rm.car.snaps;
         rm.carPlaced = true;
         rm.carStill = false;
     }
-    bool rotOff = true;
+    bool rotOff = true, pitchRollLarge = std::fabs(p.rot[0]) >= 0.35f || std::fabs(p.rot[1]) >= 0.35f;
+    Vector3 rRot{};
+    float rotScale = g_cfg.carRot == 1 ? 57.29578f : 1.0f;
+    if (g_cfg.carRot != 2) rRot = vh::invoke<Vector3>(0x3CD34B701F635079ull, rm.ped, 2);  // GET_ENTITY_ROTATION
     if (!snap && g_cfg.carRot != 2) {
-        Vector3 r = vh::invoke<Vector3>(0x3CD34B701F635079ull, rm.ped, 2);  // GET_ENTITY_ROTATION
-        float k = g_cfg.carRot == 1 ? 57.29578f : 1.0f, lim = 2.0f / 57.29578f * k, full = 6.2831853f / 57.29578f * k;
+        float lim = 2.0f / 57.29578f * rotScale, full = 6.2831853f / 57.29578f * rotScale;
         auto off = [&](float a, float b) {
             float d = std::fmod(std::fabs(a - b), full);
             return std::min(d, full - d) > lim;
         };
-        rotOff = off(r.x, p.rot[0] * k) || off(r.y, p.rot[1] * k) || off(r.z, p.heading * k);
+        if (grounded && !pitchRollLarge) {
+            // While tires are on our terrain and the remote isn't steeply pitched/rolled (flip/wheelie/ramp),
+            // compare SET_ENTITY_HEADING's own heading against p.heading so road pitch/roll won't skew Euler yaw.
+            float limRad = 2.0f / 57.29578f;
+            float d = std::fmod(std::fabs(ENTITY::GET_ENTITY_HEADING(rm.ped) - p.heading), 6.2831853f);
+            rotOff = std::min(d, 6.2831853f - d) > limRad;
+        } else {
+            rotOff = off(rRot.x, p.rot[0] * rotScale) || off(rRot.y, p.rot[1] * rotScale) || off(rRot.z, p.heading * rotScale);
+        }
     }
+    auto setHeadingRad = [&](float hRad) {
+        float h = std::fmod(hRad, 6.2831853f);
+        if (h < 0.0f) h += 6.2831853f;
+        ENTITY::SET_ENTITY_HEADING(rm.ped, h);
+    };
     if (g_cfg.carRot == 2) {
-        ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
+        setHeadingRad(p.heading);
     } else if (rotOff) {
-        float k = g_cfg.carRot == 1 ? 57.29578f : 1.0f;
-        vh::invoke<void>(0x0121BBE16337CEB2ull, rm.ped, vec(p.rot[0] * k, p.rot[1] * k, p.heading * k), 2, TRUE);  // SET_ENTITY_ROTATION
+        if (grounded && !snap && !pitchRollLarge) {
+            setHeadingRad(p.heading);
+        } else {
+            vh::invoke<void>(0x0121BBE16337CEB2ull, rm.ped, vec(p.rot[0] * rotScale, p.rot[1] * rotScale, p.heading * rotScale), 2,
+                             TRUE);  // SET_ENTITY_ROTATION
+        }
         ++rm.car.rotSet;
     }
-    // Beta 4: the copy sat about 0.2 m lower than its driver's car and, standing, hit the ground and bounced with a
-    // thud. Every frame its velocity was written with our own gravity added (-0.32 m/s), even with its wheels on
-    // the ground, pushing it into its springs. Now: on all four wheels, no gravity of ours (its springs hold it); at
-    // rest where it should be (pose under 0.3 m/s, within 0.3 m), its velocity is not written at all.
-    bool wheels = vh::invoke<BOOL>(0xD69AB11FF2A2EE6Aull, rm.ped) != 0;  // IS_VEHICLE_ON_ALL_WHEELS
-    float poseSpeed = std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1] + p.vel[2] * p.vel[2]);
-    // At rest: in under 0.3 m/s and 0.3 m, out over 0.6 m/s or 0.6 m (no flicker between the two each frame).
+    // At rest: in under 0.3 m/s and 0.3 m across (and settled near wheels/pose height when grounded), out over 0.6 m/s or 0.6 m.
+    float rideMax = (rm.carRideH > 0.0f ? rm.carRideH : 0.82f) + 0.14f;
+    bool settled = isBoat || !nearGround || wheels || curAgl <= rideMax || std::fabs(dz) < 0.15f;
+    bool stillBoundIn = grounded ? (settled && errH < 0.3f && std::fabs(dz) < 1.2f) : (err < 0.3f);
+    bool stillBoundOut = grounded ? (errH < 0.6f && std::fabs(dz) < 1.5f) : (err < 0.6f);
     if (snap) rm.carStill = false;
-    else if (rm.carStill) rm.carStill = poseSpeed < 0.6f && err < 0.6f;
-    else rm.carStill = poseSpeed < 0.3f && err < 0.3f;
+    else if (rm.carStill) rm.carStill = poseSpeed < 0.6f && stillBoundOut;
+    else rm.carStill = poseSpeed < 0.3f && stillBoundIn;
     bool still = rm.carStill;
     float vx = p.vel[0], vy = p.vel[1], vz = p.vel[2];
     if (!snap) {
@@ -4022,24 +4105,28 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
         if (c > 12.f) { cx *= 12.f / c; cy *= 12.f / c; }
         vx += cx;
         vy += cy;
-        // Its own fall or climb, from its height last frame (this build has no GET_ENTITY_VELOCITY in our table).
-        float own = rm.carPrevT && now > rm.carPrevT ? (cur.z - rm.carPrevZ) * 1000.f / static_cast<float>(now - rm.carPrevT) : 0.f;
-        vz = std::fabs(dz) > 1.0f ? p.vel[2] + dz * pull : wheels ? own : own - 9.8f * 0.033f;  // near: its wheels, else gravity
-        // car_air=pose: a helicopter, a plane or a boat is never on its wheels, and our gravity each frame sank its
-        // copy until a metre off, then pulled it back up: it bobbed a metre under its driver's. Off its wheels over
-        // 0.5 s (no car's jump is cut short by that), or a boat: its height follows the pose's. gravity: as before.
-        if (g_cfg.carAirPose) {
-            if (rm.carBoat < 0) rm.carBoat = vh::invoke<BOOL>(0xA48BC4EA86630383ull, static_cast<uint32_t>(modelOf(rm.ped))) ? 1 : 0;  // IS_THIS_MODEL_A_BOAT
-            if (wheels) rm.carAirSince = 0;
-            else if (!rm.carAirSince) rm.carAirSince = now;
-            if (rm.carBoat == 1 || (rm.carAirSince && now - rm.carAirSince > 500)) {
+        Vector3 curVel{};
+        bool haveVel = guardedSpeedVec(rm.ped, curVel);
+        float dtReal = rm.carPrevT && now > rm.carPrevT ? std::clamp(static_cast<float>(now - rm.carPrevT) / 1000.f, 0.004f, 0.1f) : 0.033f;
+        float ownZ = haveVel ? curVel.z : (rm.carPrevT && now > rm.carPrevT ? (cur.z - rm.carPrevZ) / dtReal : 0.f);
+        if (grounded) {
+            rm.carAirSince = 0;
+            // Let suspension & gravity handle vertical motion naturally so tires stay planted without hopping or sinking.
+            vz = ownZ;
+            // Safety: if somehow pushed slightly below resting clearance while pose is higher, gently lift out only.
+            if (curAgl >= 0.0f && curAgl < 0.50f && dz > 0.15f) vz = std::max(vz, std::min(dz * 2.0f, 1.5f));
+            // Allow optional car_lift upward only if configured above 0 and wheels are on ground below a higher pose
+            // (never drive vz downward into pavement).
+            if (g_cfg.carLift > 0.0f && wheels && dz > 0.15f && dz <= 1.0f) vz += std::clamp(dz * g_cfg.carLift, 0.0f, 1.0f);
+        } else {
+            if (!rm.carAirSince) rm.carAirSince = now;
+            if (g_cfg.carAirPose && (isBoat || (rm.carAirSince && now - rm.carAirSince > 500))) {
                 vz = p.vel[2] + std::clamp(dz * pull, -6.0f, 6.0f);
                 ++rm.carAirN;
+            } else {
+                vz = haveVel ? curVel.z : ownZ - 9.8f * dtReal;
             }
         }
-        // Beta 4c: moving, the copy rode about 8 cm lower than its driver's car (a wheel sunk in the road): on its
-        // wheels nothing took it to its pose's height. Now a gentle pull there, 2/s and 1 m/s at most, past 5 cm.
-        if (std::fabs(dz) <= 1.0f && wheels && std::fabs(dz) > 0.05f) vz += std::clamp(dz * g_cfg.carLift, -1.0f, 1.0f);
     }
     if (!still) vh::invoke<void>(0x91692E90E3664484ull, rm.ped, vec(vx, vy, vz));  // SET_ENTITY_VELOCITY
     // car_spin: turned at its owner's spin by itself (SET_ENTITY_ANGULAR_VELOCITY), with a pull toward its pose's
@@ -4048,15 +4135,14 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     // its own physics between them. Not when put back at once, at rest, or with car_rot=flat (pitch and roll are its
     // wheels' there). Rad/s whatever car_rot says. The 2-degree writes above stay, for when it is off all the same.
     {
-        float k = g_cfg.carRot == 1 ? 57.29578f : 1.0f;
         Vector3 rn = vh::invoke<Vector3>(0x3CD34B701F635079ull, rm.ped, 2);  // GET_ENTITY_ROTATION
-        float yawNow = rn.z / k;
+        float yawNow = rn.z / rotScale;
         // car_spin_write=0 (default since 12-13): not written. In 0.2.9-beta.4 two players could not get out of their
         // cars while it was written on the other's copy near them (the door opened, the leave was cancelled; the one
         // leave that worked came while nothing was written), and ViceHook has this native as inferred, not checked.
         // The spin still shapes the angles between poses and past the newest (above).
         if (g_cfg.carSpin && g_cfg.carSpinWrite && p.hasSpin && !snap && !still && g_cfg.carRot != 2) {
-            float off[3] = {std::remainder(p.rot[0] - rn.x / k, 6.2831853f), std::remainder(p.rot[1] - rn.y / k, 6.2831853f),
+            float off[3] = {std::remainder(p.rot[0] - rn.x / rotScale, 6.2831853f), std::remainder(p.rot[1] - rn.y / rotScale, 6.2831853f),
                             std::remainder(p.heading - yawNow, 6.2831853f)};
             float w[3];
             interp::angularVelocity(yawNow, p.spin, off, g_cfg.carSpinPull, 2.0f, g_cfg.carSpin == 1, w);
@@ -4076,7 +4162,7 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     rm.carPrevT = now;
     rm.lastErr = err;
     // The measure, once a second per car: "car N: off its pose ... above the ground ...".
-    float agl = ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND(rm.ped, FALSE);
+    float agl = curAgl;
     auto& cs = rm.car;
     ++cs.n;
     cs.errSum += errH;
