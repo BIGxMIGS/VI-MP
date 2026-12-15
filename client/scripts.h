@@ -53,6 +53,10 @@ struct Env {
     std::vector<std::array<uint32_t, 3>> (*myOutfit)() = nullptr;
     // The vimp.exe that shows resource pages (nui.h); empty: none.
     std::string nuiHost;
+    // vimp.ini nui_mode=ingame: the pages are drawn in the game's window (nui_surface.h).
+    bool nuiIngame = false;
+    // vimp.ini nui_cursor: auto 0, windows 1, own 2 (nui_surface.h).
+    int nuiCursor = 0;
     // A convar the client itself sets (vimp_client_*, what it does on its own, e.g. player blips); "": not one.
     // GetConvar reads it before the server's.
     std::string (*clientConvar)(const std::string& name) = nullptr;

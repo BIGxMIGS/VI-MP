@@ -68,6 +68,8 @@ The frames on the socket are `u32 length`, then `u8 kind` and its fields (each `
 | 11 hello | to the game | (none) |
 | 13 log | to the game | resource, message (JS errors, rate-limited, max 512 chars) |
 | 14 devtools | to the window | (none; opens WebView2 DevTools from the F8 console command `nui_devtools`) |
+| 15 surface | to the game | in-game mode only: picture section, width, height, frame event, input section, input event |
+| 16 surface off | to the window | in-game mode only: vimp.asi cannot show the pictures; back to the window over the game (none) |
 
 ### Links out of a page
 
@@ -95,6 +97,68 @@ Limits, for now:
   foreground window at a time; `RegisterKeyMapping` and voice PTT keep working, while full raw movement requires
   cursor-only focus (`SetNuiFocus(false, true)`).
 - A page that holds the focus also covers the game's own cursor; the mouse is the page's until it lets go.
+
+## In-game mode (`nui_mode=ingame`, a test)
+
+With `nui_mode=ingame` in vimp.ini the pages are drawn inside the game's window instead of in a window over it,
+and the game keeps the foreground the whole time: no hitch when a page takes or gives back the keyboard, and every
+key reaches the page from the game's own message queue (nothing is polled). Off by default; the window mode above is
+unchanged. Resources change nothing: `SetNuiFocus`, `SetNuiFocusKeepInput`, `GetNuiCursorPosition` and
+`SetCursorLocation` keep their meaning.
+
+WebView2 cannot render off-screen the way CEF's OSR does, so:
+
+1. vimp.asi starts `vimp nui ... --surface`. The helper keeps its WebView2 window off every monitor, never active,
+   with Chromium's occlusion throttling off (an off-screen window would otherwise stop drawing), at the scale of the
+   game's monitor (`cli/src/nui_surface.rs`).
+2. It captures that window with Windows.Graphics.Capture (a D3D11 texture per new picture; nothing when the page
+   does not change), copies it into a shared section of three slots (`Local\vimp-nui-surface-<pid>-<n>`, a new
+   one per size) and announces it with frame 15. The slots are a lock-free triple buffer: the game always takes a
+   whole, newest picture, with the rectangle that changed since the one it holds.
+3. vimp.asi (`client/nui_surface.cpp`) shows it with `UpdateLayeredWindowIndirect` in a layered, click-through,
+   never-activated window on the game's client area, kept right above the game in the window order (as ViceHook's
+   overlay keeps itself), straight from the slot (a DIB section on the shared section: no copy) and only the
+   changed rectangle, from a thread of its own woken by the helper's frame event.
+4. Input: a `WH_GETMESSAGE` hook on the game window's thread takes the messages a page with the focus should get
+   out of the game's queue: keys and characters while it has the keyboard (the hook runs `TranslateMessage`, so dead
+   keys and the keyboard layout work), mouse messages while it has the cursor. They go into a second shared section
+   (`Local\vimp-nui-input-<pid>`, a ring) and the helper gives them to the page with the DevTools protocol
+   (`Input.dispatchKeyEvent` / `Input.dispatchMouseEvent`, with `Emulation.setFocusEmulationEnabled` so the page
+   acts focused). While a page has the keyboard without `SetNuiFocusKeepInput`, the game's own keys are blocked
+   every frame (as `SetGameKeyboardBlocked`), key mappings and voice PTT wait, and the chat, console and settings
+   menu ignore keys; raw mouse input (`WM_INPUT`) is held back from the game while a page has the cursor.
+5. The cursor (`nui_cursor`): while the game shows Windows' cursor, it is the page's. While the game hides it (it
+   steers the camera), VI:MP draws an arrow of its own that the raw mouse moves.
+
+Falling back: the in-game mode gives way to the window mode for the rest of the session, with one line in vimp.log
+saying why, whenever a step fails:
+
+- the capture cannot start, or gives no picture within 10 s of a page being shown: the helper goes back to the
+  window over the game; vimp.asi has not heard frame 15, so it is still in the window mode too;
+- vimp.asi cannot open a section or the frame event's picture, make its window or bitmaps, start its thread or hook
+  the game window's thread: its thread removes the hook and ends, vimp.asi sends frame 16 and the focus held again,
+  and the helper shows its window over the game as in the window mode;
+- an older vimp.exe never sends frame 15, and an older vimp.asi never asks for `--surface`.
+
+If the helper ends, the pages end with it, as in the window mode (the hook stays but routes nothing).
+
+Where it shows:
+
+- Windowed and borderless windowed (the usual "fullscreen" of a modern game): yes, on whichever monitor the game
+  is, following it when it moves or changes size, at that monitor's scale.
+- **Exclusive fullscreen: no.** A layered window over a game in exclusive fullscreen is not drawn (the game owns
+  the screen; Windows composes nothing over it), so the pages are invisible there while still taking the input a
+  page with the focus asks for. The window mode has the same limit. Play borderless with NUI pages.
+- Alt+Tab: the pages stay right above the game in the window order, under the program in front; VI:MP's own
+  cursor is hidden while another program is in front.
+
+Not tried in a game yet: whether larp lets raw mouse input be held back this way (if the camera still turns under a
+menu, a resource can disable the look controls itself; a game that reads raw input with `GetRawInputBuffer` is not
+held back), whether Windows.Graphics.Capture gives pictures of a window kept off every monitor on every driver
+(the 10 s fallback covers it if not), and how the capture's cost (one GPU-to-CPU copy and compare per change, in
+the helper, and one `UpdateLayeredWindow` of the changed rectangle in the game) feels on a busy HUD. It assumes a
+game that is DPI-aware (its client area in real pixels). With `nui_cursor=auto` and a game that hides Windows'
+cursor without raw mouse input, VI:MP's cursor does not move: use `nui_cursor=windows`.
 
 ## Functions added with it
 

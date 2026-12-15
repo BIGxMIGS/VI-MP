@@ -148,7 +148,7 @@ set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(OPUS_STATIC_RUNTIME ON CACHE BOOL "" FORCE)
 add_subdirectory("${OPUS_DIR}" opus EXCLUDE_FROM_ALL)
 
-add_library(vimp SHARED vimp.cpp trace.cpp scripts.cpp script_sandbox.cpp nui.cpp native_prompts.cpp voice.cpp ui_fonts.rc gfx_movies.rc
+add_library(vimp SHARED vimp.cpp trace.cpp scripts.cpp script_sandbox.cpp nui.cpp nui_surface.cpp native_prompts.cpp voice.cpp ui_fonts.rc gfx_movies.rc
             "${CMAKE_CURRENT_BINARY_DIR}/gen/version.rc")
 target_include_directories(vimp PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
 target_link_libraries(vimp PRIVATE "${VICEHOOK_LIB}" ws2_32 lua54 opus winmm)
@@ -236,6 +236,11 @@ target_compile_options(pausecalc_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(gfx_test gfx_test.cpp)
 target_compile_options(gfx_test PRIVATE /W4 /EHsc /utf-8)
 
+# nui_surface_test: in-game pages (nui_surface.h: the picture's triple buffer, the input ring, which messages a page
+# with the focus takes, its cursor), no game, no helper.
+add_executable(nui_surface_test nui_surface_test.cpp)
+target_compile_options(nui_surface_test PRIVATE /W4 /EHsc /utf-8)
+
 # screenproj_test: when the game's own screen projection is trusted for the name tags (screenproj.h), no game.
 add_executable(screenproj_test screenproj_test.cpp)
 target_compile_options(screenproj_test PRIVATE /W4 /EHsc /utf-8)
@@ -281,7 +286,7 @@ target_compile_options(chatcmd_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(ui_preview ui_preview.cpp ui_fonts.rc)
 target_compile_options(ui_preview PRIVATE /W4 /EHsc /utf-8)
 # scripts_test: the client scripts (scripts.cpp) against a real vimp-server, natives stubbed, no game.
-add_executable(scripts_test scripts_test.cpp scripts.cpp script_sandbox.cpp nui.cpp native_prompts.cpp voice.cpp)
+add_executable(scripts_test scripts_test.cpp scripts.cpp script_sandbox.cpp nui.cpp nui_surface.cpp native_prompts.cpp voice.cpp)
 target_compile_definitions(scripts_test PRIVATE VICEHOOK_BUILDING)
 target_include_directories(scripts_test PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
 target_link_libraries(scripts_test PRIVATE ws2_32 lua54 opus winmm)

@@ -1,0 +1,656 @@
+// nui_surface.cpp: in-game resource pages (nui_surface.h), the window and thread side.
+//
+// One thread of our own (made with CreateThread, so nothing of ours runs after it returns: see stop()) shows the
+// newest picture of the helper's section in a layered window on the game's client area: WS_EX_LAYERED |
+// WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, so it never takes the foreground nor a click (the game window keeps both),
+// unowned (an owner window on another thread ties the two threads' input, issue #83) and kept right above the
+// game in the window order, as ViceHook's overlay keeps itself. UpdateLayeredWindowIndirect gets the slot's own
+// bitmap (a DIB section made on the shared section: no copy on our side) and only the rectangle that changed.
+//
+// The input: a WH_GETMESSAGE hook on the game window's thread sees each message the game takes out of its queue.
+// While a page has the keyboard, key messages go to the ring (the hook runs TranslateMessage itself so the page
+// gets WM_CHAR with the keyboard layout's dead keys and IME), and the game's window does not get them; while a page
+// has the cursor, mouse messages do the same. The hook can be removed at any time (unlike a window subclass).
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include "nui_surface.h"
+
+#include "gamewindow.h"
+
+#include <climits>
+#include <string>
+#include <vector>
+
+namespace nuisurf {
+namespace {
+
+// ---- shared between the script thread, our thread and the game window's thread --------------------------------
+std::atomic<bool> g_kb{false}, g_cursorFocus{false}, g_keep{false}, g_shown{false};
+std::atomic<bool> g_stop{false}, g_threadDone{false}, g_relative{false}, g_failed{false};
+std::atomic<int> g_cursorMode{0};  // setCursorMode
+std::atomic<int> g_inHook{0};
+std::atomic<uint8_t*> g_ring{nullptr};  // the input ring, mapped once and kept until stop()
+std::atomic<HANDLE> g_ringEvent{nullptr};
+std::atomic<HWND> g_game{nullptr};
+HANDLE g_thread = nullptr;
+
+SRWLOCK g_lock = SRWLOCK_INIT;  // guards what follows
+struct Pending {
+    std::string section, frameEvent;
+    uint32_t w = 0, h = 0;
+    uint32_t gen = 0;
+} g_pending;
+Cursor g_cur;
+std::vector<std::string> g_logLines;
+std::string g_failWhy;
+
+struct Locked {
+    Locked() { AcquireSRWLockExclusive(&g_lock); }
+    ~Locked() { ReleaseSRWLockExclusive(&g_lock); }
+};
+
+void say(const std::string& s) {
+    Locked l;
+    if (g_logLines.size() < 64) g_logLines.push_back("nui: " + s);
+}
+
+// The in-game mode cannot go on (failed()): the first reason is kept; the thread ends at its next turn.
+void fail(const std::string& why) {
+    {
+        Locked l;
+        if (g_failWhy.empty()) g_failWhy = why;
+    }
+    g_failed.store(true, std::memory_order_release);
+}
+
+// ---- the hook (the game window's thread) ---------------------------------------------------------------
+HHOOK g_hook = nullptr;
+DWORD g_hookThread = 0;
+bool g_heldKey[256] = {};    // keys that went down to the page (their up follows them)
+bool g_heldButton[5] = {};   // the same for mouse buttons
+
+uint16_t modsNow() {
+    uint16_t m = 0;
+    if (GetKeyState(VK_MENU) & 0x8000) m |= MODS_ALT;
+    if (GetKeyState(VK_CONTROL) & 0x8000) m |= MODS_CTRL;
+    if ((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) m |= MODS_META;
+    if (GetKeyState(VK_SHIFT) & 0x8000) m |= MODS_SHIFT;
+    if (GetKeyState(VK_LBUTTON) & 0x8000) m |= 1 << 8;
+    if (GetKeyState(VK_RBUTTON) & 0x8000) m |= 2 << 8;
+    if (GetKeyState(VK_MBUTTON) & 0x8000) m |= 4 << 8;
+    if (GetKeyState(VK_XBUTTON1) & 0x8000) m |= 8 << 8;
+    if (GetKeyState(VK_XBUTTON2) & 0x8000) m |= 16 << 8;
+    return m;
+}
+
+// The character the key makes with the layout and Shift/AltGr now, for KeyboardEvent.key ('a' for Ctrl+A, as
+// Chromium says). Flag 4: the keyboard's dead-key state is left alone (TranslateMessage makes the real text).
+uint16_t keyChar(UINT vk, UINT scan) {
+    BYTE st[256];
+    if (!GetKeyboardState(st)) return 0;
+    if (!(st[VK_MENU] & 0x80)) st[VK_CONTROL] = st[VK_LCONTROL] = st[VK_RCONTROL] = 0;
+    wchar_t buf[4] = {};
+    const int n = ToUnicodeEx(vk, scan, st, buf, 4, 4, GetKeyboardLayout(0));
+    return n == 1 && buf[0] >= 0x20 ? static_cast<uint16_t>(buf[0]) : 0;
+}
+
+void send(const Event& e) {
+    uint8_t* ring = g_ring.load(std::memory_order_acquire);
+    if (!ring) return;
+    push(ring, e);
+    if (HANDLE ev = g_ringEvent.load(std::memory_order_acquire)) SetEvent(ev);
+}
+
+// A mouse message's point, in the game window's client pixels.
+POINT clientPoint(const MSG& m, HWND game) {
+    POINT p{static_cast<short>(LOWORD(m.lParam)), static_cast<short>(HIWORD(m.lParam))};
+    if (m.message == WM_MOUSEWHEEL || m.message == WM_MOUSEHWHEEL) ScreenToClient(game, &p);  // these are in screen pixels
+    else if (m.hwnd && m.hwnd != game) MapWindowPoints(m.hwnd, game, &p, 1);
+    return p;
+}
+
+void onRawInput(MSG& m, const Focus& f) {
+    RAWINPUTHEADER hdr{};
+    UINT size = sizeof hdr;
+    if (GetRawInputData(reinterpret_cast<HRAWINPUT>(m.lParam), RID_HEADER, &hdr, &size, sizeof(RAWINPUTHEADER)) == static_cast<UINT>(-1))
+        return;
+    const bool mouse = hdr.dwType == RIM_TYPEMOUSE;
+    if (mouse && f.cursor && g_relative.load(std::memory_order_relaxed)) {
+        RAWINPUT ri{};
+        size = sizeof ri;
+        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(m.lParam), RID_INPUT, &ri, &size, sizeof(RAWINPUTHEADER)) != static_cast<UINT>(-1) &&
+            !(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
+            Event e;
+            bool moved;
+            {
+                Locked l;
+                moved = g_cur.step(ri.data.mouse.lLastX, ri.data.mouse.lLastY);
+                e.x = g_cur.x;
+                e.y = g_cur.y;
+            }
+            if (moved) {
+                e.kind = EV_MOVE;
+                e.mods = modsNow();
+                send(e);
+            }
+        }
+    }
+    if (takeRaw(mouse, f)) {
+        DefWindowProcW(m.hwnd, WM_INPUT, m.wParam, m.lParam);  // the cleanup the window would have asked for
+        m.message = WM_NULL;
+    }
+}
+
+void onMessage(MSG& m) {
+    const Focus f{g_kb.load(std::memory_order_relaxed), g_cursorFocus.load(std::memory_order_relaxed),
+                  g_keep.load(std::memory_order_relaxed)};
+    if (m.message == WM_INPUT) {
+        if (f.kb || f.cursor) onRawInput(m, f);
+        return;
+    }
+    if (isKeyMsg(m.message)) {
+        const UINT vk = static_cast<UINT>(m.wParam) & 0xFF;
+        const Route r = route(m.message, m.wParam, f, g_heldKey[vk]);
+        if (r == Route::Pass) return;
+        const bool down = m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN;
+        Event e;
+        e.kind = down ? EV_KEY_DOWN : EV_KEY_UP;
+        e.mods = modsNow();
+        e.a = keyBits(m.wParam, m.lParam);
+        e.x = keyChar(vk, (e.a >> 8) & 0xFF);
+        send(e);
+        g_heldKey[vk] = down;
+        if (r == Route::Take) {
+            if (down && m.message == WM_KEYDOWN) {
+                // Its WM_CHAR comes through here next. TranslateMessage makes none for a key that did not come from
+                // the keyboard (a posted one: seen in the test without the game); then the layout's character for
+                // it is the text, unless Ctrl (not AltGr) is held. Only queued messages are looked at.
+                TranslateMessage(&m);
+                MSG c;
+                const bool ctrlOnly = (e.mods & MODS_CTRL) && !(e.mods & MODS_ALT);
+                if (e.x && !ctrlOnly && !PeekMessageW(&c, m.hwnd, WM_CHAR, WM_DEADCHAR, PM_NOREMOVE | PM_QS_POSTMESSAGE)) {
+                    Event ch;
+                    ch.kind = EV_CHAR;
+                    ch.mods = e.mods;
+                    ch.a = static_cast<uint32_t>(e.x);
+                    send(ch);
+                }
+            }
+            m.message = WM_NULL;
+        }
+        return;
+    }
+    if (isCharMsg(m.message)) {
+        const Route r = route(m.message, m.wParam, f, false);
+        if (r == Route::Take) {
+            Event e;
+            e.kind = EV_CHAR;
+            e.mods = modsNow();
+            e.a = static_cast<uint32_t>(m.wParam) & 0xFFFF;
+            send(e);
+        }
+        if (r != Route::Pass) m.message = WM_NULL;
+        return;
+    }
+    if (!isMouseMsg(m.message)) return;
+    const bool up = isButtonUp(m.message);
+    const uint8_t button = (isButtonDown(m.message) || up) ? buttonOf(m.message, m.wParam) : 0;
+    const bool heldUp = up && g_heldButton[button];
+    if (!f.cursor && !heldUp) return;
+    HWND game = g_game.load(std::memory_order_relaxed);
+    if (!game) return;
+    Event e;
+    e.mods = modsNow();
+    {
+        Locked l;
+        if (m.message == WM_MOUSEMOVE || !g_relative.load(std::memory_order_relaxed)) {
+            const POINT p = clientPoint(m, game);
+            g_cur.absolute(p.x, p.y);
+        }
+        e.x = g_cur.x;
+        e.y = g_cur.y;
+    }
+    if (m.message == WM_MOUSEMOVE) {
+        if (g_relative.load(std::memory_order_relaxed)) {
+            if (f.cursor) m.message = WM_NULL;
+            return;  // the raw steps move it
+        }
+        e.kind = EV_MOVE;
+    } else if (m.message == WM_MOUSEWHEEL || m.message == WM_MOUSEHWHEEL) {
+        e.kind = EV_WHEEL;
+        e.flags = m.message == WM_MOUSEHWHEEL ? 1 : 0;
+        e.a = static_cast<uint32_t>(static_cast<int32_t>(GET_WHEEL_DELTA_WPARAM(m.wParam)));
+    } else {
+        e.kind = up ? EV_BUTTON_UP : EV_BUTTON_DOWN;
+        e.a = button;
+        g_heldButton[button] = !up;
+    }
+    send(e);
+    if (f.cursor) m.message = WM_NULL;
+}
+
+LRESULT CALLBACK getMessageHook(int code, WPARAM wp, LPARAM lp) {
+    g_inHook.fetch_add(1, std::memory_order_acq_rel);
+    if (code == HC_ACTION && wp == PM_REMOVE && !g_stop.load(std::memory_order_relaxed))
+        onMessage(*reinterpret_cast<MSG*>(lp));
+    const LRESULT r = CallNextHookEx(nullptr, code, wp, lp);
+    g_inHook.fetch_sub(1, std::memory_order_acq_rel);
+    return r;
+}
+
+HMODULE selfModule() {
+    HMODULE m = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&getMessageHook), &m);
+    return m;
+}
+
+void unhook() {
+    if (!g_hook) return;
+    UnhookWindowsHookEx(g_hook);
+    g_hook = nullptr;
+    g_hookThread = 0;
+    for (int i = 0; i < 200 && g_inHook.load(std::memory_order_acquire) > 0; ++i) Sleep(1);
+}
+
+// Hooks the thread of the game's window (again when the game makes a new window on another thread).
+void hookGame(HWND game) {
+    const DWORD tid = GetWindowThreadProcessId(game, nullptr);
+    if (!tid || tid == g_hookThread) return;
+    unhook();
+    g_hook = SetWindowsHookExW(WH_GETMESSAGE, getMessageHook, selfModule(), tid);
+    if (g_hook) {
+        g_hookThread = tid;
+        say("in-game pages: the game window's input goes to the page while it has the focus");
+    } else {
+        fail("cannot hook the game window's input (error " + std::to_string(GetLastError()) + ")");
+    }
+}
+
+// ---- the picture (our thread) -------------------------------------------------------------------------------
+const wchar_t* const kClass = L"VimpNuiSurface";
+const wchar_t* const kCursorClass = L"VimpNuiCursor";
+constexpr int kCursorSize = 32;
+
+LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+    if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+struct Shown {
+    HANDLE map = nullptr, frameEvent = nullptr;
+    uint8_t* header = nullptr;
+    HDC dc[3] = {};
+    HBITMAP bmp[3] = {};
+    HGDIOBJ old[3] = {};
+    uint32_t w = 0, h = 0, gen = 0, front = 2;
+    bool needFull = true;
+
+    void close() {
+        for (int i = 0; i < 3; ++i) {
+            if (dc[i]) {
+                SelectObject(dc[i], old[i]);
+                DeleteDC(dc[i]);
+            }
+            if (bmp[i]) DeleteObject(bmp[i]);
+            dc[i] = nullptr;
+            bmp[i] = nullptr;
+        }
+        if (header) UnmapViewOfFile(header);
+        if (map) CloseHandle(map);
+        if (frameEvent) CloseHandle(frameEvent);
+        header = nullptr;
+        map = frameEvent = nullptr;
+        w = h = 0;
+    }
+
+    bool open(const Pending& p) {
+        close();
+        gen = p.gen;
+        std::wstring name(p.section.begin(), p.section.end()), ev(p.frameEvent.begin(), p.frameEvent.end());
+        map = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name.c_str());
+        if (!map) return fail("cannot open " + p.section + " (error " + std::to_string(GetLastError()) + ")"), false;
+        header = static_cast<uint8_t*>(MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, kHeaderBytes));
+        uint32_t magic = 0, ww = 0, hh = 0;
+        if (header) {
+            std::memcpy(&magic, header + kOffMagic, 4);
+            std::memcpy(&ww, header + kOffWidth, 4);
+            std::memcpy(&hh, header + kOffHeight, 4);
+        }
+        if (!header || magic != kSurfaceMagic || ww != p.w || hh != p.h || !ww || !hh) {
+            fail(p.section + " is not a page picture of the size announced");
+            close();
+            return false;
+        }
+        w = ww;
+        h = hh;
+        frameEvent = OpenEventW(SYNCHRONIZE, FALSE, ev.c_str());
+        BITMAPINFO bi{};
+        bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+        bi.bmiHeader.biWidth = static_cast<LONG>(w);
+        bi.bmiHeader.biHeight = -static_cast<LONG>(h);  // top-down
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        for (uint32_t i = 0; i < 3; ++i) {
+            void* bits = nullptr;
+            bmp[i] = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, map, static_cast<DWORD>(slotOffset(i, w, h)));
+            dc[i] = CreateCompatibleDC(nullptr);
+            if (!bmp[i] || !dc[i]) {
+                fail("cannot make the picture's bitmaps (" + std::to_string(w) + "x" + std::to_string(h) + ")");
+                close();
+                return false;
+            }
+            old[i] = SelectObject(dc[i], bmp[i]);
+        }
+        front = 2;
+        needFull = true;
+        return true;
+    }
+
+    std::atomic<uint32_t>& middle() { return *reinterpret_cast<std::atomic<uint32_t>*>(header + kOffMiddle); }
+    Rect dirty(uint32_t slot) const {
+        Rect r;
+        std::memcpy(&r, header + kOffDirty + slot * 16, 16);
+        return r;
+    }
+};
+
+// Right above the game in the window order (above everything when the game itself is topmost), without
+// activating anything. A program in front of the game stays in front of the pages too.
+void stack(HWND me, HWND game) {
+    const UINT f = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    if (GetWindowLongW(game, GWL_EXSTYLE) & WS_EX_TOPMOST) {
+        SetWindowPos(me, HWND_TOPMOST, 0, 0, 0, 0, f);
+        return;
+    }
+    if (GetWindowLongW(me, GWL_EXSTYLE) & WS_EX_TOPMOST) SetWindowPos(me, HWND_NOTOPMOST, 0, 0, 0, 0, f);
+    HWND above = GetWindow(game, GW_HWNDPREV);
+    if (above == me) return;
+    if (above && (GetWindowLongW(above, GWL_EXSTYLE) & WS_EX_TOPMOST)) above = nullptr;  // the game tops its band
+    SetWindowPos(me, above ? above : HWND_TOP, 0, 0, 0, 0, f);
+}
+
+HWND makeWindow(const wchar_t* cls, HINSTANCE inst) {
+    return CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, cls, L"VI:MP pages",
+                           WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, inst, nullptr);
+}
+
+DWORD WINAPI surfaceMain(void*) {
+    HINSTANCE inst = selfModule();
+    WNDCLASSEXW wc{sizeof wc};
+    wc.lpfnWndProc = wndProc;
+    wc.hInstance = inst;
+    wc.lpszClassName = kClass;
+    RegisterClassExW(&wc);
+    wc.lpszClassName = kCursorClass;
+    RegisterClassExW(&wc);
+    HWND me = makeWindow(kClass, inst);
+    HWND cur = makeWindow(kCursorClass, inst);
+    if (!me || !cur) fail("cannot make the pages' window (error " + std::to_string(GetLastError()) + ")");
+
+    // The cursor's picture, drawn once.
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = kCursorSize;
+    bi.bmiHeader.biHeight = -kCursorSize;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    void* curBits = nullptr;
+    HBITMAP curBmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &curBits, nullptr, 0);
+    HDC curDc = CreateCompatibleDC(nullptr);
+    HGDIOBJ curOld = curBmp && curDc ? SelectObject(curDc, curBmp) : nullptr;
+    if (curBits) drawArrow(static_cast<uint32_t*>(curBits), kCursorSize, kCursorSize);
+
+    Shown s;
+    bool visible = false, curVisible = false;
+    POINT lastPos{INT_MIN, INT_MIN}, lastCur{INT_MIN, INT_MIN};
+    uint64_t nextLook = 0, nextStack = 0, nextMode = 0;
+    bool wasCursor = false;
+    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+
+    while (!g_stop.load(std::memory_order_acquire) && !g_failed.load(std::memory_order_acquire)) {
+        const uint64_t now = GetTickCount64();
+        // The game's window (it can make a new one), and the hook on its thread.
+        HWND game = g_game.load(std::memory_order_relaxed);
+        if (now >= nextLook || !game || !IsWindow(game)) {
+            nextLook = now + 1000;
+            HWND found = gamewindow::find();
+            if (found) {
+                game = found;
+                g_game.store(found, std::memory_order_relaxed);
+                hookGame(found);
+            }
+        }
+        // A new picture section.
+        Pending p;
+        {
+            Locked l;
+            if (g_pending.gen != s.gen) p = g_pending;
+        }
+        if (p.gen && p.gen != s.gen) {
+            if (s.open(p)) say("in-game pages: showing " + p.section + " (" + std::to_string(p.w) + "x" + std::to_string(p.h) + ")");
+        }
+        RECT cr{};
+        const bool want = g_shown.load(std::memory_order_relaxed) && s.header && game && IsWindowVisible(game) &&
+                          !IsIconic(game) && GetClientRect(game, &cr);
+        if (!want) {
+            if (visible) ShowWindow(me, SW_HIDE), visible = false, s.needFull = true;
+            if (curVisible) ShowWindow(cur, SW_HIDE), curVisible = false;
+        } else {
+            POINT pos{0, 0};
+            ClientToScreen(game, &pos);
+            {
+                Locked l;
+                g_cur.size(cr.right - cr.left, cr.bottom - cr.top);
+            }
+            int slot = take(s.middle(), s.front);
+            if (slot < 0 && (s.needFull || pos.x != lastPos.x || pos.y != lastPos.y)) slot = static_cast<int>(s.front);
+            if (slot >= 0) {
+                Rect d = s.needFull || pos.x != lastPos.x || pos.y != lastPos.y ? Rect{0, 0, static_cast<int32_t>(s.w), static_cast<int32_t>(s.h)}
+                                                                                 : clampDirty(s.dirty(static_cast<uint32_t>(slot)), s.w, s.h);
+                RECT dirty{d.left, d.top, d.right, d.bottom};
+                SIZE size{static_cast<LONG>(s.w), static_cast<LONG>(s.h)};
+                POINT src{0, 0};
+                UPDATELAYEREDWINDOWINFO info{sizeof info};
+                info.pptDst = &pos;
+                info.psize = &size;
+                info.hdcSrc = s.dc[slot];
+                info.pptSrc = &src;
+                info.pblend = &blend;
+                info.dwFlags = ULW_ALPHA;
+                info.prcDirty = &dirty;
+                if (UpdateLayeredWindowIndirect(me, &info)) {
+                    s.needFull = false;
+                    lastPos = pos;
+                } else {
+                    s.needFull = true;
+                }
+            }
+            if (!visible) {
+                ShowWindow(me, SW_SHOWNOACTIVATE);
+                visible = true;
+                nextStack = 0;
+            }
+            if (now >= nextStack) {
+                nextStack = now + 100;
+                stack(me, game);
+            }
+            // The page's cursor: Windows' own when the game shows it, else ours, moved by the raw mouse.
+            const bool cursorFocus = g_cursorFocus.load(std::memory_order_relaxed);
+            if (cursorFocus && (!wasCursor || now >= nextMode)) {
+                nextMode = now + 250;
+                CURSORINFO ci{sizeof ci};
+                const bool osShown = GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && ci.hCursor;
+                const int mode = g_cursorMode.load(std::memory_order_relaxed);
+                const bool rel = mode == 2 || (mode == 0 && !osShown);
+                if (rel != g_relative.load(std::memory_order_relaxed) || !wasCursor) {
+                    {
+                        Locked l;
+                        if (rel && !g_relative.load(std::memory_order_relaxed)) g_cur.center();
+                        g_cur.relative = rel;
+                        g_relative.store(rel, std::memory_order_relaxed);
+                    }
+                    say(rel ? "in-game pages: the game hides the mouse: the page's cursor follows the raw mouse"
+                            : "in-game pages: the page follows Windows' cursor");  // takes the lock itself
+                }
+            }
+            wasCursor = cursorFocus;
+            // Ours is topmost: only while the game is in front (not over another program after Alt+Tab).
+            DWORD fgPid = 0;
+            GetWindowThreadProcessId(GetForegroundWindow(), &fgPid);
+            if (cursorFocus && g_relative.load(std::memory_order_relaxed) && curBits && fgPid == GetCurrentProcessId()) {
+                POINT at;
+                {
+                    Locked l;
+                    at = POINT{pos.x + g_cur.x, pos.y + g_cur.y};
+                }
+                if (at.x != lastCur.x || at.y != lastCur.y || !curVisible) {
+                    SIZE size{kCursorSize, kCursorSize};
+                    POINT src{0, 0};
+                    UpdateLayeredWindow(cur, nullptr, &at, &size, curDc, &src, 0, &blend, ULW_ALPHA);
+                    lastCur = at;
+                    if (!curVisible) {
+                        ShowWindow(cur, SW_SHOWNOACTIVATE);
+                        SetWindowPos(cur, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                        curVisible = true;
+                    }
+                }
+            } else if (curVisible) {
+                ShowWindow(cur, SW_HIDE);
+                curVisible = false;
+            }
+        }
+        // Wait for a new picture (or 8 ms: the window follows the game, the cursor moves), handling our windows'
+        // messages meanwhile.
+        HANDLE ev = s.frameEvent;
+        MsgWaitForMultipleObjects(ev ? 1 : 0, ev ? &ev : nullptr, FALSE, 8, QS_ALLINPUT);
+        MSG m;
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+    }
+
+    unhook();
+    if (curDc) {
+        SelectObject(curDc, curOld);
+        DeleteDC(curDc);
+    }
+    if (curBmp) DeleteObject(curBmp);
+    if (cur) DestroyWindow(cur);
+    if (me) DestroyWindow(me);
+    UnregisterClassW(kClass, inst);
+    UnregisterClassW(kCursorClass, inst);
+    s.close();
+    g_threadDone.store(true, std::memory_order_release);
+    return 0;  // into kernel32: nothing of this module runs after this
+}
+
+}  // namespace
+
+void open(const char* section, uint32_t w, uint32_t h, const char* frameEvent, const char* inputSection, const char* inputEvent) {
+    {
+        Locked l;
+        g_pending.section = section;
+        g_pending.frameEvent = frameEvent;
+        g_pending.w = w;
+        g_pending.h = h;
+        ++g_pending.gen;
+    }
+    if (!g_ring.load(std::memory_order_acquire)) {
+        const std::wstring in(inputSection, inputSection + std::strlen(inputSection));
+        const std::wstring iev(inputEvent, inputEvent + std::strlen(inputEvent));
+        if (HANDLE map = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, in.c_str())) {
+            auto* view = static_cast<uint8_t*>(MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, 0));
+            uint32_t magic = 0;
+            if (view) std::memcpy(&magic, view, 4);
+            if (view && magic == kInputMagic) {
+                g_ringEvent.store(OpenEventW(EVENT_MODIFY_STATE, FALSE, iev.c_str()), std::memory_order_release);
+                g_ring.store(view, std::memory_order_release);  // kept for the session (the hook may be writing)
+            } else {
+                fail(std::string(inputSection) + " is not an input ring");
+                if (view) UnmapViewOfFile(view);
+            }
+            CloseHandle(map);  // the view keeps the section
+        } else {
+            fail(std::string("cannot open ") + inputSection + " (error " + std::to_string(GetLastError()) + ")");
+        }
+    }
+    if (!g_ring.load(std::memory_order_acquire)) return;  // failed(): nui.cpp goes back to the window mode
+    if (!g_thread && !g_failed.load(std::memory_order_acquire)) {
+        g_thread = CreateThread(nullptr, 0, surfaceMain, nullptr, 0, nullptr);
+        if (!g_thread) fail("cannot start the pages' thread (error " + std::to_string(GetLastError()) + ")");
+    }
+}
+
+void setFocus(const Focus& f) {
+    g_kb.store(f.kb, std::memory_order_relaxed);
+    g_keep.store(f.keep, std::memory_order_relaxed);
+    if (f.cursor && !g_cursorFocus.load(std::memory_order_relaxed)) {
+        Locked l;
+        if (g_relative.load(std::memory_order_relaxed)) g_cur.center();
+    }
+    g_cursorFocus.store(f.cursor, std::memory_order_relaxed);
+}
+
+void setCursorMode(int mode) { g_cursorMode.store(mode, std::memory_order_relaxed); }
+
+void setShown(bool any) { g_shown.store(any, std::memory_order_relaxed); }
+
+bool cursorPos(int& x, int& y) {
+    if (!g_thread) return false;
+    Locked l;
+    x = g_cur.x;
+    y = g_cur.y;
+    return true;
+}
+
+bool placeCursor(float fx, float fy) {
+    if (!g_thread) return false;
+    HWND game = g_game.load(std::memory_order_relaxed);
+    POINT p{};
+    {
+        Locked l;
+        // In absolute mode Windows' cursor is the page's: it moves too (the next WM_MOUSEMOVE says where).
+        const bool rel = g_relative.load(std::memory_order_relaxed);
+        g_cur.relative = false;
+        g_cur.place(fx, fy);
+        g_cur.relative = rel;
+        p = POINT{g_cur.x, g_cur.y};
+    }
+    if (!g_relative.load(std::memory_order_relaxed) && game) {
+        ClientToScreen(game, &p);
+        SetCursorPos(p.x, p.y);
+    }
+    return true;
+}
+
+void takeLog(void (*log)(const char*)) {
+    std::vector<std::string> lines;
+    {
+        Locked l;
+        lines.swap(g_logLines);
+    }
+    if (log)
+        for (auto& s : lines) log(s.c_str());
+}
+
+bool failed(std::string& why) {
+    if (!g_failed.load(std::memory_order_acquire)) return false;
+    Locked l;
+    why = g_failWhy;
+    return true;
+}
+
+void stop() {
+    if (!g_thread) return;
+    g_stop.store(true, std::memory_order_release);
+    // The thread unhooks, destroys its windows and returns (into kernel32); it takes no loader lock before that,
+    // so waiting for it here, in DllMain, cannot deadlock. Then a little more for its last instructions.
+    for (int i = 0; i < 1000 && !g_threadDone.load(std::memory_order_acquire); ++i) Sleep(1);
+    Sleep(10);
+}
+
+}  // namespace nuisurf

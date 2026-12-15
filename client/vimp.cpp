@@ -7721,7 +7721,8 @@ void tickBody() {
     scripts::tick();
     native_prompts::tick();
     g_step = "voice";
-    voiceFrame(me, now, gameInFront() || (nui::focused() && nui::keepingInput() && nui::helperFocused()));
+    voiceFrame(me, now, nui::ingame() ? gameInFront() && !nui::keyboardTaken()
+                                      : gameInFront() || (nui::focused() && nui::keepingInput() && nui::helperFocused()));
     g_step = "personal";
     personalStep(me, now);
 
@@ -8136,6 +8137,12 @@ void scriptMain() {
         };
         // Resource pages (nui.h): the vimp.exe that started the game says where it is (VIMP_NUI_HOST).
         env.nuiHost = iniString("nui_host", "");
+        // nui_mode=ingame: pages drawn in the game's window, the game keeps the foreground (nui_surface.h). A test.
+        env.nuiIngame = iniString("nui_mode", "window") == "ingame";
+        {
+            const std::string c = iniString("nui_cursor", "auto");
+            env.nuiCursor = c == "windows" ? 1 : c == "own" ? 2 : 0;
+        }
         env.pauseMenu = []() { return pausekeep::menuUp(); };
         // Convars the client sets for its resources (vimp_client_*): what it already does itself.
         env.clientConvar = [](const std::string& name) -> std::string {
