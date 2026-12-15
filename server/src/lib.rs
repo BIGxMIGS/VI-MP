@@ -9,6 +9,7 @@
 pub mod ace;
 pub mod admin;
 pub mod bans;
+pub mod bridge;
 pub mod combat;
 pub mod crime;
 pub mod db;
@@ -313,6 +314,8 @@ struct Player {
     scripts: bool,
     /// It said it keeps resource files on disk (HELLO_CACHE): it is sent KIND_FILE_REF, and the files it asks for.
     cache: bool,
+    js: bool,
+    cs: bool,
     /// It was sent the key the cached files are sealed with (KIND_FILE_KEY).
     key_sent: bool,
     /// The hashes it was offered (KIND_FILE_REF) and has not asked for yet: it is sent only those, each once.
@@ -520,7 +523,13 @@ fn push_resource(p: &mut Player, cr: &ClientResource, key: Option<&[u8; 32]>) {
             p.tx.push(it);
         }
     }
-    for it in blob::split(blob::KIND_START, &blob::start(&cr.name, &cr.scripts)) {
+    let scripts: Vec<String> = cr
+        .scripts
+        .iter()
+        .filter(|s| (p.js || !s.ends_with(".js")) && (p.cs || !manager::is_net_dll(s)))
+        .cloned()
+        .collect();
+    for it in blob::split(blob::KIND_START, &blob::start(&cr.name, &scripts)) {
         p.tx.push(it);
     }
 }
@@ -1746,6 +1755,8 @@ impl Core {
                 latent_in: latent::Inbox::default(),
                 scripts: false,
                 cache: false,
+                js: false,
+                cs: false,
                 key_sent: false,
                 offered: HashSet::new(),
                 chat: false,
@@ -1930,6 +1941,8 @@ impl Core {
                         self.script_in.push(ScriptIn::ScriptsReady { id });
                     }
                     blob::KIND_HELLO_CACHE if !p.scripts => p.cache = true,
+                    blob::KIND_HELLO_JS if !p.scripts => p.js = true,
+                    blob::KIND_HELLO_CS if !p.scripts => p.cs = true,
                     blob::KIND_FILE_WANT => {
                         // Only a file it was offered, once: a client cannot have the server send it the same
                         // files over and over.

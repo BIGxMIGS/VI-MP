@@ -945,6 +945,42 @@ fn resources_and_script_events_over_a_lossy_network() {
     assert!(w.cl[old].blobs.is_empty());
 }
 
+#[test]
+fn javascript_and_csharp_client_scripts_are_listed_only_to_clients_that_run_them() {
+    use vimp_proto::blob;
+    let mut w = World::new(Conditions::bad(0.20), 9);
+    w.core.set_client_resources(vec![vimp_server::ClientResource {
+        name: "hud".into(),
+        files: vec![
+            ("hud".into(), "a.lua".into(), b"x".to_vec().into()),
+            ("hud".into(), "b.js".into(), b"y".to_vec().into()),
+            ("hud".into(), "Hud.Client.net.dll".into(), b"z".to_vec().into()),
+        ],
+        scripts: vec!["a.lua".into(), "b.js".into(), "Hud.Client.net.dll".into()],
+        ..Default::default()
+    }]);
+    let js = w.add("Js");
+    let cs = w.add("Cs");
+    let lua = w.add("Lua");
+    w.cl[js].send_blob(blob::KIND_HELLO_JS, &[]);
+    w.cl[cs].send_blob(blob::KIND_HELLO_CS, &[]);
+    for c in [js, cs, lua] {
+        w.cl[c].send_blob(blob::KIND_HELLO_SCRIPTS, &[]);
+    }
+    w.run(3_000, |_| {});
+    w.core.take_script_in();
+    for c in [js, cs, lua] {
+        let id = w.id(c);
+        w.core.send_resources(id);
+    }
+    w.run(10_000, |_| {});
+    let start = |c: usize| w.cl[c].blobs.iter().find(|b| b.0 == blob::KIND_START).and_then(|b| blob::read_start(&b.1));
+    assert_eq!(start(js), Some(("hud".into(), vec!["a.lua".into(), "b.js".into()])));
+    assert_eq!(start(cs), Some(("hud".into(), vec!["a.lua".into(), "Hud.Client.net.dll".into()])));
+    assert_eq!(start(lua), Some(("hud".into(), vec!["a.lua".into()])));
+    assert_eq!(w.cl[lua].blobs.iter().filter(|b| b.0 == blob::KIND_FILE).count(), 3);
+}
+
 /// A resource restarted while players are in: those who run scripts get STOP, the new files and
 /// START, in that order; a player who joins later gets only the new version; a stopped resource
 /// is not sent to later players.

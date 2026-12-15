@@ -63,7 +63,7 @@ target_compile_options(lua54 PRIVATE /W0 /bigobj /EHsc)
 
 # The scripts' preludes are the server's (server/src/prelude.lua, then prelude_compat.lua), each
 # embedded as a string: kPreludeLua and kPreludeCompatLua.
-function(embed_lua SRC NAME VAR)
+function(embed_text SRC NAME VAR)
   set(OUT_H "${CMAKE_CURRENT_BINARY_DIR}/gen/${NAME}.h")
   file(READ "${SRC}" TEXT)
   string(LENGTH "${TEXT}" LEN)
@@ -84,8 +84,55 @@ static const char ${VAR}[] =
   configure_file("${OUT_H}.tmp" "${OUT_H}" COPYONLY)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SRC}")
 endfunction()
-embed_lua("${CMAKE_CURRENT_SOURCE_DIR}/../server/src/prelude.lua" prelude_lua kPreludeLua)
-embed_lua("${CMAKE_CURRENT_SOURCE_DIR}/../server/src/prelude_compat.lua" prelude_compat_lua kPreludeCompatLua)
+embed_text("${CMAKE_CURRENT_SOURCE_DIR}/../server/src/prelude.lua" prelude_lua kPreludeLua)
+embed_text("${CMAKE_CURRENT_SOURCE_DIR}/../server/src/prelude_compat.lua" prelude_compat_lua kPreludeCompatLua)
+embed_text("${CMAKE_CURRENT_SOURCE_DIR}/../server/src/prelude_runtimes.lua" prelude_runtimes_lua kPreludeRuntimesLua)
+embed_text("${CMAKE_CURRENT_SOURCE_DIR}/../server/src/js_api.js" js_api_js kJsApi)
+embed_text("${CMAKE_CURRENT_SOURCE_DIR}/js_client.js" js_client_js kJsClient)
+
+option(VIMP_JS "Build vimp.asi with JavaScript for client scripts (V8)" OFF)
+set(V8_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/v8" CACHE PATH "V8 13.0 folder (tools/fetch-v8.ps1)")
+if(VIMP_JS)
+  if(NOT EXISTS "${V8_DIR}/include/v8.h")
+    message(FATAL_ERROR "V8 not found in ${V8_DIR}: run tools/fetch-v8.ps1 (or set -DV8_DIR)")
+  endif()
+  set_source_files_properties(js.cpp PROPERTIES COMPILE_OPTIONS "/std:c++20;/Zc:__cplusplus"
+    COMPILE_DEFINITIONS "V8_COMPRESS_POINTERS;V8_31BIT_SMIS_ON_64BIT_ARCH;V8_ENABLE_SANDBOX")
+  file(GLOB V8_FILES "${V8_DIR}/bin/*")
+endif()
+option(VIMP_CSHARP "Build vimp.asi with C# for client scripts (.NET)" OFF)
+find_program(DOTNET_EXE dotnet)
+function(vimp_use_cs TARGET)
+  if(NOT VIMP_CSHARP)
+    return()
+  endif()
+  target_sources(${TARGET} PRIVATE cs.cpp)
+  target_compile_definitions(${TARGET} PRIVATE VIMP_CSHARP)
+  set_source_files_properties(cs.cpp PROPERTIES COMPILE_OPTIONS "/std:c++20")
+  if(DOTNET_EXE)
+    add_custom_command(TARGET ${TARGET} POST_BUILD
+      COMMAND "${DOTNET_EXE}" build "${CMAKE_CURRENT_SOURCE_DIR}/../dotnet/CitizenFX.Core.Client" -c Release -nologo -v q
+              -o "$<TARGET_FILE_DIR:${TARGET}>/cs"
+      VERBATIM)
+  else()
+    message(WARNING "VIMP_CSHARP: dotnet not found; build dotnet/CitizenFX.Core.Client into a cs folder beside vimp.asi")
+  endif()
+endfunction()
+
+function(vimp_use_js TARGET)
+  if(NOT VIMP_JS)
+    return()
+  endif()
+  target_sources(${TARGET} PRIVATE js.cpp)
+  target_compile_definitions(${TARGET} PRIVATE VIMP_JS)
+  target_include_directories(${TARGET} SYSTEM PRIVATE "${V8_DIR}/include")
+  target_link_libraries(${TARGET} PRIVATE "${V8_DIR}/lib/v8.dll.lib" "${V8_DIR}/lib/v8_libplatform.dll.lib" delayimp)
+  target_link_options(${TARGET} PRIVATE /DELAYLOAD:v8.dll /DELAYLOAD:v8_libplatform.dll)
+  add_custom_command(TARGET ${TARGET} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${TARGET}>/v8"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${V8_FILES} "$<TARGET_FILE_DIR:${TARGET}>/v8"
+    VERBATIM)
+endfunction()
 
 # libopus (BSD-3-Clause) for the voice chat, built from source: tools/fetch-opus.ps1 puts it in
 # third_party/opus.
@@ -108,6 +155,8 @@ target_link_libraries(vimp PRIVATE "${VICEHOOK_LIB}" ws2_32 lua54 opus winmm)
 target_compile_options(vimp PRIVATE /W4 /EHsc /utf-8)
 target_compile_definitions(vimp PRIVATE VIMP_VERSION_STR="${VIMP_VERSION}")
 set_target_properties(vimp PROPERTIES SUFFIX ".asi")
+vimp_use_js(vimp)
+vimp_use_cs(vimp)
 
 # wire_test: the C++ protocol (wire.h) against a real vimp-server, no game (see wire_test.cpp).
 add_executable(wire_test wire_test.cpp)
@@ -237,6 +286,8 @@ target_compile_definitions(scripts_test PRIVATE VICEHOOK_BUILDING)
 target_include_directories(scripts_test PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
 target_link_libraries(scripts_test PRIVATE ws2_32 lua54 opus winmm)
 target_compile_options(scripts_test PRIVATE /W4 /EHsc /utf-8)
+vimp_use_js(scripts_test)
+vimp_use_cs(scripts_test)
 
 # voice_test: the voice chat (voice.cpp) through a real vimp-server, no game, no devices (see voice_test.cpp).
 add_executable(voice_test voice_test.cpp voice.cpp)
