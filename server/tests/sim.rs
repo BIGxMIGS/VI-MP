@@ -3178,6 +3178,54 @@ fn games_are_told_the_servers_clock_and_weather() {
     assert!(!w2.cl[b].blobs.iter().any(|(k, _)| *k == blob::KIND_WORLD));
 }
 
+#[test]
+fn clock_scale_changes_reach_both_capable_clients() {
+    use vimp_proto::blob;
+    let mut w = World::new(Conditions::PERFECT, 34);
+    let a = w.add("Ana");
+    let b = w.add("Bea");
+    w.run(500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    w.cl[a].send_blob(blob::KIND_HELLO_WORLD, &[]);
+    w.cl[b].send_blob(blob::KIND_HELLO_WORLD, &[]);
+    w.run(500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    for (scale, frozen) in [(4000, false), (6000, false), (0, true), (2000, false)] {
+        assert!(w.core.world_convar("vimp_time_scale", &scale.to_string()));
+        w.run(500, |w| {
+            w.walk(a, at(0.0));
+            w.walk(b, at(5.0));
+        });
+        let last_world = |client: usize| {
+            w.cl[client].blobs.iter().rev()
+                .find_map(|(kind, data)| (*kind == blob::KIND_WORLD).then(|| blob::read_world(data)).flatten())
+                .unwrap()
+        };
+        let first = last_world(a);
+        assert_eq!(first, last_world(b));
+        assert_eq!((first.ms_per_minute, first.frozen), (scale, frozen));
+    }
+    assert!(w.core.world_convar("vimp_time", "off"));
+    assert!(w.core.world_convar("vimp_time_scale", "4000"));
+    let response = vimp_server::admin::run(&mut w.core, &["worldscale".into(), "6000".into()], "console");
+    assert!(response[0].contains("clock is off"));
+    w.run(500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    for client in [a, b] {
+        let world = w.cl[client].blobs.iter().rev()
+            .find_map(|(kind, data)| (*kind == blob::KIND_WORLD).then(|| blob::read_world(data)).flatten())
+            .unwrap();
+        assert!(world.no_clock, "scale change must not take control of an off clock");
+        assert_eq!(world.ms_per_minute, 6000);
+    }
+}
+
 /// Phase 0 (N1/N2/N3/N12): HELLO_NET negotiation, REL_BATCH, SNAPSHOT_QUANT and TOKEN_WRAP spoof drop.
 #[test]
 fn phase0_hello_net_batch_quant_and_session_token_spoof_protection() {

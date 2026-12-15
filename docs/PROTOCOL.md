@@ -160,7 +160,8 @@ server passes the event on as any other; an older client ignores it.
 
 The world's clock and weather (0.3.0; on by default: the server's `vimp_world`, the client's `world_sync`). The clock (`vimp_time`) is a time of day that runs at `vimp_time_scale` real ms a game minute (2000,
 the game's own; 0 stands still), the real time (`real`: the server's UTC clock plus `vimp_time_utc_offset` hours; sent
-as 60000 ms a minute), or none (`off`, flags bit 1). The weather (`vimp_weather`) is one id, a list that changes
+as 60000 ms a minute), or none (`off`, flags bit 1). Changing the scale while the clock is `real` or `off` retains that
+mode and stores the scale for a later fixed clock. The weather (`vimp_weather`) is one id, a list that changes
 every `vimp_weather_cycle` minutes ("am_sunny:30, am_clouds:10, am_rain": id and weight; in order, or at random by
 weight and never the same twice with `vimp_weather_random`), or none. Every one of them may change while the server
 runs (SetConvar), and the console commands worldtime HH:MM, worldweather <id|none|auto> (a hand pick stops the
