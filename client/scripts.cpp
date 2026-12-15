@@ -70,6 +70,9 @@ struct Vm {
     // resmon (the F8 console): the time its Lua took in the second being counted, and in the last whole one.
     int64_t busyTicks = 0, peakTicks = 0;
     float lastMsPerFrame = 0, lastPeakMs = 0;
+    // SetGameKeyboardBlocked(true): the game reads no keyboard (nor the pad's d-pad, A and B) while this is set,
+    // from the next frame until false or the resource stops. Keys bound by scripts still work.
+    bool blockKeys = false;
 };
 
 // resmon: QueryPerformanceCounter ticks, and the frames in the second being counted.
@@ -1736,6 +1739,11 @@ int h_key_mapping(lua_State* L) {
     return 0;
 }
 
+int h_block_keys(lua_State* L) {
+    vmOf(L)->blockKeys = lua_toboolean(L, 1) != 0;
+    return 0;
+}
+
 int h_raw_keymap(lua_State* L) {
     int vk = static_cast<int>(luaL_checkinteger(L, 2));
     if (vk) g_keys.push_back(KeyMap{luaL_checkstring(L, 1), vmOf(L)->name, vk, true, false});
@@ -1805,7 +1813,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"load_file", h_load_file}, {"resource_state", h_resource_state}, {"resource_path", h_resource_path},
         {"resources", h_resources}, {"joaat", h_joaat}, {"my_server_id", h_my_server_id},
         {"voice", h_voice}, {"voice_ptt", h_voice_ptt}, {"voice_talking", h_voice_talking},
-        {"key_mapping", h_key_mapping}, {"raw_keymap", h_raw_keymap}, {"kvp_get", h_kvp_get}, {"kvp_set", h_kvp_set},
+        {"key_mapping", h_key_mapping}, {"raw_keymap", h_raw_keymap}, {"block_keys", h_block_keys}, {"kvp_get", h_kvp_get}, {"kvp_set", h_kvp_set},
         {"nui_message", h_nui_message}, {"nui_focus", h_nui_focus}, {"nui_keep_input", h_nui_keep_input},
         {"nui_is_focused", h_nui_is_focused}, {"nui_is_keeping_input", h_nui_is_keeping_input},
         {"nui_cursor_pos", h_nui_cursor_pos}, {"nui_set_cursor", h_nui_set_cursor}, {"nui_reply", h_nui_reply},
@@ -1904,7 +1912,11 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
     return true;
 }
 
-void stopResource(const std::string& name) {
+void stopResource(const std::string& nameIn) {
+    // A copy: reset() passes the VM's own name, which goes with the VM below (2026-12-15: every key mapping and
+    // command of a resource stayed after a rejoin, "scripts: stopped " with no name, so each press ran once more for
+    // every rejoin: "aa" for one a, the phone's UP four times).
+    const std::string name = nameIn;
     auto it = std::find_if(g_vms.begin(), g_vms.end(), [&](auto& v) { return v->name == name; });
     if (it == g_vms.end()) return;
     std::string arg = packOneString(name);
@@ -2193,6 +2205,12 @@ void tick() {
     std::vector<Vm*> vms;
     for (auto& v : g_vms) vms.push_back(v.get());
     for (Vm* vm : vms) callIn(vm, "__vimp_tick", [](lua_State*) { return 0; });
+    // SetGameKeyboardBlocked: ViceHook's block lapses each frame, so it is asked for every frame while one is set.
+    for (auto& v : g_vms)
+        if (v->blockKeys) {
+            blockGameInput(VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV);
+            break;
+        }
     rollUsage(GetTickCount64());
     static uint64_t lastSave = 0;
     if (GetTickCount64() - lastSave > 5000) {
@@ -2203,7 +2221,9 @@ void tick() {
 }
 
 void reset() {
-    while (!g_vms.empty()) stopResource(g_vms.back()->name);
+    while (!g_vms.empty()) stopResource(std::string(g_vms.back()->name));
+    g_keys.clear();  // none of them belongs to a resource that runs now
+    g_commands.clear();
     nui::reset();
     g_files.clear();
     g_fileBudget = {};
