@@ -46,7 +46,8 @@ Same from a terminal:
     vimp play 203.0.113.10:7788      (add --password P for a locked server)
 
 By default you start in online freeroam from VI:MP's base save, the same for everyone and past the
-prologue, so the pause map opens (VI:MP uses a data folder of its own, larp\vimp\<name>\data: before
+prologue, so the pause map opens (VI:MP uses a data folder of its own, larp\vimp\<name>\data, or
+%LOCALAPPDATA%\ViMP\<layer>\<name>\data for VIctory, Darner and a layer built from its source: before
 each start it clears the game's autosaves there and puts the base save from base-save back; your story
 save is not touched). Use --save for freeroam from your own save, --story to play your story.
 The world has only players by default (no ambient people or traffic, which each game would make on

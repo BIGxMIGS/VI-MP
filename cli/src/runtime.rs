@@ -147,6 +147,13 @@ pub fn family_by_signature(exe: &Path) -> Option<Family> {
     [Family::Larp, Family::Darner, Family::Victory].into_iter().find(|f| bytes_have(&bytes, &format!("{}DATA_DIR", f.prefix())))
 }
 
+/// A layer built from its source: `dir` or a folder above it is a Rust workspace or a git checkout (larp, VODKA as
+/// AmericasLauncher installs it, `<repo>\target\release\vodka.exe`). Newer larp builds refuse to keep game data
+/// anywhere inside that tree, so VI:MP's own data folder cannot be there.
+pub fn in_source_tree(dir: &Path) -> bool {
+    dir.ancestors().any(|d| d.join("Cargo.toml").is_file() || d.join(".git").exists())
+}
+
 /// The folder people mean for a program: the one above `bin` or `target\release`, else its own.
 fn root_of(exe: &Path) -> PathBuf {
     let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -332,11 +339,12 @@ impl Runtime {
         }
     }
 
-    /// VI:MP's own data folders (freeroam without a save game): in larp's folder as before; for the others under
-    /// %LOCALAPPDATA%\ViMP\<family>, since VIctory refuses data inside its source folder.
+    /// VI:MP's own data folders (freeroam without a save game): in larp's folder as before; for the others, and
+    /// for a larp built from its source (VODKA from AmericasLauncher: the program in `<repo>\target\...`), under
+    /// %LOCALAPPDATA%\ViMP\<family>, since VIctory and newer larp builds refuse game data inside their source tree.
     pub fn vimp_data(&self, player: &str) -> PathBuf {
         let base = match self.family {
-            Family::Larp => self.root.join("vimp"),
+            Family::Larp if !in_source_tree(&self.root) => self.root.join("vimp"),
             f => std::env::var_os("LOCALAPPDATA")
                 .map(|l| PathBuf::from(l).join("ViMP").join(f.word()))
                 .unwrap_or_else(|| self.root.join("vimp")),
@@ -535,6 +543,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn vimp_data_stays_out_of_a_source_tree() {
+        // An unpacked larp: VI:MP's data in its folder, as before.
+        let larp = tmp("larp-zip");
+        std::fs::create_dir_all(larp.join("bin")).unwrap();
+        std::fs::write(larp.join("bin").join("larp.exe"), b"..L\0A\0R\0P\0_\0N\0O\0_\0M\0O\0D\0S\0..").unwrap();
+        let rt = Runtime::open(&larp, None, None, None).unwrap();
+        assert!(!in_source_tree(&rt.root));
+        assert_eq!(rt.vimp_data("Alex"), larp.join("vimp").join("Alex").join("data"));
+
+        // VODKA built from its source (AmericasLauncher): the program in target\release under a Rust workspace.
+        // larp refuses game data inside that tree, so VI:MP's goes to %LOCALAPPDATA%\ViMP\larp.
+        let repo = tmp("vodka-src");
+        std::fs::create_dir_all(repo.join("target").join("release")).unwrap();
+        std::fs::write(repo.join("Cargo.toml"), "[workspace]").unwrap();
+        std::fs::write(repo.join("target").join("release").join("vodka.exe"), b"..L\0A\0R\0P\0_\0D\0A\0T\0A\0_\0D\0I\0R\0..").unwrap();
+        let rt = Runtime::open(&repo, None, None, None).unwrap();
+        assert_eq!(rt.family, Family::Larp);
+        assert!(in_source_tree(&rt.root));
+        let data = rt.vimp_data("Alex");
+        assert!(!data.starts_with(&repo), "{}", data.display());
+        assert!(data.ends_with(Path::new("ViMP").join("larp").join("Alex").join("data")), "{}", data.display());
+
+        // A git checkout without a workspace file at its top counts too.
+        let git = tmp("larp-git");
+        std::fs::create_dir_all(git.join(".git")).unwrap();
+        assert!(in_source_tree(&git.join("bin")));
     }
 
     #[test]
