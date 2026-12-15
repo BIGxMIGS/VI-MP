@@ -135,6 +135,14 @@ footer .links a:hover { color: var(--aqua); }
 tbody tr:hover td { background: var(--night-2); }
 .btn2:hover { border-color: var(--sand); }
 .connect:hover { background: var(--sand); } .connect.no { background: var(--night-3); color: var(--mist-2); cursor: default; }
+/* The game is starting: Connect waits, with a bar that runs along its foot; the footer says it first, its mark blinking. */
+.connect.busy { position: relative; overflow: hidden; color: var(--sand); font-size: 24px; }
+.connect.busy::after { content: ''; position: absolute; left: 0; bottom: 0; height: 4px; width: 34%; background: var(--flamingo); animation: connect-run 1.5s ease-in-out infinite; }
+@keyframes connect-run { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+.connect.in { color: var(--ok); }
+footer .sess b { color: var(--sand); } footer .sess.starting { color: var(--flamingo); } footer .sess.starting .p { background: var(--flamingo); animation: su-pulse 1.1s ease-in-out infinite; }
+footer > span.sess { flex: 0 2 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (prefers-reduced-motion: reduce) { .connect.busy::after { animation: none; width: 100%; } footer .sess.starting .p { animation: none; } }
 .field input { all: unset; flex: 1; color: var(--sand); min-width: 0; cursor: text; } .field input::placeholder { color: var(--mist-2); }
 .field:focus-within { border-color: var(--flamingo); }
 .list .table-wrap { overflow-y: auto; min-height: 0; flex: 1; }
