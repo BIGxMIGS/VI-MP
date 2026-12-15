@@ -15,33 +15,31 @@
 // colours), and ui_preview.cpp draws the same views without the game.
 //
 // Included by vimp.cpp inside its anonymous namespace, after the remotes, the settings and worldToScreen;
-// ui_kit.h is included at the top of vimp.cpp.
+// ui_kit.h and gamewindow.h are included at the top of vimp.cpp.
 #pragma once
 
 namespace ui {
 
 // ---- settings (read once, from vimp.ini or VIMP_*) --------------------------------------------------
 struct UiSettings {
-    bool list = true;            // players_list=0: no list
     int listKey = VK_F3;         // players_key=F3
     float tagRange = 150.0f;     // tag_range: no tag past this many metres
-    bool notices = true;         // notices=0: no toasts
     float scale = 1.0f;          // ui_scale: everything bigger or smaller
     float leadMs = 33.0f;        // tag_lead_ms: the name tags' timing (see "tag timing" below)
+    bool nativeTags = false;     // native_tags=1: the name tags are drawn by the game's own interface (gfx.h)
 } s;
 
 void load() {
-    s.list = iniString("players_list", "1") != "0";
-    s.notices = iniString("notices", "1") != "0";
     s.tagRange = static_cast<float>(std::atof(iniString("tag_range", "150").c_str()));
     s.scale = static_cast<float>(std::atof(iniString("ui_scale", "1").c_str()));
     if (s.scale < 0.5f || s.scale > 3.0f) s.scale = 1.0f;
     s.leadMs = std::clamp(static_cast<float>(std::atof(iniString("tag_lead_ms", "33").c_str())), -200.0f, 200.0f);
+    s.nativeTags = iniString("native_tags", "0") == "1";
     std::string k = iniString("players_key", "F3");
     int fnum = (k.size() > 1 && (k[0] == 'F' || k[0] == 'f')) ? std::atoi(k.c_str() + 1) : 0;
     if (fnum >= 1 && fnum <= 24) s.listKey = VK_F1 + fnum - 1;
-    logf("ui: list %d (key F%d), tag range %.0f m, tag lead %.0f ms, notices %d, scale %.2f", (int)s.list,
-         s.listKey - VK_F1 + 1, s.tagRange, s.leadMs, (int)s.notices, s.scale);
+    logf("ui: list key F%d, tag range %.0f m, tag lead %.0f ms, scale %.2f, native tags %d", s.listKey - VK_F1 + 1, s.tagRange,
+         s.leadMs, s.scale, static_cast<int>(s.nativeTags));
 }
 
 // ---- the game window and text width ---------------------------------------------------------------
@@ -49,28 +47,12 @@ HWND g_game = nullptr;
 int g_w = 1920, g_h = 1080;
 uint64_t g_lastLook = 0;
 
-BOOL CALLBACK findGame(HWND w, LPARAM best) {
-    DWORD pid = 0;
-    GetWindowThreadProcessId(w, &pid);
-    if (pid != GetCurrentProcessId() || !IsWindowVisible(w)) return TRUE;
-    wchar_t cls[64] = {};
-    GetClassNameW(w, cls, 64);
-    if (wcscmp(cls, L"ViceHookOverlay") == 0 || wcscmp(cls, L"ConsoleWindowClass") == 0) return TRUE;
-    RECT r;
-    GetClientRect(w, &r);
-    auto* b = reinterpret_cast<std::pair<HWND, long>*>(best);
-    long area = (r.right - r.left) * (r.bottom - r.top);
-    if (area > b->second) *b = {w, area};
-    return TRUE;
-}
-
 void lookAtWindow(uint64_t now) {
     if (now - g_lastLook < 2000 && g_game) return;
     g_lastLook = now;
-    std::pair<HWND, long> best{nullptr, 0};
-    EnumWindows(findGame, reinterpret_cast<LPARAM>(&best));
-    if (!best.first) return;
-    g_game = best.first;
+    HWND found = gamewindow::find();
+    if (!found) return;
+    g_game = found;
     RECT r;
     GetClientRect(g_game, &r);
     if (r.right > 100 && r.bottom > 100) { g_w = r.right; g_h = r.bottom; }
@@ -103,7 +85,7 @@ uint64_t g_linkSince = 0;
 
 // A notice: `strong` (a name) then the rest, with the colour of its slanted edge. Also in vimp.log.
 void notice(const std::string& strong, const std::string& rest, uint32_t colour) {
-    if (s.notices && !g_srvUi.part[serverui::kNotices]) kit::notify(strong, rest, colour);
+    if (!g_srvUi.part[serverui::kNotices]) kit::notify(strong, rest, colour);
     logf("ui: %s%s%s", strong.c_str(), strong.empty() ? "" : " ", rest.c_str());
 }
 
@@ -237,18 +219,41 @@ Vector3 headAt(uint16_t id, Vector3 head) {
 }
 
 // ---- name tags --------------------------------------------------------------------------------------
+// native_tags=1: the tags are labels of a movie in the game's own interface (gfx.h), drawn by the game inside its
+// picture: the name and the distance, in the player's colour. Our own tags (ui_kit.h) stay for when it is off, the
+// game is another build, or the movie did not load. The movie is tags.gfx (gfx_movies.rc), inside this module.
+bool g_nativeNow = false;  // this frame's tags go to the movie
+
+bool nativeTagsFrame(bool want, uint64_t now) {
+    static bool asked = false;
+    if (want && !asked) {
+        asked = true;
+        gfx::tags::g_log = [](const char* m) { logf("%s", m); };
+        HMODULE self = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&nativeTagsFrame), &self);
+        HRSRC r = FindResourceW(self, MAKEINTRESOURCEW(120), MAKEINTRESOURCEW(10) /* RT_RCDATA */);
+        HGLOBAL g = r ? LoadResource(self, r) : nullptr;
+        gfx::tags::init(reinterpret_cast<uintptr_t>(getGameBase()), getGameVersion(), readBytes,
+                        g ? static_cast<const uint8_t*>(LockResource(g)) : nullptr, g ? SizeofResource(self, r) : 0);
+    }
+    return gfx::tags::frame(want, now);
+}
+
 void tag(uint16_t id, const Remote& rm, Vector3 mePos, const Cam& cam, uint64_t now) {
     Vector3 pp = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
     float dx = pp.x - mePos.x, dy = pp.y - mePos.y, dz = pp.z - mePos.z;
     float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
     Vector3 head = pp;
     head.z += g_cfg.tagHeight;
+    const Vector3 headNow = head;
     head = headAt(id, head);  // every frame, so the track has no holes when the tag comes back
     if (dist > s.tagRange) return;
     float sx, sy;
-    if (!projectWith(reading(), head, cam.pos, cam.rot, cam.fov, sx, sy) || sx < -0.1f || sx > 1.1f || sy < -0.1f ||
-        sy > 1.1f)
-        return;
+    bool on = projectWith(reading(), head, cam.pos, cam.rot, cam.fov, sx, sy);
+    // Drawn inside this frame's picture (the movie), or with no lead: the game's own projection places it.
+    if (g_nativeNow || s.leadMs == 0) on = nativeScreen(headNow, on, sx, sy);
+    if (!on || sx < -0.1f || sx > 1.1f || sy < -0.1f || sy > 1.1f) return;
 
     kit::TagView v;
     v.name = rm.name.empty() ? "#" + std::to_string(id) : rm.name;
@@ -264,7 +269,8 @@ void tag(uint16_t id, const Remote& rm, Vector3 mePos, const Cam& cam, uint64_t 
     v.k = 0.75f + 0.25f * std::clamp(1.0f - (dist - 5.0f) / 60.0f, 0.0f, 1.0f);
     v.fade = std::clamp((s.tagRange - dist) / (s.tagRange * 0.4f), 0.0f, 1.0f);
     v.talking = g_voiceOn && g_voice.talking(id, now);
-    kit::tag(v);
+    if (g_nativeNow) gfx::tags::put(id, v.name, dist, sx, sy, v.k, v.fade, v.down ? kit::kDanger : kit::nameColour(id));
+    else kit::tag(v);
 }
 
 // ---- versions ---------------------------------------------------------------------------------------------
@@ -508,7 +514,7 @@ void badge(uint64_t now) {
 struct Row { uint16_t id; std::string name; float dist; const Remote* rm; };
 
 void playerList(const std::vector<Row>& rows, bool meValid) {
-    if (!s.list || !g_listShown || g_srvUi.part[serverui::kPlayers]) return;
+    if (!g_listShown || g_srvUi.part[serverui::kPlayers]) return;  // the server's playerlist resource (serverui.h)
     std::vector<kit::RowView> out;
     if (meValid && g_myId >= 0) {
         kit::RowView me;
@@ -581,11 +587,10 @@ wchar_t g_dead = 0;                    // a dead key (´ ¨ ` ^ ~) waiting for i
 int g_chatKey = VK_RETURN;             // chat_key=Enter (Enter, a letter, a digit or F1-F24)
 DWORD g_chatClosingKey = 0;            // the key that sent or closed it, still held: the game must not get it
 int g_chatHoldFrames = 0;              // and a few frames after it is let go
-bool g_chatOn = true;                  // chat=0: no chat at all (the settings menu turns it on and off)
 bool g_menuOpen = false;               // the settings menu (settings.h) has the keyboard
 bool g_consoleOpen = false;            // the F8 console (console.h) has it
-// The chat as it is now: the player's own switch, and the server's (serverui.h, vimp_ui_chat).
-bool chatOn() { return g_chatOn && !g_srvUi.part[serverui::kChat]; }
+// The chat as it is now: the server's to decide (serverui.h: its chat resource, vimp_ui_chat). No switch of the player's.
+bool chatOn() { return !g_srvUi.part[serverui::kChat]; }
 
 size_t utf8Count(const std::string& s) {
     size_t n = 0;
@@ -855,7 +860,6 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
 }
 
 void chatLoad() {
-    g_chatOn = iniString("chat", "1") != "0";
     std::string k = iniString("chat_key", "Enter");
     std::string lower;
     for (char c : k) lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -863,13 +867,13 @@ void chatLoad() {
     else if (k.size() == 1 && std::isalnum(static_cast<unsigned char>(k[0]))) g_chatKey = std::toupper(static_cast<unsigned char>(k[0]));
     else if (k.size() > 1 && (k[0] == 'F' || k[0] == 'f') && std::atoi(k.c_str() + 1) >= 1 && std::atoi(k.c_str() + 1) <= 24)
         g_chatKey = VK_F1 + std::atoi(k.c_str() + 1) - 1;
-    keyboardHandlerRegister(onKey);  // always: the settings menu may turn the chat on later
+    keyboardHandlerRegister(onKey);  // always: the server may start its chat resource later
     g_chatNew = iniString("chat_style", "new") != "classic";
     g_chatLines = std::clamp(std::atoi(iniString("chat_lines", "7").c_str()), 1, 30);
     g_chatLinesTyping = std::clamp(std::atoi(iniString("chat_lines_typing", "12").c_str()), 1, 40);
     g_chatUnknownSend = iniString("chat_unknown_send", "0") == "1";
     g_chatCommands = iniString("chat_commands", "1") != "0";
-    logf("ui: chat %d (key %s), style %s, %d lines (%d typing), commands %d%s", (int)g_chatOn, k.c_str(),
+    logf("ui: chat key %s, style %s, %d lines (%d typing), commands %d%s", k.c_str(),
          g_chatNew ? "new" : "classic", g_chatLines, g_chatLinesTyping, (int)g_chatCommands,
          g_chatUnknownSend ? ", unknown commands sent to the server" : "");
 }
@@ -1015,13 +1019,15 @@ int draw(Ped me, bool meValid, uint64_t now) {
         for (auto& o : order) still = still || o.second == it->first;
         it = still ? std::next(it) : g_heads.erase(it);
     }
-    const bool tagsOn = g_cfg.tags && !g_srvUi.part[serverui::kTags] && !g_pauseHud;  // ours, and the server's (serverui.h)
+    const bool tagsOn = !g_srvUi.part[serverui::kTags] && !g_pauseHud;  // the server's playernames resource (serverui.h)
+    g_nativeNow = nativeTagsFrame(s.nativeTags && tagsOn && meValid, now);
     if ((tagsOn || (g_extraTags && !g_pauseHud)) && meValid) {
         Cam cam = frameCamera();
         if (g_extraTags && !g_pauseHud) g_extraTags(mePos, cam, now);  // under the player tags
         if (tagsOn)
             for (auto& [d2, id] : order) tag(id, g_remotes[id], mePos, cam, now);
     }
+    if (g_nativeNow) gfx::tags::end();
 
     if (!g_pauseHud) {
         playerList(rows, meValid);

@@ -54,9 +54,6 @@ std::vector<Setting>& settingsList() {
     static std::vector<Setting> s = {
         {"debug", "the F11 panel, the marks over remote players and the test commands", &g_cfg.debug},
         {"prompt_debug", "the game prompts' state and labels in vimp.log", &g_cfg.promptDebug},
-        {"tags", "the name tags over the other players", &g_cfg.tags},
-        {"notices", "the notices top left", &ui::s.notices},
-        {"players_list", "the player list (players_key)", &ui::s.list},
         {"fps", "a frames-a-second counter", &ui::g_fpsShown},
         {"tag_range", "no name tag past this many metres", nullptr, &ui::s.tagRange, 10, 2000},
         {"ui_scale", "everything of VI:MP bigger or smaller", nullptr, &ui::s.scale, 0.5f, 3},

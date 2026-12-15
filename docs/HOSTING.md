@@ -100,8 +100,13 @@ set vimp_pvp "opt-in"
 
 ensure sessionmanager
 ensure spawnmanager
+ensure basic-gamemode
 ensure hardcap
+ensure chat
+ensure playerlist
+ensure playernames
 ensure playerblips
+ensure pvp
 ensure admin
 ```
 
@@ -123,10 +128,14 @@ The settings most servers touch (all of them, with defaults, are in
 | `vimp_world_mode` | `empty` | `empty`: players only; `local`: each game keeps its own people and traffic |
 | `vimp_spawn` | the game's start | Where players start: `x,y,z[,heading]` |
 | `vimp_range` | `300` | Metres within which players see each other (50 to 1000) |
-| `vimp_tick_hz` | `20` | Snapshots a second (10 to 60) |
+| `vimp_tick_hz` | `20` | Snapshots a second (10 to 128) |
+| `setr vimp_pose_hz` | `20` | Poses a second each player's game sends (10 to 128); the players follow the server. At most one a frame, and games before 0.3.1 stop at 60. More costs upload and download for everyone: see the README |
+| `setr vimp_sync_hz` | none | Every send rate at once (poses, people, traffic, aim, car controls, motion), each within its range: [the list](SERVER-API.md#sync-rates) |
 | `vimp_min_client_version` | `server` | The oldest game version let in ([below](#7-versions-and-updates)) |
 | `vimp_server_log` | `off` | Keep the console in `server-logs/`, one file per start |
 | `vimp_db` | `vimp.db` | Where resources keep their data (SQLite) |
+| `vimp_db_strict` | `1` | Keeps a resource's SQL inside the database: no other files (`ATTACH`, `VACUUM`), no `load_extension`, no `vimp_kvp`. Resources still share all their tables. `0` only for a resource that needs it |
+| `vimp_server_keys` | `1` | Players with per-server keys keep their license and cannot be impersonated with a key taken elsewhere ([SERVER-KEYS.md](SERVER-KEYS.md)) |
 
 VI:MP itself gives players no commands to make cars or teleport, and the `empty` world has no traffic: a freeroam
 server that wants them adds a resource (`CreateVehicle`, `SetEntityCoords`), for example the trainer, `vimp-trainer`.
@@ -163,6 +172,10 @@ the last second and its memory. Admins see the same in the game: F8, then `resmo
 `kick <id> [reason]`, `ban <id|identifier> [minutes] [reason]` (no minutes or 0: for good),
 `unban <identifier|#n>`, `banlist`. A ban covers the player's install (`license:`) and network address (`ip:`).
 Bans are kept in `bans.json` beside `server.cfg`.
+
+**Per-server keys.** Players who use them keep their `license:`, and a key taken from another server cannot be used
+to be them on yours. There is nothing to set up. `license_links`, `license_link` and `license_unlink` help a player
+who changed PC: see [SERVER-KEYS.md](SERVER-KEYS.md).
 
 **Event limits.** Players' `TriggerServerEvent` calls are rate-limited as in FiveM (`rateLimiter_netEvent_*`,
 `rateLimiter_netEventFlood_*`, `rateLimiter_netEventSize_*`). Raise them only if one of your resources really sends
@@ -266,6 +279,7 @@ Everything that matters is beside `server.cfg`:
 | `resources\` | Your resources |
 | `resources.key` | The key your resources are sealed with (private) |
 | `bans.json` | Bans |
+| `server-keys.txt` | Licenses linked to players' per-server keys ([SERVER-KEYS.md](SERVER-KEYS.md)) |
 | `vimp.db` | What resources saved (KVP, database) |
 
 ## When something goes wrong

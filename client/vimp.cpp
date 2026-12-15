@@ -29,16 +29,19 @@
 #include <vector>
 
 #include "natives.h"
+#include "trace.h"
 #include "wire.h"
 #include "follow.h"
 #include "interp.h"
 #include "netlost.h"
 #include "roster.h"
+#include "screenproj.h"
 #include "serverui.h"
 #include "chatedit.h"
 #include "chatcmd.h"
 #include "anim.h"
 #include "jitter.h"
+#include "gamewindow.h"
 #include "ui_kit.h"
 #include "concore.h"
 #include "native_prompts.h"
@@ -50,6 +53,7 @@
 #include "pads.h"
 #include "vehstate.h"
 #include "arm.h"
+#include "gear.h"
 #include "outfit.h"
 #include "combat.h"
 #include "speclists.h"
@@ -57,6 +61,7 @@
 #include "logup.h"
 #include "crashlog.h"
 #include "pausecalc.h"
+#include "syncrates.h"
 
 #pragma comment(lib, "ws2_32.lib")
 
@@ -74,7 +79,6 @@ struct Settings {
     std::string name;
     uint64_t model = 0x32EDCFD0174003E8ull;  // a_m_m_aa_bigshot_beachpop_mixed_high_00
     follow::Mode move = follow::LEAD;        // move=lead (default, best in the autotest), blend, task, set
-    bool tags = true;
     float tagHeight = 1.0f;
     int delayMs = 70;                        // interpolation delay (with adaptive_delay: the least); 120 before 0.2.7-beta.5
     bool adaptiveDelay = true;               // adaptive_delay=1: each sender drawn as far behind as its poses need (jitter.h)
@@ -126,6 +130,7 @@ struct Settings {
     bool voiceHud = true;                    // voice_hud=0: no voice chip and talkers, bottom right
     bool voiceTestTone = false;              // voice_test_tone=1 (dev): a tone instead of the microphone, talking 3 s of 5
     bool scripts = true;                     // scripts=0: do not run the server's resources (no HELLO_SCRIPTS)
+    bool serverKeys = true;                  // server_keys=0: the install's key to every server, as before 0.3.1-beta.5 (serverkeys.h)
     bool observe =
 #ifdef VIMP_TEST_BUILD
         true;  // test build: measure remotes unless observe=0
@@ -144,7 +149,7 @@ struct Settings {
     int carSpin = 1;                         // car_spin: 0 off, 1 world, 2 local (the axes of the angular velocity)
     float carSpinPull = 4.0f;                // car_spin_pull: how hard a copy is turned toward its pose's angles (1/s)
     bool carSpinWrite = false;               // car_spin_write=1: also SET_ENTITY_ANGULAR_VELOCITY on the copy (0.2.9-beta.4)
-    int jumpMode = 5;                        // jump_mode=5 (follow the sender's height: 3 of 3 in game), test, or 0..5
+    int jumpMode = 18;                       // jump_mode=18 (TASK_JUMP, else follow the sender's height), test, or 0..18
     bool placeClear = false;                 // place_clear=1: clear the walk order before placing from far
     bool aimFace = true;                     // aim_face=0: the copy does not turn to the aim point
     int taskCheck = 0;                       // task_check: 1 log the walk order's status, 2 also redo it when gone
@@ -229,6 +234,12 @@ struct Settings {
     // The weapon in a copy's hand (weaponsync.h).
     bool weaponGive = true;                  // weapon_give=0: a copy is only told SET_CURRENT_PED_WEAPON
     bool weaponGiveInternal = true;          // weapon_give_internal=0: no second way of giving (the game's give steps)
+    // What a player carries and does with their hands (gear.h, gearsync.h); off until tested in game.
+    bool loadoutSync = false;                // loadout_sync=1: every weapon we carry is sent; copies carry theirs
+    bool bodyWeapons = true;                 // body_weapons=0 (with loadout_sync): carried weapons not shown on the body
+    bool gadgetSync = false;                 // gadget_sync=1: binoculars raised, a lit flashlight, the rod's stage
+    bool pointSync = false;                  // point_sync=1: point_key held on foot points, and the others see it
+    int pointKey = 'B';                      // point_key: the key held to point (none: off)
     // What a player wears, between games (outfitsync.h).
     bool outfitSync = true;                  // outfit_sync=0: our clothes are not sent, copies not dressed
     int outfitBody = 1;                      // outfit_body: 1 the copy's body first, items with a slot; 2 also fit; 0 all
@@ -245,8 +256,6 @@ struct Settings {
     bool aimSync = true;                     // aim_sync=0: an aiming copy is only turned to the aim, its weapon stays down
     bool shotTask = false;                   // shot_task=1: an aiming copy fires its own weapon (weapon task), not our bullet
     int aimExtrapMs = 80;                    // aim_extrap_ms: ahead along the last two aim points (0: as received)
-    // Players on the map (blips.h).
-    bool playerBlips = true;                 // player_blips=0: no blip of our own on other players (a resource may add them)
     // Where a copy is drawn between its poses (interp.h).
     bool interpHermite = true;               // interp=hermite (default): a curve through the poses and their speeds; linear: as before
     // A world with no one but players (population.h).
@@ -423,6 +432,12 @@ bool held(Entity p);
 void hello();
 constexpr uint8_t kNode = 12;  // NODE_CARRY (carry.h)
 }  // namespace carry
+namespace gearsync {  // gearsync.h, after carry.h
+bool onNode(uint16_t from, uint8_t node, const std::vector<uint8_t>& d);
+bool binocularsUp(Ped me, uint64_t weapon);
+void step(Ped me, uint64_t weapon, uint64_t now);
+void hello();
+}  // namespace gearsync
 namespace npcsync {
 bool full();
 float radius();
@@ -485,6 +500,8 @@ void logf(const char* fmt, ...) {
     vsnprintf(line, sizeof line, fmt, a);
     va_end(a);
     g_conLog.push(line);
+    trace::onLogLine(line);
+    if (trace::skipsLegacyLog()) return;
     if (!g_log) g_log = _fsopen((g_dir + g_logName).c_str(), "w", _SH_DENYNO);
     if (g_log) {
         SYSTEMTIME t;
@@ -515,6 +532,7 @@ std::string iniString(const char* key, const std::string& def) {
 // outlives a reinstall of the mod; VIMP_LICENSE_KEY sets another one (tests). Empty: none is sent.
 extern "C" BOOLEAN NTAPI SystemFunction036(PVOID buf, ULONG len);  // RtlGenRandom, advapi32
 std::string g_installKey;
+#include "serverkeys.h"
 
 bool goodKey(const std::string& k) {
     if (k.size() < 16 || k.size() > 64) return false;
@@ -558,6 +576,94 @@ void loadInstallKey() {
         std::fclose(f);
         g_installKey = key;  // only a key that was kept: one that changes every run identifies nobody
     }
+}
+
+// Per-server keys (server_keys, on by default; serverkeys.h, docs/SERVER-KEYS.md): the secret they are made from, beside
+// license.key, made once (VIMP_SERVER_KEYS_SECRET sets another one: tests), and the servers the install's key was
+// said to. Empty secret: none could be kept, so the install's key is said as before.
+std::string g_serverKeySecret;
+std::string g_keyDir;
+
+std::string keyDir() {
+    if (g_keyDir.empty()) {
+        char buf[MAX_PATH] = {};
+        DWORD got = GetEnvironmentVariableA("LOCALAPPDATA", buf, sizeof buf);
+        g_keyDir = got > 0 && got < sizeof buf ? std::string(buf) + "\\VIMP\\" : g_dir;
+        CreateDirectoryA(g_keyDir.c_str(), nullptr);
+    }
+    return g_keyDir;
+}
+
+void loadServerKeySecret() {
+    char buf[MAX_PATH] = {};
+    DWORD got = GetEnvironmentVariableA("VIMP_SERVER_KEYS_SECRET", buf, sizeof buf);
+    if (got >= 32 && got < sizeof buf && goodKey(buf)) {
+        g_serverKeySecret = buf;
+        return;
+    }
+    std::string file = keyDir() + "server-keys.key";
+    if (FILE* f = std::fopen(file.c_str(), "rb")) {
+        char k[80] = {};
+        size_t n = std::fread(k, 1, sizeof k - 1, f);
+        std::fclose(f);
+        std::string key(k, n);
+        while (!key.empty() && (key.back() == '\n' || key.back() == '\r' || key.back() == ' ')) key.pop_back();
+        if (key.size() >= 32 && goodKey(key)) {
+            g_serverKeySecret = key;
+            return;
+        }
+    }
+    unsigned char rnd[32];
+    if (!SystemFunction036(rnd, sizeof rnd)) return;
+    std::string key;
+    for (unsigned char c : rnd) {
+        char h[3];
+        std::snprintf(h, sizeof h, "%02x", c);
+        key += h;
+    }
+    if (FILE* f = std::fopen(file.c_str(), "wb")) {
+        bool ok = std::fwrite(key.data(), 1, key.size(), f) == key.size();
+        ok = std::fclose(f) == 0 && ok;
+        if (ok) g_serverKeySecret = key;  // only a secret that was kept: one that changes every run would change every key
+    }
+}
+
+// What HELLO says about keys for g_cfg.server, worked out once per server.
+const serverkeys::Choice& helloKeys() {
+    static std::string forServer;
+    static serverkeys::Choice choice;
+    static bool made = false;
+    if (made && forServer == g_cfg.server) return choice;
+    made = true;
+    forServer = g_cfg.server;
+    if (g_cfg.serverKeys && g_serverKeySecret.empty()) loadServerKeySecret();
+    char known[8] = {};
+    DWORD got = GetEnvironmentVariableA("VIMP_KNOWN_SERVER", known, sizeof known);
+    bool launcherKnows = got > 0 && got < sizeof known && known[0] == '1';
+    std::string listFile = keyDir() + "license-servers.txt";
+    std::string list;
+    if (FILE* f = std::fopen(listFile.c_str(), "rb")) {
+        char b[4096];
+        size_t n;
+        while ((n = std::fread(b, 1, sizeof b, f)) > 0 && list.size() < (1u << 20)) list.append(b, n);
+        std::fclose(f);
+    }
+    bool given = serverkeys::listed(list, g_cfg.server);
+    choice = serverkeys::choose(g_cfg.serverKeys, g_installKey, g_serverKeySecret, g_cfg.server, launcherKnows, given);
+    if (choice.installKey && !given) {
+        if (FILE* f = std::fopen(listFile.c_str(), "ab")) {
+            std::string line = serverkeys::normalize(g_cfg.server) + "\n";
+            std::fwrite(line.data(), 1, line.size(), f);
+            std::fclose(f);
+        }
+    }
+    if (g_cfg.serverKeys && g_serverKeySecret.empty())
+        logf("server keys: on, but server-keys.key could not be kept in %s: the install's key is said as before", keyDir().c_str());
+    else if (g_cfg.serverKeys)
+        logf("server keys: on: %s gets %s", g_cfg.server.c_str(),
+             choice.installKey ? "its server key and the install's key it already has (played on before), to keep the license"
+                               : "only its server key (new to this PC): it never sees the install's key");
+    return choice;
 }
 
 // The last session's log, kept before this one's is opened anew ("w"): vimp-<name>.log becomes
@@ -642,8 +748,8 @@ void loadSettings() {
     std::sscanf(iniString("mirror_vehicle_offset", "5,0").c_str(), "%f,%f", &g_cfg.mirrorVehOffset[0],
                 &g_cfg.mirrorVehOffset[1]);
     g_cfg.record = iniString("record", "0") == "1";
-    std::string jm = iniString("jump_mode", "5");
-    g_cfg.jumpMode = jm == "test" ? -1 : (jm == "off" ? -2 : std::atoi(jm.c_str()) % 16);  // 0-15, see kJumpWayCount
+    std::string jm = iniString("jump_mode", "18");
+    g_cfg.jumpMode = jm == "test" ? -1 : (jm == "off" ? -2 : std::atoi(jm.c_str()) % 19);  // 0-18, see kJumpWayCount
     g_cfg.debug = iniString("debug", "0") == "1";
     {
         // car_rot: how a remote car's copy is turned. rad (default): SET_ENTITY_ROTATION gets the pose's pitch, roll
@@ -681,6 +787,7 @@ void loadSettings() {
     }
     g_cfg.promptDebug = iniString("prompt_debug", "0") == "1";
     g_cfg.scripts = iniString("scripts", "1") != "0";
+    g_cfg.serverKeys = iniString("server_keys", "1") != "0";
     g_cfg.voice = iniString("voice", "1") != "0";
     {
         std::string k = iniString("voice_key", "N");
@@ -810,7 +917,6 @@ void loadSettings() {
     g_cfg.meleeNpc = iniString("melee_npc", "1") != "0";
     g_cfg.respawnMs = std::clamp(std::atoi(iniString("respawn_ms", "400").c_str()), 0, 1500);
     g_cfg.copyHealthFloor = std::clamp(std::atoi(iniString("copy_health_floor", "100").c_str()), 0, 200);
-    g_cfg.playerBlips = iniString("player_blips", "1") != "0";
     g_cfg.personalDir = iniString("personal_dir", "");
     g_cfg.personalPages = iniString("personal_pages", "1") != "0";
     g_cfg.theme = iniString("theme", "");
@@ -941,6 +1047,11 @@ void loadSettings() {
     g_cfg.vehSiren = iniString("veh_siren", "0") == "1";
     g_cfg.weaponGive = iniString("weapon_give", "1") != "0";
     g_cfg.weaponGiveInternal = iniString("weapon_give_internal", "1") != "0";
+    g_cfg.loadoutSync = iniString("loadout_sync", "0") == "1";
+    g_cfg.bodyWeapons = iniString("body_weapons", "1") != "0";
+    g_cfg.gadgetSync = iniString("gadget_sync", "0") == "1";
+    g_cfg.pointSync = iniString("point_sync", "0") == "1";
+    g_cfg.pointKey = keyByName(iniString("point_key", "B"));
     g_cfg.outfitSync = iniString("outfit_sync", "1") != "0";
     g_cfg.outfitBody = std::clamp(std::atoi(iniString("outfit_body", "1").c_str()), 0, 2);
     g_cfg.outfitAllow = iniString("outfit_allow", "1") != "0";
@@ -955,7 +1066,6 @@ void loadSettings() {
     g_cfg.aimSync = iniString("aim_sync", "1") != "0";
     g_cfg.aimExtrapMs = std::clamp(std::atoi(iniString("aim_extrap_ms", "80").c_str()), 0, 250);
     g_cfg.shotTask = iniString("shot_task", "0") == "1";
-    g_cfg.tags = iniString("tags", "1") != "0";
     g_cfg.tagHeight = static_cast<float>(std::atof(iniString("tag_height", "1.0").c_str()));
     g_cfg.delayMs = std::atoi(iniString("delay_ms", "70").c_str());
     g_cfg.adaptiveDelay = iniString("adaptive_delay", "1") != "0";
@@ -971,6 +1081,39 @@ void loadSettings() {
                           "0"
 #endif
                           ) == "1";
+    {
+        const bool traceDefault = g_cfg.dev;
+        // An empty value (the launcher's "Auto") is the default too.
+        const auto orDefault = [](const char* key, const char* def) {
+            std::string v = iniString(key, def);
+            return v.empty() ? std::string(def) : v;
+        };
+        const bool traceOn = orDefault("trace", traceDefault ? "1" : "0") == "1";
+        trace::Options to;
+        to.enabled = traceOn;
+        const std::string traceBase = logBase(g_logName);
+        std::string tf = iniString("trace_file", "");
+        to.file = g_dir + (tf.empty() ? traceBase + ".trace.jsonl" : tf);
+        to.legacyLog = iniString("trace_legacy_log", "1") != "0";
+        const std::string lvl = iniString("trace_level", "info");
+        if (lvl == "error")
+            to.minLevel = trace::Level::Error;
+        else if (lvl == "warn")
+            to.minLevel = trace::Level::Warn;
+        else if (lvl == "debug")
+            to.minLevel = trace::Level::Debug;
+        else
+            to.minLevel = trace::Level::Info;
+        int snapHz = std::atoi(orDefault("trace_snapshot_hz", g_cfg.debug ? "2" : "0").c_str());
+        if (snapHz < 0) snapHz = g_cfg.debug ? 2 : 0;
+        to.snapshotHz = snapHz;
+        to.csvCompat = orDefault("trace_csv", g_cfg.vista ? "1" : "0") == "1";
+        trace::configure(to, traceBase);
+        trace::setServerClock(logServerTime);
+        if (traceOn)
+            logf("trace: %s (legacy_log %d, level %s, snapshot_hz %d, csv %d)", to.file.c_str(), (int)to.legacyLog,
+                 lvl.c_str(), snapHz, (int)to.csvCompat);
+    }
     if (!g_cfg.dev) {
         std::string off;
         auto drop = [&](bool& on, const char* what) { if (on) { off += std::string(" ") + what; on = false; } };
@@ -1039,6 +1182,8 @@ void loadSettings() {
          (int)g_cfg.outfitSync, g_cfg.outfitBody, (int)g_cfg.outfitAllow, g_cfg.outfitMode);
     logf("pvp options: copy_target %d, damage_sync %d, damage_by_me %d, hurt_apply %d, shot_sync %d, death_sync %d, aim_sync %d, shot_task %d",
          (int)g_cfg.copyTarget, (int)g_cfg.damageSync, g_cfg.damageByMe, g_cfg.hurtApply, (int)g_cfg.shotSync, (int)g_cfg.deathSync, (int)g_cfg.aimSync, (int)g_cfg.shotTask);
+    logf("gear options: loadout_sync %d, body_weapons %d, gadget_sync %d, point_sync %d, point_key 0x%02X", (int)g_cfg.loadoutSync,
+         (int)g_cfg.bodyWeapons, (int)g_cfg.gadgetSync, (int)g_cfg.pointSync, g_cfg.pointKey);
 }
 
 // ---- network ------------------------------------------------------------------------------------
@@ -1186,6 +1331,9 @@ struct Remote {
     Ped aimPed;
     uint64_t aimCheckAt = 0;   // when to look whether the gun task took
     int jumpWay = -1;          // the way of the jump playing now
+    float jumpSpeed = 0;
+    float jumpRise = 0;
+    bool jumpFollowing = false;  // jump way 16: no jump animation came, so it follows its player's height        // the most its copy rose over jumpZ (the jump test line)       // its player's speed on the ground when the jump came (the jump test line)
     follow::State follow;      // walk orders and standing (follow.h)
     float prevZ = 0;
     uint64_t prevZT = 0;
@@ -1269,7 +1417,7 @@ struct Remote {
     jitter::Delay delay;
     bool stale = false;                // no news for 5 s: its copy is gone, its record kept until news comes again
     uint64_t staleSince = 0;
-    // player_blips (blips.h): the map blip on its copy, and the copy it is on.
+    // blips.h: the map blip on its copy, and the copy it is on.
     int blip = 0;
     Ped blipPed;
 };
@@ -1346,16 +1494,22 @@ std::string g_refused;
 std::string g_connecting;  // what the server's scripts show while they decide about us (CONNECTING)
 std::map<uint16_t, Remote> g_remotes;
 uint64_t g_lastHello = 0, g_lastPose = 0, g_lastPong = 0;
-uint64_t g_nextPose = 0;  // when our next pose goes: every g_poseMs on average, whatever the frame rate
+double g_nextPose = 0;  // when our next pose goes: every g_poseEvery ms on average, whatever the frame rate
 // The server may set both with replicated convars (setr in its server.cfg), so its players need not touch vimp.ini:
-//   vimp_pose_hz  10..60 : how often we send our pose (default 20, 50 ms). 30: 33 ms, the copies 17 ms fresher; 60: one
-//                          a frame at 60 fps (never more than one a frame: a player at 10 fps sends 10). Up to 30 before.
+//   vimp_sync_hz, vimp_pose_hz, vimp_npc_rate, vimp_traffic_hz, vimp_aim_hz, vimp_controls_hz, vimp_motion_hz: how
+//                          many times a second each kind goes (syncrates.h, g_rates). For our pose:
+//   vimp_pose_hz  10..128: how often we send our pose (default 20, 50 ms). 30: 33 ms, the copies 17 ms fresher; 60: one
+//                          a frame at 60 fps; 128: one every 7.8 ms (never more than one a frame: a player at 60 fps
+//                          sends 60 whatever the server asks, at 10 fps 10). Up to 30 until 0.2.8, up to 60 until 0.3.1.
 //   vimp_delay_ms 30..400: the least interpolation delay (delay_ms), in place of vimp.ini's while on that server.
 //   vimp_trim_max_m 0..0.05: trim_max_m (follow.h), in place of vimp.ini's.
 //   vimp_catchup_rate 0.5..5: catchup_rate, in place of vimp.ini's. 12-12 ghost test (a bot repeating a player 2 m aside,
 //                 straight runs): at 1.5 a running copy stayed 2.1-2.5 m behind, at 3 0.3-0.4 m; slid in both.
 // Read once a second (applyServerSync); back to 50 ms and vimp.ini's delay when the server sets none.
-int g_poseMs = 50;
+int g_poseMs = 50;          // that interval rounded, for the delay (jitter.h)
+double g_poseEvery = 50.0;  // and exact: 128 Hz is 7.8125 ms, not 8 (125 Hz)
+// What the server says each kind of sync data goes at (syncrates.h: vimp_sync_hz, vimp_pose_hz, vimp_npc_rate...).
+syncrates::Rates g_rates = syncrates::read([](const char*) { return std::string(); });
 int g_iniDelayMs = -1;    // vimp.ini's delay_ms, kept while a server's vimp_delay_ms is in force
 float g_iniCatchup = -1;  // vimp.ini's catchup_rate, kept while a server's vimp_catchup_rate is in force
 float g_iniTrim = -1;     // vimp.ini's trim_max_m, kept while a server's vimp_trim_max_m is in force
@@ -1378,6 +1532,7 @@ RelSend g_relSend;
 RelRecv g_relRecv;
 ClockSync g_clock;
 uint64_t g_sentModel = 0;   // the model our appearance node last said (0: say it again)
+uint64_t g_heldItem = 0;    // what our WEAPON node says we hold (its item hash, 0 none): gearsync.h reads it
 uint16_t g_nodeVersion = 0;
 // A vehicle's CONTROLS node is versioned per vehicle: after a hand-over the new driver's has to be newer than the
 // last driver's, and g_nodeVersion counts only our own.
@@ -1389,8 +1544,12 @@ struct OwnShots { uint32_t sent = 0, sentNew = 0, capped = 0; } g_ownShots;  // 
 int32_t g_sentHealth = INT32_MIN;  // health | dead << 16
 uint64_t g_lastHealthSent = 0, g_lastShotSent = 0;
 uint8_t g_lastLocalFlags = 0;
-float g_prevPos[3] = {0, 0, 0};
-uint64_t g_prevPosT = 0;
+// Our last poses sent (time, position), newest last: the velocity is taken over at least VEL_SPAN_MS, not only since
+// the last pose. At 128 Hz a pose is 7.8 ms after the last; 1 ms of rounding on the clock was 13 % of the speed.
+struct SentAt { uint64_t t; float pos[3]; };
+constexpr uint64_t VEL_SPAN_MS = 30;
+SentAt g_sentPos[16];
+size_t g_sentPosN = 0;
 
 // Milliseconds on GetTickCount64's scale, from the performance counter. GetTickCount64 moves in steps of 15.6 ms:
 // our poses were stamped up to 15 ms off, their velocity (metres over those steps) was up to 30 % off at 20 Hz, a
@@ -1437,7 +1596,7 @@ serverui::Off g_srvUi;
 void applyServerUi() {
     serverui::Off o = serverui::read([](const char* name) { return scripts::serverConvar(name); });
     if (o == g_srvUi) return;
-    if (o.any()) logf("ui: this server turned off: %s (its vimp_builtin_ui / vimp_ui_* convars)", o.list().c_str());
+    if (o.any()) logf("ui: off on this server: %s (resources it does not run, or its vimp_builtin_ui / vimp_ui_* convars)", o.list().c_str());
     else logf("ui: every part of the interface is back (no server turns one off)");
     g_srvUi = o;
 }
@@ -1550,6 +1709,7 @@ struct ServerSyncIni {
     int reloadSync = -1, drivebySync = -1, vehBikes = -1, vehBoats = -1, vehAircraft = -1;
     int vehDamageSync = -1, pedPropsSync = -1, injuredWalkSync = -1, projectileSync = -1, parachuteSync = -1;
     int syncScoreboard = -1;
+    int jumpStyle = -1;
 } g_srvIni;
 
 // TASK_GO_STRAIGHT_TO_COORD as the game reads it (rp-beta6 probe 7, from the exe: handler 0x44C5BE0 copies argument
@@ -1584,11 +1744,19 @@ void applyServerSync(uint64_t now) {
     if (now < g_syncReadAt) return;
     g_syncReadAt = now + 1000;
     applyServerUi();
-    int hz = convarInt("vimp_pose_hz", 10, 60);
-    int poseMs = hz > 0 ? (1000 + hz / 2) / hz : 50;
-    if (poseMs != g_poseMs) {
-        logf("sync: poses every %d ms (%s)", poseMs, hz > 0 ? "server's vimp_pose_hz" : "default");
-        g_poseMs = poseMs;
+    syncrates::Rates rates = syncrates::read([](const char* name) { return scripts::serverConvar(name); });
+    if (rates != g_rates) {
+        std::string set = syncrates::list(rates);
+        logf("sync: rates a second from the server: %s", set.empty() ? "none (the defaults)" : set.c_str());
+        g_rates = rates;
+    }
+    int hz = g_rates.hz[syncrates::kPose];
+    double every = g_rates.everyMs(syncrates::kPose);
+    if (every != g_poseEvery) {
+        logf("sync: poses %d a second, every %.1f ms (%s; at most one a frame)", hz, every,
+             g_rates.server[syncrates::kPose] ? "the server's" : "default");
+        g_poseEvery = every;
+        g_poseMs = std::max(1, static_cast<int>(every + 0.5));
     }
     int d = convarInt("vimp_delay_ms", 30, 400);
     if (d > 0) {
@@ -1650,6 +1818,9 @@ void applyServerSync(uint64_t now) {
     serverSwitch("vimp_catchup_mode", "snap", "slide", g_cfg.catchupSnap, g_iniSnap);
     serverSwitch("vimp_walk_order", "straight", "anymeans", g_cfg.walkStraight, g_iniStraight);
     serverSwitch("vimp_ahead_cap", "1", "0", g_cfg.aheadCap, g_iniAheadCap);
+    // vimp_jump_style <0-15>: how a remote player's jump is played (jump_mode's ways, kJumpWays), for A/B from the
+    // server (the jumptest resource goes through them; 0-18); empty: vimp.ini's jump_mode.
+    serverInt("vimp_jump_style", 0, 18, g_cfg.jumpMode, g_srvIni.jumpStyle);
     // World mode (vimp_world_mode -> players_only / empty_world).
     bool worldChanged = serverBool("players_only", g_cfg.playersOnly, g_srvIni.playersOnly);
     worldChanged |= serverBool("empty_world", g_cfg.emptyWorld, g_srvIni.emptyWorld);
@@ -2392,8 +2563,14 @@ void onItem(const Item& it, uint64_t now) {
         polishsync::forget(it.net);
         g_controlsVersion.erase(it.net);  // its nodes follow
         if (it.owner == g_myId && it.local) {
-            if (npcsync::onEntity(it.net, it.local)) break;  // one of the people we share
-            if (trafficsync::onEntity(it.net, it.local)) break;  // S13/S14: shared traffic/parked car
+            // By kind, not by number: a person's CLAIM numbers (0x1000 and up) cover a traffic car's (0x5000 and
+            // up), and npcsync took every car's answer for a person it had dropped and sent GONE for it, so no
+            // traffic or parked car was ever shared (beta 6: "claimed 52", "sharing 0 driven").
+            if (it.entityKind == ENTITY_PED) {
+                if (npcsync::onEntity(it.net, it.local)) break;  // one of the people we share
+            } else if (trafficsync::onEntity(it.net, it.local)) {
+                break;  // S13/S14: shared traffic/parked car
+            }
             auto mv = g_myVehicles.find(it.local);
             if (mv != g_myVehicles.end()) {
                 mv->second.net = it.net;
@@ -2474,6 +2651,7 @@ void onItem(const Item& it, uint64_t now) {
             polishsync::onNode(it.net, it.node, it.data);
             break;
         }
+        if (gearsync::onNode(it.net, it.node, it.data)) break;  // LOADOUT, GADGET, POINT (gear.h)
         if (it.node == anim::NODE_CONTROLS) g_controlsVersion[it.net] = it.version;
         auto f = g_remotes.find(it.net);
         if (f == g_remotes.end()) break;
@@ -2520,6 +2698,13 @@ void onItem(const Item& it, uint64_t now) {
             else if (npcsync::onBlob(it.blobKind, body)) {
             }
             else if (wsync::onBlob(it.blobKind, body, now)) {
+            }
+            else if (it.blobKind == 49 /* KIND_HELLO_KEYS */) {
+                // How the server knows us by our server key (server/src/keys.rs).
+                static const char* what[] = {"a license of its own on this server",
+                                             "the license from before, linked to this server's key now",
+                                             "the license from before, by this server's key"};
+                if (!body.empty() && body[0] < 3) logf("server keys: the server knows us: %s", what[body[0]]);
             }
             else if (it.blobKind == 41 /* KIND_HELLO_NET */) {
                 if (!body.empty()) {
@@ -2830,9 +3015,15 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             crimesync::hello();                  // KIND_HELLO_CRIME (S17-S21)
             polishsync::reset();                 // S22-S31
             carry::hello();
+            gearsync::hello();
             if (!g_clock.have) {
                 g_clock.offset = static_cast<int64_t>(serverMs) - static_cast<int64_t>(now);
                 g_clock.have = true;
+                char clockData[160];
+                std::snprintf(clockData, sizeof clockData,
+                              "{\"offset_ms\":%lld,\"server_ms\":%u,\"rtt_ms\":%d}", static_cast<long long>(g_clock.offset),
+                              serverMs, g_clock.rttMs);
+                trace::emit(trace::Level::Info, "net", "clock.sync", "server clock synced", clockData);
             }
             g_sentModel = 0;  // tell this server our model
             g_sentVeh = -1;
@@ -3304,15 +3495,31 @@ void probe(Ped me, uint64_t now) {
 // ---- recording (hito 2) --------------------------------------------------------------------------
 FILE* g_rec = nullptr;
 void recordPose(uint64_t now, const Pose& p, uint64_t model) {
+    if (!g_cfg.record && !trace::enabled()) return;
+    if (trace::enabled()) {
+        uint32_t srv = 0;
+        const bool haveSrv = logServerTime(srv);
+        char data[384];
+        std::snprintf(data, sizeof data,
+                      "{\"t_wall_ms\":%llu,\"t_srv_ms\":%u,\"have_srv\":%s,\"x\":%.3f,\"y\":%.3f,\"z\":%.3f,\"heading\":%.2f,"
+                      "\"vx\":%.3f,\"vy\":%.3f,\"vz\":%.3f,\"flags\":%u,\"model\":\"0x%016llX\"}",
+                      (unsigned long long)now, haveSrv ? srv : 0u, haveSrv ? "true" : "false", p.pos[0], p.pos[1], p.pos[2],
+                      p.heading, p.vel[0], p.vel[1], p.vel[2], p.flags, (unsigned long long)model);
+        trace::samplePose(now, srv, haveSrv, data);
+    }
     if (!g_cfg.record) return;
     if (!g_rec) {
         std::string safe;
         for (char c : g_cfg.name) safe += (isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') ? c : '_';
-        g_rec = _fsopen((g_dir + "vimp-rec-" + safe + ".csv").c_str(), "w", _SH_DENYNO);
-        if (!g_rec) return;
-        fprintf(g_rec, "t_ms,x,y,z,heading,vx,vy,vz,flags,model\n");
-        logf("record: writing vimp-rec-%s.csv", safe.c_str());
+        const bool csv = trace::csvCompat();
+        if (csv) {
+            g_rec = _fsopen((g_dir + "vimp-rec-" + safe + ".csv").c_str(), "w", _SH_DENYNO);
+            if (!g_rec) return;
+            fprintf(g_rec, "t_ms,x,y,z,heading,vx,vy,vz,flags,model\n");
+        }
+        logf("record: %s vimp-rec-%s.csv", csv ? "writing" : "samples in trace only (trace_csv=1 for csv)", safe.c_str());
     }
+    if (!g_rec) return;
     fprintf(g_rec, "%llu,%.3f,%.3f,%.3f,%.2f,%.3f,%.3f,%.3f,%u,0x%016llX\n", (unsigned long long)now, p.pos[0],
             p.pos[1], p.pos[2], p.heading, p.vel[0], p.vel[1], p.vel[2], p.flags, (unsigned long long)model);
     static uint64_t lastFlush = 0;
@@ -4216,13 +4423,16 @@ bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
 // The jump test: ways of making a ped jump, tried in turn (this build's TASK_JUMP has no documented
 // arguments; in GTA V it was ped, usePlayerLaunchForce, doSuperJump, useFullSuperJumpForce).
 // Ways 0-3 (TASK_JUMP) did nothing in the first test (0 of 6); 4 and 5 are tried now.
-constexpr int kJumpWayCount = 16;
+constexpr int kJumpWayCount = 19;
 const char* kJumpWays[kJumpWayCount] = {"TASK_JUMP(ped,0)", "TASK_JUMP(ped,1)", "clear tasks + TASK_JUMP(ped,0)",
                                         "clear tasks + TASK_JUMP(ped,1,0,0)", "push up (SET_ENTITY_VELOCITY z 5.5)",
                                         "follow the sender's height (coords each frame)", "TASK_CLIMB(ped,0)",
                                         "_TASK_JUMP_2(ped, point ahead)", "_TASK_JUMP_2 + follow the height",
                                         "TASK_CLIMB + follow the height", "10", "11", "12", "13", "14",
-                                        "move rate 1 + TASK_JUMP(ped,0), no clearing, hold jump_hold_ms"};
+                                        "move rate 1 + TASK_JUMP(ped,0), no clearing, hold jump_hold_ms",
+                                        "TASK_JUMP as 15; no jump animation after 150 ms: follow the height",
+                                        "15, a copy standing still cleared first (its TASK_STAND_STILL)",
+                                        "16 waiting 400 ms for the jump animation"};
 struct JumpStats { int tried = 0, jumped = 0, anim = 0; } g_jumps[kJumpWayCount];
 uint32_t g_jumpTurn = 0;
 
@@ -4459,15 +4669,21 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (rm.jumpVariant >= 0) {
         if (PED::IS_PED_JUMPING(rm.ped) || PED::IS_PED_CLIMBING(rm.ped)) rm.jumpAnim = true;
         if (cur.z - rm.jumpZ > 0.3f) rm.jumpSeen = true;
+        rm.jumpRise = std::max(rm.jumpRise, cur.z - rm.jumpZ);
         if (now - rm.lastJump > 1000) {
             JumpStats& js = g_jumps[rm.jumpVariant];
             ++js.tried;
             if (rm.jumpSeen) ++js.jumped;
             if (rm.jumpAnim) ++js.anim;
-            logf("jump test: way %d (%s) %s | so far:%s", rm.jumpVariant, kJumpWays[rm.jumpVariant],
+            logf("jump test: player %u (%s) %s at %.1f m/s: way %d (%s) %s, rose %.2f m | so far:%s", id, rm.name.c_str(),
+                 rm.jumpSpeed < 0.5f ? "standing" : (rm.jumpSpeed < 2.5f ? "walking" : "running"), rm.jumpSpeed,
+                 rm.jumpVariant, kJumpWays[rm.jumpVariant],
                  rm.jumpAnim ? (rm.jumpSeen ? "JUMPED with the jump animation" : "jump animation, no height")
                              : (rm.jumpSeen ? "rose (no jump animation)" : "did not jump"),
-                 jumpSummary().c_str());
+                 rm.jumpRise, jumpSummary().c_str());
+            if (rm.jumpWay == 16 || rm.jumpWay == 18)
+                logf("jump: player %u (%s) way %d %s", id, rm.name.c_str(), rm.jumpWay,
+                     rm.jumpFollowing ? "followed the height (no jump animation in time)" : "played TASK_JUMP");
             rm.jumpVariant = -1;
         }
     }
@@ -4511,7 +4727,12 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         static const int kTry[] = {6, 7, 8, 9, 5, 15};  // jump_mode=test: the candidates in turn
         int way = g_cfg.jumpMode >= 0 ? g_cfg.jumpMode : kTry[g_jumpTurn++ % 6];
         bb(id, "jump", p.pos, static_cast<float>(way));
-        if (way == 15) {
+        if (way == 15 || way == 16 || way == 17 || way == 18) {
+            // 17: a copy standing still holds TASK_STAND_STILL(-1); TASK_JUMP on it did nothing 2 of 3 times (15).
+            if (way == 17 && speed < 0.5f) {
+                TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+                rm.follow.lastIssued = 0;
+            }
             jumpWay15(id, rm);
         } else if (way >= 13) {
             // 13-14: no clearing (the copy keeps its run: 11 and 12 jumped with the animation only while running,
@@ -4533,6 +4754,9 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         rm.jumpVariant = way;
         rm.jumpWay = way;
         rm.jumpZ = cur.z;
+        rm.jumpRise = 0;
+        rm.jumpFollowing = false;
+        rm.jumpSpeed = speed;
         rm.jumpSeen = false;
         rm.jumpAnim = false;
         rm.lastJump = now;
@@ -4549,8 +4773,18 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             TASK::_TASK_JUMP_2(rm.ped, to, Entity{});
         }
     }
-    if (now - rm.lastJump < (rm.jumpWay == 15 ? static_cast<uint64_t>(g_cfg.jumpHoldMs) : 1200ull)) {  // let the jump play
-        if (rm.jumpWay == 5 || rm.jumpWay == 8 || rm.jumpWay == 9) {
+    if (now - rm.lastJump < (rm.jumpWay >= 15 ? static_cast<uint64_t>(g_cfg.jumpHoldMs) : 1200ull)) {  // let the jump play
+        // 16: TASK_JUMP (15), which plays the jump animation when it takes (jumptest 12-15: 6 of 9 jumps), but a copy
+        // standing still often does not move at all (2 of 3); then, from 150 ms on with no jump animation, it is put on
+        // its player's arc as 5 does (5: 0.23-0.31 m of 0.55 risen, never an animation).
+        bool follow16 = (rm.jumpWay == 16 || rm.jumpWay == 18) && !rm.jumpAnim &&
+                        now - rm.lastJump >= (rm.jumpWay == 18 ? 400u : 150u) &&
+                        !PED::IS_PED_JUMPING(rm.ped) && !PED::IS_PED_CLIMBING(rm.ped);
+        if (follow16 && !rm.jumpFollowing) {
+            rm.jumpFollowing = true;
+            bb(id, "jump-follow", p.pos);
+        }
+        if (rm.jumpWay == 5 || rm.jumpWay == 8 || rm.jumpWay == 9 || follow16) {
             // jump_place=coords: SET_ENTITY_COORDS every frame (with it the game crashed ~60 % of the runs; with
             // the copy not jumping, 0 of 3); nooffset: SET_ENTITY_COORDS_NO_OFFSET.
             if (g_cfg.jumpPlace == 1 || !g_cfg.placeOffset)  // place_offset=0: no ~1 m lift over the arc
@@ -4801,10 +5035,12 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (o.setVel) ENTITY::SET_ENTITY_VELOCITY(rm.ped, vec(o.vel[0], o.vel[1], o.vel[2]));
 }
 
-// Name tags. The game's GET_SCREEN_COORD_FROM_WORLD_COORD never answers here, so we project from
-// the rendered camera ourselves. Which component of GET_FINAL_RENDERED_CAM_ROT is the yaw and which
-// the pitch, and in what unit, is not known for this build (the first guess put the tags anywhere),
-// so 24 readings are tried on our own head: the one that keeps it near the middle of the screen in
+// Name tags. The game's GET_SCREEN_COORD_FROM_WORLD_COORD answers in this build (screenproj.h) and is what
+// places the tags when they need no lead (nativeScreen, below). What follows is our own projection from the
+// rendered camera: it stays for the tags that are moved ahead in time (tag_lead_ms, the overlay window draws
+// late) and as the fallback when the native does not answer. Which component of GET_FINAL_RENDERED_CAM_ROT is
+// the yaw and which the pitch, and in what unit, is not known for this build (the first guess put the tags
+// anywhere), so 24 readings are tried on our own head: the one that keeps it near the middle of the screen in
 // third person wins (calibration; the log says which). Until then, the GTA V reading.
 struct ProjCand {
     int yawI, pitchI;
@@ -4901,16 +5137,108 @@ void calibrate(Ped me, uint64_t now) {
          "xyz"[b.pitchI], b.rad ? "radians" : "degrees", b.score, g_calFrames);
 }
 
+// The game's own projection of a point, for this frame's picture (no lead). `ownOn`, sx, sy: what our own
+// projection says of the same point; they are replaced when the native is trusted (screenproj::judge), and
+// the answer is then the native's "on screen". Only on the build it was seen answering in.
+screenproj::Health g_nativeProj;
+
+// False: the call raised an exception.
+bool guardedScreenCoord(Vector3 w, uint64_t& cx, uint64_t& cy, bool& on) {
+    __try {
+        on = vh::invoke<BOOL>(screenproj::kScreenCoord, w, reinterpret_cast<Any>(&cx), reinterpret_cast<Any>(&cy)) != 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+bool nativeScreen(Vector3 w, bool ownOn, float& sx, float& sy) {
+    if (g_nativeProj.state == screenproj::kOff) return ownOn;
+    if (getGameVersion() != screenproj::kBuild) {
+        g_nativeProj.state = screenproj::kOff;
+        logf("tags: another game build: the game's screen projection is left alone, ours is used");
+        return ownOn;
+    }
+    uint64_t cx = 0, cy = 0;  // a float each, in the low half of its cell
+    bool on = false;
+    if (!guardedScreenCoord(w, cx, cy, on)) {
+        g_nativeProj.state = screenproj::kOff;
+        logf("tags: the game's screen projection raised an exception: ours is used from now on");
+        return ownOn;
+    }
+    float nx, ny;
+    memcpy(&nx, &cx, 4);
+    memcpy(&ny, &cy, 4);
+    const int before = g_nativeProj.state;
+    const bool use = screenproj::judge(g_nativeProj, on, nx, ny, screenproj::wellInside(ownOn, sx, sy));
+    if (g_nativeProj.state != before) {
+        if (g_nativeProj.state == screenproj::kAnswers) logf("tags: placed by the game's screen projection (first answer %.3f %.3f)", nx, ny);
+        else logf("tags: the game's screen projection did not answer in %d frames: ours is used", screenproj::kMissLimit);
+    }
+    if (!use) return ownOn;
+    if (!on) return false;
+    sx = nx;
+    sy = ny;
+    return true;
+}
+
 bool worldToScreen(Vector3 w, float& sx, float& sy) {
     Vector3 cam, rot;
     float fov;
     camNow(cam, rot, fov);
     static const ProjCand found{2, 0, true, 1.f};  // what calibration found in Larp 1: yaw rot.z, pitch rot.x, radians
-    return projectWith(g_proj >= 0 ? g_cands[g_proj] : found, w, cam, rot, fov, sx, sy);
+    const bool own = projectWith(g_proj >= 0 ? g_cands[g_proj] : found, w, cam, rot, fov, sx, sy);
+    return nativeScreen(w, own, sx, sy);
 }
 
 // ---- debug panel (debug_key, F11) --------------------------------------------------------------------------
 bool g_debugShown = true;
+
+void traceSyncSnapshot(Ped me, uint64_t now) {
+    if (!trace::snapshotDue(now)) return;
+    trace::markSnapshot(now);
+    uint32_t srv = 0;
+    const bool haveSrv = logServerTime(srv);
+    char data[12288];
+    int n = std::snprintf(data, sizeof data,
+                          "{\"my_id\":%d,\"name\":\"", g_myId);
+    if (n < 0 || n >= static_cast<int>(sizeof data)) return;
+    for (char c : g_cfg.name) {
+        if (n + 2 >= static_cast<int>(sizeof data)) break;
+        if (c == '"' || c == '\\') data[n++] = '\\';
+        data[n++] = c;
+    }
+    n += std::snprintf(data + n, sizeof data - static_cast<size_t>(n),
+                       "\",\"server\":\"%s\",\"ping_ms\":%d,\"clock_synced\":%s,\"t_srv_ms\":%u,\"rtt_ms\":%d,"
+                       "\"reliable_pending\":%zu,\"reliable_recv\":%u,\"last_from_server_ms\":%llu,"
+                       "\"weapon\":%llu,\"health\":%d,\"my_vehicles\":%zu,\"remotes\":[",
+                       g_cfg.server.c_str(), g_clock.rttMs, g_clock.have ? "true" : "false", haveSrv ? srv : 0u, g_clock.rttMs,
+                       g_relSend.pending.size(), g_relRecv.next - 1,
+                       g_lastFromServer ? (unsigned long long)(now - g_lastFromServer) : 0ull,
+                       (unsigned long long)(g_sentWeapon & ~(1ull << 63)), g_sentHealth == INT32_MIN ? -1 : static_cast<int16_t>(g_sentHealth & 0xFFFF),
+                       g_myVehicles.size());
+    int count = 0;
+    for (auto& [id, rm] : g_remotes) {
+        if (rm.kind == ENTITY_PED) continue;
+        if (count++) data[n++] = ',';
+        Pose p;
+        const bool have = poseAt(rm, renderTime(rm, now), p);
+        const int32_t age =
+            rm.samples.empty() ? -1 : tdiff(rm.localClock ? static_cast<uint32_t>(now) : sharedNow(now), rm.samples.back().first);
+        n += std::snprintf(data + n, sizeof data - static_cast<size_t>(n),
+                           "{\"id\":%u,\"kind\":%u,\"spawned\":%s,\"name\":\"%s\",\"last_err\":%.2f,\"poses\":%zu,\"pose_age_ms\":%d,"
+                           "\"model\":\"0x%llX\",\"veh_net\":%u,\"seat\":%d}",
+                           id, static_cast<unsigned>(rm.kind), rm.spawned ? "true" : "false", rm.name.c_str(), rm.lastErr,
+                           rm.samples.size(), age, (unsigned long long)rm.model, rm.vehNet, rm.seat);
+        if (n >= static_cast<int>(sizeof data) - 64) break;
+        (void)have;
+        (void)me;
+    }
+    if (n < static_cast<int>(sizeof data) - 4) {
+        data[n++] = ']';
+        data[n++] = '}';
+        data[n] = 0;
+        trace::emit(trace::Level::Debug, "sync", "sync.snapshot", "network and remote sync snapshot", data);
+    }
+}
 
 void line(float& y, const char* text, uint32_t rgba = 0xFFFFFFE6u) {
     drawText(text, 0.012f, y, 0.017f, rgba, 0);
@@ -4978,6 +5306,7 @@ void drawDebug(Ped me, uint64_t now) {
     if (worldToScreen(head, sx, sy)) drawText("YO", sx, sy, 0.022f, 0x40FFFFFFu, 1);
 }
 
+#include "gfx.h"
 #include "ui.h"
 #include "drops.h"
 
@@ -6087,23 +6416,25 @@ void sendStage2(Ped me, uint64_t now) {
 
     // Weapon in hand, aiming.
     uint64_t weapon = wsync::sendable(me, currentWeapon(me));  // its item hash (weapon_give), 0 for none
+    g_heldItem = weapon;
     int player = vh::invoke<int>(0x26A8372BB81C7A4Full);                   // GET_PLAYER_INDEX
-    // IS_PLAYER_FREE_AIMING, held through its drops of a frame or two (aim.h, OwnAim).
+    // IS_PLAYER_FREE_AIMING, held through its drops of a frame or two (aim.h, OwnAim). Binoculars at the eyes count
+    // as aiming too (gadget_sync, gearsync.h), so the copy raises them.
     bool aiming = false;
-    if (weapon) aiming = g_ownAim.step(vh::invoke<BOOL>(0xB41E31626C906982ull, player) != 0, now);
+    if (weapon)
+        aiming = g_ownAim.step(vh::invoke<BOOL>(0xB41E31626C906982ull, player) != 0 || gearsync::binocularsUp(me, weapon), now);
     else g_ownAim.drop();
     uint64_t packedW = (weapon & ~(1ull << 63)) | (aiming ? 1ull << 63 : 0);
-    // While aiming, the aim point goes too (21 bytes), 5 times a second: the copy turns to face it.
-    static uint64_t lastAimSent = 0;
+    // While aiming, the aim point goes too (21 bytes), 5 times a second (vimp_aim_hz): the copy turns to face it.
+    static double nextAim = 0;
     float aimP[3] = {};
     if (aiming) aimPoint(aimP);
-    bool aimDue = aiming && now - lastAimSent >= 200;
+    bool aimDue = aiming && syncrates::due(nextAim, now, g_rates.everyMs(syncrates::kAim));
     if (connected && (packedW != g_sentWeapon || aimDue)) {
         std::vector<uint8_t> d(aiming ? 21 : 9, 0);
         std::memcpy(d.data(), &weapon, 8);
         d[8] = aiming ? 1 : 0;
         if (aiming) std::memcpy(d.data() + 9, aimP, 12);
-        lastAimSent = now;
         pushNode(static_cast<uint16_t>(g_myId), NODE_WEAPON, d);
         static int logged = 0;
         if (logged++ < 20) logf("our weapon 0x%016llX%s", (unsigned long long)weapon, aiming ? " (aiming)" : "");
@@ -6676,25 +7007,23 @@ void topCamStep(Ped me, uint64_t now) {
     if (!g_cfg.vista || g_at.part < 0) return;
     static FILE* track = nullptr;
     static uint64_t lastRow = 0;
-    static int lastPart = -2;
-    if (!track) {
+    if (now - lastRow < 100) return;
+    lastRow = now;
+    const bool csvSidecar = trace::csvCompat() || !trace::enabled();
+    if (!track && csvSidecar) {
         std::string name = g_logName;
         size_t dot = name.rfind('.');
         name = (dot == std::string::npos ? name : name.substr(0, dot)) + "-pista.csv";
         track = _fsopen((g_dir + name).c_str(), "w", _SH_DENYNO);
         if (track) std::fprintf(track, "t_ms,part,me_x,me_y,copy_x,copy_y,want_x,want_y,cam_x,cam_y,cam_h\n");
     }
-    if (!track || now - lastRow < 100) return;
-    lastRow = now;
-    // The part and this row's time, for the screenshot captions: each frame then matches its track row.
-    {
-        lastPart = g_at.part;
-        int n = 0;
-        const AtPart* parts = atParts(n);
-        if (FILE* f = _fsopen((g_dir + "vimp-tramo.txt").c_str(), "w", _SH_DENYNO)) {
-            std::fprintf(f, "%d %s @%llu\n", g_at.part, g_at.part < n ? parts[g_at.part].name : "fin", (unsigned long long)now);
-            std::fclose(f);
-        }
+    int partCount = 0;
+    const AtPart* parts = atParts(partCount);
+    const char* partName = g_at.part < partCount ? parts[g_at.part].name : "fin";
+    if (trace::enabled()) trace::autotestTramo(g_at.part, partName, now);
+    if (FILE* f = _fsopen((g_dir + "vimp-tramo.txt").c_str(), "w", _SH_DENYNO)) {
+        std::fprintf(f, "%d %s @%llu\n", g_at.part, partName, (unsigned long long)now);
+        std::fclose(f);
     }
     float cx = 0, cy = 0, wx = 0, wy = 0;
     if (mr != g_remotes.end() && mr->second.spawned) {
@@ -6707,9 +7036,16 @@ void topCamStep(Ped me, uint64_t now) {
             wy = p.pos[1];
         }
     }
-    std::fprintf(track, "%llu,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f\n", (unsigned long long)now, g_at.part, a.x, a.y, cx, cy, wx,
-                 wy, mid.x, mid.y, h);
-    std::fflush(track);
+    char vistaData[512];
+    std::snprintf(vistaData, sizeof vistaData,
+                  "{\"t_wall_ms\":%llu,\"part\":%d,\"me_x\":%.2f,\"me_y\":%.2f,\"copy_x\":%.2f,\"copy_y\":%.2f,\"want_x\":%.2f,"
+                  "\"want_y\":%.2f,\"cam_x\":%.2f,\"cam_y\":%.2f,\"cam_h\":%.1f}",
+                  (unsigned long long)now, g_at.part, a.x, a.y, cx, cy, wx, wy, mid.x, mid.y, h);
+    trace::sampleVista(now, vistaData);
+    if (track)
+        std::fprintf(track, "%llu,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.1f\n", (unsigned long long)now, g_at.part, a.x, a.y, cx, cy,
+                     wx, wy, mid.x, mid.y, h);
+    if (track) std::fflush(track);
 }
 
 void autotestStep(Ped me, uint64_t now) {
@@ -7127,14 +7463,39 @@ void observeStep(Ped me, uint64_t now) {
 #include "population.h"
 #include "clearworld.h"
 #include "pausekeep.h"
+// The entity of a vehicle of this game that the others see too (ours, shared traffic, a remote's copy). shared: it
+// is one of those; 0 with shared: its CLAIM has no answer yet. Defined after trafficsync.h.
+uint16_t sharedVehicleNet(Vehicle v, bool& shared);
 #include "npcsync.h"
 #include "objsync.h"
 #include "pedactivity.h"
 #include "trafficsync.h"
+uint16_t sharedVehicleNet(Vehicle v, bool& shared) {
+    shared = false;
+    if (!v.valid()) return 0;
+    for (auto& [local, mv] : g_myVehicles)
+        if (mv.veh == v) {
+            shared = true;
+            return mv.net;
+        }
+    for (auto& [local, sv] : trafficsync::g.mine)
+        if (sv.ref == v) {
+            shared = true;
+            return sv.net;
+        }
+    for (auto& [net, rm] : g_remotes)
+        if (rm.kind == ENTITY_VEHICLE && rm.spawned && !rm.left && rm.ped == v && net < 0xFF00) {
+            shared = true;
+            return net;
+        }
+    return 0;
+}
 #include "crimesync.h"
 #include "polishsync.h"
 #include "passenger.h"
+#include "paxtest.h"
 #include "carry.h"
+#include "gearsync.h"
 #include "actionprobe.h"
 #include "phone.h"
 #include "console.h"
@@ -7305,6 +7666,7 @@ void tickBody() {
     clearworld::step(me, now);
     npcsync::step(me, now);
     carry::step(me, now);
+    gearsync::step(me, g_heldItem, now);
     actionprobe::step(me, now);
     gamescripts::step(me, now);
     g_carMe = me;  // spawnWorker makes the car
@@ -7365,8 +7727,10 @@ void tickBody() {
         // After the name, always: the install's key (may be empty), the server's password (sv_password, may be
         // empty), then this start's session number. An older server reads the key and the password where they
         // always were, and nothing after them.
-        w.put<uint8_t>(static_cast<uint8_t>(g_installKey.size()));
-        for (char c : g_installKey) w.put<uint8_t>(static_cast<uint8_t>(c));
+        // (server_keys, on by default: a server new to this PC gets its server key here instead: serverkeys.h.)
+        const serverkeys::Choice& keys = helloKeys();
+        w.put<uint8_t>(static_cast<uint8_t>(keys.key.size()));
+        for (char c : keys.key) w.put<uint8_t>(static_cast<uint8_t>(c));
         size_t n = g_cfg.password.size() < 64 ? g_cfg.password.size() : 64;
         w.put<uint8_t>(static_cast<uint8_t>(n));
         for (size_t i = 0; i < n; i++) w.put<uint8_t>(static_cast<uint8_t>(g_cfg.password[i]));
@@ -7380,28 +7744,48 @@ void tickBody() {
             w.put<uint8_t>(static_cast<uint8_t>(vn));
             for (size_t i = 0; i < vn; i++) w.put<uint8_t>(static_cast<uint8_t>(ver[i]));
         }
+        // Then, with server_keys on (the default), this server's own key (docs/SERVER-KEYS.md); an older server reads nothing past
+        // the version.
+        if (!keys.serverKey.empty()) {
+            w.put<uint8_t>(static_cast<uint8_t>(keys.serverKey.size()));
+            for (char c : keys.serverKey) w.put<uint8_t>(static_cast<uint8_t>(c));
+        }
         sendMsg(w);
         g_lastHello = now;
     }
     g_step = "our pose";
     applyServerSync(now);
     if (me.valid() && now >= g_nextPose) {
-        // 20 Hz on average (g_poseMs 50): at 60 fps every third frame; at 45 fps 44 then 66 ms, not 66 every time (15 Hz).
-        g_nextPose = std::max(g_nextPose + static_cast<uint64_t>(g_poseMs), now + static_cast<uint64_t>(g_poseMs / 2));
+        // 20 Hz on average (g_poseEvery 50): at 60 fps every third frame; at 45 fps 44 then 66 ms, not 66 every time (15
+        // Hz). Above the frame rate: one a frame (the next is already due).
+        g_nextPose = std::max(g_nextPose + g_poseEvery, static_cast<double>(now) + g_poseEvery / 2);
         Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
         Pose p;
         p.pos[0] = at.x;
         p.pos[1] = at.y;
         p.pos[2] = at.z;
         p.heading = ENTITY::GET_ENTITY_HEADING(me);
-        if (g_prevPosT && now > g_prevPosT) {
-            float dt = static_cast<float>(now - g_prevPosT) / 1000.0f;
-            for (int k = 0; k < 3; ++k) p.vel[k] = (p.pos[k] - g_prevPos[k]) / dt;
+        // From the newest pose sent at least VEL_SPAN_MS ago (at 20 Hz the last one, 50 ms, as before), else the oldest.
+        const SentAt* from = nullptr;
+        for (size_t i = g_sentPosN; i-- > 0;) {
+            if (g_sentPos[i].t >= now) continue;
+            from = &g_sentPos[i];
+            if (now - g_sentPos[i].t >= VEL_SPAN_MS) break;
+        }
+        if (from && now - from->t > 1000) from = nullptr;  // a pause: no speed from that far back
+        if (from) {
+            float dt = static_cast<float>(now - from->t) / 1000.0f;
+            for (int k = 0; k < 3; ++k) p.vel[k] = (p.pos[k] - from->pos[k]) / dt;
             float s2 = p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1];
             if (s2 > 100.0f * 100.0f) p.vel[0] = p.vel[1] = p.vel[2] = 0;  // a teleport, not a speed
         }
-        std::memcpy(g_prevPos, p.pos, sizeof g_prevPos);
-        g_prevPosT = now;
+        if (g_sentPosN == sizeof g_sentPos / sizeof g_sentPos[0]) {
+            std::memmove(g_sentPos, g_sentPos + 1, sizeof g_sentPos - sizeof g_sentPos[0]);
+            g_sentPosN--;
+        }
+        g_sentPos[g_sentPosN].t = now;
+        std::memcpy(g_sentPos[g_sentPosN].pos, p.pos, sizeof p.pos);
+        g_sentPosN++;
         p.flags = duckWatch(me, stateFlags(me), now);
         // The jump: IS_PED_JUMPING or rising fast on foot (jump_vz); the motion node goes from here too.
         bool jumped = false;
@@ -7595,11 +7979,13 @@ void tickBody() {
     if (g_cfg.observe && me.valid()) observeStep(me, now);
     if (me.valid()) {
         if (!PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) calibrate(me, now);
+        traceSyncSnapshot(me, now);
         drawDebug(me, now);
     }
     g_step = "entities";
     entsStep(me, now);
     passenger::step(me, now);  // before the seat is asked for: it starts the getting in
+    paxtest::step(me, now);    // dev=1: the passenger bench (tools\test-passenger.ps1)
     if (!jackGuard(me, now)) seatStep(me, now);
     markStep(me);
     chatcmds::step(me, now);  // /time's check
@@ -7683,7 +8069,7 @@ void scriptMain() {
         env.pauseMenu = []() { return pausekeep::menuUp(); };
         // Convars the client sets for its resources (vimp_client_*): what it already does itself.
         env.clientConvar = [](const std::string& name) -> std::string {
-            if (name == "vimp_client_player_blips") return g_cfg.playerBlips ? "1" : "0";
+            (void)name;  // none now (vimp_client_player_blips went with the playerblips script)
             return std::string();
         };
         env.enabled = g_cfg.scripts;

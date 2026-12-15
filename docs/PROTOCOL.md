@@ -38,7 +38,7 @@ A v1 client (HELLO with version 1) is answered REFUSE "protocol 1, server speaks
 
 | Type | Name | Body | Direction, when |
 |---|---|---|---|
-| 1 | HELLO | u16 version (2), string name; then (each optional, in this order) u8 + install key, u8 + password, u64 session number | client: every 1 s until WELCOME or REFUSE |
+| 1 | HELLO | u16 version (2), string name; then (each optional, in this order) u8 + install key, u8 + password, u64 session number, u8 + client version, u8 + per-server key ([below](#per-server-keys)) | client: every 1 s until WELCOME or REFUSE |
 | 16 | CONNECTING | u64 the HELLO's session number (0: it had none), u16 + text (UTF-8, at most 512 bytes) | server: not let in yet (below); an older client ignores it |
 | 2 | MOVE | u16 net, u32 seq, u32 t, pose | client: 20 Hz, for each entity it owns; the server drops a seq not newer than the last |
 | 3 | BYE | (none) | client, on leaving |
@@ -81,6 +81,9 @@ Nodes:
 | 8 | VEHSTATE | u8 doors open, u8 doors broken, u8 tyres burst, u8 windows gone (bit = index), u8 body health x 250, u8 engine health x 250, u8 flags (see below), u32 preset (0: not known) | a vehicle's owner, when it changes (`veh_state`) |
 | 9, 10, 11 | OUTFIT | u8 format (1 or 2), u8 parts (1 to 3), u8 items in all (at most 64), u8 0 or item byte size (12 for format 2), u32 fold; then items: format 1 — up to 24× (u32 hash, u32 variant); format 2 — up to 15× (hash, variant, u32 MetaPed category) per part | a player, about itself, when what it wears changes (`outfit_sync`); see below |
 | 13 | OUTFIT_REF | u8 format (1), u8 n (1 to 6), u16 0, f32 the capture's float, then n × 12-byte outfit asset references | a shared person's owner, when they change (see "The game's own people") |
+| 21 | LOADOUT | u8 format (1), u8 n (0 to 48), u16 0, then n × u32 item hash (sorted, no repeats) | a player, about itself, when the weapons it carries change (`loadout_sync`; below) |
+| 22 | GADGET | u32 the item in hand, u8 flags (bit 0 flashlight lit), u32 item interaction state (0: none) | a player, about itself, when what it does with a gadget changes (`gadget_sync`; below) |
+| 23 | POINT | u8 1 pointing / 0 not; while pointing f32 x, y, z (where) | a player, about itself, at a start and a stop, and while pointing at most 5 times a second when the spot moves 0.5 m (`point_sync`; below) |
 
 Event data: JUMP none; ENTER_VEHICLE u16 vehicle net, i8 seat; LEAVE_VEHICLE u16 vehicle net;
 SHOOT f32 x, y, z (where the shot went: the copy fires a bullet of 0 damage there, `shot_sync`, and keeps its weapon up at it for a moment, `aim_sync`; damage goes as HIT and HURT, see PvP); MELEE u8 phase (1 fights or changes
@@ -134,6 +137,16 @@ Without bit 6 bits 1 and 2 say nothing and a copy's lights are left alone. A cop
 After all of that (11 bytes, or 19 with paint) one more byte may follow, flags2, sent only when it is not 0 (an
 older reader stops before it): bit 0 the vehicle blew up (IS_ENTITY_DEAD in its driver's game, `veh_wreck`). Its
 copies are blown up too (EXPLODE_VEHICLE; quietly for a copy made of a wreck) and then left as they are.
+
+What a player carries and does with their hands (client/gear.h, client/gearsync.h; each off by default until tested
+in game). LOADOUT is every weapon the player carries, read from its inventory every 2 s and sent when the set
+changes; a copy is given the ones it lacks with the inventory's own add (none put in its hand: that is WEAPON's) and,
+with `body_weapons`, the body attach points are shown so carried weapons sit on its back and hips. GADGET says what
+the player does with the fishing rod, binoculars or flashlight in hand: the copy's flashlight is lit, and its rod's
+item interaction stage set while it runs one. Binoculars at the eyes are not in GADGET: they go as aiming in WEAPON,
+so a copy raises them as it raises a gun. POINT is the player pointing (point_key held on foot): the copy plays the
+game's own pointing gesture, upper body only, its arm turned to the spot. All three are nodes on the player: the
+server keeps and passes them as any node (nothing changed there), and an older client ignores them.
 
 Explosions (0.3.0, `explosion_sync`): EVENT 7 EXPLOSION on the player's own entity, data f32 x, y, z, i32 the game's
 explosion type (-1 not known), u8 flags (bit 0 one of the sender's vehicles was there). A game asks each frame
@@ -309,7 +322,7 @@ blobs: shots stay shown, nothing is hurt. Health and damage are in the game's ow
   resources running, the scripts' `weaponDamageEvent` (source the attacker; arguments the sender and a table with
   `hitGlobalId`, `hitGlobalIds`, `weaponType`, `weaponDamage`, `damageType` 3 and `willKill` false) can cancel
   it with CancelEvent. What is left goes to the victim alone as HURT, and its game takes the health off its player.
-- When a player's HEALTH node says they died, the server says so in the chat to everyone (`vimp_death_messages`, on by default): "A killed B" for the last player whose hit reached them within 10 s, "A ran over B" when that hit came with no weapon (a car), else "B died".
+- When a player's HEALTH node says they died, the server tells its scripts (`playerDied`) and the default `chat` resource says so in the chat to everyone: "A killed B" for the last player whose hit reached them within 10 s, "A ran over B" when that hit came with no weapon (a car), else "B died".
 - The victim's HEALTH node then tells everyone; a copy whose player is dead is killed and stays down until its
   player is alive again, and is then made again where they are (`death_sync`). A copy that died here of something
   else while its player lives is made again too.
@@ -389,8 +402,34 @@ A player kicked or banned (`kick`, `ban`, DropPlayer, TempBanPlayer) is sent REF
 PINGs, and a HELLO of the same session, are answered with that REFUSE again, in case the first was lost. A banned
 client's HELLO is answered with REFUSE. A client refused sends no more HELLOs. The short reason fits what an
 older client reads (32 bytes); the whole one follows it. A chat line that starts with `/kick`, `/ban`, `/unban`,
-`/banlist` or the name of a command a server script registered (`RegisterCommand`) is a command, not chat: it is
+`/banlist`, `/license_links`, `/license_link`, `/license_unlink` or the name of a command a server script registered (`RegisterCommand`) is a command, not chat: it is
 not shown to anyone, and needs ACE `command.<name>` unless the command is not restricted.
+
+## Per-server keys
+
+[SERVER-KEYS.md](SERVER-KEYS.md) explains this for server owners. A game with `server_keys` on (the default since 0.3.1-beta.5) ends its HELLO, after
+the client version, with `u8 length + server key`: 16 to 64 letters and digits (the game sends the first 40 hex
+digits of `HMAC-SHA256(secret, "vimp-server-key:" + address in lower case)`, from a secret that never leaves the PC).
+The install key field keeps its place:
+
+- **A server new to that PC:** the install key field holds the server key too, so the install key is never sent there,
+  and an older server makes the player's license of the server key.
+- **A server that PC played on before** (the launcher's `--known-server`, or `license-servers.txt`): the install key
+  field holds the install key, as before.
+
+A server that does not know per-server keys stops reading before the field; nothing else changes for it.
+
+A server that knows them (`vimp_server_keys`, on by default; `server/src/keys.rs`) takes the license as follows:
+
+- A server key it has linked: the license it is linked to.
+- The install key with a server key not linked yet: the install key's license, and the two are linked (kept in
+  `server-keys.txt`).
+- A linked license with no server key, or with another server key: REFUSE, "Server key needed (server_keys)".
+- A server key alone: a license of its own.
+
+After WELCOME it sends `HELLO_KEYS` (blob 49, below), and only to a game whose HELLO had a server key. A game that
+gets no `HELLO_KEYS` is on an older server or one with `vimp_server_keys 0`. It changes nothing for that game: the
+choice of key was made before HELLO.
 
 ## Rules
 
@@ -461,6 +500,7 @@ Optional `SNAPSHOT` tail `SNAP_ACK` (`u8 2`, `u32 upto`, `u32 mask`) rides after
 | 46 | `TRAFFIC_RELEASE` | `u16 net` | client -> server (`vimp_traffic_handover`, S16) |
 | 47 | `HELLO_CRIME` | empty | both ways (`vimp_crime_sync`, S17–S21) |
 | 48 | `CRIME_EVENT` | `u8 kind` (1..6 robbery/register/safe/alarm), `u32 loc_hash`, `f32 x, y, z`, `u8 state`, `u16 actor_net` | both ways (S17–S21) |
+| 49 | `HELLO_KEYS` | `u8 state`: 0 a license of its own here, 1 its license from before, linked now, 2 its license, by the server key linked before | server -> client, after WELCOME, to a game whose HELLO ended with a server key ([Per-server keys](#per-server-keys)) |
 
 `HELLO_NPCS` (27) server flags byte adds bit 1 (`NPCS_HANDOVER = 2`) when `vimp_npc_handover` is enabled.
 

@@ -13,6 +13,8 @@ cargo run --release -p vimp-netbench -- --profile all --players 16 --secs 60
   --seed K                                  the same seed gives the same run
   --delay adaptive|<ms>                     playback delay: client/jitter.h's adaptive one, or fixed
   --tick HZ                                 the server's tick (vimp_tick_hz)
+  --pose-hz HZ                              poses a second each client sends (setr vimp_pose_hz, 10..128)
+  --fps LO-HI                               the games' frame rates (default 45-90)
   --relay instant|tick                      vimp_relay
   --csv                                     CSV instead of a Markdown table
 ```
@@ -23,8 +25,8 @@ cargo run --release -p vimp-netbench -- --profile all --players 16 --secs 60
   never jumps; a quarter run a 25 m circle at 6 m/s; a quarter drive a figure of eight in town (up to ~33 m/s); a
   quarter a wide one at highway speed (up to ~55 m/s). Each starts at its own point of its path, 5-65 m from the
   others' centre, so some leave and enter each other's 300 m range.
-- **Games.** Each client runs frames at its own 45-90 fps with a little jitter, sends its pose on the first frame
-  50 ms after the last (as `vimp.asi` does), sets its name, look, three 200-byte outfit parts, weapon and health
+- **Games.** Each client runs frames at its own 45-90 fps with a little jitter, sends its pose every 50 ms on
+  average (`--pose-hz`), at most one a frame (as `vimp.asi` does), sets its name, look, three 200-byte outfit parts, weapon and health
   nodes on joining, changes its weapon now and then, and a quarter of them send an event (a 12-byte JUMP) on 15 % of
   their poses.
 - **Drawing.** Every client draws every remote it knows on each of its frames, through `vimp_proto::Timeline` played

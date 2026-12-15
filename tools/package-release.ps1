@@ -36,6 +36,9 @@ Copy-Need "$ViceHook\build\Release\ViceHook.dll" $dir
 # ViceHook's loader, in its own folder: an xinput1_4.dll beside vimp.exe would be loaded by anything started from
 # there. vimp.exe copies it beside the program of a layer that loads no mods by itself (docs/RUNTIMES.md).
 Copy-Need "$ViceHook\build\Release\xinput1_4.dll" "$dir\loader"
+# The base save freeroam starts from (past the prologue, so the pause map opens): cli/src/main.rs put_base_save.
+if (-not (Get-ChildItem "$root\assets\base-save" -Directory -Filter 'SARC*' -ErrorAction SilentlyContinue)) { throw "missing: $root\assets\base-save\SARC*" }
+Copy-Item "$root\assets\base-save" "$dir\base-save" -Recurse
 
 # Settings and docs (text files with Windows line endings, as people open them in Notepad)
 function Write-Crlf($from, $to, [hashtable]$replace = @{}) {
@@ -69,7 +72,7 @@ foreach ($f in $copied) { Write-Crlf $f.FullName "$dir\licenses\$($f.Name)" }
 $cfg = [IO.File]::ReadAllText("$root\testdata\example\server.cfg") -replace "`r`n", "`n"
 $cfg = $cfg -replace '(?m)^# Example: .*$', '# Example: vimp-server --cfg server\server.cfg --bind 0.0.0.0:7788'
 [IO.File]::WriteAllText("$dir\server\server.cfg", ($cfg -replace "`n", "`r`n"), (New-Object Text.UTF8Encoding $false))
-foreach ($resource in 'hello', 'sessionmanager', 'spawnmanager', 'hardcap', 'playerblips', 'admin', 'oxmysql', 'mysql-async', 'vimp-speedometer') {
+foreach ($resource in 'hello', 'sessionmanager', 'spawnmanager', 'basic-gamemode', 'hardcap', 'chat', 'playerlist', 'playernames', 'playerblips', 'pvp', 'admin', 'oxmysql', 'mysql-async', 'vimp-speedometer') {
   $from = "$root\testdata\example\resources\$resource"
   Get-ChildItem $from -Recurse -File | ForEach-Object {
     $rel = $_.FullName.Substring($from.Length + 1)

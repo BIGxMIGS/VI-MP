@@ -498,6 +498,13 @@ pub struct Loaded {
 pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     // Existing client sync tuning
     "vimp_pose_hz",
+    // How many times a second each kind of sync data goes (client/syncrates.h)
+    "vimp_sync_hz",
+    "vimp_npc_rate",
+    "vimp_traffic_hz",
+    "vimp_aim_hz",
+    "vimp_controls_hz",
+    "vimp_motion_hz",
     "vimp_delay_ms",
     "vimp_delay_max_ms",
     "vimp_catchup_rate",
@@ -506,6 +513,8 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     "vimp_catchup_mode",
     "vimp_walk_order",
     "vimp_ahead_cap",
+    // How a remote player's jump is played (0-15, jump_mode's ways): the jumptest resource's A/B
+    "vimp_jump_style",
     "players_only",
     "empty_world",
     // Phase 0 (client-side transport tuning)

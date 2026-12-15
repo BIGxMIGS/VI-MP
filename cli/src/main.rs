@@ -5,8 +5,9 @@
 //!   folder. The layer is larp (or a fork of it), VIctory (Raptor...) or Darner, found in the folder config `larp`
 //!   names, or a custom command (runtime.rs).
 //! - `vimp play [server]`: installs (only for as long as the game runs: modguard.rs), then starts the layer with the server,
-//!   name and mode (freeroam by default) for the client. Graphics, controls and intro movies stay the layer's own
-//!   (its menu and settings.ini; a launcher's LARP_* variables are kept); `vimp` adds only the multiplayer part.
+//!   name and mode (freeroam by default) for the client. Graphics and controls stay the layer's own (its menu and
+//!   settings.ini; a launcher's LARP_* variables are kept); intro movies are always skipped (-skipToIIS); `vimp` adds
+//!   only the multiplayer part.
 //! - `vimp host` / `bots`: vimp-server and vimp-bot, beside vimp.exe.
 //! - `vimp update`: the latest release from GitHub, put beside vimp.exe (update.rs). The window checks on
 //!   opening (config `auto_update`: auto, notify or off; `update_channel`: stable or beta).
@@ -16,6 +17,8 @@
 #[cfg(windows)]
 mod audio;
 mod client_digest;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod discord;
 mod hostcfg;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod hub;
@@ -84,24 +87,33 @@ play options:
   --runtime F          auto (default), larp, victory, darner or custom
   --name NAME          your name over your head (default: config name, else this PC's name)
   --password P         the server's password, for a locked server
+  --known-server       this PC played on the server before per-server keys (the launcher knows): a game with
+                       server_keys=1 says its install's key there too, to keep its license (docs/SERVER-KEYS.md)
   --freeroam | --story freeroam (default): the client turns the story off and starts you where the
                        server says; story: your save as it is
   --console x|s        --data DIR --cache DIR   the layer's save and cache folders
-  --save               freeroam starting from your save (default in freeroam: no save game, a data
-                       folder of VI:MP's own, <larp>\\vimp\\<name>\\data or, for VIctory and Darner,
-                       %LOCALAPPDATA%\\ViMP\\<layer>\\<name>\\data, made once from the layer's without the
-                       saves; settings and profile kept, the game's autosaves there cleared on every
-                       start, your story is never touched)
+  --save               freeroam starting from your save (default in freeroam: a new game, its prologue
+                       ended, in a data folder of VI:MP's own, <larp>\\vimp\\<name>\\data or, for VIctory
+                       and Darner, %LOCALAPPDATA%\\ViMP\\<layer>\\<name>\\data, made once from the layer's
+                       without the saves; settings and profile kept, the game's saves there cleared on
+                       every start; your story is never touched)
+  --base-save          freeroam from VI:MP's base save instead of a new game (base-save beside vimp.exe,
+                       past the prologue: the pause map opens, but the story's texts, calls and
+                       objectives come too). Config `base_save on` (launcher: Settings) does the same
+  --new-game           a new game even with config `base_save on` (the default)
   --set KEY=VALUE      any variable for the game (LARP_PERF_OVERLAY=1...)
-  --vimp key=value     any client setting of vimp.ini for this start (debug=0, tags=0...)
+  --vimp key=value     any client setting of vimp.ini for this start (debug=0, ui_scale=1.25...)
   --log FILE           the layer's output (default: <folder>\\vimp-play-<name>.log; -2, -3... if in use)
   --wait               stay until the game ends (a launcher can then stop it by stopping vimp)
   --no-install         start without copying the client (nor taking it out after)
   --dry-run            print what would start, start nothing
   -- ARGS              more arguments for the layer's `run` (e.g. --stream-budget 4096); a second `--`
                        starts the game's own
-Graphics, controls and intro movies are the layer's own: set them in its menu (larp's F10) or its
-settings.ini, as when it starts by itself. VI:MP passes none; --set passes a layer variable for one start.
+Graphics and controls are the layer's own: set them in its menu (larp's F10) or its settings.ini, as when
+it starts by itself. VI:MP passes none of its own; what VODKA's launcher hands the game at each start
+(output resolution, console, vsync, tearing) is passed as it would. --set passes a layer variable. Intro movies are always
+skipped: larp and its forks get the game's own -skipToIIS as its first argument (a game that ignores it
+plays them).
 ";
 
 fn fail(msg: impl AsRef<str>) -> ExitCode {
@@ -439,6 +451,12 @@ fn mods_cleanup() -> Vec<String> {
         Ok(r) => r.lines(),
         Err(e) => vec![e],
     }
+}
+
+/// Whether a game VI:MP started still runs: someone alive (the guard, or a `vimp play` starting) holds the client.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn game_running() -> bool {
+    mods_guard().in_use(&modguard::alive)
 }
 
 /// Ctrl+C or a closed console while `vimp play` holds the client and the guard does not yet: take it out.
@@ -866,7 +884,13 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     let name = a.opt("--name").or_else(|| ctx.get("name")).or_else(|| std::env::var("COMPUTERNAME").ok());
     let story = a.flag("--story");
     let freeroam = a.flag("--freeroam") || !story;
-    let console = a.opt("--console").unwrap_or_else(|| ctx.get("console").unwrap_or_else(|| "x".into()));
+    // What the layer's own launcher would pass (VODKA: its resolution and console profile, see
+    // Runtime::launcher_choices): the game must start as when the player opens it from there.
+    let chosen = rt.launcher_choices();
+    let console = a
+        .opt("--console")
+        .or_else(|| chosen.console.clone())
+        .unwrap_or_else(|| ctx.get("console").unwrap_or_else(|| "x".into()));
     // One log per player: a second game on this PC must not fight the first one for it.
     let log = a.opt("--log").map(PathBuf::from).unwrap_or_else(|| rt.root.join(format!("vimp-play-{}.log", file_word(name.as_deref()))));
     let wait = a.flag("--wait");
@@ -874,12 +898,16 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     let no_install = a.flag("--no-install");
     let keep_save = a.flag("--save");
     let fresh = a.flag("--fresh") || (freeroam && !keep_save);
-    let mut old: Vec<&str> = OLD_PLAY_OPTIONS.iter().copied().filter(|f| a.opt(f).is_some()).collect();
-    if a.flag("--no-skip-intro") {
-        old.push("--no-skip-intro");
-    }
+    // A new game by default: no story, so no texts, calls or objectives (but the prologue locks the pause map).
+    // The base save is opt-in, by flag or by the launcher's setting.
+    let new_game = a.flag("--new-game") || !(a.flag("--base-save") || ctx.get("base_save").as_deref() == Some("on"));
+    let mut base_save = false;
+    let old: Vec<&str> = OLD_PLAY_OPTIONS.iter().copied().filter(|f| a.opt(f).is_some()).collect();
     if !old.is_empty() {
         println!("  {}: left out, the game takes these from {}'s own settings", old.join(", "), rt.label());
+    }
+    if a.flag("--no-skip-intro") {
+        println!("  --no-skip-intro: left out, intro movies are always skipped");
     }
     if let Some(v) = a.opt("--data") {
         put("DATA_DIR", v);
@@ -903,7 +931,14 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     if let Some(p) = a.opt("--password") {
         vimp.push(("VIMP_PASSWORD".into(), p));
     }
-    let extra = a.rest_after_dashes();
+    let known_server = a.flag("--known-server");
+    // The game's own -skipToIIS, always: VI:MP players go straight to the multiplayer, never through the logos and
+    // intro movies. larp and its forks (VODKA too) hand what follows `--` to the game; a game build that does not
+    // know the switch just plays them. No option turns it off (--no-skip-intro is an old flag, taken and left out).
+    let mut extra = a.rest_after_dashes();
+    if rt.family == Family::Larp {
+        extra = runtime::with_skip_intro(extra);
+    }
     let server = server_address(ctx, a.next());
     a.done();
 
@@ -917,8 +952,9 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     // no variable for is said and left out.
     let mut env: BTreeMap<String, String> = BTreeMap::new();
     let inherited = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    // Only where the layer keeps its data: graphics, controls and the rest are its own settings (its F10 menu,
-    // settings.ini), never a default of VI:MP's.
+    // Only where the layer keeps its data, and what its own launcher hands it at each start (VODKA's output
+    // resolution, vsync and tearing): graphics, controls and the rest are its own settings (its F10 menu, settings.ini), never a
+    // default of VI:MP's.
     let mut defaults: Vec<(&str, String)> = Vec::new();
     if let Some(d) = rt.default_data() {
         defaults.insert(0, ("DATA_DIR", d.display().to_string()));
@@ -926,6 +962,8 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     if let Some(c) = rt.default_cache() {
         defaults.push(("CACHE_DIR", c.display().to_string()));
     }
+    // What VODKA's launcher sets at each start: output resolution, vsync and tearing.
+    defaults.extend(chosen.vars());
     for (k, v) in defaults {
         if let Some(var) = rt.var(k) {
             if inherited(&var).is_none() {
@@ -964,6 +1002,22 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
                         return fail(e);
                     }
                 }
+                // A new game is the prologue, and the prologue locks the pause map. With the base save on,
+                // everyone starts from the same save past it instead (base-save beside vimp.exe), put back on
+                // every start; its story comes with it (texts, calls, objectives).
+                if !new_game {
+                    let base = exe_dir().join(BASE_SAVE);
+                    match if dry { Ok(base.is_dir().then_some(0)) } else { put_base_save(&base, &to) } {
+                        Ok(Some(n)) => {
+                            base_save = true;
+                            if n > 0 {
+                                println!("  base save: {n} slot(s) from {}", base.display());
+                            }
+                        }
+                        Ok(None) => println!("  no {} beside vimp.exe: the game starts a new game (the prologue)", BASE_SAVE),
+                        Err(e) => return fail(e),
+                    }
+                }
                 env.insert(var, to.display().to_string());
             }
             // A custom layer: we do not know where it keeps its saves, so it plays from them.
@@ -986,6 +1040,8 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         env.insert("LARP_CONTROLS_INI".into(), rt.root.join("controls.ini").display().to_string());
     }
     env.insert("VIMP_SERVER".into(), server.clone());
+    // Per-server keys (docs/SERVER-KEYS.md): whether this server already has the install's key.
+    env.insert("VIMP_KNOWN_SERVER".into(), if known_server { "1" } else { "0" }.into());
     if let Some(n) = &name {
         env.insert("VIMP_NAME".into(), n.clone());
     }
@@ -1009,7 +1065,15 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     println!(
         "server {server} as {} ({})",
         name.as_deref().unwrap_or("?"),
-        if !freeroam { "story" } else if fresh { "freeroam, no save game" } else { "freeroam from your save" }
+        if !freeroam {
+            "story"
+        } else if base_save {
+            "freeroam, VI:MP's base save"
+        } else if fresh {
+            "freeroam, new game"
+        } else {
+            "freeroam from your save"
+        }
     );
     if dry {
         for (k, v) in &env {
@@ -1222,6 +1286,57 @@ fn log_tail(path: &Path, n: usize) -> Vec<String> {
     let text = std::fs::read(path).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
     let lines: Vec<String> = text.lines().map(str::trim_end).filter(|l| !l.is_empty()).map(str::to_string).collect();
     lines[lines.len().saturating_sub(n)..].to_vec()
+}
+
+/// VI:MP's base save, beside vimp.exe: the game's save slot folders (`SARC*~*`), as they are in a data folder.
+const BASE_SAVE: &str = "base-save";
+
+/// Where a data folder keeps the save slots: `7952987A\saves\<user>\<config>` (the game's title id, larp's one
+/// user, the one config). The first one there is used; a data folder the game has not run in yet gets the usual one.
+fn save_slots_dir(data: &Path) -> PathBuf {
+    let saves = data.join("7952987A").join("saves");
+    let first_dir = |d: &Path| -> Option<PathBuf> {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(d).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        v.sort();
+        v.into_iter().next()
+    };
+    first_dir(&saves)
+        .and_then(|user| first_dir(&user))
+        .unwrap_or_else(|| saves.join("0009000000000001").join("00000000-0000-0000-0000-00007952987a"))
+}
+
+/// Copies the base save's slots (`base`'s `SARC*` folders) into the data folder `data`, over what is there.
+/// None: there is no base save. Some(n): n slots copied.
+fn put_base_save(base: &Path, data: &Path) -> Result<Option<usize>, String> {
+    if !base.is_dir() {
+        return Ok(None);
+    }
+    fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            if e.file_type()?.is_dir() {
+                copy(&e.path(), &to.join(e.file_name()))?;
+            } else {
+                std::fs::copy(e.path(), to.join(e.file_name()))?;
+            }
+        }
+        Ok(())
+    }
+    let slots = save_slots_dir(data);
+    let mut n = 0;
+    let entries = std::fs::read_dir(base).map_err(|e| format!("cannot read {}: {e}", base.display()))?;
+    for e in entries.flatten() {
+        let name = e.file_name();
+        if !name.to_string_lossy().starts_with("SARC") || !e.path().is_dir() {
+            continue;
+        }
+        let to = slots.join(&name);
+        let _ = std::fs::remove_dir_all(&to);
+        copy(&e.path(), &to).map_err(|err| format!("cannot copy the base save to {}: {err}", to.display()))?;
+        n += 1;
+    }
+    Ok(Some(n))
 }
 
 /// A data folder with no save game: a copy of `from` without the save slots (SARC*) and temp files, made once.
@@ -1994,6 +2109,39 @@ mod tests {
         // larp's own data keeps its saves.
         assert!(slots(&from).join("SARC0001~aa").is_dir());
         assert_eq!(clear_saves(&to).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_base_save_goes_where_the_slots_are() {
+        let root = std::env::temp_dir().join(format!("vimp-base-{}-{}", std::process::id(), now_ms()));
+        let (base, data) = (root.join("base-save"), root.join("data"));
+        let slot = base.join("SARC0000~ab").join("v1");
+        std::fs::create_dir_all(&slot).unwrap();
+        std::fs::write(slot.join("0"), "base").unwrap();
+        std::fs::write(base.join("readme.txt"), "not a slot").unwrap();
+        assert_eq!(put_base_save(&root.join("none"), &data).unwrap(), None);
+
+        // A data folder the game never ran in: the usual place.
+        assert_eq!(put_base_save(&base, &data).unwrap(), Some(1));
+        let usual = data.join("7952987A").join("saves").join("0009000000000001").join("00000000-0000-0000-0000-00007952987a");
+        assert_eq!(std::fs::read_to_string(usual.join("SARC0000~ab").join("v1").join("0")).unwrap(), "base");
+        assert!(!usual.join("readme.txt").exists());
+
+        // An autosave over it is cleared and the base save put back as it was.
+        std::fs::write(usual.join("SARC0000~ab").join("v1").join("0"), "played").unwrap();
+        std::fs::create_dir_all(usual.join("SARC0000~ab").join("v2")).unwrap();
+        clear_saves(&data).unwrap();
+        assert_eq!(put_base_save(&base, &data).unwrap(), Some(1));
+        assert_eq!(std::fs::read_to_string(usual.join("SARC0000~ab").join("v1").join("0")).unwrap(), "base");
+        assert!(!usual.join("SARC0000~ab").join("v2").exists());
+
+        // Another user folder already there: the slots go beside its profile.
+        let other = root.join("data2").join("7952987A").join("saves").join("0009000000000002").join("cfg");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("Player~bb"), "profile").unwrap();
+        assert_eq!(put_base_save(&base, &root.join("data2")).unwrap(), Some(1));
+        assert!(other.join("SARC0000~ab").join("v1").join("0").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

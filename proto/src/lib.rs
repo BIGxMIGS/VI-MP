@@ -31,12 +31,16 @@ pub const MAGIC: [u8; 2] = *b"VM";
 pub const VERSION: u16 = 2;
 pub const DEFAULT_PORT: u16 = 7788;
 /// The server's tick rate: snapshots of poses per second. WELCOME tells the client; the client sends its
-/// own pose 20 times a second whatever this is, so above 20 a snapshot often repeats the last one.
+/// own pose vimp_pose_hz times a second (20 by default) whatever this is, so above that a snapshot often repeats the
+/// last one.
 pub const DEFAULT_TICK_HZ: u16 = 20;
 /// Below 10 Hz the gap between snapshots (100 ms) nears the client's interpolation delay (delay_ms, 120).
 pub const MIN_TICK_HZ: u16 = 10;
-/// 60: for servers that want the poses each player's frames give (vimp_tick_hz with vimp_pose_hz); 30 until 0.2.8.
-pub const MAX_TICK_HZ: u16 = 60;
+/// 128: for servers that want to try high rates (vimp_tick_hz with vimp_pose_hz); 30 until 0.2.8, 60 until 0.3.1.
+pub const MAX_TICK_HZ: u16 = 128;
+/// The most poses a second a client sends (`setr vimp_pose_hz`, client/vimp.cpp reads it, 10 to this). Never more
+/// than one a frame: a game at 60 fps sends 60 even when the server asks 128. Clients before 0.3.1 stop at 60.
+pub const MAX_POSE_HZ: u16 = 128;
 
 /// Orders two VI:MP versions such as "0.2.8", "0.2.9-beta.1", "0.2.9-beta.10": by major, minor and patch, then a
 /// release above its betas, then the betas by number. None: one of them is not such a version.
@@ -177,6 +181,15 @@ pub const NODE_AIRCRAFT: u8 = 18;
 pub const NODE_VEH_DAMAGE: u8 = 19;
 /// S28: Ped held prop & hair/overlay: u32 prop_model, u16 bone, u8 flags, u32 hair_hash.
 pub const NODE_PED_PROPS: u8 = 20;
+/// On a player, from its owner: every weapon it carries (client/gear.h): u8 format (1), u8 n (0..48), u16 0, then n x
+/// u32 item hash. The server passes it on as any node.
+pub const NODE_LOADOUT: u8 = 21;
+/// On a player, from its owner: what it does with a gadget in hand (client/gear.h): u32 the item, u8 flags (bit 0
+/// flashlight lit), u32 item interaction state. The server passes it on as any node.
+pub const NODE_GADGET: u8 = 22;
+/// On a player, from its owner: pointing (client/gear.h): u8 1 / 0, then while pointing f32 x, y, z. The server passes
+/// it on as any node.
+pub const NODE_POINT: u8 = 23;
 
 // Event kinds (things that happen at a moment).
 pub const EVENT_JUMP: u8 = 1;
@@ -1168,6 +1181,30 @@ impl Msg {
         b
     }
 
+    /// A HELLO with a per-server key after the client's version (docs/SERVER-KEYS.md).
+    pub fn hello_with_server_key(name: &str, key: &str, password: &str, session: u64, version: &str, server_key: &str) -> Vec<u8> {
+        let mut b = Self::hello_with_version(name, key, password, session, version);
+        b.push(server_key.len().min(64) as u8);
+        b.extend_from_slice(&server_key.as_bytes()[..server_key.len().min(64)]);
+        b
+    }
+
+    /// The per-server key a HELLO may carry after the client's version (server_keys=1, docs/SERVER-KEYS.md): 16 to
+    /// 64 letters and digits, as the install's key. Older clients send none; older servers do not read so far.
+    pub fn hello_server_key(b: &[u8]) -> Option<String> {
+        Self::hello_session(b)?;
+        let at = 6 + *b.get(5)? as usize;
+        let at = at + 1 + *b.get(at)? as usize;
+        let at = at + 1 + *b.get(at)? as usize + 8;
+        let at = at + 1 + *b.get(at)? as usize;
+        let n = *b.get(at)? as usize;
+        let key = b.get(at + 1..at + 1 + n)?;
+        if !(16..=64).contains(&n) || !key.iter().all(|c| c.is_ascii_alphanumeric()) {
+            return None;
+        }
+        Some(String::from_utf8_lossy(key).into_owned())
+    }
+
     /// The client's version a HELLO carries after the session number, if any (clients before 0.2.9-beta.2 send none).
     pub fn hello_client_version(b: &[u8]) -> Option<String> {
         Self::hello_session(b)?;
@@ -1891,6 +1928,14 @@ mod tests {
         assert_eq!(crate::Msg::hello_password(&h).as_deref(), Some("pw"));
         assert_eq!(crate::Msg::hello_client_version(&h).as_deref(), Some("0.2.9-beta.2"));
         assert_eq!(crate::Msg::hello_client_version(&crate::Msg::hello_with_session("Ana", "", "", 9)), None);
+        // A per-server key after the version: what came before reads as it did.
+        let k = "0123456789abcdef0123456789abcdef01234567";
+        let h = crate::Msg::hello_with_server_key("Ana", "install0123456789", "pw", 9, "0.3.2", k);
+        assert_eq!(crate::Msg::hello_key(&h).as_deref(), Some("install0123456789"));
+        assert_eq!(crate::Msg::hello_client_version(&h).as_deref(), Some("0.3.2"));
+        assert_eq!(crate::Msg::hello_server_key(&h).as_deref(), Some(k));
+        assert_eq!(crate::Msg::hello_server_key(&crate::Msg::hello_with_version("Ana", "", "", 9, "0.3.1")), None);
+        assert_eq!(crate::Msg::hello_server_key(&crate::Msg::hello_with_server_key("Ana", "", "", 9, "0.3.2", "short")), None);
     }
 
     use super::*;

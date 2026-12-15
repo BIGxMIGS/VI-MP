@@ -156,8 +156,12 @@ The vimp.app website and the masterlist live in their own repositories: [VI-MP/w
    your local network, with players and ping), or type `IP:port` in "Direct connect". If it is locked, type its
    password. Press Connect (or Enter, or double click): you land in freeroam.
 
-By default you start in online freeroam with no save game: VI:MP uses a data folder of its own
-(`<larp>\vimp\<name>\data`, cleared of the game's autosaves before each start), so your story save is never touched.
+By default you start in online freeroam from a new game with its prologue ended: no story, so no texts, calls or
+objectives, the same for everyone, at the server's spawn point (the prologue locks the pause map, though). VI:MP uses
+a data folder of its own (`<larp>\vimp\<name>\data`), cleared of saves before each start, so your story save is never
+touched. Settings > "Start from" > Base save (or `--base-save`) starts from VI:MP's base save instead (`base-save`
+beside `vimp.exe`, past the prologue: the map opens, but the story's texts and objectives come with it); `--save`
+starts from your own save.
 The world has only players by default; `players_only=0` in `vimp.ini` brings back the game's own people and
 traffic.
 
@@ -223,8 +227,8 @@ vimp play 203.0.113.10:7788 --password P
 ```
 
 `vimp play` copies the client into `<larp>\mods` when it changed, then starts larp with the
-server, your name and freeroam. Graphics, controls and intro movies are larp's own (its F10 menu and
-settings.ini): VI:MP does not set them. The client is there only while that game runs: when it closes, a small
+server, your name and freeroam. Graphics and controls are larp's own (its F10 menu and settings.ini): VI:MP does
+not set them. Intro movies are always skipped (the game's own `-skipToIIS`). The client is there only while that game runs: when it closes, a small
 `vimp mods-guard` takes `ViceHook.dll` and `vimp.asi` out again (and puts back another mod's `ViceHook.dll` it set
 aside), so larp or VODKA opened on their own start without VI:MP. `vimp.ini`, your in-game settings, stays.
 Freeroam ends the prologue and puts you at the server's spawn point. `--save` starts freeroam from your save,
@@ -292,7 +296,11 @@ set vimp_pvp "opt-in"
 ensure sessionmanager
 ensure spawnmanager
 ensure hardcap
+ensure chat
+ensure playerlist
+ensure playernames
 ensure playerblips
+ensure pvp
 ensure admin
 ```
 
@@ -301,20 +309,22 @@ The main `vimp_*` convars (`set` in `server.cfg`; the `setr` ones are also sent 
 | Convar | Default | What it does |
 |---|---|---|
 | `vimp_pvp` | `on` | Who may hurt whom: `on`, `opt-in` (players who typed `/pvp`), `teams` (`/team N`, no friendly fire) or `off`. |
-| `vimp_pvp_commands` | `on` | Players may type `/passive`, `/pvp` and `/team`. |
 | `vimp_jacking` | `on` | A player may pull another out of a car seat; off: sent to a free seat. |
 | `vimp_weapon_drops` | `on` | Dropped weapons lie on the ground for everyone; the first to pick one up gets it. |
-| `vimp_death_messages` | `on` | A chat line when a player dies ("Ana killed Beto", "Ana ran over Beto", "Beto died"). |
 | `vimp_world_mode` | `empty` | `empty`: players only; `local`: each game keeps its own people and traffic. |
 | `vimp_npc_sync` | `on` | Share the people (NPCs) near each player, so everyone near sees the same ones. |
 | `vimp_npc_max` | `24` | The most people one player shares at once (1 to 64). |
 | `vimp_npc_damage` | `on` | Hits on a shared person go to its owner; off: copies cannot be hurt. |
 | `vimp_spawn` | the game's start | Where freeroam players start: `x,y,z` or `x,y,z,heading`. |
 | `vimp_range` | `300` | Metres within which players see each other (50 to 1000). |
-| `vimp_tick_hz` | `20` | Snapshots a second the server sends (10 to 30). |
+| `vimp_tick_hz` | `20` | Snapshots a second the server sends (10 to 128). With `vimp_relay instant` poses do not wait for it. |
 | `vimp_relay` | `instant` | Poses and events go on as they come (`instant`) or with the next snapshot (`tick`). |
 | `vimp_relay_batch_ms` | `10` | With `instant`: poses within this many ms go on together (0 to 50). |
-| `vimp_pose_hz` (`setr`) | `20` | How often clients send their pose (10 to 30). |
+| `vimp_sync_hz` (`setr`) | none | Sets every rate below that has no convar of its own, each within its range: `setr vimp_sync_hz 60`. See [docs/SERVER-API.md](docs/SERVER-API.md#sync-rates). |
+| `vimp_pose_hz` (`setr`) | `20` | Poses a second each client sends (10 to 128); the car it drives goes with it. The server decides, its players follow; never more than one a frame (a game at 60 fps sends 60), and clients before 0.3.1 stop at 60. Above 60, lower `vimp_delay_ms` too, or the copies are drawn as late as before. |
+| `vimp_npc_rate` (`setr`) | the client's `npc_rate` (10) | Poses a second of each person (NPC) a player shares (1 to 60). |
+| `vimp_traffic_hz` (`setr`) | `10` | Poses a second of each moving traffic car a player shares (1 to 60). |
+| `vimp_aim_hz` / `vimp_controls_hz` / `vimp_motion_hz` (`setr`) | `5` / `10` / `10` | The aim point while aiming, a car's steering and throttle, and changes of motion (jump, climb, getting in), a second (1 to 60). |
 | `vimp_delay_ms` (`setr`) | the client's `delay_ms` | The least interpolation delay on this server (30 to 400 ms). |
 | `vimp_builtin_ui` (`setr`) | `on` | `off`: VI:MP's own name tags, player list, notices, chat, voice chip and badge are not drawn for this server's players. Each has its own: `vimp_ui_tags`, `vimp_ui_players`, `vimp_ui_notices`, `vimp_ui_chat`, `vimp_ui_voice`, `vimp_ui_badge`. |
 | `vimp_personal` (`setr`) | `on` | `0`: the players' own pages from resources.vimp.app are not shown on this server (their themes still are). See docs/RESOURCES.md. |
@@ -325,7 +335,7 @@ The main `vimp_*` convars (`set` in `server.cfg`; the `setr` ones are also sent 
 | `vimp_server_log` | `off` | Keep this console in a file too, one per start (`server-logs/`). |
 
 The masterlist (`sv_master`, `sv_masterUrl`) is described in [docs/MASTERLIST.md](docs/MASTERLIST.md); resources,
-scripts and the default ones (`sessionmanager`, `spawnmanager`, `hardcap`, `playerblips`, `admin`) in
+scripts and the default ones (`sessionmanager`, `spawnmanager`, `hardcap`, `chat`, `playerlist`, `playernames`, `playerblips`, `pvp`, `admin`) in
 [docs/RESOURCES.md](docs/RESOURCES.md); resource pages (NUI) in [docs/NUI.md](docs/NUI.md); voice in
 [docs/VOICE.md](docs/VOICE.md). The console takes `start`/`stop`/`restart`/`ensure <resource>`, `refresh` and
 `say <text>`.
@@ -495,8 +505,9 @@ What it builds on (full notices in [THIRD_PARTY.md](THIRD_PARTY.md)):
 - SixM, MIT: the ban list (`server/src/bans.rs`) is adapted from it.
 - Barlow, Barlow Condensed and Mr Dafoe typefaces, SIL Open Font License 1.1 (`assets/fonts`).
 - FiveM (LGPL v2, taken as GPL): the limits on events from clients (`server/src/ratelimit.rs`) are ported from it.
-- vimp (gecko-vimp), GPL-3.0-or-later: the vehicle table guard, one controller per game, how PvP hits are judged
-  and the default resources `playerblips`, `hardcap`, `sessionmanager` and `spawnmanager` are ported from it.
+- vimp (gecko-vimp), GPL-3.0-or-later: the vehicle table guard, one controller per game, how PvP hits are judged,
+  carried weapons on a copy's body, gadget use, pointing, and the default resources `playerblips`, `hardcap`,
+  `sessionmanager` and `spawnmanager` are ported from it.
 - ReVIved-MP, GPL-3.0-or-later: the sync of a car's look and state, weapons and clothes on copies, and the PvP
   rules and shots are ported from it.
 - viper, GPL-3.0-or-later: giving a copy its weapon and clothes is ported from it.

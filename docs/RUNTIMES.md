@@ -7,7 +7,7 @@ the same everywhere. Only `vimp.exe` needs to know which layer it starts (`cli/s
 | Build | Program | Variables | Where VI:MP puts the client | Tested |
 |---|---|---|---|---|
 | larp (larpcity/larp, "CNF") and its forks: larp-amd, GIMZZY's... | `bin\larp.exe` | `LARP_*` | `<folder>\mods` (larp loads it) | yes |
-| VODKA (skuza's larp fork) | `vodka.exe` (alone in its folder) | `LARP_*` | `mods` beside `vodka.exe`; saves, settings.ini and caches where its launcher puts them (`%APPDATA%\app.skuza.vodka\data` and `cache` by default, read from its `launcher-config.json`), else `%LOCALAPPDATA%\larp`| yes |
+| VODKA (skuza's larp fork) | `vodka.exe` (alone in its folder) | `LARP_*` | `mods` beside `vodka.exe`; saves, settings.ini and caches where its launcher puts them (`%APPDATA%\app.skuza.vodka\data` and `cache` by default, read from its `launcher-config.json`), else `%LOCALAPPDATA%\larp`. The output resolution, console, VSync and Allow Tearing chosen in its launcher (`launch.resolution`, `launch.console`, `launch.vsync`, `launch.allowTearing` there) are passed as its launcher does (`LARP_RESOLUTION`, `--console`, `LARP_VSYNC=1`, `LARP_NO_TEARING=1`)| yes |
 | minixs and any other larp fork that renamed its program | `minixs.exe`, or any program that reads `LARP_DATA_DIR` (`bin\`, the folder or `target\release\`) | `LARP_*` | `mods` by the program | no |
 | an older larp without its own mods loader | `bin\larp.exe` | `LARP_*` | `<folder>\mods` + ViceHook's loader `bin\xinput1_4.dll` | no |
 | VIctory and its forks (VIctory Raptor, VIcious Scarlett...) | `victory.exe` (the folder, `bin\` or `target\release\`) | `VICTORY_*` | `mods` by the program + ViceHook's loader beside it | no |
@@ -33,7 +33,10 @@ All three programs start the game the same way: `<program> run <game> --console 
 
 ## What differs
 
-- **Graphics, controls and intro movies**: the layer's own. VI:MP sets none of them: the game plays with what the
+- **Intro movies**: always skipped. For larp and its forks (VODKA, minixs...) `vimp play` passes the game's own
+  `-skipToIIS` as its first argument (after `--`, which those layers hand to the game), with no option to turn it
+  off. A game build that does not know the switch plays them; other layers get nothing.
+- **Graphics and controls**: the layer's own. VI:MP sets none of them: the game plays with what the
   layer's menu (larp's F10) and its settings.ini say, as when it starts by itself. In freeroam without a save game,
   every start takes the layer's settings.ini files over VI:MP's copy of its data folder. VI:MP only points the layer
   at its own files, as its own launcher does: `<prefix>DLSS_PATH` (its `bin\dlss`) and, for larp, `LARP_CONTROLS_INI`

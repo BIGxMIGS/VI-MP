@@ -171,6 +171,48 @@ fn a_password_server_lets_in_only_who_knows_it() {
 }
 
 #[test]
+fn per_server_keys_keep_the_license_and_stop_a_stolen_key() {
+    use vimp_server::ident::license;
+    const INSTALL: &str = "0123456789abcdef0123456789abcdef01234567";
+    const HERE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const ELSEWHERE: &str = "cccccccccccccccccccccccccccccccccccccccc";
+    let welcome = |core: &mut Core| match core.take_out().iter().find_map(|o| Msg::decode(&o.1)) {
+        Some(Msg::Welcome { id, .. }) => id,
+        m => panic!("{m:?}"),
+    };
+    let mut core = Core::new(Config::default());
+    // An older game: the license of its install's key, as before.
+    core.on_datagram(addr(1), &Msg::hello_with_version("Ana", INSTALL, "", 1, "0.3.1"), 0);
+    let id = welcome(&mut core);
+    assert_eq!(core.player_license(id), Some(license(INSTALL).as_str()));
+    // The same player with server_keys=1 (this server is in its history): the same license, now linked.
+    core.on_datagram(addr(2), &Msg::hello_with_server_key("Ana", INSTALL, "", 2, "0.3.2", HERE), 1_000);
+    let id = welcome(&mut core);
+    assert_eq!(core.player_license(id), Some(license(INSTALL).as_str()));
+    assert!(core.log.iter().any(|l| l.contains("now linked to its server key")), "{:?}", core.log);
+    assert_eq!(core.links().len(), 1);
+    // Someone who took the install's key from another server: refused, and told why.
+    core.on_datagram(addr(3), &Msg::hello_with_version("Ana", INSTALL, "", 3, "0.3.1"), 2_000);
+    match core.take_out().iter().find_map(|o| Msg::decode(&o.1)) {
+        Some(Msg::Refuse { reason }) => assert!(reason.contains("server_keys"), "{reason}"),
+        m => panic!("{m:?}"),
+    }
+    core.on_datagram(addr(4), &Msg::hello_with_server_key("Ana", INSTALL, "", 4, "0.3.2", ELSEWHERE), 2_000);
+    assert!(matches!(core.take_out().iter().find_map(|o| Msg::decode(&o.1)), Some(Msg::Refuse { .. })));
+    // A game new to this server says only its server key: a license of its own.
+    core.on_datagram(addr(5), &Msg::hello_with_server_key("Bo", ELSEWHERE, "", 5, "0.3.2", ELSEWHERE), 3_000);
+    let id = welcome(&mut core);
+    assert_eq!(core.player_license(id), Some(license(ELSEWHERE).as_str()));
+    assert_eq!(core.links().len(), 1, "nothing to link");
+    // vimp_server_keys 0: the key at the end is not read, nothing is linked or refused.
+    let mut off = Core::new(Config { server_keys: false, ..Config::default() });
+    off.on_datagram(addr(1), &Msg::hello_with_server_key("Ana", INSTALL, "", 1, "0.3.2", HERE), 0);
+    let id = welcome(&mut off);
+    assert_eq!(off.player_license(id), Some(license(INSTALL).as_str()));
+    assert!(off.links().is_empty());
+}
+
+#[test]
 fn a_server_lets_in_only_its_version_or_newer() {
     let mut core = Core::new(Config { min_client: Some("0.2.9-beta.2".into()), ..Config::default() });
     let answer = |core: &mut Core, b: &[u8], from: usize| {
@@ -204,7 +246,8 @@ fn tick_rate_and_range_stay_within_limits_and_welcome_says_the_rate() {
     let mut c = Config::default();
     assert_eq!((c.tick_hz, c.range_in, c.range_out), (20, 300.0, 350.0));
     assert_eq!(c.set_tick_hz(5), vimp_proto::MIN_TICK_HZ);
-    assert_eq!(c.set_tick_hz(120), vimp_proto::MAX_TICK_HZ);
+    assert_eq!(c.set_tick_hz(200), vimp_proto::MAX_TICK_HZ);
+    assert_eq!(c.set_tick_hz(128), 128);
     assert_eq!(c.set_range(20.0), vimp_proto::MIN_RANGE);
     assert_eq!(c.set_range(600.0), 600.0);
     assert_eq!(c.range_out, 650.0);
@@ -957,9 +1000,9 @@ fn a_restarted_resource_reaches_players_in_and_later_with_20_percent_loss() {
 }
 
 /// With scripts running a chat line waits for their chatMessage: it reaches the players only when the caller
-/// delivers it (no handler cancelled it). With vimp_pvp_commands off, /passive is a line like any other.
+/// delivers it (no handler cancelled it). /passive is a line like any other unless a resource (pvp) registers it.
 #[test]
-fn chat_goes_to_the_scripts_first_and_pvp_commands_can_be_turned_off() {
+fn chat_goes_to_the_scripts_first_and_pvp_commands_are_a_resources() {
     use vimp_proto::blob;
     use vimp_server::ScriptIn;
     let mut w = World::new(Conditions::PERFECT, 31);
@@ -970,7 +1013,6 @@ fn chat_goes_to_the_scripts_first_and_pvp_commands_can_be_turned_off() {
     w.run(1_000, |_| {});
     w.core.take_script_in();
     w.core.script_chat = true;
-    w.core.cfg.pvp_commands = false;
     let lines = |c: &Client| -> Vec<(u16, String, String)> {
         c.blobs.iter().filter(|(k, _)| *k == blob::KIND_CHAT).filter_map(|(_, body)| blob::read_chat(body)).collect()
     };
@@ -1034,10 +1076,10 @@ fn chat_reaches_everyone_who_shows_it_in_order_with_30_percent_loss() {
     assert_eq!(got.iter().filter(|l| l.2.starts_with("spam")).count(), 5, "{got:?}");
     assert!(lines(&w.cl[a]).iter().any(|l| l.0 == 0 && l.2.starts_with("Slow down")));
 
-    // Leaving is told to the rest.
+    // Leaving is no line of the server's: the chat resource says it (playerDropped).
     w.dead[a] = true;
     w.run(25_000, |_| {});
-    assert!(lines(&w.cl[b]).iter().any(|l| l.0 == 0 && l.2 == "Lucía lost connection"), "{:?}", lines(&w.cl[b]));
+    assert!(!lines(&w.cl[b]).iter().any(|l| l.2.contains("lost connection")), "{:?}", lines(&w.cl[b]));
 }
 
 /// The speaker is told its voice arrives and how many players it went to (VOICE_ACK), at most four
@@ -2150,17 +2192,25 @@ mod pvp {
         }
     }
 
-    /// A death is told to everyone in the chat: by whoever hurt the victim last (within 10 s), with a car when the
-    /// hit came with none, or by nothing; once per death; not at all with vimp_death_messages off.
+    /// A death is told to the scripts (playerDied; the chat resource makes the chat line): by whoever hurt the
+    /// victim last (within 10 s), with weapon 0 when a car did it, or by nobody; once per death.
     #[test]
     fn a_death_is_told_with_its_killer() {
-        let deaths = |c: &Client| -> Vec<String> {
-            chat(c).into_iter().filter(|l| l.contains("killed") || l.contains("ran over") || l.contains("died")).collect()
+        use vimp_server::ScriptIn;
+        let deaths = |w: &mut World| -> Vec<(u16, Option<u16>, u64)> {
+            w.core
+                .take_script_in()
+                .into_iter()
+                .filter_map(|i| match i {
+                    ScriptIn::Life { id, dead: true, killer, weapon } => Some((id, killer, weapon)),
+                    _ => None,
+                })
+                .collect()
         };
         for seed in 1..=2 {
             let (mut w, a, b) = two(Config::default(), 0.20, seed);
             let (ida, idb) = (w.id(a), w.id(b));
-            // Ana shoots Beto, then Beto dies (his HEALTH node says so twice: one line).
+            // Ana shoots Beto, then Beto dies (his HEALTH node says so twice: told once).
             w.cl[a].send_blob(blob::KIND_HIT, &blob::hit(idb, 120, PISTOL));
             near(&mut w, a, b, 2_000);
             w.cl[b].set_node(idb, NODE_HEALTH, health(0, true));
@@ -2178,25 +2228,19 @@ mod pvp {
             near(&mut w, a, b, 2_000);
             w.cl[a].set_node(ida, NODE_HEALTH, health(0, true));
             near(&mut w, a, b, 3_000);
-            let want = vec!["Ana killed Beto".to_string(), "Beto died".into(), "Beto ran over Ana".into()];
-            assert_eq!(deaths(&w.cl[a]), want, "seed {seed}: Ana's chat");
-            assert_eq!(deaths(&w.cl[b]), want, "seed {seed}: Beto's chat");
+            let want = vec![(idb, Some(ida), PISTOL as u64), (idb, None, 0), (ida, Some(idb), 0)];
+            assert_eq!(deaths(&mut w), want, "seed {seed}");
+            // The line is the chat resource's: the server itself says nothing.
+            assert!(!chat(&w.cl[a]).iter().any(|l| l.contains("killed") || l.contains("died")), "{:?}", chat(&w.cl[a]));
         }
-        // A hit too long before the death is no kill; with vimp_death_messages off, no line at all.
+        // A hit too long before the death is no kill.
         let (mut w, a, b) = two(Config::default(), 0.0, 3);
         let idb = w.id(b);
         w.cl[a].send_blob(blob::KIND_HIT, &blob::hit(idb, 50, PISTOL));
         near(&mut w, a, b, 11_000);
         w.cl[b].set_node(idb, NODE_HEALTH, health(0, true));
         near(&mut w, a, b, 1_000);
-        assert_eq!(deaths(&w.cl[a]), vec!["Beto died".to_string()]);
-        let (mut w, a, b) = two(Config { death_messages: false, ..Config::default() }, 0.0, 4);
-        let idb = w.id(b);
-        w.cl[a].send_blob(blob::KIND_HIT, &blob::hit(idb, 50, PISTOL));
-        near(&mut w, a, b, 1_000);
-        w.cl[b].set_node(idb, NODE_HEALTH, health(0, true));
-        near(&mut w, a, b, 1_000);
-        assert!(deaths(&w.cl[a]).is_empty());
+        assert_eq!(deaths(&mut w), vec![(idb, None, 0)]);
     }
 
     #[test]
@@ -2206,7 +2250,7 @@ mod pvp {
         let idb = w.id(b);
         assert_eq!(rule(&w.cl[a]), Some(blob::PVP_OFF));
         w.cl[a].send_blob(blob::KIND_HIT, &blob::hit(idb, 34, PISTOL));
-        w.cl[b].send_blob(blob::KIND_CHAT, "/pvp".as_bytes());
+        { let id = w.id(b); w.core.pvp_command(id, "/pvp"); }  // what the pvp resource\'s command does
         near(&mut w, a, b, 3_000);
         assert!(hurts(&w.cl[b]).is_empty());
         assert_eq!(w.core.pvp.stats.refused_rule_off, 1);
@@ -2244,7 +2288,7 @@ mod pvp {
     fn passive_mode_and_its_cooldowns() {
         let (mut w, a, b) = two(Config::default(), 0.20, 6);
         let (ida, idb) = (w.id(a), w.id(b));
-        w.cl[b].send_blob(blob::KIND_CHAT, "/passive".as_bytes());
+        { let id = w.id(b); w.core.pvp_command(id, "/passive"); }  // what the pvp resource\'s command does
         near(&mut w, a, b, 2_000);
         assert!(chat(&w.cl[b]).iter().any(|l| l.starts_with("Passive mode on")), "{:?}", chat(&w.cl[b]));
         assert!(chat(&w.cl[a]).iter().any(|l| l == "Beto is in passive mode."), "{:?}", chat(&w.cl[a]));
@@ -2255,7 +2299,7 @@ mod pvp {
         assert!(hurts(&w.cl[b]).is_empty() && hurts(&w.cl[a]).is_empty());
         assert_eq!(w.core.pvp.stats.refused_passive, 2);
         // Back to PvP: 30 s of countdown.
-        w.cl[b].send_blob(blob::KIND_CHAT, "/pvp".as_bytes());
+        { let id = w.id(b); w.core.pvp_command(id, "/pvp"); }  // what the pvp resource\'s command does
         near(&mut w, a, b, 10_000);
         w.cl[a].send_blob(blob::KIND_HIT, &blob::hit(idb, 20, PISTOL));
         near(&mut w, a, b, 1_000);
@@ -2265,10 +2309,10 @@ mod pvp {
         near(&mut w, a, b, 1_000);
         assert_eq!(hurts(&w.cl[b]), vec![(ida, 20, PISTOL)]);
         // Ana hurt Beto: she can't go passive now.
-        w.cl[a].send_blob(blob::KIND_CHAT, "/passive".as_bytes());
+        { let id = w.id(a); w.core.pvp_command(id, "/passive"); }  // what the pvp resource\'s command does
         near(&mut w, a, b, 2_000);
         assert!(chat(&w.cl[a]).iter().any(|l| l.contains("passive mode unlocks in")), "{:?}", chat(&w.cl[a]));
-        w.cl[a].send_blob(blob::KIND_CHAT, "/pvp status".as_bytes());
+        { let id = w.id(a); w.core.pvp_command(id, "/pvp status"); }  // what the pvp resource\'s command does
         near(&mut w, a, b, 2_000);
         assert!(chat(&w.cl[a]).iter().any(|l| l.starts_with("Server PvP rule: on. PvP is on for you. Passive mode unlocks")));
     }
@@ -2382,6 +2426,46 @@ fn sessionmanager_lists_who_is_in() {
     assert_eq!(said(&mut rt), ["[sessionmanager] [1] Ana, 0 s", "[sessionmanager] [2] Bo, 0 s"]);
     rt.player_dropped(1, "left");
     assert_eq!(said(&mut rt), ["[sessionmanager] [2] Bo, 0 s"]);
+}
+
+/// The default chat resource says who joins, leaves and dies; the default pvp resource hands /passive to the
+/// server; and the started resources decide the features the players are told (vimp_features).
+#[test]
+fn chat_and_pvp_resources_and_the_features_they_turn_on() {
+    use vimp_server::features::Features;
+    use vimp_server::manager::Manager;
+    use vimp_server::resources::Resource;
+    use vimp_server::script::{Out, Runtime};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources");
+    let load = |n: &str| Resource::load(n, &root.join(n)).unwrap();
+    let mut rt = Runtime::new(Default::default());
+    rt.start(&load("chat")).unwrap();
+    rt.start(&load("pvp")).unwrap();
+    let said = |rt: &mut Runtime| -> Vec<String> {
+        rt.tick();
+        rt.take_out().into_iter().filter_map(|o| if let Out::Chat { target: -1, line } = o { Some(line) } else { None }).collect()
+    };
+    rt.player_joined(1, "Ana", "127.0.0.1:1", None);
+    rt.player_joined(2, "Beto", "127.0.0.1:2", None);
+    assert_eq!(said(&mut rt), ["Ana joined", "Beto joined"]);
+    rt.player_life(2, true, Some(1), 0x1234);
+    rt.player_life(2, true, None, 0);
+    rt.player_life(1, true, Some(2), 0);
+    assert_eq!(said(&mut rt), ["Ana killed Beto", "Beto died", "Beto ran over Ana"]);
+    rt.player_dropped(1, "timed out");
+    rt.player_dropped(2, vimp_server::RECONNECTED);
+    assert_eq!(said(&mut rt), ["Ana lost connection"]);
+    rt.player_joined(3, "Caro", "127.0.0.1:3", None);
+    rt.take_out();
+    assert!(rt.command("team 2", 3));
+    rt.tick();
+    assert!(rt.take_out().contains(&Out::Pvp { id: 3, line: "/team 2".into() }));
+
+    let m = Manager::new(root.clone(), vec![load("chat"), load("pvp"), load("playerblips")]);
+    assert_eq!(m.features(), Features { chat: true, playerlist: false, playernames: false, playerblips: true });
+    assert_eq!(Manager::new(root.clone(), vec![load("hello")]).features(), Features::NONE);
+    let all = Manager::new(root.clone(), ["chat", "playerlist", "playernames", "playerblips"].map(load).into());
+    assert_eq!(all.features().convar(), "chat,playerlist,playernames,playerblips");
 }
 
 /// The default admin resource: its commands need ACE, answer in the chat, and move players by an event.
@@ -2777,20 +2861,57 @@ fn people_are_shared_after_hello_npcs_within_their_own_limit() {
     }
 }
 
-/// info.json's "vimpChat": the commands the server answers (PvP ones only with vimp_pvp_commands on, the admin
-/// ones, the resources'), each once.
+/// info.json's "vimpChat": the commands the server answers (the admin ones and the resources', such as the pvp
+/// resource's /passive), each once.
 #[test]
 fn the_chat_commands_the_server_lists() {
     let mut w = World::new(Conditions::PERFECT, 32);
     let c = w.core.chat_commands();
-    assert_eq!(&c[..3], &["passive", "pvp", "team"]);
-    assert!(c.contains(&"kick".to_string()) && c.contains(&"banlist".to_string()));
-    w.core.set_script_commands(["car".to_string(), "kick".to_string(), "atm".to_string()]);
-    w.core.cfg.pvp_commands = false;
-    let c = w.core.chat_commands();
     assert!(!c.contains(&"passive".to_string()));
+    assert!(c.contains(&"kick".to_string()) && c.contains(&"banlist".to_string()));
+    w.core.set_script_commands(["car".to_string(), "kick".to_string(), "atm".to_string(), "passive".to_string()]);
+    let c = w.core.chat_commands();
     assert_eq!(c.iter().filter(|x| *x == "kick").count(), 1);
-    assert_eq!(&c[c.len() - 2..], &["atm", "car"]);
+    assert_eq!(&c[c.len() - 3..], &["atm", "car", "passive"]);
+}
+
+/// The server decides: without the chat resource (features) no chat line is relayed and the server says nothing,
+/// while commands still reach the scripts; the pvp resource's command is answered in the sender's chat.
+#[test]
+fn without_the_chat_feature_no_line_is_relayed() {
+    use vimp_proto::blob;
+    use vimp_server::features::Features;
+    use vimp_server::ScriptIn;
+    let mut w = World::new(Conditions::PERFECT, 33);
+    let a = w.add("Lucía");
+    let b = w.add("Mateo");
+    w.cl[a].send_blob(blob::KIND_HELLO_CHAT, &[]);
+    w.cl[b].send_blob(blob::KIND_HELLO_CHAT, &[]);
+    w.run(1_000, |_| {});
+    let lines = |c: &Client| -> Vec<String> {
+        c.blobs.iter().filter(|(k, _)| *k == blob::KIND_CHAT).filter_map(|(_, body)| blob::read_chat(body)).map(|l| l.2).collect()
+    };
+    // Joining is no chat line of the server's any more (the chat resource says it).
+    assert!(!lines(&w.cl[a]).iter().any(|l| l.contains("joined")), "{:?}", lines(&w.cl[a]));
+    assert!(w.core.set_features(Features { chat: false, ..Features::ALL }));
+    assert!(!w.core.set_features(Features { chat: false, ..Features::ALL }));
+    w.core.set_script_commands(["passive".to_string()]);
+    w.core.take_script_in();
+    let before = lines(&w.cl[b]).len();
+    w.cl[a].send_blob(blob::KIND_CHAT, b"hola");
+    w.cl[a].send_blob(blob::KIND_CHAT, b"/passive");
+    w.core.say("from the console");
+    w.run(1_000, |_| {});
+    assert_eq!(lines(&w.cl[b]).len(), before, "{:?}", lines(&w.cl[b]));
+    let ida = w.id(a);
+    let ins: Vec<ScriptIn> = w.core.take_script_in().into_iter().filter(|i| matches!(i, ScriptIn::Command { .. })).collect();
+    assert_eq!(ins, vec![ScriptIn::Command { from: ida, line: "/passive".into() }]);
+    // What the pvp resource does with it (VimpPvpCommand).
+    w.core.set_features(Features::ALL);
+    w.core.pvp_command(ida, "/passive");
+    w.run(1_000, |_| {});
+    assert!(lines(&w.cl[a]).iter().any(|l| l.contains("Passive mode on")), "{:?}", lines(&w.cl[a]));
+    assert!(lines(&w.cl[b]).iter().any(|l| l.contains("Lucía is in passive mode")), "{:?}", lines(&w.cl[b]));
 }
 
 /// A client that keeps files on disk (HELLO_CACHE) gets each file's hash and START, asks for the one it does not
@@ -3190,4 +3311,19 @@ fn traffic_claims_expand_vehicle_quota() {
     }
     w.run(800, |w| w.walk(a, at(0.0)));
     assert_eq!(w.cl[a].mine.len(), 22, "all 22 traffic/vehicle claims accepted");
+}
+
+/// basic-gamemode and spawnmanager run on the client, where no test starts them: their manifest loads and every
+/// Lua file of theirs compiles.
+#[test]
+fn spawn_resources_load_and_compile() {
+    use vimp_server::resources::Resource;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../testdata/example/resources");
+    for (name, files) in [("basic-gamemode", &["config.lua", "client.lua"][..]), ("spawnmanager", &["client.lua"][..])] {
+        Resource::load(name, &root.join(name)).unwrap();
+        for f in files {
+            let src = std::fs::read_to_string(root.join(name).join(f)).unwrap();
+            mlua::Lua::new().load(&src).set_name(*f).into_function().unwrap_or_else(|e| panic!("{name}/{f}: {e}"));
+        }
+    }
 }

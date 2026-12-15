@@ -9,7 +9,7 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -22,6 +22,7 @@ use tao::window::{Icon, WindowBuilder};
 use wry::http::{header::CONTENT_TYPE, Request, Response};
 use wry::{WebContext, WebViewBuilder};
 
+use crate::discord;
 use crate::hostcfg::{self, HostCfg};
 use crate::hub;
 use crate::ini::Ini;
@@ -502,6 +503,23 @@ fn is_this_pc(a: &SocketAddr) -> bool {
 const MANUAL: &str = "manual";
 /// config.ini's section of the servers played on (address = when, in ms).
 const RECENT: &str = "recent";
+/// config.ini's section of the servers played on before per-server keys (docs/SERVER-KEYS.md): `recent` as it was
+/// the first time this launcher started a game, never changed after. Those servers already have the install's key,
+/// so a game with server_keys=1 may say it there once more, to keep its license (`vimp play --known-server`).
+const PLAYED_BEFORE: &str = "played_before";
+/// The key that says PLAYED_BEFORE was made (it may hold no server).
+const PLAYED_BEFORE_MADE: &str = "_made";
+
+/// Whether `addr` is one of the servers played on before per-server keys; makes that list the first time.
+fn played_before(cfg: &mut crate::ini::Ini, addr: &str) -> bool {
+    if cfg.get(PLAYED_BEFORE, PLAYED_BEFORE_MADE).is_none() {
+        for (k, _) in cfg.pairs(RECENT) {
+            cfg.set(PLAYED_BEFORE, &k, "1");
+        }
+        cfg.set(PLAYED_BEFORE, PLAYED_BEFORE_MADE, "1");
+    }
+    cfg.pairs(PLAYED_BEFORE).iter().any(|(k, _)| k != PLAYED_BEFORE_MADE && k.eq_ignore_ascii_case(addr))
+}
 
 /// resolve(), remembered for 5 minutes: the masterlist's host names would otherwise wait on DNS every few
 /// seconds, for each one.
@@ -557,6 +575,20 @@ fn manual_addr(host: &str, port: &str) -> Result<String, String> {
 ///
 /// The masterlist's servers are only listed (and asked) while the Public tab is open (`public_open`); else
 /// only how many there were last time is sent, for the tab.
+/// One of the client's files (vimp.asi, ViceHook, its loader) in a word, as client_state says it: ready, missing
+/// (Connect installs it), other (Connect updates it), changed (not from this release) or absent (not beside
+/// vimp.exe either, so Connect cannot install it).
+fn client_part(word: &str, fixable: bool) -> &'static str {
+    match (word, fixable) {
+        ("ready" | "installed", _) => "ready",
+        ("other version", _) => "other",
+        ("not from this release", _) => "changed",
+        ("missing", true) => "missing",
+        ("missing", false) => "absent",
+        _ => "other",
+    }
+}
+
 fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open: bool) -> String {
     let saved = ctx.cfg.pairs("servers");
     // Added by hand (Add server): address = name, the name may be empty.
@@ -681,7 +713,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
                     let d = if i.version != VERSION {
                         format!("This server speaks protocol version {}, this client {VERSION}: update one of them.", i.version)
                     } else if i.spawn.is_some() {
-                        "Freeroam: you start at the server's spawn point, with no save game and no police.".to_string()
+                        "Freeroam: you start at the server's spawn point, from the same save past the prologue and with no police.".to_string()
                     } else {
                         "Freeroam, from where the game puts you.".to_string()
                     };
@@ -763,10 +795,16 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
         },
         Err(_) => None,
     };
-    // The client in the layer's mods, as Connect will find it.
+    // The client in the layer's mods, as Connect will find it. clientParts says it in a word per file for the
+    // footer's one short line (client_part); client and vicehook keep the long English, for its tooltip.
+    let mut parts: Vec<String> = Vec::new();
     let (client, vicehook) = match &rt {
         Ok(rt) => {
             let st = crate::client_state(ctx, rt);
+            for (i, label) in ["ViceHook", "vimp.asi", "loader"].iter().enumerate().take(st.len()) {
+                let (_, w, fixable) = st[i];
+                parts.push(format!("{{\"name\":{},\"state\":{}}}", jstr(label), jstr(client_part(w, fixable))));
+            }
             let word = |i: usize| -> String {
                 let (_, w, fixable) = st[i];
                 match (w, fixable) {
@@ -785,7 +823,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
     };
     let opt = |o: Option<String>| o.map(|s| jstr(&s)).unwrap_or_else(|| "null".into());
     format!(
-        "{{\"profile\":{},\"profiles\":[{}],\"settings\":{},\"host\":{},\"hosting\":{hosting},\"game\":{},\"client\":{},\"vicehook\":{},\"publicList\":{public_json},\"clientVersion\":{},\"setup\":{},\"servers\":[{}]}}",
+        "{{\"profile\":{},\"profiles\":[{}],\"settings\":{},\"host\":{},\"hosting\":{hosting},\"game\":{},\"client\":{},\"vicehook\":{},\"clientParts\":[{}],\"publicList\":{public_json},\"clientVersion\":{},\"setup\":{},\"servers\":[{}]}}",
         jstr(&profile),
         profiles(ctx).iter().map(|p| jstr(p)).collect::<Vec<_>>().join(","),
         settings_json(ctx),
@@ -793,6 +831,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
         opt(game),
         opt(client),
         opt(vicehook),
+        parts.join(","),
         jstr(&update::current()),
         needs_setup(ctx, rt.is_ok()),
         servers.join(",")
@@ -913,7 +952,7 @@ fn host_cfg_from(msg: &str, base: HostCfg) -> (HostCfg, Vec<String>) {
 
 /// The keys of config.ini the Settings screen edits. Graphics, controls and intro movies are not among them:
 /// the game takes those from the layer's own settings (its F10 menu, settings.ini...), as when the layer starts it.
-const SETTINGS: [&str; 8] = ["language", "name", "larp", "runtime", "game", "auto_update", "update_channel", "news"];
+const SETTINGS: [&str; 10] = ["language", "name", "larp", "runtime", "game", "base_save", "auto_update", "update_channel", "news", "discord"];
 /// Keys older launchers wrote to config.ini (Settings > Graphics and controls). Nothing reads them now; saving
 /// the settings takes them out.
 const OLD_SETTINGS: [&str; 6] = ["resolution", "upscaler", "quality", "fg", "controls", "skip_intro"];
@@ -932,15 +971,12 @@ fn settings_json(ctx: &Ctx) -> String {
     format!("{{{}}}", fields.join(","))
 }
 
-/// The client's settings the in-game menu (F2) has too, with the client's defaults. The launcher writes them
+/// The client's settings the in-game menu (F2) has too, with the client's defaults (chat, the player list, name
+/// tags and blips are not here: the server's resources decide them). The launcher writes them
 /// to larp\mods\vimp.ini, and a running game picks the change up within a second.
-const GAME_SETTINGS: [(&str, &str); 13] = [
+const GAME_SETTINGS: [(&str, &str); 15] = [
     ("debug", "0"),
-    ("tags", "1"),
     ("tag_range", "150"),
-    ("players_list", "1"),
-    ("notices", "1"),
-    ("chat", "1"),
     ("ui_scale", "1"),
     ("voice", "1"),
     ("voice_mode", "ptt"),
@@ -948,6 +984,14 @@ const GAME_SETTINGS: [(&str, &str); 13] = [
     ("mic_gain", "1"),
     ("voice_input_device", ""),
     ("voice_output_device", ""),
+    // Advanced: the trace channel (docs/TRACE.md), read when the game starts. "" leaves the client's default.
+    ("trace", ""),
+    ("trace_level", "info"),
+    ("trace_snapshot_hz", ""),
+    ("trace_legacy_log", "1"),
+    ("trace_csv", ""),
+    // Advanced: name tags drawn by the game's own interface (client/gfx.h), a test; off unless asked for.
+    ("native_tags", "0"),
 ];
 
 /// The client's vimp.ini: in the mods folder of the game layer the launcher plays with.
@@ -963,10 +1007,17 @@ fn check_game_setting(key: &str, value: &str) -> Result<String, String> {
         _ => Err(format!("{key}: {v} is not a number from {lo} to {hi}")),
     };
     match key {
-        "debug" | "tags" | "players_list" | "notices" | "chat" | "voice" if v == "0" || v == "1" => Ok(v.to_string()),
-        "debug" | "tags" | "players_list" | "notices" | "chat" | "voice" => Err(format!("{key}: {v} is not 0 or 1")),
+        "debug" | "voice" | "native_tags" if v == "0" || v == "1" => Ok(v.to_string()),
+        "debug" | "voice" | "native_tags" => Err(format!("{key}: {v} is not 0 or 1")),
         "voice_mode" if v == "ptt" || v == "open" => Ok(v.to_string()),
         "voice_mode" => Err(format!("voice_mode: {v} is not ptt or open")),
+        "trace" | "trace_csv" if v.is_empty() || v == "0" || v == "1" => Ok(v.to_string()),
+        "trace_legacy_log" if v == "0" || v == "1" => Ok(v.to_string()),
+        "trace" | "trace_csv" | "trace_legacy_log" => Err(format!("{key}: {v} is not 0 or 1")),
+        "trace_level" if matches!(v, "error" | "warn" | "info" | "debug") => Ok(v.to_string()),
+        "trace_level" => Err(format!("trace_level: {v} is not error, warn, info or debug")),
+        "trace_snapshot_hz" if v.is_empty() || matches!(v.parse::<u32>(), Ok(0..=20)) => Ok(v.to_string()),
+        "trace_snapshot_hz" => Err(format!("trace_snapshot_hz: {v} is not a number from 0 to 20")),
         "tag_range" => range(10.0, 2000.0),
         "ui_scale" => range(0.5, 3.0),
         "voice_volume" => range(0.0, 2.0),
@@ -1008,6 +1059,9 @@ fn check_setting(key: &str, value: &str) -> Result<Option<String>, String> {
         "runtime" => crate::Family::parse(v).map(|f| f.map(|f| f.word().to_string())),
         "game" if std::path::Path::new(v).is_file() => Ok(Some(v.to_string())),
         "game" => Err(format!("{v} is not a file")),
+        // Freeroam from VI:MP's base save instead of a new game (main.rs play): off is the default: no key.
+        "base_save" if v == "off" => Ok(None),
+        "base_save" => one_of(&["on"]),
         // auto is the default: no key.
         "auto_update" if v == "auto" => Ok(None),
         "auto_update" => one_of(&["notify", "off"]),
@@ -1017,6 +1071,9 @@ fn check_setting(key: &str, value: &str) -> Result<Option<String>, String> {
         // VI:MP's news (the News tab, news.rs): on is the default: no key.
         "news" if v == "on" => Ok(None),
         "news" => one_of(&["off"]),
+        // Discord's presence (discord.rs): on is the default: no key; private hides the server.
+        "discord" if v == "on" => Ok(None),
+        "discord" => one_of(&["private", "off"]),
         _ => Err(format!("unknown setting {key}")),
     }
 }
@@ -1267,6 +1324,69 @@ struct Host {
     news: Mutex<NewsFeed>,
     /// A server from a vimp:// link, until the page says it has it (`link_seen`).
     link: Mutex<Option<String>>,
+    /// The game this window started, while it runs (Discord's presence, discord.rs).
+    playing: Mutex<Option<Playing>>,
+    /// How far the game Connect started is (STAGE_*), for the page: it tells the player, and Connect waits.
+    stage: AtomicU8,
+    /// Counts the games started: a newer one takes the page's session line from the watch of an older one.
+    session_gen: AtomicU64,
+    /// The page's session as last sent (`window.vimp.session`), again when the page loads anew.
+    session: Mutex<String>,
+}
+
+/// No game of ours, or one we stopped following.
+const STAGE_NONE: u8 = 0;
+/// Connect was pressed: resources, the client, `vimp play`.
+const STAGE_LAUNCHING: u8 = 1;
+/// The game runs and has not reached the server yet.
+const STAGE_STARTING: u8 = 2;
+/// The player is on the server.
+const STAGE_INGAME: u8 = 3;
+/// The game runs, and whether it reached the server cannot be told (the server lists no players, or took long).
+const STAGE_RUNNING: u8 = 4;
+
+/// How long a game may take to reach the server before the page stops saying it is starting.
+const START_LIMIT: Duration = Duration::from_secs(300);
+/// How long the game is taken to run whatever the guard says (as the presence does).
+const START_GRACE: Duration = Duration::from_secs(120);
+
+/// What the watch of a started game does next, from what it sees. `held`: the guard was seen holding the client
+/// (only then does "nothing holds it" mean the game closed). `listed`: the server answered with its players.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Watch {
+    Stay,
+    To(u8),
+    /// The game is gone; `early`: before it was seen on a server that does list its players.
+    Closed { early: bool },
+}
+
+fn watch_step(stage: u8, elapsed: Duration, running: bool, held: bool, listed: bool, seen: bool) -> Watch {
+    if !running && (held || elapsed > START_GRACE) {
+        return Watch::Closed { early: held && listed && stage == STAGE_STARTING };
+    }
+    if stage == STAGE_STARTING {
+        if seen {
+            return Watch::To(STAGE_INGAME);
+        }
+        if elapsed > START_LIMIT {
+            return Watch::To(STAGE_RUNNING);
+        }
+    }
+    Watch::Stay
+}
+
+/// The played server as it last answered, for the presence: when, its address, players and room, its name.
+type Asked = (Instant, String, Option<(u32, u32)>, Option<String>);
+
+/// A game the window started: on which server, and since when.
+#[derive(Clone)]
+struct Playing {
+    addr: String,
+    /// The server's name as the list showed it.
+    name: Option<String>,
+    /// Unix seconds.
+    since: u64,
+    started: Instant,
 }
 
 /// What the window knows of VI:MP's news (news.rs): the last list it got, and how the last try went.
@@ -1368,6 +1488,10 @@ impl Host {
         match cmd.as_str() {
             "ready" => {
                 let _ = self.refresh.send(());
+                let s = self.session.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if !s.is_empty() {
+                    self.eval(format!("window.vimp.session&&window.vimp.session({s})"));
+                }
                 let u = self.update.lock().unwrap().clone();
                 if !u.is_empty() {
                     self.eval(format!("window.vimp.update&&window.vimp.update({u})"));
@@ -1404,6 +1528,11 @@ impl Host {
                 let addr = addr.trim().to_string();
                 if resolve(&addr).is_none() {
                     return self.notice("bad", &format!("{addr} is not an address (IP or name, and :port)"));
+                }
+                // One game at a time until it is in (or gone): a second Connect while it starts is not a second game.
+                let free = |s| s != STAGE_LAUNCHING && s != STAGE_STARTING;
+                if self.stage.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |s| free(s).then_some(STAGE_LAUNCHING)).is_err() {
+                    return self.notice("info", "The game is starting already: it takes a minute or two.");
                 }
                 let addr = if addr.contains(':') { addr } else { format!("{addr}:{DEFAULT_PORT}") };
                 let label = field(msg, "serverName").filter(|s| !s.is_empty());
@@ -1582,6 +1711,8 @@ impl Host {
                     for (k, _) in GAME_SETTINGS {
                         let Some(v) = field(msg, k) else { continue };
                         match check_game_setting(k, &v) {
+                            // "": the client's own default, so the key goes.
+                            Ok(v) if v.is_empty() => changed |= ini.remove("vimp", k),
                             Ok(v) if ini.get("vimp", k).unwrap_or_default() != v => {
                                 ini.set("vimp", k, &v);
                                 changed = true;
@@ -2329,10 +2460,15 @@ impl Host {
         let me = self.clone();
         std::thread::spawn(move || {
             let mut ctx = Ctx::load();
+            // Before this server goes into `recent`: a server new to this PC must never be told it was played on.
+            let known = played_before(&mut ctx.cfg, &addr);
             ctx.cfg.set(RECENT, &addr, &now_ms().to_string());
             let _ = ctx.save();
             let name = profile_name(&ctx);
             let label = server_label.as_deref().unwrap_or(&addr);
+            let my_gen = me.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
+            // Someone of this name plays there already (or we do, in another game): seeing the name says nothing.
+            let there_before = me.listed_on(&addr, &name).unwrap_or(false);
             let mut log = vec![format!("Connecting to {addr}"), format!("Profile: {name}")];
             me.join_progress("Preparing client", "Checking client files beside vimp.exe…", 0.06, &log);
             me.prefetch(&addr, password.as_deref(), &mut log);
@@ -2342,15 +2478,23 @@ impl Host {
             let out = Command::new(std::env::current_exe().unwrap_or_else(|_| exe_dir().join("vimp.exe")))
                 .args(["play", &addr, "--name", &name])
                 .args(password.iter().flat_map(|p| ["--password".to_string(), p.clone()]))
+                .args(known.then_some("--known-server"))
                 .stdin(Stdio::null())
                 .creation_flags(CREATE_NO_WINDOW)
                 .output();
             match out {
                 Ok(o) if o.status.success() => {
                     log.push("Game process started".into());
+                    *me.playing.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(Playing { addr: addr.clone(), name: server_label.clone(), since: now_ms() / 1000, started: Instant::now() });
                     me.join_progress("Starting game", "The in-game load screen takes over from here.", 0.96, &log);
+                    me.stage.store(STAGE_STARTING, Ordering::SeqCst);
+                    me.set_session(STAGE_STARTING, &addr, label);
                     me.notice("ok", "The game is starting: it takes a minute or two to reach the street.");
                     me.eval("window.vimp.join&&window.vimp.join({active:false})".into());
+                    let _ = me.refresh.send(());
+                    me.watch_game(my_gen, &addr, label, &name, there_before);
+                    return;
                 }
                 Ok(o) => {
                     let err = String::from_utf8_lossy(&o.stderr);
@@ -2359,8 +2503,78 @@ impl Host {
                 }
                 Err(e) => me.notice("bad", &format!("cannot run vimp play: {e}")),
             }
+            me.stage.store(STAGE_NONE, Ordering::SeqCst);
+            me.set_session(STAGE_NONE, "", "");
             let _ = me.refresh.send(());
         });
+    }
+
+    /// Whether the server lists a player of this name now (None: it does not answer with its players).
+    fn listed_on(&self, addr: &str, player: &str) -> Option<bool> {
+        let sa = resolve(addr)?;
+        let who = server_players(&[sa]).remove(&sa)?;
+        let me = clean(player, 32);
+        Some(who.iter().any(|(n, _)| n.eq_ignore_ascii_case(&me)))
+    }
+
+    /// The page's session line: the stage of the game we started, on which server. STAGE_NONE: none.
+    fn set_session(&self, stage: u8, addr: &str, name: &str) {
+        let word = match stage {
+            STAGE_STARTING => "starting",
+            STAGE_INGAME => "ingame",
+            STAGE_RUNNING => "running",
+            _ => "",
+        };
+        let js = if word.is_empty() { "null".to_string() } else { format!("{{stage:{},addr:{},name:{}}}", jstr(word), jstr(addr), jstr(name)) };
+        *self.session.lock().unwrap_or_else(|e| e.into_inner()) = js.clone();
+        self.eval(format!("window.vimp.session&&window.vimp.session({js})"));
+    }
+
+    /// Follows the game `vimp play` just started until it closes, and tells the page how far it is: starting,
+    /// then in game once the server lists the player, and nothing again when the game is gone. A game that
+    /// closes before it got there is said so. Ends early when a newer game takes over (`session_gen`).
+    fn watch_game(&self, my_gen: u64, addr: &str, label: &str, player: &str, there_before: bool) {
+        let started = Instant::now();
+        let (mut stage, mut held, mut listed) = (STAGE_STARTING, false, false);
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            if self.session_gen.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
+            let running = crate::game_running();
+            held |= running;
+            let mut seen = false;
+            if running && stage == STAGE_STARTING && !there_before {
+                let on = self.listed_on(addr, player);
+                listed |= on.is_some();
+                seen = on == Some(true);
+            }
+            match watch_step(stage, started.elapsed(), running, held, listed, seen) {
+                Watch::Stay => continue,
+                Watch::To(next) => {
+                    stage = next;
+                    // Not over a newer Connect that is on its way (it waits for nothing of ours).
+                    if self.stage.compare_exchange(STAGE_STARTING, next, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                        self.set_session(next, addr, label);
+                        if next == STAGE_INGAME {
+                            self.notice("ok", &format!("You are in {label}."));
+                        }
+                    }
+                }
+                Watch::Closed { early } => {
+                    if self.session_gen.load(Ordering::SeqCst) != my_gen {
+                        return;
+                    }
+                    let _ = self.stage.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |s| (s != STAGE_LAUNCHING).then_some(STAGE_NONE));
+                    self.set_session(STAGE_NONE, "", "");
+                    if early {
+                        self.notice("bad", &format!("The game closed before it reached {label}."));
+                    }
+                    let _ = self.refresh.send(());
+                    return;
+                }
+            }
+        }
     }
 
     /// Starts vimp-server with the Host server screen's server.cfg (stopping the one we started before).
@@ -2400,6 +2614,89 @@ impl Host {
     }
 
     /// The page's `hosting`: whether our server runs, where, since when, and the end of its log.
+    /// Keeps the player's Discord presence (discord.rs) in step with what they do, every 5 seconds. Discord not
+    /// running is no error: it is asked again every 30 seconds. Setting `discord` off closes the pipe, which
+    /// takes the presence away.
+    fn discord_loop(self: Arc<Self>) {
+        let opened = now_ms() / 1000;
+        let mut client: Option<discord::Client> = None;
+        let mut shown: Option<String> = None;
+        let mut retry_at = Instant::now();
+        // The played server's players and name, asked every 30 seconds.
+        let mut asked: Option<Asked> = None;
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            let ctx = Ctx::load();
+            let mode = discord::Mode::parse(ctx.get("discord").as_deref());
+            if mode == discord::Mode::Off {
+                client = None;
+                shown = None;
+                continue;
+            }
+            let json = discord::activity_json(&self.presence(opened, mode == discord::Mode::Private, &mut asked));
+            if client.is_some() && shown.as_deref() == Some(json.as_str()) {
+                continue;
+            }
+            if client.is_none() {
+                if Instant::now() < retry_at {
+                    continue;
+                }
+                let app = ctx.get("discord_app").filter(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit()));
+                match discord::Client::connect(app.as_deref().unwrap_or(discord::APP_ID)) {
+                    Ok(c) => client = Some(c),
+                    Err(_) => {
+                        retry_at = Instant::now() + Duration::from_secs(30);
+                        continue;
+                    }
+                }
+            }
+            match client.as_mut().map(|c| c.set(Some(&json))) {
+                Some(Ok(())) => shown = Some(json),
+                _ => {
+                    client = None;
+                    shown = None;
+                    retry_at = Instant::now() + Duration::from_secs(30);
+                }
+            }
+        }
+    }
+
+    /// What the presence says now: playing (while the game this window started runs), hosting, or the launcher.
+    fn presence(&self, opened: u64, private: bool, asked: &mut Option<Asked>) -> discord::Presence {
+        let playing = {
+            let mut g = self.playing.lock().unwrap_or_else(|e| e.into_inner());
+            // `vimp play` hands the game to its guard before it returns, so a game that runs holds the client;
+            // the first two minutes count as playing whatever the guard says.
+            if g.as_ref().is_some_and(|p| p.started.elapsed() > Duration::from_secs(120) && !crate::game_running()) {
+                *g = None;
+            }
+            g.clone()
+        };
+        if let Some(p) = playing {
+            if !private && asked.as_ref().is_none_or(|(at, addr, ..)| *addr != p.addr || at.elapsed() > Duration::from_secs(30)) {
+                let info = resolve(&p.addr).and_then(|sa| probe(&[sa], Duration::from_millis(700)).remove(&sa)).map(|(i, _)| i);
+                *asked = Some((
+                    Instant::now(),
+                    p.addr.clone(),
+                    info.as_ref().map(|i| (u32::from(i.players), u32::from(i.max))),
+                    info.map(|i| i.name).filter(|n| !n.trim().is_empty()),
+                ));
+            }
+            let (players, name) = match asked.as_ref().filter(|(_, addr, ..)| *addr == p.addr) {
+                Some((_, _, players, name)) => (*players, p.name.clone().or_else(|| name.clone())),
+                None => (None, p.name.clone()),
+            };
+            return discord::Presence::Playing { addr: p.addr, name, players, since: p.since, hide_server: private };
+        }
+        if let Some(h) = self.hosted.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            if h.exit.is_none() && matches!(h.child.try_wait(), Ok(None)) {
+                let since = (now_ms() / 1000).saturating_sub(h.started.elapsed().as_secs());
+                return discord::Presence::Hosting { name: h.name.clone(), since, hide_server: private };
+            }
+        }
+        discord::Presence::Launcher { since: opened }
+    }
+
     fn hosting_json(&self) -> String {
         let mut g = self.hosted.lock().unwrap();
         let Some(h) = g.as_mut() else { return "null".into() };
@@ -2721,6 +3018,10 @@ pub fn run(from_explorer: bool, link: Option<String>) -> Result<(), String> {
         hub_busy: AtomicBool::new(false),
         news: Mutex::new(NewsFeed::default()),
         link: Mutex::new(link),
+        playing: Mutex::new(None),
+        stage: AtomicU8::new(STAGE_NONE),
+        session_gen: AtomicU64::new(0),
+        session: Mutex::new(String::new()),
     });
 
     // vimp:// opens this copy (link.rs); Settings > Apps shows the version an update put in.
@@ -2745,6 +3046,12 @@ pub fn run(from_explorer: bool, link: Option<String>) -> Result<(), String> {
                 }
             }
         });
+    }
+
+    // Discord: VI:MP and the server being played on, on the player's profile (discord.rs).
+    {
+        let host = host.clone();
+        std::thread::spawn(move || host.discord_loop());
     }
 
     // The server list, every few seconds or when something changed.
@@ -2832,6 +3139,25 @@ pub fn run(from_explorer: bool, link: Option<String>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_started_game_is_followed_to_the_server_or_to_its_end() {
+        let s = Duration::from_secs;
+        // Starting until the server lists the player; then in game.
+        assert_eq!(watch_step(STAGE_STARTING, s(30), true, true, true, false), Watch::Stay);
+        assert_eq!(watch_step(STAGE_STARTING, s(90), true, true, true, true), Watch::To(STAGE_INGAME));
+        assert_eq!(watch_step(STAGE_INGAME, s(900), true, true, true, false), Watch::Stay);
+        // A server that never shows the player: "starting" does not stay forever.
+        assert_eq!(watch_step(STAGE_STARTING, s(301), true, true, false, false), Watch::To(STAGE_RUNNING));
+        // Closed before the server saw the player: an error, but only where the server lists its players.
+        assert_eq!(watch_step(STAGE_STARTING, s(40), false, true, true, false), Watch::Closed { early: true });
+        assert_eq!(watch_step(STAGE_STARTING, s(40), false, true, false, false), Watch::Closed { early: false });
+        assert_eq!(watch_step(STAGE_INGAME, s(4000), false, true, true, false), Watch::Closed { early: false });
+        assert_eq!(watch_step(STAGE_RUNNING, s(4000), false, true, false, false), Watch::Closed { early: false });
+        // No guard was ever seen (Windows refused it): two minutes of doubt, then the line goes without an error.
+        assert_eq!(watch_step(STAGE_STARTING, s(60), false, false, true, false), Watch::Stay);
+        assert_eq!(watch_step(STAGE_STARTING, s(121), false, false, true, false), Watch::Closed { early: false });
+    }
 
     #[test]
     fn fields_of_page_messages() {
@@ -2978,6 +3304,33 @@ mod tests {
     }
 
     #[test]
+    fn servers_played_on_before_per_server_keys_are_frozen_the_first_time() {
+        let mut cfg = crate::ini::Ini::parse("[recent]\nold.example:7788=1\n");
+        assert!(played_before(&mut cfg, "old.example:7788"));
+        // A new server goes into `recent` once played on, but never into the list made the first time.
+        assert!(!played_before(&mut cfg, "new.example:7788"));
+        cfg.set(RECENT, "new.example:7788", "2");
+        assert!(!played_before(&mut cfg, "new.example:7788"), "a retry must not count as played on before");
+        assert!(played_before(&mut cfg, "OLD.example:7788"));
+        assert!(!played_before(&mut cfg, PLAYED_BEFORE_MADE));
+        // No history at all: nothing was played on before.
+        let mut empty = crate::ini::Ini::parse("");
+        assert!(!played_before(&mut empty, "a:1"));
+        empty.set(RECENT, "a:1", "1");
+        assert!(!played_before(&mut empty, "a:1"));
+    }
+
+    #[test]
+    fn the_footer_says_each_client_file_in_a_word() {
+        assert_eq!(client_part("ready", true), "ready");
+        assert_eq!(client_part("installed", true), "ready");
+        assert_eq!(client_part("other version", true), "other");
+        assert_eq!(client_part("not from this release", false), "changed");
+        assert_eq!(client_part("missing", true), "missing");
+        assert_eq!(client_part("missing", false), "absent");
+    }
+
+    #[test]
     fn only_listed_links_open() {
         assert_eq!(link_url("discord"), Some("https://discord.gg/PAAVfqVw6M"));
         assert_eq!(link_url("fluxer"), Some("https://fluxer.gg/d1mOVKb1"));
@@ -3004,7 +3357,7 @@ mod tests {
         let (c, bad) = host_cfg_from(m, HostCfg::new("x"));
         assert!(bad.is_empty(), "{bad:?}");
         assert_eq!((c.tick_hz, c.range), (30, 600));
-        let (_, bad) = host_cfg_from(&m.replace("\"30\"", "\"90\""), HostCfg::new("x"));
+        let (_, bad) = host_cfg_from(&m.replace("\"30\"", "\"200\""), HostCfg::new("x"));
         assert!(bad.iter().any(|b| b.starts_with("Tick rate")), "{bad:?}");
     }
 
@@ -3021,6 +3374,10 @@ mod tests {
         assert_eq!(check_setting("news", "on"), Ok(None));
         assert_eq!(check_setting("news", "off"), Ok(Some("off".into())));
         assert!(check_setting("news", "sometimes").is_err());
+        assert_eq!(check_setting("discord", "on"), Ok(None));
+        assert_eq!(check_setting("discord", "private"), Ok(Some("private".into())));
+        assert_eq!(check_setting("discord", "off"), Ok(Some("off".into())));
+        assert!(check_setting("discord", "loud").is_err());
         assert_eq!(check_setting("auto_update", "auto"), Ok(None));
         assert_eq!(check_setting("auto_update", "off"), Ok(Some("off".into())));
         assert!(check_setting("auto_update", "sometimes").is_err());
@@ -3041,6 +3398,15 @@ mod tests {
         assert_eq!(check_game_setting("voice_input_device", mic), Ok(mic.into()));
         assert_eq!(check_game_setting("voice_output_device", ""), Ok("".into()));
         assert!(check_game_setting("voice_input_device", "a\nb").is_err());
+        assert_eq!(check_game_setting("trace", ""), Ok("".into()));
+        assert_eq!(check_game_setting("trace", "1"), Ok("1".into()));
+        assert!(check_game_setting("trace_legacy_log", "").is_err());
+        assert_eq!(check_game_setting("native_tags", "1").unwrap(), "1");
+        assert!(check_game_setting("native_tags", "yes").is_err());
+        assert_eq!(check_game_setting("trace_level", "debug"), Ok("debug".into()));
+        assert!(check_game_setting("trace_level", "all").is_err());
+        assert_eq!(check_game_setting("trace_snapshot_hz", "5"), Ok("5".into()));
+        assert!(check_game_setting("trace_snapshot_hz", "50").is_err());
         assert!(GAME_SETTINGS.iter().all(|(k, d)| check_game_setting(k, d).is_ok()));
     }
 

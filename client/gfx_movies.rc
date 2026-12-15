@@ -1,0 +1,3 @@
+// Scaleform movies shown through the game's own interface (gfx.h).
+// 120: the name tags, ReVIved-MP's tags.gfx (client/gfx/README.md).
+120 RCDATA "gfx/tags.gfx"

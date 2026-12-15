@@ -8,6 +8,8 @@
 
 #include "nui.h"
 
+#include "gamewindow.h"
+
 #include <algorithm>
 #include <cstring>
 #include <set>
@@ -83,27 +85,7 @@ void compact(std::string& buf, size_t& off) {
     }
 }
 
-// The game's window: the largest visible one of this process (as ui.h finds it).
-BOOL CALLBACK findGame(HWND w, LPARAM best) {
-    DWORD pid = 0;
-    GetWindowThreadProcessId(w, &pid);
-    if (pid != GetCurrentProcessId() || !IsWindowVisible(w)) return TRUE;
-    wchar_t cls[64] = {};
-    GetClassNameW(w, cls, 64);
-    if (wcscmp(cls, L"ViceHookOverlay") == 0 || wcscmp(cls, L"ConsoleWindowClass") == 0) return TRUE;
-    RECT r;
-    GetClientRect(w, &r);
-    auto* b = reinterpret_cast<std::pair<HWND, long>*>(best);
-    long area = (r.right - r.left) * (r.bottom - r.top);
-    if (area > b->second) *b = {w, area};
-    return TRUE;
-}
-
-HWND findGameHwnd() {
-    std::pair<HWND, long> best{nullptr, 0};
-    EnumWindows(findGame, reinterpret_cast<LPARAM>(&best));
-    return best.first;
-}
+HWND findGameHwnd() { return gamewindow::find(); }
 
 bool keepInputOf(const std::string& res) {
     auto it = g_keepInputByRes.find(res);

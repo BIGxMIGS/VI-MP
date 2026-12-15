@@ -61,12 +61,8 @@
 # Weapons dropped by players lie on the ground for everyone and the first to pick one up gets it: on or off.
 # Default: on.
 #set vimp_weapon_drops "on"
-# A chat line to everyone when a player dies: "Ana killed Beto" (the last player whose hit reached them, within
-# 10 s), "Ana ran over Beto" (with their car), or "Beto died" (anything else). Default: on.
-#set vimp_death_messages "on"
-# Players may type /passive, /pvp and /team: on or off. Default: on. Off: the rule stays what vimp_pvp says,
-# and a resource may register commands of those names.
-#set vimp_pvp_commands "on"
+# Who dies ("Ana killed Beto") and who joins or leaves are chat lines of the chat resource; /passive, /pvp and
+# /team are the pvp resource's. Take the resource out of the ensure list below to have none.
 # Keep the players' game logs (vimp.log), sent by their games while they play here, to find what went wrong:
 # client-logs/<UTC date>/<UTC time>-<name>-id<id>.log, one file per visit. Each player is told so in the chat.
 # Limits: 50 MB a file, 2000 MB in all. Default: off.
@@ -108,8 +104,9 @@
 #set vimp_weather_cycle 30
 #set vimp_weather_random "on"
 #set vimp_weather_blend 30
-# Where freeroam players start: x,y,z or x,y,z,heading. Default: the game's own start.
-#set vimp_spawn "0.0,0.0,0.0,0.0"
+# Where freeroam players start: x,y,z or x,y,z,heading. Without it, where the game puts them (a new game: its
+# prologue's place). A beach in Vice City:
+set vimp_spawn "-2283.9,-5936.5,2.9,0"
 # Metres within which players see each other. 50 to 1000. Default: 300.
 #set vimp_range 300
 # How poses and events go on: instant (as they come, the least delay) or tick (with the next snapshot, up to
@@ -149,6 +146,15 @@
 # Where the resources keep their data (server KVP, VimpDbQuery, the oxmysql resource): an SQLite file, beside this
 # file unless a full path is given; off: in memory, nothing kept past the run. Default: vimp.db.
 #set vimp_db "vimp.db"
+# A resource's SQL may not open or write other files (ATTACH, VACUUM), use PRAGMAs but to read a table's shape, read
+# other resources' KVP, or stack statements but for a schema, so a query built from a player's text cannot do more
+# than that query. 0: all allowed, for a resource that needs it. Default: 1.
+#set vimp_db_strict 1
+# Per-server keys (docs/SERVER-KEYS.md): a player whose game says a key of its own for this server keeps their
+# license, and their license then comes in only with that key, so a key taken from another server is of no use
+# here. The links are kept in server-keys.txt beside this file. 0: the key is not read, as on an older server.
+# Default: 1.
+#set vimp_server_keys 1
 # The least VI:MP version a player's game may have to join: server (this server's own version), off (any), or a
 # version like 0.2.9-beta.2. Games before 0.2.9-beta.2 say no version, and count as older. Default: server.
 #set vimp_min_client_version "server"
@@ -226,8 +232,17 @@
 # "[category]" folders may group them. `stop <name>` here removes one from the list.
 ensure sessionmanager
 ensure spawnmanager
+# Where players start, which body they get and respawn after dying: its config.lua (off until you fill it in).
+ensure basic-gamemode
 ensure hardcap
+# The optional parts of VI:MP: each is on for every player while its resource runs, and off for everyone
+# without it (the server decides; no player setting brings one back).
+ensure chat
+ensure playerlist
+ensure playernames
 ensure playerblips
+# /passive, /pvp and /team for the players.
+ensure pvp
 ensure admin
 #ensure hello
 

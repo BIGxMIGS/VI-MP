@@ -4,6 +4,10 @@
 server=127.0.0.1:7788
 ; Your name over your head in the others' games. Default: this PC's name.
 name=
+; server_keys=1 (default): every server gets a key of its own, made from a secret that never leaves this PC
+; (%LOCALAPPDATA%\VIMP\server-keys.key), so a server cannot use what it gets to be you on another one. Servers you
+; played on before keep your license. 0: the same key to every server, as before (docs/SERVER-KEYS.md).
+server_keys=1
 ; conn_lost_after: seconds with nothing from the server before a box says the connection is lost and counts down
 ; conn_lost_countdown seconds; anything from the server takes it away (you are let back in by yourself). At 0 you
 ; leave: the other players go and the badge says "Disconnected" (join again from the launcher). conn_lost_quit=1: the
@@ -18,8 +22,8 @@ model=auto
 fallback_model=32EDCFD0174003E8
 ; lead: walk orders aimed further ahead and a faster walk animation while behind (best in the game autotest: 1.0 m avg, never placed). blend: also a velocity (broke the gait in game). task: walk orders only. set: placed every frame.
 move=lead
-; Name tags over remote players (1/0) and how high above their position.
-tags=1
+; How high above a remote player's position their name tag is drawn (the server's playernames resource turns the
+; tags on for everyone; there is no switch here).
 tag_height=1.0
 ; How far behind real time remote players are shown, to smooth them out (with adaptive_delay: the least). 70 since
 ; 0.2.7-beta.5, with servers that send poses on as they come (vimp_relay instant); 120 before.
@@ -140,17 +144,30 @@ debug_key=F11
 ; (hash and text) of every game prompt you come near, once each: the hashes UiPromptSetText takes
 prompt_debug=0
 
+; Trace channel (docs/TRACE.md): one JSONL file for logs, dev samples and sync snapshots.
+; trace=1 by default when dev=1. trace_legacy_log=1 mirrors human lines into vimp.log as before.
+; trace_snapshot_hz: sync.snapshot events per second (default 2 when debug=1, else 0).
+; trace_csv=1: also write legacy CSV sidecars (default 1 when vista=1). With trace on, poses and vista rows
+; always go into the JSONL even when trace_csv=0.
+; trace=1
+; trace_legacy_log=1
+; trace_level=info
+; trace_snapshot_hz=2
+; trace_csv=0
+
 ; Interface (client\ui.h). Name tags show up to tag_range metres away, smaller and fainter further off.
 tag_range=150
 ; Name tag timing in ms (-200 to 200). Turning the camera, tags that trail their players need more, tags that
 ; run ahead less; 0 draws them with the camera as the game reports it. The settings menu changes it live.
 tag_lead_ms=33
-; The player list, top right (1/0), and the key that shows and hides it.
-players_list=1
+; native_tags=1 (a test; also in the launcher's settings, under Advanced, and in the F2 menu): the name tags are drawn
+; by the game's own interface, inside its picture (client\gfx.h, docs\ENGINE-ADDRESSES.md): name and distance, in
+; the player's colour. Game build 1.0.2.1 only: on any other, or if anything does not match, the usual tags are
+; drawn and vimp.log says why ("native tags:").
+native_tags=0
+; The key that shows and hides the player list, top right (the list is there while the server runs its playerlist
+; resource).
 players_key=F3
-; Corner notices when the connection drops or comes back, and for /car and dropped weapons (1/0). Who joins and
-; who leaves the server is in the chat; a player going out of range is still in the list, as far.
-notices=1
 ; Everything bigger or smaller (0.5 to 3).
 ui_scale=1
 ; The settings menu (a letter or F1-F24). It and the launcher's Settings write the keys above and below here,
@@ -164,9 +181,12 @@ menu_key=F2
 freeroam=0
 ; freeroam_spawn=x,y,z,heading: start here instead of where the server says
 freeroam_spawn=
-; freeroam_kill=hash,hash: script threads (hex, as vimp.log lists them) to end whenever they run.
-; F024C932 is the prologue, which a new game (vimp play with no save) starts.
-freeroam_kill=F024C932
+; freeroam_kill=hash,hash: more script threads to end (hex, as vimp.log lists them). The story's own are always
+; ended: F024C932, the prologue a new game starts, and 02FF4AE9, the story's script of a game past it (a save).
+freeroam_kill=
+; freeroam_blips=1: the story's mission icons are hidden on the map and the minimap, and a mission's script that
+; starts when you walk up to where one was is ended. 0: icons and missions left as the save has them.
+freeroam_blips=1
 ; freeroam_kill_ms: how often those are looked for. 0: every frame, so the story's script never gets to run
 ; (it took the player's tasks away: getting into a car was cancelled); 1000: once a second, as before 0.2.7.
 freeroam_kill_ms=0
@@ -261,8 +281,8 @@ car_spin_pull=4
 ; car_spin_write=1: also give the copy that spin as its angular velocity (SET_ENTITY_ANGULAR_VELOCITY), as 0.2.9-beta.4
 ; did. Off by default: while it was written on a copy nearby, players could not get out of their own cars.
 car_spin_write=0
-; Text chat (1/0) and the key that opens it: Enter (default), a letter, a digit or F1-F24.
-chat=1
+; The key that opens the text chat: Enter (default), a letter, a digit or F1-F24. The chat is there while the server
+; runs its chat resource: the server decides, there is no switch here.
 ; chat_font_warm=1: the font of what players type is loaded as you join a server, not in the frame the first line of
 ; chat is drawn (that frame stood still 549 ms in a test). 0: as before. [ui: chat font loaded ahead in N ms]
 chat_font_warm=1
@@ -312,7 +332,10 @@ enter_lock_door=1
 enter_keep=1
 leave_flags=1
 ; Jumps: rising faster than jump_vz m/s on foot counts as a jump too (IS_PED_JUMPING misses some; 0: only it).
-; jump_mode=15: a remote jumps with TASK_JUMP and is left alone jump_hold_ms. [jump:] [jump test:]
+; jump_mode=18 (default): a remote jumps with TASK_JUMP and is left alone jump_hold_ms; with no jump animation after
+; 400 ms it follows its player's height instead (16: after 150 ms; 5: only the height, the old default; 15: only
+; TASK_JUMP). A copy standing still seldom takes TASK_JUMP (1 of 3 in game): it rises without the animation.
+; The server can set it for everyone (vimp_jump_style). [jump:] [jump test:]
 jump_vz=2.5
 jump_hold_ms=800
 ; Stances of remote players, off by default: stance_sync=1 turns on all three, or each on its own:
@@ -419,6 +442,23 @@ weapon_give=1
 ; with the inner steps of the game's own give-weapon function (from elaaabozak's VI-MP and nanoeray's trainer; only
 ; when those functions are what our dump has). 0: only the first way.
 weapon_give_internal=1
+
+; What a player carries and does with their hands (gearsync.h, ported from gecko-vimp). Off until tested in game.
+; loadout_sync=1: every weapon you carry is read from your inventory every 2 s and sent when the set changes; another
+; player's copy here is given the ones it lacks (one every 200 ms, none put in its hand: that stays weapon_give's).
+; Needs weapon_give=1. body_weapons=1 (with it): the places on the body a carried weapon sits are shown on the copy,
+; so a rifle on the back is seen; 0: given, not shown. [gear:]
+loadout_sync=0
+body_weapons=1
+; gadget_sync=1: binoculars at the eyes go as aiming (the copy raises them), a lit flashlight is lit on the copy, and
+; the fishing rod's stage is set on a copy that runs the rod's item interaction. The gadget itself is given by
+; weapon_give. [gear:]
+gadget_sync=0
+; point_sync=1: hold point_key on foot (not in chat, a menu or a vehicle, not aiming) and your character points where
+; the camera looks, with the game's own gesture; the others see their copy of you point there. point_key: none turns
+; it off. [gear:]
+point_sync=0
+point_key=B
 
 ; outfit_sync=1: what you wear is read once a second and sent when it changes; another player's copy here is dressed
 ; in theirs (the game's own outfit commands, checked against the dump first), one copy at a time, read back and dressed
@@ -528,11 +568,7 @@ respawn_ms=400
 ; the same. 0: the copy gets their own health, as before. [death: ... copy_health_floor]
 copy_health_floor=100
 
-; player_blips=1: every other player near enough to have a copy here (vimp_range, 300 m by default) has a blip on the
-; minimap and the pause map, on their copy (it follows them and goes when they leave). The blip has no name (this game
-; names blips after its own players only); the tag over the copy does. The playerblips resource adds none while this
-; is on. 0: none of our own (the playerblips resource, if the server runs it, adds them). [blips:]
-player_blips=1
+; Player blips (minimap and pause map) are on while the server runs its playerblips resource: no switch here. [blips:]
 
 ; Your own resources from resources.vimp.app (docs/RESOURCES.md, "Your own pages and theme"). The launcher says
 ; where it installs them (VIMP_PERSONAL_DIR); personal_dir= points at another folder. personal_pages=0: none of your

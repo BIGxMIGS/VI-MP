@@ -278,12 +278,29 @@ impl Runtime {
     /// launcher-config.json, else `<sub>` beside that file) when it exists: where VODKA players' saves,
     /// settings.ini and shader caches really are.
     fn vodka_launcher_dir(&self, key: &str, sub: &str) -> Option<PathBuf> {
+        let home = self.vodka_launcher_home()?;
+        let text = std::fs::read_to_string(home.join("launcher-config.json")).unwrap_or_default();
+        json_string(&text, key).map(PathBuf::from).filter(|p| p.is_dir()).or_else(|| Some(home.join(sub)).filter(|p| p.is_dir()))
+    }
+
+    /// %APPDATA%\app.skuza.vodka, for VODKA only.
+    fn vodka_launcher_home(&self) -> Option<PathBuf> {
         if self.variant() != "vodka" {
             return None;
         }
-        let home = PathBuf::from(std::env::var_os("APPDATA")?).join("app.skuza.vodka");
-        let text = std::fs::read_to_string(home.join("launcher-config.json")).unwrap_or_default();
-        json_string(&text, key).map(PathBuf::from).filter(|p| p.is_dir()).or_else(|| Some(home.join(sub)).filter(|p| p.is_dir()))
+        Some(PathBuf::from(std::env::var_os("APPDATA")?).join("app.skuza.vodka"))
+    }
+
+    /// What the player chose in the layer's own launcher that its launcher hands to the program at each start,
+    /// not through settings.ini: VODKA's launcher keeps the output resolution and the console profile in
+    /// launcher-config.json (`launch.resolution`, `launch.console`) and passes them as `LARP_RESOLUTION` and
+    /// `--console`. Started by VI:MP, the program never sees them and falls back to the title's saved output
+    /// size (3840x2160 on Series X), so VI:MP passes them the same way. Empty for every other layer.
+    pub fn launcher_choices(&self) -> LauncherChoices {
+        self.vodka_launcher_home()
+            .and_then(|home| std::fs::read_to_string(home.join("launcher-config.json")).ok())
+            .map(|text| LauncherChoices::from_vodka(&text))
+            .unwrap_or_default()
     }
 
     /// Where the layer keeps its saves and settings when nothing says otherwise.
@@ -387,6 +404,82 @@ pub fn split_command(s: &str) -> Vec<String> {
     words
 }
 
+/// The game's own switch that skips the startup logos and intro movies (what larp's `series-x.cmd` and VODKA's
+/// launcher pass). The game only looks at its first argument, so it must come right after `--`.
+pub const SKIP_INTRO: &str = "-skipToIIS";
+
+/// `extra` (more arguments for the layer's `run`) with `-skipToIIS` as the game's first argument: larp and its
+/// forks hand what follows `--` to the game. Kept as it is when it is already there.
+pub fn with_skip_intro(mut extra: Vec<String>) -> Vec<String> {
+    match extra.iter().position(|a| a == "--") {
+        Some(d) if extra.get(d + 1).is_some_and(|a| a == SKIP_INTRO) => {}
+        Some(d) => extra.insert(d + 1, SKIP_INTRO.into()),
+        None => extra.extend(["--".into(), SKIP_INTRO.into()]),
+    }
+    extra
+}
+
+/// See [`Runtime::launcher_choices`].
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct LauncherChoices {
+    /// `WIDTHxHEIGHT`, as the layer reads it in `<PREFIX>RESOLUTION`; None for the launcher's "Default".
+    pub resolution: Option<String>,
+    /// "s" or "x".
+    pub console: Option<String>,
+    /// `launch.vsync`: on is `<PREFIX>VSYNC=1`, as VODKA's launcher passes it.
+    pub vsync: Option<bool>,
+    /// `launch.allowTearing`: off is `<PREFIX>NO_TEARING=1`.
+    pub allow_tearing: Option<bool>,
+}
+
+impl LauncherChoices {
+    fn from_vodka(text: &str) -> Self {
+        // Only the "launch" object: "paths" holds no such keys today, but a key of the same name elsewhere must
+        // not be taken for it.
+        let launch = text.find("\"launch\"").map(|at| &text[at..]).unwrap_or("");
+        let resolution = json_string(launch, "resolution").map(|r| r.trim().to_ascii_lowercase()).filter(|r| {
+            r.split_once('x').is_some_and(|(w, h)| {
+                !w.is_empty() && !h.is_empty() && w.bytes().all(|b| b.is_ascii_digit()) && h.bytes().all(|b| b.is_ascii_digit())
+            })
+        });
+        let console = json_string(launch, "console").and_then(|c| match c.trim().to_ascii_lowercase().as_str() {
+            "series-s" | "s" => Some("s".to_string()),
+            "series-x" | "x" => Some("x".to_string()),
+            _ => None,
+        });
+        LauncherChoices { resolution, console, vsync: json_bool(launch, "vsync"), allow_tearing: json_bool(launch, "allowTearing") }
+    }
+
+    /// The layer variables (by their common names) these choices become, as VODKA's launcher sets them: only the
+    /// ones it sets, so the layer's default stays for the rest.
+    pub fn vars(&self) -> Vec<(&'static str, String)> {
+        let mut v = Vec::new();
+        if let Some(r) = &self.resolution {
+            v.push(("RESOLUTION", r.clone()));
+        }
+        if self.vsync == Some(true) {
+            v.push(("VSYNC", "1".to_string()));
+        }
+        if self.allow_tearing == Some(false) {
+            v.push(("NO_TEARING", "1".to_string()));
+        }
+        v
+    }
+}
+
+/// The first `"key": true|false` in a JSON text.
+fn json_bool(text: &str, key: &str) -> Option<bool> {
+    let at = text.find(&format!("\"{key}\""))? + key.len() + 2;
+    let rest = text[at..].trim_start().strip_prefix(':')?.trim_start();
+    if rest.starts_with("true") {
+        Some(true)
+    } else if rest.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// The first `"key": "value"` string in a JSON text, unescaped (enough for a path in a launcher's config).
 fn json_string(text: &str, key: &str) -> Option<String> {
     let at = text.find(&format!("\"{key}\""))? + key.len() + 2;
@@ -416,6 +509,25 @@ mod tests {
         assert_eq!(json_string(t, "dataDir").as_deref(), Some(r"C:\Users\x\AppData\Roaming\app.skuza.vodka\data"));
         assert_eq!(json_string(t, "bindings"), None);
         assert_eq!(json_string(t, "cacheDir"), None);
+    }
+
+    #[test]
+    fn reads_vodka_launch_choices() {
+        let t = r#"{ "paths": { "dataDir": "C:\\d" }, "launch": { "console": "series-s", "resolution": "1920x1080", "skipIntro": true } }"#;
+        let c = LauncherChoices::from_vodka(t);
+        assert_eq!(c.resolution.as_deref(), Some("1920x1080"));
+        assert_eq!(c.console.as_deref(), Some("s"));
+        assert_eq!((c.vsync, c.allow_tearing), (None, None));
+        assert_eq!(c.vars(), vec![("RESOLUTION", "1920x1080".to_string())]);
+        let t = r#"{ "launch": { "console": "series-x", "resolution": "default", "allowTearing": false, "vsync": true } }"#;
+        let c = LauncherChoices::from_vodka(t);
+        assert_eq!((c.resolution.as_deref(), c.console.as_deref()), (None, Some("x")));
+        assert_eq!(c.vars(), vec![("VSYNC", "1".to_string()), ("NO_TEARING", "1".to_string())]);
+        let c = LauncherChoices::from_vodka(r#"{ "launch": { "allowTearing": true, "vsync": false } }"#);
+        assert_eq!((c.vsync, c.allow_tearing), (Some(false), Some(true)));
+        assert!(c.vars().is_empty());
+        assert_eq!(LauncherChoices::from_vodka(r#"{ "launch": { "resolution": "" } }"#), LauncherChoices::default());
+        assert_eq!(LauncherChoices::from_vodka("not json"), LauncherChoices::default());
     }
 
     fn tmp(tag: &str) -> PathBuf {
@@ -535,6 +647,15 @@ mod tests {
         assert_eq!(exe, PathBuf::from("C:\\My Layer\\x.exe"));
         assert_eq!(args, "go C:\\G\\g.exe --fast");
         assert_eq!(split_command("a \"b c\" \"\" d"), vec!["a", "b c", "", "d"]);
+    }
+
+    #[test]
+    fn skip_intro_is_the_games_first_argument() {
+        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(with_skip_intro(Vec::new()), v(&["--", "-skipToIIS"]));
+        assert_eq!(with_skip_intro(v(&["--stream-budget", "4096"])), v(&["--stream-budget", "4096", "--", "-skipToIIS"]));
+        assert_eq!(with_skip_intro(v(&["--", "-foo"])), v(&["--", "-skipToIIS", "-foo"]));
+        assert_eq!(with_skip_intro(v(&["--", "-skipToIIS"])), v(&["--", "-skipToIIS"]));
     }
 
     #[test]

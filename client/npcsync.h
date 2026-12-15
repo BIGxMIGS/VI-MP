@@ -4,14 +4,14 @@
 // nobody but each player's leftovers: 22 to 39 people within 150 m on 2026-12-12) and no two saw the same. FiveM
 // (OneSync) does it with GTA Online's own network objects, which this game does not give us; the idea is the same:
 // - Whose game makes a person drives it: it CLAIMs an ENTITY_PED entity for it, sends its model (APPEARANCE), its
-//   pose (MOVE, npc_rate a second) and its death (HEALTH), and GONE when its game removes it or it is left behind.
+//   pose (MOVE, npc_rate a second, or the server's vimp_npc_rate) and its death (HEALTH), and GONE when its game removes it or it is left behind.
 // - Everyone else makes a copy (a mission entity, as a player's copy) and drives it with the same follow and gait
 //   code as a player's copy. The server passes it to whoever is in range, as any entity.
 // - Only with a server that answers blob HELLO_NPCS (vimp_npc_sync on, the default in 0.2.8+): an older server, or
 //   npc_sync=0, keeps the people to each game, as before.
 // What is shared: the people on foot within npc_radius (120 m) of us, the nearest npc_max (24, and no more than the
 // server allows) of them; not players, not our or anyone's copies, not people a script made (mission entities),
-// not people in a vehicle (their cars are not shared). With players_only=1 the game makes people again
+// not people in a vehicle (npc_in_vehicles=1: those in a car the others see too, ours or shared traffic). With players_only=1 the game makes people again
 // (npc_density of its usual number, so two players together do not see twice as many), and world_sweep deletes the
 // people within npc_radius that are not shared once we share all we may (clearworld.h): near us, everyone sees the
 // same people. Further off, a game's own people stay its own (the game culls them anyway).
@@ -47,6 +47,7 @@ struct Mine {
     bool modelSent = false, deadSent = false;
     float prev[3] = {};
     uint64_t prevT = 0, lastMove = 0, claimedAt = 0;
+    double nextMove = 0;  // when its next pose goes (syncrates::due)
     int sentHealth = INT32_MIN;  // the HEALTH node last sent
     uint64_t healthAt = 0;
     uint16_t version[16] = {};   // each node's own version: our health traffic does not move pushNode's one counter
@@ -235,6 +236,18 @@ inline bool guardedVehOfPed(Ped ref, Vehicle& v) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
+// In a vehicle the others do not see (npc_in_vehicles off: any vehicle): not shared, as its copy would ride the
+// air where the others have no car.
+inline bool ridesUnshared(Ped ref) {
+    if (!PED::IS_PED_IN_ANY_VEHICLE(ref, FALSE, FALSE, FALSE)) return false;
+    if (!g_cfg.npcInVehicles) return true;
+    Vehicle v;
+    if (!guardedVehOfPed(ref, v)) return true;
+    bool shared = false;
+    sharedVehicleNet(v, shared);
+    return !shared;
+}
+
 inline bool guardedPedShooting(Ped ref, bool& shooting) {
     __try {
         shooting = vh::invoke<BOOL>(0x32F80E5ECB9E97D7ull, ref) != 0;  // IS_PED_SHOOTING
@@ -322,7 +335,7 @@ void scan(Ped me, uint64_t now) {
         bool same = resolveEntity(&m.ref) == m.ptr && ENTITY::DOES_ENTITY_EXIST(m.ref);
         bool inReach = same && population::entityPos(m.ptr, x, y, z) &&
                     (x - at.x) * (x - at.x) + (y - at.y) * (y - at.y) + (z - at.z) * (z - at.z) <= out2;
-        bool inCar = same && !g_cfg.npcInVehicles && PED::IS_PED_IN_ANY_VEHICLE(m.ref, FALSE, FALSE, FALSE);
+        bool inCar = same && ridesUnshared(m.ref);
         // A CLAIM the server never answered (past its limit, say): its place is freed.
         bool unanswered = !m.net && now - m.claimedAt > 10000;
         if (unanswered && g.unanswered++ < 3) logf("npcs: a person's CLAIM got no answer in 10 s: dropped");
@@ -355,7 +368,7 @@ void scan(Ped me, uint64_t now) {
         if (!clearworld::refOf(p, ref)) continue;
         bool mission = false, player = false;
         if (!guardedMission(ref, mission, player) || mission || player ||
-            (!g_cfg.npcInVehicles && PED::IS_PED_IN_ANY_VEHICLE(ref, FALSE, FALSE, FALSE)) ||
+            ridesUnshared(ref) ||
             ENTITY::IS_ENTITY_DEAD(ref)) {
             g.notOurs[p] = now + 5000;
             continue;
@@ -435,10 +448,12 @@ void step(Ped me, uint64_t now) {
     }
     copiesReact(now);
     unshield(now, false);
-    uint64_t every = static_cast<uint64_t>(1000 / std::max(1, g_cfg.npcRate));
+    // npc_rate a second: the server's (vimp_npc_rate, vimp_sync_hz), else vimp.ini's.
+    double every = g_rates.everyMs(syncrates::kNpc, std::max(1, g_cfg.npcRate));
     for (auto& [local, m] : g.mine) {
-        if (!m.net || now - m.lastMove < every) continue;
+        if (!m.net || now < m.nextMove) continue;
         if (!ENTITY::DOES_ENTITY_EXIST(m.ref)) continue;  // the next scan drops it
+        syncrates::due(m.nextMove, now, every);
         m.lastMove = now;
         if (!m.modelSent) {
             std::vector<uint8_t> d(16, 0);
@@ -493,10 +508,17 @@ void step(Ped me, uint64_t now) {
             uint16_t vnet = 0;
             int8_t seat = -1;
             if (PED::IS_PED_IN_ANY_VEHICLE(m.ref, FALSE, FALSE, FALSE)) {
+                // Its car: a player's, shared traffic or a remote's copy (0 while its CLAIM has no answer), and the
+                // seat it sits in (it was always sent as the driver).
                 Vehicle v;
-                if (guardedVehOfPed(m.ref, v)) {
-                    for (auto& [loc, mv] : g_myVehicles)
-                        if (mv.net && mv.veh == v) { vnet = mv.net; break; }
+                bool shared = false;
+                if (guardedVehOfPed(m.ref, v)) vnet = sharedVehicleNet(v, shared);
+                if (vnet) {
+                    for (int s = -1; s < 15; ++s)
+                        if (pedInSeat(v, s) == m.ref) {
+                            seat = static_cast<int8_t>(s);
+                            break;
+                        }
                 }
             }
             if (vnet != m.sentVehNet || seat != m.sentSeat) {

@@ -138,6 +138,12 @@ impl Manager {
         self.started.iter().map(|r| r.name.clone()).collect()
     }
 
+    /// The optional parts the started resources turn on: by a resource's name or its manifest's `provide`.
+    pub fn features(&self) -> crate::features::Features {
+        let provided: Vec<String> = self.started.iter().flat_map(|r| r.manifest.all(&["provide", "provides"])).collect();
+        crate::features::Features::from_names(self.started.iter().map(|r| r.name.as_str()).chain(provided.iter().map(String::as_str)))
+    }
+
     /// Runs `start`, `stop`, `restart`, `ensure` or `refresh` (what `Out::Resource` asks for).
     /// The lines for the console. What the scripts asked for meanwhile stays in `rt` for the caller.
     pub fn run(&mut self, rt: &mut Runtime, core: &mut Core, verb: &str, name: Option<&str>) -> Vec<String> {

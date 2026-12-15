@@ -2,7 +2,8 @@
 // (vimp.exe with a WebView). Without a host (opened in a browser) it uses sample data, for design work.
 //
 // Contract with the host (docs/IDENTITY.md):
-//   host -> window:  window.vimp.state({ profile, game, client, vicehook, servers: [...] })
+//   host -> window:  window.vimp.state({ profile, game, client, vicehook, clientParts: [{ name, state }], servers: [...] })
+//                    clientParts: vimp.asi, ViceHook, loader as ready|missing|other|changed|absent (the footer's word)
 //                    window.vimp.server({ id, ...fields })        one server that changed (ping, players)
 //                    window.vimp.notice({ kind: 'ok'|'bad'|'info', text })   a short notice, bottom left
 //   window -> host:  { cmd: 'play', id } | { cmd: 'direct', addr } | { cmd: 'fav', id, on, name }
@@ -25,13 +26,17 @@
 //   vimp:// links:   window.vimp.link({ addr }) a link named that server (cli/src/link.rs): a public server with no
 //                    password, room and the same version is joined at once; any other is shown with its Connect button.
 //                    The page answers { cmd: 'link_seen' }; the host repeats it until then
-//                    { cmd: 'refresh' } | { cmd: 'ready' } | { cmd: 'settings', language, name, larp, runtime, game, auto_update, update_channel, <in-game keys> }
+//                    { cmd: 'refresh' } | { cmd: 'ready' } | { cmd: 'settings', language, name, larp, runtime, game, base_save, auto_update, update_channel, <in-game keys> }
 //                    { cmd: 'profile', name, remove } | { cmd: 'browse', what: 'larp'|'game'|'resources' }
 //   state.host: the Host server screen's server.cfg; state.hosting: the server this window runs (or null)
 //   host -> window:  window.vimp.picked({ what, path })   the file picked after 'browse'
 //   Microphone and speakers (Settings): { cmd: 'audio_devices' } -> window.vimp.audio({ inputs, outputs: [{ id, name, default }] })
 //                    { cmd: 'mic_test', on, input, output, monitor, gain } -> window.vimp.level(0..1) 25 times a second (-1: failed)
 //                    { cmd: 'sound_test', output }   a two-note chime on those speakers
+//   The game Connect started -> window.vimp.session({ stage, addr, name }) or (null) once it is gone.
+//                    stage: starting (it runs and is not on the server yet: Connect waits) | ingame (the server
+//                    lists the player) | running (it runs; the server does not say). A game that closes before
+//                    it got there comes as a `bad` notice.
 //   Updates (GitHub releases): { cmd: 'update_check' } | { cmd: 'update_install' } | { cmd: 'update_restart' }
 //                    | { cmd: 'update_resume' }   (a pinned version: the pin goes and updates are back on)
 //                    -> window.vimp.update({ status, current, latest, beta, page, notes, progress, error, mode, channel })
@@ -215,7 +220,7 @@
   const MINE = ['favorites', 'recent'];
   let savedSrc = null;
   try { savedSrc = localStorage.getItem('vimp.source'); } catch (_) { /* no storage */ }
-  const st = { servers: [], sel: null, view: 'all', src: SOURCES.some((x) => x[0] === savedSrc) ? savedSrc : null, filter: 'all', q: '', info: {}, update: null, updHidden: false, confirm: null, versions: null, verAsked: false, verPick: null, verConfirm: null, gone: { manual: new Set(), recent: new Set() }, join: null, joinTick: null, news: null, newsFresh: new Set() };
+  const st = { servers: [], sel: null, view: 'all', src: SOURCES.some((x) => x[0] === savedSrc) ? savedSrc : null, filter: 'all', q: '', info: {}, update: null, updHidden: false, confirm: null, versions: null, verAsked: false, verPick: null, verConfirm: null, gone: { manual: new Set(), recent: new Set() }, join: null, joinTick: null, session: null, news: null, newsFresh: new Set() };
   // The made-up steps of the join screen until the host says how far it is: join.step<n> and join.step<n>.sub.
   const JOIN_STEPS = [1, 2, 3, 4];
   const JOIN_PHASE = ['client', 'client', 'launch', 'network'];
@@ -356,6 +361,31 @@
   };
 
   const bannersAsked = new Set();
+  // The game Connect started, as the host follows it (window.vimp.session): starting (no second Connect until it
+  // is in or gone), ingame, running (it runs, and the server does not say whether the player got there).
+  const starting = () => !!st.session && st.session.stage === 'starting';
+  const playingOn = (s) => !!st.session && st.session.stage === 'ingame' && !!s && st.session.addr === s.addr;
+  // Connect: while the game starts it says so and waits, with a bar that moves; on the server you play on, "In game".
+  function connectButton(s, can) {
+    if (starting()) return `<div class="connect no busy" id="connect" title="${esc(t('session.starting.hint'))}"><span>${esc(t('session.starting.btn'))}</span></div>`;
+    if (playingOn(s)) return `<div class="connect no in" id="connect"><span>${esc(t('session.ingame.btn'))}</span></div>`;
+    return `<div class="connect ${can ? '' : 'no'}" id="connect"><span>${esc(t(!alive(s) ? 'detail.connect.noanswer' : can ? 'detail.connect' : 'detail.connect.full'))}</span><small>${can ? esc(t('key.enter')) : ''}</small></div>`;
+  }
+  // The footer's first words while a game of ours runs: what it is doing, and on which server.
+  function sessionFooter() {
+    const x = st.session;
+    if (!x || !['starting', 'ingame', 'running'].includes(x.stage)) return '';
+    const name = x.name || x.addr || '';
+    return `<span class="sess ${x.stage}" title="${esc(t(`session.${x.stage}.hint`))}"><i class="p"></i>${th(`session.${x.stage}`, { name })}</span>`;
+  }
+  // A Connect that must wait says why, once, instead of starting a second game.
+  const waitForGame = (s) => {
+    if (st.join && st.join.active && !st.join.error) return true;
+    if (!starting() && !playingOn(s)) return false;
+    window.vimp.notice({ kind: 'info', text: t(starting() ? 'session.starting.hint' : 'session.ingame.hint') });
+    return true;
+  };
+
   function drawDetail() {
     const s = st.servers.find((x) => x.id === st.sel);
     const d = $('#detail');
@@ -390,7 +420,7 @@
       </div>
       <div class="enter">
         ${s.locked && can ? `<label class="field pw"><input id="join-pw" type="password" placeholder="${esc(t('detail.password'))}" spellcheck="false"></label>` : ''}
-        <div class="connect ${can ? '' : 'no'}" id="connect"><span>${esc(t(!alive(s) ? 'detail.connect.noanswer' : can ? 'detail.connect' : 'detail.connect.full'))}</span><small>${can ? esc(t('key.enter')) : ''}</small></div>
+        ${connectButton(s, can)}
         <div class="btn2" id="copy">${esc(t('detail.copy'))}</div>
         ${inRecent() && s.recent ? `<div class="btn2 rm" id="rm-one" title="${esc(t('list.rm.recent'))}">${esc(t('detail.forget'))}</div>`
           : s.manual ? `<div class="btn2 rm" id="rm-one" title="${esc(t('detail.remove.title'))}">${esc(t('common.remove'))}</div>` : ''}
@@ -401,9 +431,11 @@
   // Functions, not lists: their labels follow the language.
   const OPTS = () => ({
     runtime: [['', t('opt.runtime.auto')], ['larp', t('opt.runtime.larp')], ['victory', t('opt.runtime.victory')], ['darner', 'Darner'], ['custom', t('opt.runtime.custom')]],
+    base_save: [['off', t('opt.base_save.off')], ['on', t('opt.base_save.on')]],
     auto_update: [['auto', t('opt.update.auto')], ['notify', t('opt.update.notify')], ['off', t('opt.update.off')]],
     update_channel: [['stable', t('opt.channel.stable')], ['beta', t('opt.channel.beta')]],
     news: [['on', t('opt.news.on')], ['off', t('opt.news.off')]],
+    discord: [['on', t('opt.discord.on')], ['private', t('opt.discord.private')], ['off', t('opt.discord.off')]],
     language: [['', t('opt.language.auto')], ...I18N.list.map((x) => [x.code, x.name])],
   });
   // In game (the client's vimp.ini; the game's F2 menu has the same rows and picks a change up while playing).
@@ -412,16 +444,21 @@
   const PCT = (vs) => vs.map((v) => [String(v), Math.round(v * 100) + '%']);
   const GAME = () => [
     ['debug', ONOFF()],
-    ['tags', ONOFF()],
     ['tag_range', [50, 100, 150, 250, 500].map((v) => [String(v), t('unit.m', { n: v })])],
-    ['players_list', ONOFF()],
-    ['notices', ONOFF()],
-    ['chat', ONOFF()],
     ['ui_scale', PCT([0.75, 0.9, 1, 1.1, 1.25, 1.5])],
     ['voice', ONOFF()],
     ['voice_mode', [['ptt', t('opt.voice.ptt')], ['open', t('opt.voice.open')]]],
     ['voice_volume', PCT([0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2])],
     ['mic_gain', PCT([0.5, 0.75, 1, 1.5, 2, 3])],
+  ];
+  // Advanced: the trace channel (docs/TRACE.md). '' is the client's default; read when the game starts.
+  const ADVANCED = () => [
+    ['trace', [['', t('opt.auto.dev')], ['1', t('opt.on')], ['0', t('opt.off')]]],
+    ['trace_level', ['error', 'warn', 'info', 'debug'].map((v) => [v, t(`opt.level.${v}`)])],
+    ['trace_snapshot_hz', [['', t('opt.auto.debug')], ...[0, 1, 2, 5, 10].map((v) => [String(v), v ? t('unit.hz', { n: v }) : t('opt.off')])]],
+    ['trace_legacy_log', ONOFF()],
+    ['trace_csv', [['', t('opt.auto.vista')], ['1', t('opt.on')], ['0', t('opt.off')]]],
+    ['native_tags', ONOFF()],
   ];
   const gamePick = (g, [k, opts]) => {
     const cur = g[k] ?? '', label = esc(t(`game.${k}`)), hint = `game.${k}.hint` in I18N.en ? esc(t(`game.${k}.hint`)) : '';
@@ -436,7 +473,7 @@
       <label class="field"><input id="s-${k}" value="${esc(v[k])}" spellcheck="false"></label>${browse ? `<div class="btn2" data-browse="${k}">${esc(t('common.browse'))}</div>` : '<span></span>'}
       ${hint ? `<div class="hint">${hint}</div>` : ''}</div>`;
     const pick = (k, label, hint) => `<div class="row"><label for="s-${k}">${label}</label>
-      <select id="s-${k}">${OPTS()[k].map(([val, l]) => `<option value="${val}" ${(v[k] || ({ auto_update: 'auto', update_channel: 'stable', news: 'on' }[k] || '')) === val ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><span></span>
+      <select id="s-${k}">${OPTS()[k].map(([val, l]) => `<option value="${val}" ${(v[k] || ({ base_save: 'off', auto_update: 'auto', update_channel: 'stable', news: 'on', discord: 'on' }[k] || '')) === val ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><span></span>
       ${hint ? `<div class="hint">${hint}</div>` : ''}</div>`;
     // set.<key> is a row's label, set.<key>.hint the line under it.
     const lh = (k) => [esc(t(`set.${k}`)), `set.${k}.hint` in I18N.en ? esc(t(`set.${k}.hint`)) : ''];
@@ -444,15 +481,18 @@
       <div class="row"><label>${esc(t('set.setup'))}</label><span class="note">${esc(t('set.setup.hint'))}</span><div class="btn2" id="s-setup">${esc(t('set.setup.run'))}</div></div>
       <h2>${esc(t('set.h.language'))}</h2>${pick('language', ...lh('language'))}
       <h2>${esc(t('set.h.profile'))}</h2>${text('name', ...lh('name'))}
+      ${pick('discord', ...lh('discord'))}
       <h2>${esc(t('set.h.game'))}</h2>${text('larp', ...lh('larp'), true)}
       ${pick('runtime', ...lh('runtime'))}
       ${text('game', ...lh('game'), true)}
+      ${pick('base_save', ...lh('base_save'))}
       <h2>${esc(t('set.h.updates'))}</h2>${pick('auto_update', ...lh('auto_update'))}
       ${pick('update_channel', ...lh('update_channel'))}
       ${pick('news', ...lh('news'))}
       <div class="row"><label>${esc(t('set.version'))}</label><span class="note" id="upd-note">${esc(updNote())}</span><div class="btn2" id="upd-check2">${esc(t('set.version.check'))}</div></div>
       <div id="ver-row">${versionRow()}</div>
-      <h2>${esc(t('set.h.ingame'))}</h2>${v.ingame ? `<div class="hint">${esc(t('set.h.ingame.hint'))}</div>` + GAME().map((r) => gamePick(v.ingame, r)).join('') + audioRows(v.ingame) : `<div class="hint">${esc(t('set.h.ingame.none'))}</div>`}
+      <h2>${esc(t('set.h.ingame'))}</h2>${v.ingame ? `<div class="hint">${esc(t('set.h.ingame.hint'))}</div>` + GAME().map((r) => gamePick(v.ingame, r)).join('') + audioRows(v.ingame)
+        + `<h2>${esc(t('set.h.advanced'))}</h2><div class="hint">${esc(t('set.h.advanced.hint'))}</div>` + ADVANCED().map((r) => gamePick(v.ingame, r)).join('') :`<div class="hint">${esc(t('set.h.ingame.none'))}</div>`}
       <div class="save"><div class="connect" id="s-save"><span>${esc(t('common.save'))}</span></div></div>`;
   }
   // ---- microphone and speakers ----
@@ -492,7 +532,7 @@
 
   const saveSettings = () => {
     const m = { cmd: 'settings' };
-    ['language', 'name', 'larp', 'runtime', 'game', 'auto_update', 'update_channel', 'news'].forEach((k) => { m[k] = $(`#s-${k}`).value; });
+    ['language', 'name', 'larp', 'runtime', 'game', 'base_save', 'auto_update', 'update_channel', 'news', 'discord'].forEach((k) => { m[k] = $(`#s-${k}`).value; });
     document.querySelectorAll('[data-game]').forEach((el) => { m[el.id.slice(2)] = el.value; });
     send(m);
   };
@@ -948,11 +988,28 @@
     const i = st.info;
     $('#profile').textContent = i.profile || t('profile.player');
     $('#av').textContent = (i.profile || '?').trim().charAt(0).toUpperCase();
+    // One line: the game, the client in a word (the long lines in its tooltip), the version, the links and the
+    // fan notice. What does not fit ends in "…" and shows whole on hover.
     $('#footer').innerHTML = `
-      <span><i class="p" style="${i.game ? '' : 'background:var(--danger)'}"></i>${i.game ? th('foot.game', { game: i.game }) : t('foot.nogame', { setup: `<a class="upd" id="f-setup">${esc(t('foot.nogame.link'))}</a>` })}</span>
-      ${i.client ? `<span>${th('foot.client', { client: i.client })}</span>` : ''}${i.vicehook ? `<span ${/^missing:/.test(i.vicehook) ? 'style="color:var(--danger)"' : ''}>ViceHook <b>${esc(i.vicehook)}</b></span>` : ''}
+      ${sessionFooter()}<span class="game" title="${esc(i.game ? `${t('foot.game.title')}: ${i.game}` : t('foot.nogame.title'))}"><i class="p" style="${i.game ? '' : 'background:var(--danger)'}"></i>${i.game ? th('foot.game.short', { game: i.game }) : t('foot.nogame', { setup: `<a class="upd" id="f-setup">${esc(t('foot.nogame.link'))}</a>` })}</span>
+      ${clientFooter(i)}
       ${updFooter()}<span class="links">${LINKS.map(([k, label, addr]) => `<a data-open="${k}" title="${addr}">${label}</a>`).join('')}</span>
-      <span class="end">${esc(t('foot.fan'))}</span>`;
+      <span class="end" title="${esc(t('foot.fan'))}">${esc(t('foot.fan'))}</span>`;
+  }
+
+  // The client (vimp.asi, ViceHook and its loader) in one word, the worst of them: ready, installs or updates on
+  // Connect, or a problem in red. The host's long English lines are the tooltip. An older host sends no
+  // clientParts: its lines then show as before.
+  const CLIENT_ORDER = ['ready', 'other', 'missing', 'changed', 'absent'];
+  function clientFooter(i) {
+    const parts = Array.isArray(i.clientParts) ? i.clientParts : null;
+    if (!parts || !parts.length) {
+      return `${i.client ? `<span>${th('foot.client', { client: i.client })}</span>` : ''}${i.vicehook ? `<span ${/^missing:/.test(i.vicehook) ? 'style="color:var(--danger)"' : ''}>ViceHook <b>${esc(i.vicehook)}</b></span>` : ''}`;
+    }
+    const worst = parts.reduce((w, p) => (CLIENT_ORDER.indexOf(p.state) > CLIENT_ORDER.indexOf(w) ? p.state : w), 'ready');
+    const tip = [i.client, i.vicehook && `ViceHook ${i.vicehook}`].filter(Boolean).join('\n');
+    const bad = worst === 'changed' || worst === 'absent';
+    return `<span class="client${bad ? ' bad' : ''}" title="${esc(tip)}">${t(`foot.client.${CLIENT_ORDER.includes(worst) ? worst : 'other'}`)}</span>`;
   }
 
   // ---- updates ----
@@ -1130,12 +1187,13 @@
     }
     if (st.join) {
       st.join.progress = 1;
-      st.join.step = t('join.ingame'); st.join.phase = 'launch';
-      st.join.sub = t('join.ingame.sub');
+      st.join.step = t('join.started'); st.join.phase = 'launch';
+      st.join.sub = t('join.started.sub');
       st.join.log = [...(st.join.log || []), t('join.handoff')];
       drawJoin();
     }
-    setTimeout(() => { st.join = null; drawJoin(); }, 5000);
+    // The panel goes; the Connect button and the footer say the game is starting until it is in (st.session).
+    setTimeout(() => { st.join = null; drawJoin(); }, 3000);
   };
   const startJoin = (s) => {
     const res = (s.resources || []).filter(Boolean);
@@ -1174,7 +1232,7 @@
   };
   const connect = () => {
     const s = st.servers.find((x) => x.id === st.sel);
-    if (!s || !alive(s) || s.players >= s.slots) return;
+    if (!s || !alive(s) || s.players >= s.slots || waitForGame(s)) return;
     const pw = s.locked ? ($('#join-pw') || {}).value || '' : '';
     if (s.locked && !pw) { $('#join-pw').focus(); return window.vimp.notice({ kind: 'info', text: t('toast.password', { name: s.name }) }); }
     startJoin(s);
@@ -1241,7 +1299,7 @@
   };
   const direct = () => {
     const a = $('#direct').value.trim();
-    if (!a) return;
+    if (!a || waitForGame(null)) return;
     startJoin({ name: a, addr: a, resources: [] });
     send({ cmd: 'direct', addr: a, serverName: a });
   };
@@ -1290,7 +1348,7 @@
       if (tg.closest('#h-save')) return saveHost(false);
       if (tg.closest('#h-start')) return saveHost(true);
       if (tg.closest('#h-stop')) return send({ cmd: 'host_stop' });
-      if (tg.closest('#h-play')) { const h = st.info.hosting; return send({ cmd: 'play', id: `127.0.0.1:${h.port}`, password: f.password || '' }); }
+      if (tg.closest('#h-play')) { const h = st.info.hosting; if (waitForGame(null)) return; return send({ cmd: 'play', id: `127.0.0.1:${h.port}`, password: f.password || '' }); }
       if (tg.closest('#h-showpw')) { const i = $('#h-password'); i.type = i.type === 'password' ? 'text' : 'password'; tg.closest('#h-showpw').textContent = t(i.type === 'password' ? 'host.password.show' : 'host.password.hide'); return; }
       if (tg.closest('#h-adv')) { readHost(); f.errors = {}; f.advOpen = st.advOpen = !f.advOpen; return drawHost(); }
       if (tg.closest('#h-advreset')) { const a = f.advanced || { tickHz: [10, 20, 30], range: [50, 300, 1000] }; $('#h-hz').value = a.tickHz[1]; $('#h-range').value = a.range[1]; return; }
@@ -1466,6 +1524,11 @@
       if (p.what === 'resources') { const i = $('#h-res'); if (i) { i.value = p.path; st.hf.resources = p.path; } return; }
       const i = $(`#s-${p.what}`); if (i) i.value = p.path;
     },
+    // The game Connect started: { stage: starting|ingame|running, addr, name }, or null once it is gone.
+    session(x) {
+      st.session = x && x.stage ? x : null;
+      drawDetail(); drawFooter();
+    },
     join(j) {
       if (!st.join) return;
       if (j.active === false) return endJoin();
@@ -1590,8 +1653,10 @@
     const d = st.sample;
     // ?setup: a first run, with the quick setup.
     if (st.sampleSetup == null) st.sampleSetup = new URLSearchParams(location.search).has('setup');
-    window.vimp.state({ profile: 'Alex', setup: st.sampleSetup, settings: { language: st.sampleLang ?? I18N.pref, name: 'Alex', update_channel: (st.update || {}).channel || 'stable', ingame: { debug: '0', tags: '1', tag_range: '150', players_list: '1', notices: '1', chat: '1', ui_scale: '1', voice: '1', voice_mode: 'ptt', voice_volume: '1', mic_gain: '1', voice_input_device: 'mic-2', voice_output_device: '' } },
-      game: 'larp 1.3.0 · GTA VI 1.0.2.1', client: 'vimp.asi 0.1 installed', vicehook: '0.3.2',
+    window.vimp.state({ profile: 'Alex', setup: st.sampleSetup, settings: { language: st.sampleLang ?? I18N.pref, name: 'Alex', update_channel: (st.update || {}).channel || 'stable', ingame: { debug: '0', tag_range: '150', ui_scale: '1', voice: '1', voice_mode: 'ptt', voice_volume: '1', mic_gain: '1', voice_input_device: 'mic-2', voice_output_device: '', trace: '', trace_level: 'info', trace_snapshot_hz: '', trace_legacy_log: '1', trace_csv: '', native_tags: '0' } },
+      // ?client=missing (or other, changed, absent): the footer's word for the client.
+      ...((c) => (c ? { game: 'vodka · vodka-release', client: `vimp.asi ${c === 'missing' ? 'missing, installs on Connect' : c}`, vicehook: c === 'missing' ? 'missing, installs on Connect' : 'ready', clientParts: [{ name: 'ViceHook', state: c === 'missing' ? 'missing' : 'ready' }, { name: 'vimp.asi', state: c }] }
+        : { game: 'larp 1.3.0 · GTA VI 1.0.2.1', client: 'vimp.asi ready', vicehook: 'ready', clientParts: [{ name: 'ViceHook', state: 'ready' }, { name: 'vimp.asi', state: 'ready' }] }))(new URLSearchParams(location.search).get('client')),
       host: { name: "Alex's server", port: 7788, lan: false, max: 32, password: '', spawn: '-2283.9,-5936.5,2.9,0', defaultSpawn: '-2283.9,-5936.5,2.9,0', resources: '',
         ensure: ['chat', 'hello'], convars: [['game_mode', 'freeroam']], path: 'C:\\Users\\alex\\AppData\\Roaming\\ViMP\\server\\server.cfg', saved: true,
         resdir: 'C:\\Users\\alex\\AppData\\Roaming\\ViMP\\server\\resources', available: ['chat', 'hello', 'pma-voice', 'spawnmanager'],
@@ -1716,6 +1781,15 @@
   }
   // What the host would do with a message, on the sample data.
   function sample(m) {
+    // Connect in the browser: the join panel, then a game that "starts" for ten seconds and is "in" for ten more.
+    if (m.cmd === 'play' || m.cmd === 'direct') {
+      const x = st.sample && st.sample.servers.find((v) => v.id === m.id);
+      const sess = { addr: x ? x.addr : m.addr || m.id, name: m.serverName || (x && x.name) || m.addr };
+      setTimeout(() => { window.vimp.join({ active: false }); window.vimp.session({ ...sess, stage: 'starting' }); }, 2600);
+      setTimeout(() => { window.vimp.session({ ...sess, stage: 'ingame' }); window.vimp.notice({ kind: 'ok', text: `You are in ${sess.name}.` }); }, 12600);
+      setTimeout(() => window.vimp.session(null), 22600);
+      return;
+    }
     console.log('to host:', m);
     if (m.cmd === 'open') { const l = LINKS.find((x) => x[0] === m.link); if (l) window.open(`https://${l[2]}`, '_blank', 'noopener'); return; }
     if (sampleSetup(m)) return;

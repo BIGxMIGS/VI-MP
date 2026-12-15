@@ -199,8 +199,6 @@ Opt keyRow(const char* key, const char* group, const char* label, const char* hi
 // changing g_cfg here is enough, unless `apply` says what else to do.
 void debugRows(std::vector<Opt>& o) {
     const char* P = "Players and world";
-    o.push_back(dtoggle("player_blips", P, "Player blips", "A blip on every other player's copy (minimap and map).",
-                        &g_cfg.playerBlips, [] { pblips::apply(); }));
     o.push_back(dtoggle("players_only", P, "Players only", "None of the game's own people or traffic.", &g_cfg.playersOnly,
                         [] { if (g_cfg.playersOnly) population::emptyWorld(); }));
     o.push_back(dtoggle("empty_world", P, "Empty world", "No people, traffic or parked cars over the whole map (with players_only=1).",
@@ -247,6 +245,11 @@ void debugRows(std::vector<Opt>& o) {
     o.push_back(dtoggle("weapon_drop_on_death", W, "Drop on death", "When you die, the weapon you held is dropped.", &g_cfg.weaponDropOnDeath));
     o.push_back(keyRow("weapon_drop_key", W, "Drop key", "Lets the weapon in hand go.", &g_cfg.weaponDropKey));
     o.push_back(keyRow("weapon_pickup_key", W, "Pick up key", "Picks up a weapon on the ground near you.", &g_cfg.weaponPickupKey));
+    o.push_back(dtoggle("loadout_sync", W, "Carried weapons", "Every weapon a player carries is on their copy (test).", &g_cfg.loadoutSync));
+    o.push_back(dtoggle("body_weapons", W, "Weapons on the body", "Carried weapons show on the copy's back and hips.", &g_cfg.bodyWeapons));
+    o.push_back(dtoggle("gadget_sync", W, "Gadget use", "Binoculars raised, a lit flashlight, the rod's stage (test).", &g_cfg.gadgetSync));
+    o.push_back(dtoggle("point_sync", W, "Pointing", "Hold the point key on foot to point; others see it (test).", &g_cfg.pointSync));
+    o.push_back(keyRow("point_key", W, "Point key", "Held to point where the camera looks.", &g_cfg.pointKey));
 
     const char* V = "Vehicles";
     o.push_back(keyRow("passenger_key", V, "Passenger key", "Gets you into the nearest car's free passenger seat.", &g_cfg.passengerKey));
@@ -294,17 +297,14 @@ std::vector<Opt>& opts() {
     if (!o.empty()) return o;
     o.push_back(toggle("debug", "Interface", "Debug panel", "The network and sync panel, top left, and the world marks.",
                        &g_cfg.debug, [](bool on) { if (on) g_debugShown = true; }));
-    o.push_back(toggle("tags", "Interface", "Name tags", "Names, health and state over other players.", &g_cfg.tags));
     o.push_back(number("tag_range", "Interface", "Name tag distance", "Players further away get no tag.", &ui::s.tagRange,
                        numbers({50, 100, 150, 250, 500}, metresLabel)));
+    o.push_back(toggle("native_tags", "Interface", "Native name tags (test)",
+                       "Names drawn by the game's own interface, inside its picture. Game build 1.0.2.1 only; else as before.",
+                       &ui::s.nativeTags));
     o.push_back(number("tag_lead_ms", "Interface", "Name tag timing",
                        "Turn the camera: if the tags trail their players, raise it; if they run ahead, lower it.",
                        &ui::s.leadMs, numbers({-100, -67, -33, 0, 17, 33, 50, 67, 100, 133}, msLabel)));
-    o.push_back(toggle("players_list", "Interface", "Player list", "Top right; its key shows and hides it.", &ui::s.list,
-                       [](bool on) { if (on) ui::g_listShown = true; }));
-    o.push_back(toggle("notices", "Interface", "Notices", "When the link drops or comes back, and for drops.",
-                       &ui::s.notices));
-    o.push_back(toggle("chat", "Interface", "Text chat", "Off: no chat lines and Enter does nothing.", &ui::g_chatOn));
     {
         Opt c{"chat_style", "Interface", "Chat look", "New: plates, wrapped lines, times and commands. Classic: as before.",
               {{"new", "New"}, {"classic", "Classic"}}, false, false};

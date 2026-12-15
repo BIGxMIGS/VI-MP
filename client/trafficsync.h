@@ -20,6 +20,7 @@ struct SharedVeh {
     uint8_t kind = TRAFFIC_DRIVEN;  // 1 driven, 2 parked
     bool metaSent = false;
     uint64_t lastMove = 0, claimedAt = 0;
+    double nextMove = 0;  // when its next pose goes (syncrates::due)
     uint16_t version = 0;
 };
 
@@ -273,11 +274,11 @@ inline void step(Ped me, uint64_t now) {
             g_relSend.push(c);
         }
     }
-    // Emit poses (driven at ~10 Hz, parked at ~1 Hz).
+    // Emit poses (driven at 10 Hz or the server's vimp_traffic_hz, parked at 1 Hz).
     for (auto& [local, sv] : g.mine) {
         if (!sv.net || !ENTITY::DOES_ENTITY_EXIST(sv.ref)) continue;
-        uint64_t every = sv.kind == TRAFFIC_PARKED ? 1000 : 100;
-        if (now - sv.lastMove < every) continue;
+        double every = sv.kind == TRAFFIC_PARKED ? 1000.0 : g_rates.everyMs(syncrates::kTraffic);
+        if (!syncrates::due(sv.nextMove, now, every)) continue;
         sv.lastMove = now;
         if (!sv.metaSent) {
             Item app;

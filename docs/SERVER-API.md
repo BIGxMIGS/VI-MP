@@ -193,6 +193,18 @@ All server KVP and SQL calls share one local SQLite file (`vimp.db` beside `serv
 
 For FiveM resources expecting `oxmysql` / `mysql-async`, ensure the bundled `oxmysql` resource before dependent resources and include `'@oxmysql/lib/MySQL.lua'` in `server_scripts`.
 
+**One database for every resource.** All resources share `vimp.db`, as they would share one MySQL database: a resource can read and change another resource's tables. A query may hold several statements, so a resource's install `.sql` runs whole (`DROP TABLE IF EXISTS ...; CREATE TABLE ...; INSERT ...`, comments included); several statements take no parameters, and the answer is the last one's. MySQL lines with no meaning here are skipped (`SET NAMES`, `SET SQL_MODE`, `USE`, `CREATE DATABASE`, `LOCK TABLES`), `SET FOREIGN_KEY_CHECKS` becomes `PRAGMA foreign_keys`, and `START TRANSACTION` becomes `BEGIN`. PRAGMAs work.
+
+Which resources run, and what their SQL does, is the server owner's call. A resource that pastes a player's text into its SQL is open to SQL injection, as on FiveM: pass a player's text as a parameter (`?` or `@name`), never pasted into the SQL.
+
+**What a resource's SQL may not do** (`vimp_db_strict`, on by default) is only what reaches past the database's tables:
+
+- **No `ATTACH`, `DETACH` or `VACUUM`**: they open or write other files on the machine (`VACUUM INTO` writes a copy anywhere).
+- **No `load_extension`**: it runs code from a file.
+- **No `vimp_kvp`**: that table holds every resource's KVP. Each resource reads its own through the KVP natives. A view or trigger that reaches it fails when it runs. `PRAGMA writable_schema`, which would get around this, is refused too.
+
+A refused query raises an error that names `vimp_db_strict`. `set vimp_db_strict 0` in `server.cfg` allows all of it again, for a resource that needs it.
+
 ### Resources & utilities (shared)
 
 `GetCurrentResourceName()`, `GetResourceState(res)`, `GetResourcePath(res)`, `GetNumResources()`, `GetResourceByFindIndex(i)`, `GetNumResourceMetadata(res, key)` *(server)*, `GetResourceMetadata(res, key, i)` *(server)*, `IsDuplicityVersion()`, `IsVimp()` *(VI:MP extension — returns `true`)*, `GetGameName()` *(returns `'fivem'` by default)*, `GetGameTimer()` *(uptime in **ms**)*, `GetHashKey(s)` / `joaat(s)` *(32-bit JOAAT hash)*.
@@ -214,7 +226,7 @@ For FiveM resources expecting `oxmysql` / `mysql-async`, ensure the bundled `oxm
 | `playerModelChanged` | player ID | No | `(playerId, modelHex, prevModelHex)` | **VI:MP:** 64-bit hex model keys (`"0x..."`, prev is all zeros initially). |
 | `entityModelChanged` | owner ID | No | `(entityNetId, ownerId, kind, modelHex, prevModelHex)` | **VI:MP:** non-player entity model reported/changed. |
 | `playerWeaponChanged` | player ID | No | `(playerId, weaponHex)` | **VI:MP:** player's held weapon changed (`"0x0000000000000000"` = unarmed). |
-| `playerDied` | player ID | No | `(playerId, killerId)` | **VI:MP:** player died (`killerId` = credited player within 10 s, or `0`). |
+| `playerDied` | player ID | No | `(playerId, killerId, weaponHash)` | **VI:MP:** player died (`killerId` = credited player within 10 s, or `0`; `weaponHash` 0 = a vehicle). |
 | `playerRevived` | player ID | No | `(playerId)` | **VI:MP:** player respawned/revived. |
 | `weaponDropped` | player ID | No | `(dropId, playerId, weaponHex, ammo, x, y, z)` | **VI:MP:** ground weapon drop created (`x, y, z` in **meters**). |
 | `weaponPickedUp` | player ID | No | `(dropId, playerId)` | **VI:MP:** player picked up drop `dropId`. |
@@ -243,6 +255,9 @@ Commands typed in the `vimp-server` window run with `source = 0` and full permis
 | `ban <id\|identifier> [minutes] [reason]` | ID or `license:...`, `0` = permanent | Bans player/identifier and writes `bans.json`. ACE `command.ban`. |
 | `unban <identifier\|#n>` | identifier or `#id` | Lifts ban(s). ACE `command.unban`. |
 | `banlist` | — | Lists active bans. ACE `command.banlist`. |
+| `license_links` | — | Lists licenses linked to a per-server key ([SERVER-KEYS.md](SERVER-KEYS.md)). ACE `command.license_links`. |
+| `license_link <now> <old>` | two licenses | The player who has license `now` comes in as `old` from their next join. ACE `command.license_link`. |
+| `license_unlink <license>` | license | Frees a linked license (a player who changed PC links again). ACE `command.license_unlink`. |
 | `worldtime <HH:MM>` | 24-hour time | Sets synced world clock across all clients. ACE `command.worldtime`. |
 | `worldweather <id\|none\|auto>` | weather ID (e.g. `am_sunny`, `am_rain`) | Overrides synced weather (`auto` resumes cycle). ACE `command.worldweather`. |
 | `worldscale <ms>` | **ms** per game minute (`2000` default, `0` frozen) | Sets clock speed across all clients. ACE `command.worldscale`. |
@@ -251,11 +266,11 @@ Commands typed in the `vimp-server` window run with `source = 0` and full permis
 
 | Command | Active when | What it does |
 |---|---|---|
-| `/passive [status]` | `vimp_pvp_commands on` (default) | Toggles passive mode (no player damage given or received). |
-| `/pvp [status]` | `vimp_pvp_commands on` (default) | Leaves passive mode / shows PvP status. |
-| `/team <1-8 \| 0>` | `vimp_pvp teams` & `vimp_pvp_commands on` | Joins team `1..8` (friendly fire off) or `0` (no team). |
+| `/passive [status]` | the `pvp` resource runs | Toggles passive mode (no player damage given or received). |
+| `/pvp [status]` | the `pvp` resource runs | Leaves passive mode / shows PvP status. |
+| `/team <1-8 \| 0>` | `vimp_pvp teams` & the `pvp` resource | Joins team `1..8` (friendly fire off) or `0` (no team). |
 
-Set `set vimp_pvp_commands off` in `server.cfg` to reclaim `/passive`, `/pvp`, and `/team` for your own resources. Any server resource registering a command with the same name as a built-in admin command (`kick`, `ban`, etc.) takes precedence.
+These three are registered by the default `pvp` resource (`VimpPvpCommand(playerId, line)`); remove it from `server.cfg` to reclaim the names for your own resources. Any server resource registering a command with the same name as a built-in admin command (`kick`, `ban`, etc.) takes precedence.
 
 ---
 
@@ -298,6 +313,8 @@ Directives: `ensure <res>`, `start <res>`, `stop <res>`, `set <k> <v>` (server o
 | `sv_masterUrl` | `https://masterlist.vimp.app/heartbeat` | URL | Custom masterlist heartbeat endpoint. |
 | `vimp_resources` | `./resources` | path | Override resources directory (CLI `--resources` wins). |
 | `vimp_db` | `vimp.db` | path \| `off` | SQLite database file beside `server.cfg` (`off` = in-memory). |
+| `vimp_server_keys` | `1` | `1` \| `0` | Per-server keys ([SERVER-KEYS.md](SERVER-KEYS.md)): `0` ignores the key at the end of HELLO, as an older server does. Read at start. |
+| `vimp_db_strict` | `1` | `1` \| `0` | `0` lets a resource's SQL ATTACH, DETACH and VACUUM files, call `load_extension`, set `PRAGMA writable_schema` and reach `vimp_kvp` ([Storage](#storage-kvp-files--sqlite-vimpdbquery--oxmysql)). Read at start. |
 | `vimp_autoreload` | `0` | `0` \| `1` | Watches started resources and hot-restarts 300 ms after file edits. |
 | `vimp_min_client_version` | `server` | `server` \| `off` \| `x.y.z` | Minimum allowed client version (`server` = require this server's version). |
 
@@ -324,10 +341,9 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 | Convar | Type | Default | Values | Description |
 |---|---|---|---|---|
 | `vimp_pvp` | `set` | `on` | `on` \| `opt-in` \| `teams` \| `off` | Built-in player damage rule. |
-| `vimp_pvp_commands` | `set` | `on` | `on` \| `off` | Enable/disable built-in `/passive`, `/pvp`, `/team`. |
 | `vimp_jacking` | `set` | `on` | `on` \| `off` | Allow pulling another player out of a vehicle seat. |
 | `vimp_weapon_drops` | `set` | `on` | `on` \| `off` | Synced ground weapon drops on death/drop. |
-| `vimp_death_messages` | `set` | `on` | `on` \| `off` | Built-in chat kill/death feed lines. |
+| `vimp_features` | (automatic) | from the resources | names with commas, or `none` | Replicated by the server itself: which of `chat`, `playerlist`, `playernames`, `playerblips` are on for every client (a started resource of that name, or `provide`). Not for `server.cfg`. |
 | `vimp_builtin_ui` | `setr` | `on` | `on` \| `off` | Turn **all** built-in VI:MP HUD elements off on clients. |
 | `vimp_ui_tags` | `setr` | `on` | `on` \| `off` | Built-in overhead player name tags. |
 | `vimp_ui_players` | `setr` | `on` | `on` \| `off` | Built-in player list (F3). |
@@ -355,11 +371,41 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 | `vimp_traffic_handover` | `off` | `on` \| `off` | Experimental traffic vehicle authority handover. |
 | `vimp_crime_sync` | `off` | `on` \| `off` | Experimental wanted/police crime sync (Phase 5). |
 
+### Sync rates
+
+How many times a second each kind of sync data goes out. The server decides and its players follow, whatever
+their `vimp.ini` says (client/syncrates.h). All are replicated (`setr`; the server replicates them even with `set`).
+A kind's own convar wins over `vimp_sync_hz`.
+
+| Convar | Default | Range | What goes at that rate |
+|---|---|---|---|
+| `vimp_sync_hz` | none | | All of the below that have no convar of their own, each kept within its range |
+| `vimp_pose_hz` | `20` | `10..128` | The player's pose, and the car they drive with it |
+| `vimp_npc_rate` | `vimp.ini`'s `npc_rate` (10) | `1..60` | Each person (NPC) the player shares |
+| `vimp_traffic_hz` | `10` | `1..60` | Each moving traffic car the player shares (parked ones: once a second) |
+| `vimp_aim_hz` | `5` | `1..60` | The aim point while aiming |
+| `vimp_controls_hz` | `10` | `1..60` | The steering, throttle and brake of the car the player drives |
+| `vimp_motion_hz` | `10` | `1..60` | At most this many changes of motion (jump, climb, getting in) |
+
+`vimp_jump_style <0..18>` (replicated, for tests): how each player's game plays the others' jumps, one of the
+client's jump ways (`jump test:` lines in `vimp.log` name them). Empty (the default) leaves each player's own setting.
+The `jumptest` resource (`testdata/example/resources/jumptest`) goes through several and measures each.
+
+- Never more than one of each a frame: a game at 60 fps sends 60 even when the server asks 128.
+- Poses are sent once (a lost one is not sent again); aim, controls and motion are nodes, sent reliably, so they stop
+  at 60.
+- Clients before 0.3.1 read only `vimp_pose_hz`, up to 60; the rest stay at their defaults there.
+- What it costs, per player (with its IP and UDP headers, ~80 bytes a pose): 128 poses a second are ~80 kbit/s up;
+  each player near you adds as much down, so 32 players at 128 Hz are ~1.4 Mbit/s down each and ~44 Mbit/s out of
+  the server. 24 shared people at 60 Hz are ~900 kbit/s up per player. `tools/netbench` (`--pose-hz`) measures it.
+- Above 60, lower `vimp_delay_ms` too (60, say), or the others are still drawn as late as at 20 Hz.
+  `vimp_tick_hz` need not follow: with `vimp_relay instant` poses go on as they come.
+
 ### Networking, transport, rate limits & logging
 
 | Convar | Default | Units / values | Description |
 |---|---|---|---|
-| `vimp_tick_hz` | `20` | **Hz** (`5..60`) | Server snapshot tick rate. |
+| `vimp_tick_hz` | `20` | **Hz** (`10..128`) | Server snapshot tick rate. |
 | `vimp_relay` | `instant` | `instant` \| `tick` | Relay player poses immediately (`instant`) or on snapshot ticks. |
 | `vimp_relay_batch_ms` | `10` | **ms** (`0..50`) | Relay coalescing window (`0` = no batching). |
 | `vimp_recv_batch` | `64` | datagrams (`1..1024`) | Max UDP datagrams drained per server loop pass. |
@@ -390,7 +436,9 @@ The example server ships optional resources in `resources/`. None of them are bu
 | `oxmysql` / `mysql-async` | Exposes FiveM's `MySQL.*` and `exports.oxmysql` on top of VI:MP's `VimpDbQuery` (SQLite). |
 | `hardcap` | Enforces `sv_maxclients` during `playerConnecting`. |
 | `admin` | Example ACE-restricted admin chat commands (`/players`, `/tp`, `/bring`, `/announce`). |
-| `playerblips` | Example minimap blips for nearby players (skipped if client `player_blips=1` is enabled). |
+| `chat` | The text chat for everyone while it runs; says who joins, leaves and dies (Lua). |
+| `playerlist`, `playernames`, `playerblips` | Manifest only: the client's native player list, name tags and player blips are on for everyone while each runs. |
+| `pvp` | `/passive`, `/pvp`, `/team`. |
 | `sessionmanager` | Example session state (`exports.sessionmanager:getSession()`, `GlobalState.sessionPlayers`). |
 | `spawnmanager` | FiveM-compatible `addSpawnPoint` / `spawnPlayer` / `setAutoSpawn` exports. |
 | `vimp-speedometer` | Example NUI speedometer resource for drivers. |

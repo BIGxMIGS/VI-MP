@@ -86,7 +86,57 @@ in `server.cfg`); versions without it never contact the masterlist.
   IP address and lists it, with those fields, for anyone to see. `sv_masterUrl` in `server.cfg` sends it to another
   `http(s)://` address instead.
 
+#### Discord presence
+
+- **What it is**: while the launcher is open, `vimp.exe` tells the Discord app on your own PC what to show on your
+  profile, through Discord's local pipe (`\\.\pipe\discord-ipc-0`), not over the network (`cli/src/discord.rs`). It
+  says: that you are in the launcher; or that you play, with the server's name, its players, how long, and a Join
+  button to `https://vimp.app/join/<server address>`; or that you host a server, with its name. Discord then shows
+  this to the people who can see your profile. Discord itself shows buttons to others only, never to you.
+- A server on a private or local address (`192.168.x.x`, `10.x.x.x`, `127.0.0.1`, a name without a dot...) gets no
+  Join button: nobody outside could reach it. Its name still shows.
+- No account, token or password is involved, and nothing is read back from Discord. With Discord closed, the
+  launcher looks for the pipe again every 30 seconds and does nothing else.
+- While you play, the launcher asks the server itself for its name and players every 30 seconds (the same UDP
+  "info" request as the server list).
+- **Settings > Profile > Discord**: "Show the server" (the default), "Private" (VI:MP only, never which server, and
+  no requests to the server for it) or "Off" (the pipe is closed and nothing is sent). In `config.ini`:
+  `discord = private` or `discord = off`.
+
 Nothing else is contacted: no analytics, no telemetry, no crash reporting, no accounts.
+
+### Resources and their data (a server you host)
+
+- **The database** is a file, `vimp.db` beside `server.cfg` (SQLite). No database server, user, password or port:
+  nobody connects to it from outside, and only the server's resources reach it. The `oxmysql` and `mysql-async`
+  resources that come with VI:MP are VI:MP's own, small Lua over that file. They are not FiveM's packages and hold no
+  connection string.
+- **A resource's SQL stays inside the database** (`vimp_db_strict`, on by default, `server/src/db.rs`). It cannot
+  open or write other files (ATTACH, DETACH, VACUUM), load extensions, or read another resource's KVP (the
+  `vimp_kvp` table, and `PRAGMA writable_schema`, which would get around that).
+- **Resources are not kept apart inside the database.** They share every table, as on one MySQL database: any
+  resource can read or change another's. A query may hold several statements, so a resource that pastes a player's
+  text into its SQL (`'; DROP TABLE users; --`) is open to injection, as on FiveM. Parameters (`?`, `@name`) are
+  never read as SQL. Which resources to trust is the server owner's call.
+- **A resource is code with the server's rights**, as in FiveM: its Lua can read and write files and start
+  programs on the machine. Install resources from people you trust, and read what a new one does.
+- **Admin rights by name or address**: `identifier.vimp:<name>` is whatever name a player types, and
+  `identifier.ip:<address>` is shared by everyone behind one router. The console warns when either is given a right.
+  Use `identifier.license:<license>`.
+
+### Who a player is (`license:`)
+
+- **The install key** (`%LOCALAPPDATA%\VIMP\license.key`, random, made once) is what a player's `license:` comes
+  from: the server keeps only its SHA-256. Until per-server keys, the game sent this one key to every server. A server
+  that logged it, or anyone reading the unencrypted traffic, could use it to be that player on other servers.
+- **Per-server keys** (`server_keys` in `vimp.ini`, on by default; [SERVER-KEYS.md](SERVER-KEYS.md)). The
+  game makes a key for each server, HMAC-SHA256 of the server's address under a secret that never leaves the PC
+  (`server-keys.key`). A server new to the PC never sees the install key, even an older server. A server the PC
+  played on before already has the install key, and gets it once more with its server key. An updated server links
+  the two, keeps the license, and from then on lets that license in only with that server key. `server-keys.txt`
+  holds licenses, never keys.
+- What it does not do: it is not an account. A key taken before a player linked still works on servers where they
+  have not; the first to link wins; and a server key read off the wire works on that one server.
 
 ### Mod loading into the game
 

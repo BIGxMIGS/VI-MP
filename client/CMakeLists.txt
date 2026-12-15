@@ -101,7 +101,7 @@ set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(OPUS_STATIC_RUNTIME ON CACHE BOOL "" FORCE)
 add_subdirectory("${OPUS_DIR}" opus EXCLUDE_FROM_ALL)
 
-add_library(vimp SHARED vimp.cpp scripts.cpp script_sandbox.cpp nui.cpp native_prompts.cpp voice.cpp ui_fonts.rc
+add_library(vimp SHARED vimp.cpp trace.cpp scripts.cpp script_sandbox.cpp nui.cpp native_prompts.cpp voice.cpp ui_fonts.rc gfx_movies.rc
             "${CMAKE_CURRENT_BINARY_DIR}/gen/version.rc")
 target_include_directories(vimp PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
 target_link_libraries(vimp PRIVATE "${VICEHOOK_LIB}" ws2_32 lua54 opus winmm)
@@ -130,6 +130,10 @@ target_compile_options(netlost_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(filecache_test filecache_test.cpp)
 target_compile_options(filecache_test PRIVATE /W4 /EHsc /utf-8)
 
+# serverkeys_test: serverkeys.h (per-server keys: HMAC-SHA256, the key for a server, what HELLO says), no game.
+add_executable(serverkeys_test serverkeys_test.cpp)
+target_compile_options(serverkeys_test PRIVATE /W4 /EHsc /utf-8)
+
 # roster_test: roster.h (the server's list of every player and the player list made of it), no game.
 add_executable(roster_test roster_test.cpp)
 target_compile_options(roster_test PRIVATE /W4 /EHsc /utf-8)
@@ -141,6 +145,10 @@ target_compile_options(personal_test PRIVATE /W4 /EHsc /utf-8)
 # serverui_test: serverui.h (the parts of the built-in interface a server turns off), no game.
 add_executable(serverui_test serverui_test.cpp)
 target_compile_options(serverui_test PRIVATE /W4 /EHsc /utf-8)
+
+# syncrates_test: syncrates.h (how many times a second each kind of sync data goes, as the server says), no game.
+add_executable(syncrates_test syncrates_test.cpp)
+target_compile_options(syncrates_test PRIVATE /W4 /EHsc /utf-8)
 
 # anim_test: the animation sync's pure decisions (anim.h: motion, jumps, getting in and out, seats, wire data), no game.
 add_executable(anim_test anim_test.cpp)
@@ -158,6 +166,10 @@ target_compile_options(pending_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(logup_test logup_test.cpp)
 target_compile_options(logup_test PRIVATE /W4 /EHsc /utf-8)
 
+# trace_test: JSONL trace channel (trace.cpp), no game.
+add_executable(trace_test trace_test.cpp trace.cpp)
+target_compile_options(trace_test PRIVATE /W4 /EHsc /utf-8)
+
 # crashlog_test: the hang watch, exception names and the previous session's excerpt (crashlog.h), no game.
 add_executable(crashlog_test crashlog_test.cpp)
 target_compile_options(crashlog_test PRIVATE /W4 /EHsc /utf-8)
@@ -171,6 +183,14 @@ target_compile_options(crashwatch_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(pausecalc_test pausecalc_test.cpp)
 target_compile_options(pausecalc_test PRIVATE /W4 /EHsc /utf-8)
 
+# gfx_test: the game addresses' checks and the layouts of gfx.h (a movie of ours in the game's interface), no game.
+add_executable(gfx_test gfx_test.cpp)
+target_compile_options(gfx_test PRIVATE /W4 /EHsc /utf-8)
+
+# screenproj_test: when the game's own screen projection is trusted for the name tags (screenproj.h), no game.
+add_executable(screenproj_test screenproj_test.cpp)
+target_compile_options(screenproj_test PRIVATE /W4 /EHsc /utf-8)
+
 # pads_test: the one-controller-per-game filter (pads.h) on this program's own XInput imports, no game.
 add_executable(pads_test pads_test.cpp)
 target_compile_options(pads_test PRIVATE /W4 /EHsc /utf-8)
@@ -179,6 +199,10 @@ target_link_libraries(pads_test PRIVATE xinput)
 # arm_test: arming a copy of another player (arm.h: give, wait, draw, put away), no game.
 add_executable(arm_test arm_test.cpp)
 target_compile_options(arm_test PRIVATE /W4 /EHsc /utf-8)
+
+# gear_test: what a player carries and does with their hands (gear.h: the loadout, gadget use, pointing), no game.
+add_executable(gear_test gear_test.cpp)
+target_compile_options(gear_test PRIVATE /W4 /EHsc /utf-8)
 
 # outfit_test: what a player wears between games and the steps of dressing a copy (outfit.h), no game.
 add_executable(outfit_test outfit_test.cpp)

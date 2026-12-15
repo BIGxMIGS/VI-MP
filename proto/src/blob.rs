@@ -195,6 +195,11 @@ pub fn read_hello_traffic(b: &[u8]) -> Option<(u8, u8, u8)> {
 pub const KIND_HELLO_CRIME: u8 = 47;
 pub const KIND_CRIME_EVENT: u8 = 48;
 
+/// Per-server keys (docs/SERVER-KEYS.md), server to game, after WELCOME, to a game whose HELLO ended with a server
+/// key: one byte, how this server knows it. 0: a license of its own here (a server new to the game); 1: its
+/// license from before, linked to its server key now; 2: its license, by the server key linked before.
+pub const KIND_HELLO_KEYS: u8 = 49;
+
 pub const CRIME_ROBBERY_START: u8 = 1;
 pub const CRIME_ROBBERY_PROGRESS: u8 = 2;
 pub const CRIME_ROBBERY_END: u8 = 3;

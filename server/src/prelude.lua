@@ -488,6 +488,8 @@ if IS_SERVER then
 		muted[id] = m and true or nil
 		host.voice_mute(id, m and true or false)
 	end
+	-- VI:MP: the PvP commands of a player (the pvp resource): '/passive', '/pvp', '/team 2', '/pvp status'.
+	function VimpPvpCommand(id, line) host.pvp_command(tonumber(id) or 0, tostring(line or '')) end
 	function MumbleIsPlayerMuted(id) return muted[tonumber(id) or 0] == true end
 end
 
