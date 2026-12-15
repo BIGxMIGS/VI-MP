@@ -1,0 +1,163 @@
+# Engine addresses
+
+Some things VI:MP wants from the game have no script native. For those we call the game's own functions and read
+its own objects at fixed addresses, the way a native is called by its hash. This file is the list: every address
+VI:MP depends on, what it is, how it is checked, and where it came from. Nothing in `client/` may use an address
+that is not listed here.
+
+- **Build:** Xbox Series `game_scarlett_master.exe` 1.0.2.1. PE timestamp `0x6AF783D4` (1794606036, the number in
+  ViceHook's `natives-1794606036.json`), `SizeOfImage` `0x0B06D000`, preferred base `0x140000000`.
+- **RVA:** every address below is relative to the image base of the running game (`GetModuleHandle(nullptr)`).
+- **Status column:** *source* = taken from the project named, not yet run by us; *seen* = VI:MP ran it in the game
+  (say in which version).
+
+## Rules for using an address
+
+1. **Check before the first call.** A function is used only if the bytes at its RVA equal its signature below, and
+   the build's PE timestamp is the one above. A global is used only through an object whose vtable is the one
+   listed (where there is one), and every pointer read from it is checked for null first.
+2. **One failed check turns the feature off**, with one line in `vimp.log` naming the address, and the feature's
+   fallback takes over (for name tags: the overlay tags of `client/ui.h`). No scan for "something similar": most
+   signatures hold rip-relative offsets, so they only match this build anyway.
+3. **A new build** means finding each address again and adding a column, not editing the old one.
+4. Calls into the UI hold the lock the game holds for the same work (named per section). VIper makes them from
+   a hook in the game's input job; whether our script thread is as safe is the first thing to confirm in the game.
+
+## Scaleform: a movie of our own in the game's UI
+
+Shows an AS3 SWF/GFX that VI:MP carries as one more movie of the game's interface: the game advances and draws it
+every frame inside its own picture (so it is in screenshots, recordings and under the game's post effects that
+apply to the HUD). We only call into its ActionScript when something changes.
+
+Source: [VIper](https://github.com/viper-community/viper) (GPL-3.0), `crates/viper-layout/src/game.rs` and
+`crates/viper-rt/src/ui.rs`, commit 562e79b; used for name tags by
+[ReVIved-MP](https://github.com/ReVIvedMP/ReVIved-MP) (GPL-3.0-or-later), `client/src/game/dedicated.rs`, commit
+60ea182. VIper's patcher checks every signature against the executable; ReVIved-MP runs this path in the game on
+1.0.2.1 under larp. Status of all rows: *source*.
+
+### Functions
+
+| Name | RVA | Signature and notes | First bytes |
+|---|---|---|---|
+| `GFX_CREATE_MOVIE` | `0x05A99D30` | `MovieDef* (LoaderImpl*, u32 flags, const char* url)`; takes `memory:$<ptr>,<len>,0:<name>` URLs (uncompressed SWF/GFX) | `4D 85 C0 74 1D 41 80 38 00 74 17 48 85 C9 74 12 89 D0 4C 89 C2 0D 01 00` |
+| `MEMORY_URL` | `0x014E7EB0` | `char* (char* out, u32 size, const void* data, i32 len, u8 0, const char* name)`; formats that URL | `41 57 41 56 56 57 55 53 48 83 EC 38 4C 8B BC 24 98 00 00 00 40 8A AC 24` |
+| `SCALEFORM_STORE_ADD_SLOT` | `0x0198D1D0` | `u32* (store, u32* outSlot, u32 nameHash, u64 0)`; breaks into the debugger if the store is full | `56 57 53 48 83 EC 20 4C 89 CE 48 89 D7 48 89 CB E8 2B 00 00 00 8B 17 48` |
+| `SCALEFORM_STORE_ENTRY` | `0x0003B530` | `Entry* (store, u32 slot)`; the MovieDef goes at `entry + 8` | `81 E2 FF FF 3F 00 41 B8 FF FF FF FF 48 8B 41 60 81 FA FF FF 3F 00 44 0F` |
+| `HASH32_NS` | `0x04FC1290` | `u32 (u32 namespace, const char*)`; movie names use namespace 1 | `41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 68 C5 F9 7F 74 24 50 49 89` |
+| `GAME_ALLOC` | `0x04F97130` | `void* (usize size)`, 16-aligned | `BA 10 00 00 00 E9 36 50 E0 FF` |
+| `GAME_FREE` | `0x04D9C130` | `void (void*)` | `E9 1B 00 00 00 CC` |
+| `SF_MOVIE_VIEW_CTOR` | `0x0059D520` | `View* (View* mem, const {MovieRef*, 0}*, const ViewParams*)` | `56 57 53 48 83 EC 20 48 8D 05 D2 B3 FC 05 48 C7 41 08 FF FF FF FF C7 41` |
+| `UI_SCENE_CTOR` | `0x01CBFCD0` | `void (Scene* mem, ctx, const u32* id, u8 kind)`; kind 2 = drawn by the layer passes | `41 56 56 57 53 48 83 EC 38 48 8D 05 F0 F8 64 04 48 C7 41 08 FF FF FF FF` |
+| `UI_SCENE_SET_VIEW` | `0x0059CAB0` | `void (scene, view)` | `56 57 48 83 EC 28 48 89 91 28 13 00 00 48 85 D2 74 3D 48 8B 41 08 48 83` |
+| `UI_SCENE_ADD` | `0x01B17990` | `bool (mgr, scene)`; added scenes are advanced every frame | `41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 58 C5 F9 7F 74 24 40 48 8D` |
+| `UI_SCENE_FIND` | `0x05A35620` | `Scene* (mgr, u32 id)`; `mgr + 168` when there is none | `56 57 48 83 EC 28 48 89 CF 8B 49 08 41 89 D0 48 8B 77 10 48 89 F2 E8 E5` |
+| `UI_SCENE_DESTROY` | `0x04042C90` | `void (u32 id)` | `56 48 83 EC 30 48 8B 35 04 7F 95 05 48 85 F6 75 06` |
+| `MOVIE_COMPONENT_CTOR` | `0x019C36E0` | `Component* (Component* mem)`; the 208-byte object the game draws | `56 57 48 83 EC 28 48 89 CE E8 E2 00 00 00 48 8D 05 AB 18 7F 04 48 8D 0D` |
+| `MOVIE_DRAW_REGISTER` | `0x0102D7C0` | `void (component, u8 0)`; adds it to the draw list (takes the list's lock) | `41 56 56 57 53 48 83 EC 38 48 89 CE 48 8D 0D B5 9E 4C 06 89 D3 E8 66 73` |
+| `MOVIE_DRAW_UNREGISTER` | `0x0102D8E0` | `void (component)` | `56 57 48 83 EC 28 48 89 CE 48 8D 0D 98 9D 4C 06 E8 4B 72 FD FE 8B 3D B1` |
+| `GFX_VALUE_RELEASE` | `0x00EAEC00` | `void (Value*, u64 data)`; drops the reference of a managed value read back | `56 57 48 83 EC 28 B8 8F 00 00 00 23 41 18 44 8D 40 F8 41 83 F8 03 0F 83` |
+| `LOCK_ENTER` | `0x00004B40` | `void (lock)`; recursive lock | `41 57 41 56 56 57 55 53 48 83 EC 28 8B 69 1C 48 8B 19 65 48 8B 04 25 58` |
+| `LOCK_LEAVE` | `0x04D9DAB0` | `void (lock)` | `48 8B 01 FF 49 10 75 2A 49 B8 00 00 00 00 FF FF FF FF 44 8D 48 FF 48 89` |
+| `MOVIE_MGR_READ` | `0x0059D4A0` | `MovieMgr* ()`; `mov rax, [rip+X]; ret`, X = `MOVIE_MGR` (only for the game's own movies) | `48 8B 05 01 D7 3F 09 C3` |
+| `MOVIE_VIEW_REQUEST` | `0x0059D4B0` | `View* (mgr, const ViewParams*)`; a view of one of the game's own movies (not needed for name tags) | `56 57 48 83 EC 38 48 89 D7 48 8D 54 24 28 49 89 F8 E8 7A 08 00 00 B9 00` |
+
+### Globals and classes
+
+| Name | RVA | What |
+|---|---|---|
+| `SCALEFORM_STORE` | `0x0AB42F70` | The movie store object (not a pointer). Checked: its first qword is `SCALEFORM_STORE_VTABLE`. |
+| `SCALEFORM_STORE_VTABLE` | `0x065689A0` | Slot 29 (`+232`): `void ReleaseSlot(store, u32 slot)` = `0x04033A30`. |
+| `UI_SCENE_MGR` | `0x0999ABA0` | Pointer to the UI scene manager; null until the game's UI is up. |
+| `MOVIE_MGR` | `0x0999ABA8` | Pointer to the manager of the game's own movie views. |
+| `AS3_ROOT_VTABLE` | `0x0663E450` | Class of a movie's ActionScript 3 root. Slots: `+392` SetVariable (`0x01BE5200`), `+400` GetVariable (`0x0124A7B0`), `+456` Invoke (`0x045F7ED0`). |
+| `MOVIE_VIEW_VTABLE` | `0x06568900` | Class of a movie view. Slot 0: deleting destructor `(view, 1)` = `0x04039580`. |
+| `MOVIE_COMPONENT_VTABLE` | `0x061B4FA0` | Class of a movie component (what the draw list holds). |
+| `DRAW_LIST` | `0x074F76A8` | `{u32 capacity, u32 count, Component** items}`, sorted by draw order. |
+| `DRAW_LIST_LOCK` | `0x074F7688` | Its recursive lock (`LOCK_ENTER` / `LOCK_LEAVE`). |
+
+### Structures (offsets in bytes, decimal unless `0x`)
+
+**Movie store** (`SCALEFORM_STORE`): `+8` u32 module base of its slots; `+0x58` u32 head of the free-slot list,
+`0xFFFFFFFE` when full (never add a slot then: the game stops); `+184` loader, with the loader impl at `loader+8`
+and its flags (u32) at `loader+24`. A slot id's index is its low 22 bits (`0x3FFFFF`). Store entry: `+8` MovieDef.
+The pool has about a hundred slots and the game keeps most of them.
+
+**Movie reference** (ours, 12 bytes, must outlive the view): `{u32 nameHash, u32 request, u32 6}`, with
+`request = 0x50000000 | (moduleBase + slotIndex)`, which reads as "loaded" without streaming.
+
+**View request** (52 bytes, 16-byte aligned: the constructor reads it with `vmovaps`): `+0` f32 pos[4] (zero),
+`+16` f32 width, height, `+24` f32 width, height again, `+32` u32 name hash, `+36` u32 flags = `6 | 0x80`, `+40` 0,
+`+44` 1, `+48` 1. Width and height are the game's UI resolution (below), not the window's.
+
+**Movie view** (4352 bytes, from `GAME_ALLOC`): `+0xA0` f32 width, height asked for; `+0xB0` movie reference
+pointer; `+192` movie, whose `+24` is the ActionScript root; `+208` u32 state, 1 once the movie ran its first
+frame (ActionScript can only be called then).
+
+**UI scene** (4944 bytes): `+4900` u32 layer (we use 10, the last of the game's overlay layers); `+0x1328` its
+movie view. Kind 2 at construction.
+
+**UI scene manager:** `+0x1C` u32 scene count; `+0x20` scene pointer array; `+168` the "no such scene" sentinel
+`UI_SCENE_FIND` returns; `+5112` the context `UI_SCENE_CTOR` takes; `+0x1420` its recursive lock, held around every
+ActionScript call. **UI resolution:** the largest `view+0xA0` size among the manager's scenes (3840 x 2160 on the
+Series X path, whatever the window is).
+
+**Movie component** (208 bytes): `+88` i32 draw order (the game's menus stay below about 1 000 012; ours
+`0x40000000`); `+120` view; `+128` controller (0); `+184` char* name (the game's: "hud", "minimap", ...); `+200` u32
+mode = 2; `+205..207` three flag bytes, 0.
+
+**GFx value** (48 bytes): `+0` two qwords of all ones; `+16` object interface (0); `+24` u32 type; `+32` u64 data.
+Types: 0 undefined, 1 null, 2 bool, 3 int, 4 uint, 5 number (f64 bits), 6 string (`const char*`); bit `0x40` =
+holds a reference (release with `GFX_VALUE_RELEASE`; a managed string's data points at a node whose first field is
+the text).
+
+### Sequence
+
+1. Wait for `UI_SCENE_MGR` non-null, a UI resolution, `store+0x58 != 0xFFFFFFFE`, a non-null loader, and no scene
+   with our id (`UI_SCENE_FIND`). Every check that can refuse comes before a store slot is taken.
+2. `MEMORY_URL` → `GFX_CREATE_MOVIE(loaderImpl, loaderFlags, url)` → MovieDef. The bytes stay alive: the game reads
+   them in place.
+3. `HASH32_NS(1, name)`; `SCALEFORM_STORE_ADD_SLOT`; `SCALEFORM_STORE_ENTRY`; write the MovieDef at `entry+8`.
+4. Build the reference and the view request; `GAME_ALLOC(4352)`; `SF_MOVIE_VIEW_CTOR`.
+5. `GAME_ALLOC(4944)`; `UI_SCENE_CTOR(scene, mgr+5112 ctx, &id, 2)`; layer 10; `UI_SCENE_SET_VIEW`; `UI_SCENE_ADD`.
+6. When the view's state is 1: `GAME_ALLOC(208)`; `MOVIE_COMPONENT_CTOR`; fill view, mode, order;
+   `MOVIE_DRAW_REGISTER(component, 0)`. Now it is on screen.
+7. Calls: root = `*(*(view+192)+24)`, checked against `AS3_ROOT_VTABLE`; under the manager's lock,
+   `Invoke(root, "root.fn", &result, args, n)` through vtable `+456`.
+8. Unload, in steps at least a frame apart: unregister the component and `UI_SCENE_SET_VIEW(scene, 0)`; then
+   `UI_SCENE_DESTROY(id)` and free the component; then the view's deleting destructor and the store's
+   `ReleaseSlot`.
+
+### Known traps (from the two projects)
+
+- The AS3 root is sealed: every function the mod calls must be a declared field of the root class, or the
+  movie's `main` throws and nothing is ever callable.
+- The movie must be an uncompressed SWF with no `SetBackgroundColor` tag, carrying the GFx exporter tag (1000)
+  and the `GFX` signature.
+- A refused load must not keep its store slot: retries filled the store and the next load stopped the game.
+- Tearing a movie down in one frame tripped the game's main-thread watchdog.
+- Coordinates passed to the movie are in UI-resolution pixels.
+
+## Camera: the frame the picture is drawn with
+
+For projecting a world position to the screen from the camera's own axes, with no guess about which angle of
+`GET_FINAL_RENDERED_CAM_ROT` is which (the calibration in `client/vimp.cpp`). Whether it also removes the lag
+`tag_lead_ms` compensates is not known until it is tried.
+
+Source: ReVIved-MP, `client/src/game/real.rs` and `docs/findings/a66-player-camera.md`, commit 60ea182 (found
+with memory snapshots on 1.0.2.1 under larp; checked there against a screenshot). Status: *source*.
+
+| Name | RVA | What |
+|---|---|---|
+| `CAM_DOMINANT_DIRECTOR` | `0x098C14E8` | Pointer to the camera director that renders the frame. |
+| `CAM_GAMEPLAY_DIRECTOR` | `0x099FECE8` | Pointer to the gameplay director (equal to the dominant one outside cutscenes). |
+
+**Director frame:** `+0x20` right, `+0x30` forward, `+0x40` up (f32 x, y, z, stride 16); `+0x50` position, packed:
+f32 x, y, z, then i16 sector x, y at `+0x5C`, `+0x5E` (world = local + 32 m x sector); `+0x70` f32 vertical field
+of view in degrees (49.55 in gameplay); `+0x74` near, `+0x78` far clip (0.05, 800). A reading is refused unless
+1 <= fov <= 170 and 0 < near < far. The game's picture is always 16:9.
+
+## Licence note
+
+The addresses, signatures and layouts of the Scaleform and camera sections were found by the VIper and ReVIved-MP
+projects and are taken from their GPL-3.0 sources; VI:MP is GPL-3.0-or-later. Code ported from them is listed in
+`THIRD_PARTY.md`, and each file that holds it says so at its top.
