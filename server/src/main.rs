@@ -496,6 +496,9 @@ fn handle_out(s: &mut Scripts, core: &mut Core) {
                 Out::World { name, value } => {
                     core.world_convar(&name, &value);
                 }
+                Out::ShownName { id, name } => {
+                    core.set_shown_name(id, &name);
+                }
                 Out::Drop { id, reason } => {
                     let shown = if reason.trim().is_empty() { "Kicked by the server." } else { reason.trim() };
                     core.put_out(id, "kicked from the server", shown, &format!("dropped: {reason}"));
@@ -1070,7 +1073,7 @@ fn main() {
             h.poll(|| vimp_server::http::Info {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 max,
-                players: core.player_ids().into_iter().map(|id| (id, core.player_name(id).unwrap_or("").to_string())).collect(),
+                players: core.player_ids().into_iter().map(|id| (id, core.player_shown_name(id).unwrap_or("").to_string())).collect(),
                 resources: rt.as_ref().map(|s| s.rt.resource_names()).unwrap_or_default(),
                 vars: public.clone(),
                 chat_commands: core.chat_commands(),

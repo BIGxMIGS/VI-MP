@@ -154,6 +154,7 @@ export 'openMenu'
 | `SetEntityRoutingBucket(netId, bucket)` | `netId: integer`, `bucket: integer` | — | Isolates synced entity into `bucket`. |
 | `GetEntityRoutingBucket(netId)` | `netId: integer` | `integer` | Entity's current routing bucket. |
 | `DropPlayer(id, reason)` | `id`, `reason: string` | — | Kicks player immediately. |
+| `SetPlayerDisplayName(id, name)` | `id`, `name: string` (at most 32 bytes; `''` resets) | — | The name the others see on that player: name tag, player list, `players.json` (a roleplay character's name). `GetPlayerName`, identifiers, the log and bans keep the name the player connected with. |
 | `TempBanPlayer(id, reason)` | `id`, `reason: string` | — | Bans player for **10 minutes** (saved to `bans.json`). |
 | `MumbleSetPlayerMuted(id, muted)` | `id`, `muted: boolean` | — | Server-mutes player's Opus voice routing. |
 | `MumbleIsPlayerMuted(id)` | `id` | `boolean` | True if server-muted. |

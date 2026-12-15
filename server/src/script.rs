@@ -39,6 +39,8 @@ pub enum Out {
     Convar { name: String, value: String },
     /// DropPlayer.
     Drop { id: u16, reason: String },
+    /// SetPlayerDisplayName: the name the others see on that player ("": its own again).
+    ShownName { id: u16, name: String },
     /// kick, ban, unban or banlist (`admin`), by the console (src 0), a player or a resource.
     Admin { words: Vec<String>, by: String, src: u16, allowed: bool },
     /// A line for the chat of a player, or of every player with -1.
@@ -668,6 +670,14 @@ impl Runtime {
             "drop_player",
             lua.create_function(move |_, (id, reason): (u16, String)| {
                 h.lock().unwrap().out.push(Out::Drop { id, reason });
+                Ok(())
+            })?,
+        )?;
+        let h = host.clone();
+        t.set(
+            "set_player_shown_name",
+            lua.create_function(move |_, (id, name): (u16, String)| {
+                h.lock().unwrap().out.push(Out::ShownName { id, name });
                 Ok(())
             })?,
         )?;

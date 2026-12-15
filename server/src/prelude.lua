@@ -481,6 +481,10 @@ if IS_SERVER then
 	function GetPlayerEndpoint(id) return host.player_endpoint(tonumber(id) or 0) end
 	function GetPlayerPing(id) return 0 end
 	function DropPlayer(id, reason) host.drop_player(tonumber(id) or 0, tostring(reason or '')) end
+	-- The name the others see on a player: its name tag, the player list, players.json (a roleplay character's name,
+	-- say). At most 32 bytes; '' or nil gives the player's own name back. GetPlayerName, the identifiers, the log and
+	-- bans keep going by the name the player connected with.
+	function SetPlayerDisplayName(id, name) host.set_player_shown_name(tonumber(id) or 0, tostring(name or '')) end
 	-- Voice: a muted player's voice reaches no one (docs/VOICE.md).
 	local muted = {}
 	function MumbleSetPlayerMuted(id, m)
