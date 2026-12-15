@@ -100,6 +100,7 @@ set vimp_pvp "opt-in"
 
 ensure sessionmanager
 ensure spawnmanager
+ensure basic-gamemode
 ensure hardcap
 ensure chat
 ensure playerlist

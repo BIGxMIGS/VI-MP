@@ -49,17 +49,40 @@ local function pickSpawn(index)
     return spawnPoints[math.random(1, #spawnPoints)]
 end
 
+-- A model is a 64-bit key in GTA VI: "0x" + 16 hex digits, or an integer (joaat names are 32-bit and do not fit).
+local function modelKey(model)
+    return math.tointeger(tonumber(model))
+end
+
+-- The player's body becomes `model`, unless it is that model already. Waits (at most 10 s) until the client has
+-- made the new body: PlayerPedId() is the new ped after. On foot only (SetPlayerModel refuses in a vehicle).
+local function applyModel(model)
+    local key = modelKey(model)
+    if not key or key == 0 then return false end
+    if GetEntityModel(PlayerPedId()) == key then return true end
+    local deadline = GetGameTimer() + 10000
+    while not SetPlayerModel(PlayerId(), model) do
+        if GetGameTimer() > deadline then return false end
+        Wait(250)
+    end
+    while GetPlayerModelChangeState() == 1 and GetGameTimer() < deadline do Wait(100) end
+    return GetPlayerModelChangeState() == 2
+end
+
 -- spawnPlayer(spawn index or spawn table, callback(spawn))
 local function spawnPlayer(spawnIdx, cb)
-    local ped = PlayerPedId()
     local sp = pickSpawn(spawnIdx)
-    if sp then
+    if sp and sp.model then
+        if not applyModel(sp.model) then print(('spawnmanager: could not change the player to %s'):format(tostring(sp.model))) end
+    end
+    local ped = PlayerPedId()
+    if sp and sp.x then
         RequestCollisionAtCoord(sp.x + 0.0, sp.y + 0.0, sp.z + 0.0)
         SetEntityCoords(ped, sp.x + 0.0, sp.y + 0.0, sp.z + 0.0)
         SetEntityHeading(ped, (sp.heading or 0.0) + 0.0)
     else
         local c = GetEntityCoords(ped)
-        sp = { x = c.x, y = c.y, z = c.z, heading = GetEntityHeading(ped) }
+        sp = { x = c.x, y = c.y, z = c.z, heading = GetEntityHeading(ped), model = sp and sp.model }
     end
     spawned = true
     TriggerEvent('playerSpawned', sp)

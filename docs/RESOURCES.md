@@ -53,7 +53,8 @@ to do without one.
 | `oxmysql` | FiveM's `MySQL.*` (oxmysql's and mysql-async's names) and `exports.oxmysql`, on the server's own database (below). Ensure it before the resources that use it |
 | `vimp-speedometer` | A speedometer for whoever drives, bottom right: the speed, a rev counter with shift lights and the gear (worked out from the speed and the car's top speed, like an automatic: GTA VI has no natives for either), and the engine's and body's health. `config.lua`: units, place, size, colour, passengers. A page (NUI): not in exclusive fullscreen |
 | `mysql-async` | Not ensured: only there so that `@mysql-async/lib/MySQL.lua` is found. The same as `oxmysql` |
-| `spawnmanager` | FiveM's exports (`addSpawnPoint`, `spawnPlayer`, `setAutoSpawn`...) for gamemodes that call them. It does nothing until a script uses it; a spawn point's model is not applied |
+| `spawnmanager` | FiveM's exports (`addSpawnPoint`, `spawnPlayer`, `setAutoSpawn`...) for gamemodes that call them. It does nothing until a script uses it. A spawn point's `model` (a 64-bit key, `'0x...'`) is applied with `SetPlayerModel` |
+| `basic-gamemode` | The server's say on where players start (`Config.spawn`), which body they get (`Config.model`) and that they come back there after dying (`Config.respawn`), through `spawnmanager`. `config.lua`; with both nil it does nothing and `vimp_spawn` alone places players. A server with its own spawn logic stops it |
 
 `playerblips`, `hardcap`, `sessionmanager` and `spawnmanager` are adapted from vimp (gecko-vimp), GPL-3.0-or-later
 (`THIRD_PARTY.md`). Its other resources are not included: `chat` and `playernames` are part of VI:MP itself;
