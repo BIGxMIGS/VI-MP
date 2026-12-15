@@ -46,7 +46,8 @@ $Tag = "hilo pasajero $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
 
 # The variants: name -> the options of the paxtest line (client\paxtest.h).
 $Variants = [ordered]@{
-    'base'        = 'warp=0 flags=1 speed=1.0 timeout=10000'          # G as it is
+    'base'        = 'warp=0 flags=1 speed=1.0 timeout=10000'          # G as it is (passenger_stay=1: with the guard)
+    'noguard'     = 'warp=0 flags=1 speed=1.0 timeout=10000 stay=0'   # passenger_stay=0: no guard
     'flags0'      = 'warp=0 flags=0 speed=1.0 timeout=10000'
     'flags8'      = 'warp=0 flags=8 speed=1.0 timeout=10000'
     'flags16'     = 'warp=0 flags=16 speed=1.0 timeout=10000'
@@ -55,7 +56,6 @@ $Variants = [ordered]@{
     'warp'        = 'warp=1'                                          # SET_PED_INTO_VEHICLE, no animation
     'wait_driver' = 'warp=0 flags=1 speed=1.0 timeout=10000 wait_driver=1'
     'nolock'      = 'warp=0 flags=1 speed=1.0 timeout=10000 lock=0'
-    'nostay'      = 'warp=0 flags=1 speed=1.0 timeout=10000 stay=0'
     'phone0'      = 'warp=0 flags=1 speed=1.0 timeout=10000 phone=0'
 }
 $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
