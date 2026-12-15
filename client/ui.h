@@ -26,6 +26,7 @@ struct UiSettings {
     float tagRange = 150.0f;     // tag_range: no tag past this many metres
     float scale = 1.0f;          // ui_scale: everything bigger or smaller
     float leadMs = 33.0f;        // tag_lead_ms: the name tags' timing (see "tag timing" below)
+    bool nativeTags = false;     // native_tags=1: the name tags are drawn by the game's own interface (gfx.h)
 } s;
 
 void load() {
@@ -33,11 +34,12 @@ void load() {
     s.scale = static_cast<float>(std::atof(iniString("ui_scale", "1").c_str()));
     if (s.scale < 0.5f || s.scale > 3.0f) s.scale = 1.0f;
     s.leadMs = std::clamp(static_cast<float>(std::atof(iniString("tag_lead_ms", "33").c_str())), -200.0f, 200.0f);
+    s.nativeTags = iniString("native_tags", "0") == "1";
     std::string k = iniString("players_key", "F3");
     int fnum = (k.size() > 1 && (k[0] == 'F' || k[0] == 'f')) ? std::atoi(k.c_str() + 1) : 0;
     if (fnum >= 1 && fnum <= 24) s.listKey = VK_F1 + fnum - 1;
-    logf("ui: list key F%d, tag range %.0f m, tag lead %.0f ms, scale %.2f", s.listKey - VK_F1 + 1, s.tagRange, s.leadMs,
-         s.scale);
+    logf("ui: list key F%d, tag range %.0f m, tag lead %.0f ms, scale %.2f, native tags %d", s.listKey - VK_F1 + 1, s.tagRange,
+         s.leadMs, s.scale, static_cast<int>(s.nativeTags));
 }
 
 // ---- the game window and text width ---------------------------------------------------------------
@@ -217,6 +219,27 @@ Vector3 headAt(uint16_t id, Vector3 head) {
 }
 
 // ---- name tags --------------------------------------------------------------------------------------
+// native_tags=1: the tags are labels of a movie in the game's own interface (gfx.h), drawn by the game inside its
+// picture: the name and the distance, in the player's colour. Our own tags (ui_kit.h) stay for when it is off, the
+// game is another build, or the movie did not load. The movie is tags.gfx (gfx_movies.rc), inside this module.
+bool g_nativeNow = false;  // this frame's tags go to the movie
+
+bool nativeTagsFrame(bool want, uint64_t now) {
+    static bool asked = false;
+    if (want && !asked) {
+        asked = true;
+        gfx::tags::g_log = [](const char* m) { logf("%s", m); };
+        HMODULE self = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&nativeTagsFrame), &self);
+        HRSRC r = FindResourceW(self, MAKEINTRESOURCEW(120), MAKEINTRESOURCEW(10) /* RT_RCDATA */);
+        HGLOBAL g = r ? LoadResource(self, r) : nullptr;
+        gfx::tags::init(reinterpret_cast<uintptr_t>(getGameBase()), getGameVersion(), readBytes,
+                        g ? static_cast<const uint8_t*>(LockResource(g)) : nullptr, g ? SizeofResource(self, r) : 0);
+    }
+    return gfx::tags::frame(want, now);
+}
+
 void tag(uint16_t id, const Remote& rm, Vector3 mePos, const Cam& cam, uint64_t now) {
     Vector3 pp = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
     float dx = pp.x - mePos.x, dy = pp.y - mePos.y, dz = pp.z - mePos.z;
@@ -244,7 +267,8 @@ void tag(uint16_t id, const Remote& rm, Vector3 mePos, const Cam& cam, uint64_t 
     v.k = 0.75f + 0.25f * std::clamp(1.0f - (dist - 5.0f) / 60.0f, 0.0f, 1.0f);
     v.fade = std::clamp((s.tagRange - dist) / (s.tagRange * 0.4f), 0.0f, 1.0f);
     v.talking = g_voiceOn && g_voice.talking(id, now);
-    kit::tag(v);
+    if (g_nativeNow) gfx::tags::put(id, v.name, dist, sx, sy, v.k, v.fade, v.down ? kit::kDanger : kit::nameColour(id));
+    else kit::tag(v);
 }
 
 // ---- versions ---------------------------------------------------------------------------------------------
@@ -994,12 +1018,14 @@ int draw(Ped me, bool meValid, uint64_t now) {
         it = still ? std::next(it) : g_heads.erase(it);
     }
     const bool tagsOn = !g_srvUi.part[serverui::kTags] && !g_pauseHud;  // the server's playernames resource (serverui.h)
+    g_nativeNow = nativeTagsFrame(s.nativeTags && tagsOn && meValid, now);
     if ((tagsOn || (g_extraTags && !g_pauseHud)) && meValid) {
         Cam cam = frameCamera();
         if (g_extraTags && !g_pauseHud) g_extraTags(mePos, cam, now);  // under the player tags
         if (tagsOn)
             for (auto& [d2, id] : order) tag(id, g_remotes[id], mePos, cam, now);
     }
+    if (g_nativeNow) gfx::tags::end();
 
     if (!g_pauseHud) {
         playerList(rows, meValid);

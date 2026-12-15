@@ -101,7 +101,7 @@ set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(OPUS_STATIC_RUNTIME ON CACHE BOOL "" FORCE)
 add_subdirectory("${OPUS_DIR}" opus EXCLUDE_FROM_ALL)
 
-add_library(vimp SHARED vimp.cpp trace.cpp scripts.cpp script_sandbox.cpp nui.cpp native_prompts.cpp voice.cpp ui_fonts.rc
+add_library(vimp SHARED vimp.cpp trace.cpp scripts.cpp script_sandbox.cpp nui.cpp native_prompts.cpp voice.cpp ui_fonts.rc gfx_movies.rc
             "${CMAKE_CURRENT_BINARY_DIR}/gen/version.rc")
 target_include_directories(vimp PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
 target_link_libraries(vimp PRIVATE "${VICEHOOK_LIB}" ws2_32 lua54 opus winmm)
@@ -182,6 +182,10 @@ target_compile_options(crashwatch_test PRIVATE /W4 /EHsc /utf-8)
 # pausecalc_test: the game's pause told from its clock (pausecalc.h), no game.
 add_executable(pausecalc_test pausecalc_test.cpp)
 target_compile_options(pausecalc_test PRIVATE /W4 /EHsc /utf-8)
+
+# gfx_test: the game addresses' checks and the layouts of gfx.h (a movie of ours in the game's interface), no game.
+add_executable(gfx_test gfx_test.cpp)
+target_compile_options(gfx_test PRIVATE /W4 /EHsc /utf-8)
 
 # pads_test: the one-controller-per-game filter (pads.h) on this program's own XInput imports, no game.
 add_executable(pads_test pads_test.cpp)

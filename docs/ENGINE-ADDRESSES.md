@@ -3,7 +3,8 @@
 Some things VI:MP wants from the game have no script native. For those we call the game's own functions and read
 its own objects at fixed addresses, the way a native is called by its hash. This file is the list: every address
 VI:MP depends on, what it is, how it is checked, and where it came from. Nothing in `client/` may use an address
-that is not listed here.
+that is not listed here. (Still to be moved in: the addresses of `client/native_prompts.cpp`, `client/pending.h`
+and `client/pendingguard.h`, which carry their own notes today.)
 
 - **Build:** Xbox Series `game_scarlett_master.exe` 1.0.2.1. PE timestamp `0x6AF783D4` (1794606036, the number in
   ViceHook's `natives-1794606036.json`), `SizeOfImage` `0x0B06D000`, preferred base `0x140000000`.
