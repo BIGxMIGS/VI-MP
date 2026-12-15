@@ -104,6 +104,38 @@ See [NATIVES.md](NATIVES.md) or browse all 6,829 entries interactively at **[vim
 | `GetGroundZFor_3dCoord(x, y, z)` / `GetGroundZFor3dCoord` | `x, y, z` (**meters**, or `vector3`; `z` default `1000.0`) | `found: bool, groundZ: number` (**meters**) | Probes ground elevation below `(x, y, z)`. |
 | `GetVehiclePedIsIn(ped [, last])` | `ped: entity`, `last?: boolean` | `entity` (`0` if none) | Current vehicle or local player's last vehicle. |
 
+### Experimental resource drawing
+
+Set `resource_drawing=1` in the player's `vimp.ini` and restart the game to enable this client Lua API. It is
+off by default and raises a Lua error when disabled. It does not run with `scripts=0`.
+
+| Function | Arguments | Returns |
+|---|---|---|
+| `DrawVimpText(text, x, y, size, font, colour, alpha, align)` | UTF-8 text, position, size, `"plain"`, RGB, opacity, alignment | — |
+| `MeasureVimpText(text, size, font)` | Same text, size and font as above | Width in design pixels |
+| `DrawVimpRect(x, y, width, height, colour, alpha)` | Top-left position, dimensions, RGB, opacity | — |
+
+Coordinates and dimensions are 1080p design pixels from the top left; the core applies the current `ui_scale`
+and window height. Positions may be -8192 to 8192; dimensions 0 to 8192; text size 6 to 200. Colour is an
+integer `0xRRGGBB`, alpha is 0–1, and text alignment is 0 (left), 1 (centred), or 2 (right). Text is at most
+256 bytes and cannot contain NUL; `"plain"` is the only supported font. Text uses the same Segoe UI path as
+chat, not a texture per string; measurement is an approximation of its width.
+
+All three calls share a limit of 256 per frame across resources; exceeding it or passing invalid arguments raises
+a Lua error. Draws are submitted in call order after the built-in HUD and voice UI, before settings and the F8
+console. They are hidden with the HUD when `pause_hide_hud` applies. Draw again each frame: queued draws are
+discarded when the resource stops, the session resets, or the next frame begins.
+
+```lua
+CreateThread(function()
+    while true do
+        DrawVimpRect(24, 24, 260, 42, 0x1C1730, 0.9)
+        DrawVimpText("Hello, VI:MP", 36, 31, 20, "plain", 0xFFF3E4, 1, 0)
+        Wait(0)
+    end
+end)
+```
+
 ### Client KVP storage
 
 `SetResourceKvp(k, v)` (`SetResourceKvpNoSync`), `SetResourceKvpInt(k, v)`, `SetResourceKvpFloat(k, v)`, `GetResourceKvpString(k)`, `GetResourceKvpInt(k)`, `GetResourceKvpFloat(k)`, `DeleteResourceKvp(k)`. Stored locally per resource in `vimp-kvp-<resource>.txt`.
@@ -288,7 +320,8 @@ Located in `<game-layer>\mods\vimp.ini` beside `vimp.asi` (see `client/vimp.ini.
 | `debug` / `debug_key` | `0` / `F11` | bool / key | Debug panel & test commands toggle/key. |
 | `prompt_debug` | `0` | `0` \| `1` | Log native prompt diagnostics and label hashes. |
 | `tags` / `tag_range` / `tag_height` | `1` / `150` / `1.0` | bool / **m** / **m** | Overhead name tag visibility, range, and height offset. |
-| `ui_scale` | `1` | `0.5..3.0` | Built-in UI scale factor. |
+| `ui_scale` | `1` | `0.5..3.0` | Built-in and resource drawing UI scale factor. |
+| `resource_drawing` | `0` | `0` / `1` | Enable the experimental resource drawing API; restart required. |
 | `notices` | `1` | `0` \| `1` | Top-left connection/drop notices. |
 | `conn_lost_after` / `conn_lost_countdown` / `conn_lost_quit` | `3` / `15` / `0` | **s** / **s** / bool | Disconnect banner timing and auto-exit behavior. |
 

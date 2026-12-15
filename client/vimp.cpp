@@ -7780,6 +7780,8 @@ void tick() {
 
 void tickBody() {
     uint64_t now = nowMs();
+    ui::prepareFrame(now);
+    scripts::beginDrawFrame();
     Ped me = PLAYER::PLAYER_PED_ID();
     g_step = "pause";
     pausekeep::step(me, now);
@@ -8130,6 +8132,19 @@ void tickBody() {
     ui::draw(me, me.valid(), now);
     // Voice, bottom right: are we talking, does the server pass it on, who else talks (voice_ui.h).
     if (!g_srvUi.part[serverui::kVoice] && !ui::g_pauseHud) voiceui::draw(now);
+    if (!ui::g_pauseHud) {
+        for (const auto& c : scripts::drawCommands()) {
+            const float x = kit::u(c.x), y = kit::u(c.y);
+            if (c.kind == resource_draw::Command::Rect) {
+                kit::rect(x, y, kit::u(c.width), kit::u(c.height), c.colour, c.alpha);
+            } else {
+                const float size = kit::u(c.size);
+                const float width = kit::plainMeasure(c.text, size);
+                const float left = c.align == 1 ? x - width / 2 : (c.align == 2 ? x - width : x);
+                kit::plain(c.text, left, y, size, c.colour, c.alpha);
+            }
+        }
+    }
     // The settings menu (menu_key, F2) on top, and vimp.ini changes while playing (settings.h).
     g_step = "settings";
     settings::frame(now);
@@ -8223,6 +8238,10 @@ void scriptMain() {
         // Resource pages (nui.h): the vimp.exe that started the game says where it is (VIMP_NUI_HOST).
         env.nuiHost = iniString("nui_host", "");
         env.pauseMenu = []() { return pausekeep::menuUp(); };
+        env.resourceDrawing = iniString("resource_drawing", "0") == "1";
+        env.measureResourceText = [](const std::string& text, float size) {
+            return kit::plainMeasure(text, kit::u(size)) / kit::U;
+        };
         // Convars the client sets for its resources (vimp_client_*): what it already does itself.
         env.clientConvar = [](const std::string& name) -> std::string {
             (void)name;  // none now (vimp_client_player_blips went with the playerblips script)
