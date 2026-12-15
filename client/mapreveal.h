@@ -4,14 +4,18 @@
 // covered. Two parts, both on game 1.0.2.1 only (PE timestamp 1794606036; any other build: neither, and the
 // log says so). Method as shared in the community (2026-12-15); not tried in a game here.
 //
-// 1. big_map_key (M by default; "none": off). The "map" UI app (joaat "map" = 0x8646B488) is still registered with
+// Both parts are off by default until they have been tried in a game (AGENTS.md); docs/ENGINE-ADDRESSES.md lists
+// every address below. Before the first use, the build and the first bytes of each function are checked; any
+// mismatch keeps both parts off.
+//
+// 1. big_map_key ("none" by default: off; M, or another key: on). The "map" UI app (joaat "map" = 0x8646B488) is still registered with
 //    the game's UIAppManager, so it is launched and closed directly instead of through the pause menu:
 //    the manager is the pointer at +0x999ABD8 (after +0x4EC8B40 makes sure the UI app system is up),
 //    +0x4EC8A80 says whether the map is open, +0x2309DB0 fills the 32-byte launch parameters, +0x23098C0 launches
 //    (manager, app, sub app, params, close existing, direct) and +0x2308A30 closes (manager, app, 0, 0).
 //    Only while the game is in front and neither the chat, the menu, the F8 console nor a page has the keyboard.
 //
-// 2. map_reveal (1 by default; 0: off). The game uncovers its map volume by volume: every volume loaded is in one
+// 2. map_reveal (0 by default: off; 1: on). The game uncovers its map volume by volume: every volume loaded is in one
 //    open-addressing table (capacity, a power of two, at +0xAB5D228; the 16-byte entries at +0xAB5D230, the
 //    volume's id at +0, 0: empty). After _SET_MINIMAP_FOW_SHOULD_UPDATE(1, map) (0x0815AC2C9CD55EF4) each id is
 //    given to 0xD914996C71387FF6(id, map), map 0x36548962. 512 entries a frame (no hitch), 2 s after the screen
@@ -40,6 +44,25 @@ constexpr uint32_t kMap = 0x36548962u;
 constexpr uint64_t kRevealVolume = 0xD914996C71387FF6ull;  // (volume id, map)
 constexpr uint64_t kShouldUpdate = 0x0815AC2C9CD55EF4ull;  // _SET_MINIMAP_FOW_SHOULD_UPDATE(bool, map)
 constexpr uint32_t kPerPass = 512;
+
+// The first bytes of each function called, as build 1.0.2.1 has them (docs/ENGINE-ADDRESSES.md).
+struct Site {
+    const char* name;
+    uint32_t rva;
+    uint8_t n;
+    uint8_t bytes[24];
+};
+constexpr Site kSites[] = {
+    {"UI_APP_INIT", kUiAppInitRva, 16, {0xE9, 0x1B, 0x00, 0x00, 0x00, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC}},
+    {"IS_MAP_ACTIVE", kIsMapActiveRva, 24, {0x48, 0x83, 0xEC, 0x28, 0xE8, 0xB7, 0x00, 0x00, 0x00, 0xE8, 0xC2, 0x00,
+                                            0x00, 0x00, 0x0F, 0xB7, 0x50, 0x28, 0x48, 0x8B, 0x48, 0x20, 0x41, 0xB8}},
+    {"UI_APP_PARAMS_INIT", kParamsInitRva, 23, {0x48, 0x89, 0xC8, 0xC5, 0xF8, 0x57, 0xC0, 0x48, 0xC7, 0x41, 0x10, 0x00,
+                                                0x00, 0x00, 0x00, 0xC5, 0xF8, 0x11, 0x01, 0x89, 0x51, 0x18, 0xC3}},
+    {"LAUNCH_UI_APP", kLaunchUiAppRva, 24, {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x70, 0x89, 0xD0, 0x8A, 0x94, 0x24,
+                                            0xB0, 0x00, 0x00, 0x00, 0x8A, 0x9C, 0x24, 0xB8, 0x00, 0x00, 0x00, 0x4D}},
+    {"CLOSE_UI_APP", kCloseUiAppRva, 24, {0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x44, 0x89, 0xC8, 0x4C, 0x8D, 0x4C,
+                                          0x24, 0x34, 0x48, 0x89, 0xCF, 0x48, 0x8D, 0x4C, 0x24, 0x20, 0x41, 0x89}},
+};
 constexpr uint64_t kAgainMs = 5 * 60 * 1000;
 
 struct State {
@@ -56,17 +79,41 @@ State g;
 
 uint8_t* base() { return static_cast<uint8_t*>(getGameBase()); }
 
+bool guardedSame(const uint8_t* at, const uint8_t* want, size_t n) {
+    __try {
+        return std::memcmp(at, want, n) == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// The name of the first function whose bytes are not this build's; null if all match.
+const char* badSite(const uint8_t* b) {
+    for (const Site& s : kSites)
+        if (!b || !guardedSame(b + s.rva, s.bytes, s.n)) return s.name;
+    return nullptr;
+}
+
 void load() {
     if (g.loaded) return;
     g.loaded = true;
-    std::string k = iniString("big_map_key", "M");
+    std::string k = iniString("big_map_key", "none");
     g.key = (k == "none" || k.empty()) ? 0 : keyByName(k);
-    g.reveal = iniString("map_reveal", "1") != "0";
+    g.reveal = iniString("map_reveal", "0") == "1";
     g.buildOk = getGameVersion() == kBuild;
-    if (!g.buildOk)
+    if (!g.key && !g.reveal) {
+        g.buildOk = false;  // nothing asked: no address is touched
+        logf("map: off (big_map_key=none, map_reveal=0)");
+        return;
+    }
+    if (!g.buildOk) {
         logf("map: this game build (%u) is not 1.0.2.1: the M map and the map reveal stay off", getGameVersion());
-    else
-        logf("map: big map key %s, fog reveal %s", g.key ? k.c_str() : "off", g.reveal ? "on" : "off (map_reveal=0)");
+        return;
+    }
+    if (const char* bad = badSite(base())) {
+        g.buildOk = false;
+        logf("map: %s is not what build 1.0.2.1 has there: the M map and the map reveal stay off", bad);
+        return;
+    }
+    logf("map: big map key %s, fog reveal %s", g.key ? k.c_str() : "off", g.reveal ? "on" : "off (map_reveal=0)");
 }
 
 // ---- part 1 ---------------------------------------------------------------------------------------------------
