@@ -175,21 +175,9 @@ void onMessage(MSG& m) {
         send(e);
         g_heldKey[vk] = down;
         if (r == Route::Take) {
-            if (down && m.message == WM_KEYDOWN) {
-                // Its WM_CHAR comes through here next. TranslateMessage makes none for a key that did not come from
-                // the keyboard (a posted one: seen in the test without the game); then the layout's character for
-                // it is the text, unless Ctrl (not AltGr) is held. Only queued messages are looked at.
-                TranslateMessage(&m);
-                MSG c;
-                const bool ctrlOnly = (e.mods & MODS_CTRL) && !(e.mods & MODS_ALT);
-                if (e.x && !ctrlOnly && !PeekMessageW(&c, m.hwnd, WM_CHAR, WM_DEADCHAR, PM_NOREMOVE | PM_QS_POSTMESSAGE)) {
-                    Event ch;
-                    ch.kind = EV_CHAR;
-                    ch.mods = e.mods;
-                    ch.a = static_cast<uint32_t>(e.x);
-                    send(ch);
-                }
-            }
+            // Its WM_CHAR comes through here next (the character branch below sends it to the page): TranslateMessage posts it,
+            // with the keyboard layout's dead keys and AltGr. No character is made up here: that sent each one twice.
+            if (down && m.message == WM_KEYDOWN) TranslateMessage(&m);
             m.message = WM_NULL;
         }
         return;
