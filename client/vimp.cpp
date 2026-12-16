@@ -34,6 +34,7 @@
 #include "globalblips.h"
 #include "follow.h"
 #include "interp.h"
+#include "blend.h"
 #include "netlost.h"
 #include "roster.h"
 #include "gamehud.h"
@@ -88,6 +89,9 @@ struct Settings {
     int delayMaxMs = 400;                    // delay_max_ms: the most adaptive_delay goes to
     int delayStallMs = 150;                  // delay_stall_ms: poses read after a pause of ours this long are not lateness
     float teleportM = 8.0f;
+    bool teleportMark = true;                // teleport_mark: our teleports are said (EVENT_TELEPORT), theirs never drawn as a slide
+    int errorBlendMs = 200;                  // error_blend_ms: a late pose's step eased out over this (0: followed at once, as before)
+    int pedRunOnMs = 150;                    // ped_run_on_ms: a person past its newest pose is carried on this long (250 before)
     bool sendRealModel = true;               // model=auto (default): the others are asked for our own ped's model
     bool probe = false;                      // probe=1: natives probe in the log (tests)
     float autotestAt[4] = {-2283.9f, -5936.5f, 2.9f, 0.0f};  // autotest_at=x,y,z,heading: the route starts here (open ground; "here": where we are)
@@ -1118,6 +1122,9 @@ void loadSettings() {
     g_cfg.delayMaxMs = std::max(g_cfg.delayMs, std::atoi(iniString("delay_max_ms", "400").c_str()));
     g_cfg.delayStallMs = std::max(0, std::atoi(iniString("delay_stall_ms", "150").c_str()));
     g_cfg.teleportM = static_cast<float>(std::atof(iniString("teleport_m", "8").c_str()));
+    g_cfg.teleportMark = iniString("teleport_mark", "1") != "0";
+    g_cfg.errorBlendMs = std::clamp(std::atoi(iniString("error_blend_ms", "200").c_str()), 0, 1000);
+    g_cfg.pedRunOnMs = std::clamp(std::atoi(iniString("ped_run_on_ms", "150").c_str()), 0, 250);
     // The test bench (the mirror, the probe, the autotest...) only with dev=1 (or VIMP_DEV=1): an old vimp.ini
     // from the tests must not put a copy of us in a normal game.
     g_cfg.dev = iniString("dev",
@@ -1335,6 +1342,8 @@ struct Remote {
     std::deque<std::pair<uint32_t, Pose>> samples;  // by the time they were taken (shared clock, or ours for the mirror)
     struct Ev { uint32_t t; uint8_t kind; std::vector<uint8_t> data; };
     std::deque<Ev> events;  // played when the timeline reaches their time
+    std::deque<uint32_t> teleports;  // EVENT_TELEPORT times not reached yet (teleport_mark): no way drawn across them
+    blend::Offset blend;             // error_blend_ms: what is left of a late pose's step
     bool localClock = false;                          // the mirror: times are our own nowMs()
     uint64_t lastSeen = 0;
     bool left = false;
@@ -1775,6 +1784,7 @@ struct ServerSyncIni {
     int npcReactions = -1, npcDedup = -1, npcInVehicles = -1;
     int wantedSync = -1, npcCombatSync = -1, robberySync = -1, alarmSync = -1;
     int reloadSync = -1, drivebySync = -1, vehBikes = -1, vehBoats = -1, vehAircraft = -1;
+    int errorBlendMs = -1, pedRunOnMs = -1;
     int vehDamageSync = -1, pedPropsSync = -1, injuredWalkSync = -1, projectileSync = -1, parachuteSync = -1;
     int syncScoreboard = -1;
     int jumpStyle = -1;
@@ -1931,6 +1941,8 @@ void applyServerSync(uint64_t now) {
     // Phases 1-6 sync plan switches (replicated automatically from server.cfg so vimp.ini edits are not required).
     serverInt("vimp_npc_outfit_ref", 0, 2, g_cfg.npcOutfitRef, g_srvIni.npcOutfitRef);
     serverInt("vimp_player_outfit_ref", 0, 2, g_cfg.outfitRef, g_srvIni.outfitRef);
+    serverInt("vimp_error_blend_ms", 0, 1000, g_cfg.errorBlendMs, g_srvIni.errorBlendMs);
+    serverInt("vimp_ped_run_on_ms", 0, 250, g_cfg.pedRunOnMs, g_srvIni.pedRunOnMs);
     serverBool("vimp_ped_activity_sync", g_cfg.pedActivitySync, g_srvIni.pedActivitySync);
     serverBool("vimp_veh_horn", g_cfg.vehHorn, g_srvIni.vehHorn);
     serverBool("vimp_veh_indicators", g_cfg.vehIndicators, g_srvIni.vehIndicators);
@@ -2692,6 +2704,8 @@ void onItem(const Item& it, uint64_t now) {
             // (300 m away, or seconds ago); drawn between them and the new ones it would glide across the map.
             rm.samples.clear();
             rm.events.clear();
+            rm.teleports.clear();
+            blend::reset(rm.blend);
             rm.stale = false;
         }
         rm.owner = it.owner;
@@ -2850,6 +2864,11 @@ void onItem(const Item& it, uint64_t now) {
         }
         auto f = g_remotes.find(it.net);
         if (f == g_remotes.end()) break;
+        // teleport_mark: from now on, no way is drawn across this moment (poseAt), and drive places the copy there.
+        if (it.event == EVENT_TELEPORT && g_cfg.teleportMark) {
+            f->second.teleports.push_back(it.t);
+            while (f->second.teleports.size() > 4) f->second.teleports.pop_front();
+        }
         f->second.events.push_back({it.t, it.event, it.data});
         {
             // Came after its moment was already drawn (held back on the way, or a delay too short for it): played late.
@@ -3016,6 +3035,8 @@ void applySnapshotEntries(const std::vector<wire::QuantEntry>& entries, uint64_t
             rm.stale = false;
             rm.samples.clear();
             rm.events.clear();
+            rm.teleports.clear();
+            blend::reset(rm.blend);
             rm.nextSpawnTry = now;
         }
         bool fresh = pushSample(rm, t, p, 64);
@@ -3389,7 +3410,9 @@ bool poseAt(const Remote& rm, uint32_t t, Pose& out) {
     const auto& last = rm.samples.back();
     if (tdiff(t, last.first) >= 0) {
         int32_t ms = tdiff(t, last.first);
-        float dt = static_cast<float>(ms > 250 ? 250 : ms) / 1000.0f;
+        // ped_run_on_ms: a person stops sooner than a car (it slid on past where its player stopped).
+        int32_t cap = rm.kind == ENTITY_VEHICLE ? 250 : g_cfg.pedRunOnMs;
+        float dt = static_cast<float>(ms > cap ? cap : ms) / 1000.0f;
         out = last.second;
         for (int k = 0; k < 3; ++k) out.pos[k] += last.second.vel[k] * dt;
         // car_spin: a car past its newest pose (car_lead_ms) turns on at its spin, as its velocity carries it on. Its
@@ -3406,6 +3429,15 @@ bool poseAt(const Remote& rm, uint32_t t, Pose& out) {
         const auto& a = rm.samples[i - 1];
         const auto& b = rm.samples[i];
         if (tdiff(t, a.first) >= 0) {
+            // teleport_mark: a teleport between the two poses: the one before until that moment, then the one after.
+            bool jumped = false;
+            for (uint32_t tp : rm.teleports)
+                if (blend::inSpan(a.first, b.first, tp)) {
+                    out = tdiff(t, tp) >= 0 ? b.second : a.second;
+                    jumped = true;
+                    break;
+                }
+            if (jumped) return true;
             int32_t span = tdiff(b.first, a.first);
             float f = static_cast<float>(tdiff(t, a.first)) / static_cast<float>(span > 0 ? span : 1);
             out = b.second;
@@ -4817,6 +4849,33 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (g_cfg.deathSync && id != kMirrorId && rm.kind == ENTITY_PLAYER && ENTITY::IS_ENTITY_DEAD(rm.ped)) return;
     Pose p;
     if (!poseAt(rm, renderTime(rm, now), p)) return;
+    // teleport_mark: its player was put somewhere else at a moment the timeline has now reached. Once a pose from
+    // after it has come, the poses before go, and the copy is placed at the new one (no walk, no slide, no ease).
+    if (!rm.teleports.empty() && rm.ped.valid() && !rm.samples.empty() && tdiff(renderTime(rm, now), rm.teleports.front()) >= 0 &&
+        tdiff(rm.samples.back().first, rm.teleports.front()) >= 0) {
+        uint32_t tp = rm.teleports.front();
+        rm.teleports.pop_front();
+        while (rm.samples.size() > 1 && tdiff(rm.samples.front().first, tp) < 0) rm.samples.pop_front();
+        if (poseAt(rm, renderTime(rm, now), p) && !PED::IS_PED_IN_ANY_VEHICLE(rm.ped, FALSE, FALSE, FALSE)) {
+            Vector3 was = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+            bb(id, "teleport", p.pos);
+            ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+            ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
+            rm.follow.lastIssued = 0;
+            rm.follow.lastTask = 0;
+            rm.follow.standing = false;
+            rm.psAt = 0;
+            logf("player %u (%s): teleported %.0f m (EVENT_TELEPORT): placed at %.1f %.1f %.1f", id, rm.name.c_str(),
+                 std::sqrt((p.pos[0] - was.x) * (p.pos[0] - was.x) + (p.pos[1] - was.y) * (p.pos[1] - was.y)), p.pos[0], p.pos[1], p.pos[2]);
+        }
+        blend::reset(rm.blend);
+    }
+    // error_blend_ms: a late pose's step is eased out instead of followed at once (blend.h).
+    if (g_cfg.errorBlendMs > 0 && id != kMirrorId) {
+        float eased[3];
+        blend::step(rm.blend, p.pos, p.vel, now, static_cast<uint32_t>(g_cfg.errorBlendMs), g_cfg.teleportM, eased);
+        std::memcpy(p.pos, eased, sizeof eased);
+    }
     if (!remoteOrdersOk(id, rm, now)) {
         // ped_guard: it would close the game with an order. Only put at its pose when far off (no part is read).
         Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
@@ -8075,6 +8134,28 @@ void tickBody() {
         bool jumped = false;
         p.flags = ourMotion(me, p.flags, p.vel[2], now, jumped);
         g_lastLocalFlags = p.flags;
+        // teleport_mark: put somewhere else (a script, a respawn, a loading screen) on foot: said at this pose's moment,
+        // so the others place our copy there instead of drawing the way (blend.h). In a vehicle, the vehicle's poses.
+        {
+            static float lastPos[3] = {};
+            static uint64_t lastT = 0;
+            if (g_cfg.teleportMark && lastT && !(p.flags & F_VEHICLE) && g_myId >= 0 &&
+                blend::isTeleport(lastPos, p.pos, static_cast<float>(now - lastT) / 1000.0f)) {
+                Item it;
+                it.kind = ITEM_EVENT;
+                it.net = static_cast<uint16_t>(g_myId);
+                it.t = sharedNow(now);
+                it.event = EVENT_TELEPORT;
+                it.data.resize(12);
+                std::memcpy(it.data.data(), p.pos, 12);
+                g_relSend.push(it);
+                float dx = p.pos[0] - lastPos[0], dy = p.pos[1] - lastPos[1];
+                logf("teleport: ours, %.0f m in %llu ms: said (EVENT_TELEPORT)", std::sqrt(dx * dx + dy * dy),
+                     static_cast<unsigned long long>(now - lastT));
+            }
+            std::memcpy(lastPos, p.pos, sizeof lastPos);
+            lastT = now;
+        }
         bool nearNow = g_cfg.poseNear && g_nearEvery > 0 && !(p.flags & 0x20) && playerWithin(p.pos, g_nearM);
         if (nearNow != g_nearNow && now - g_nearLogAt >= 30000) {
             g_nearLogAt = now;
@@ -8169,6 +8250,8 @@ void tickBody() {
             rm.staleSince = now;
             rm.samples.clear();
             rm.events.clear();
+            rm.teleports.clear();
+            blend::reset(rm.blend);
         }
         if (rm.left || (rm.stale && now - rm.staleSince > 60000)) {
             deletePed(rm);
