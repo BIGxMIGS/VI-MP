@@ -37,7 +37,7 @@ fn usage() -> ! {
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
-         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_allowed_files, vimp_blocked_files, vimp_client_logs, vimp_server_log, vimp_vehicle_keep, vimp_world, vimp_global_blips, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys, vimp_js, vimp_js_node, vimp_csharp, vimp_dotnet, vimp_csharp_host and vimp_resources); resources come from
+         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_allowed_files, vimp_blocked_files, vimp_client_logs, vimp_server_log, vimp_vehicle_keep, vimp_world, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys, vimp_js, vimp_js_node, vimp_csharp, vimp_dotnet, vimp_csharp_host and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to).
@@ -153,6 +153,9 @@ fn config() -> (String, Config, Opts) {
                         log(&format!("server.cfg: {gone} is ignored: the game's own people and traffic are not shared in this version"));
                     }
                 }
+                if cfg.var("vimp_global_blips").is_some_and(|s| !s.trim().is_empty()) {
+                    log("server.cfg: vimp_global_blips is ignored: it is Config.Global in resources/playerblips/config.lua now");
+                }
                 if let Some(d) = cfg.var("vimp_npc_damage").filter(|s| !s.trim().is_empty()) {
                     match d.trim().to_ascii_lowercase().as_str() {
                         "on" | "1" | "true" | "yes" => c.npc_damage = true,
@@ -182,17 +185,6 @@ fn config() -> (String, Config, Opts) {
                     match v.trim().parse::<usize>() {
                         Ok(n) if (1..=vimp_server::MAX_NPC_CLAIMS).contains(&n) => c.npc_max = n,
                         _ => log(&format!("server.cfg: vimp_npc_max {v} is not 1 to {}: keeping {}", vimp_server::MAX_NPC_CLAIMS, c.npc_max)),
-                    }
-                }
-                for (key, slot) in [
-                    ("vimp_global_blips", &mut c.global_blips),
-                ] {
-                    if let Some(d) = cfg.var(key).filter(|s| !s.trim().is_empty()) {
-                        match d.trim().to_ascii_lowercase().as_str() {
-                            "on" | "1" | "true" | "yes" => *slot = true,
-                            "off" | "0" | "false" | "no" => *slot = false,
-                            _ => log(&format!("server.cfg: {key} {d} is not on or off: keeping {}", if *slot { "on" } else { "off" })),
-                        }
                     }
                 }
                 for (key, slot) in [
@@ -589,6 +581,7 @@ fn handle_out_with_dropped(s: &mut Scripts, core: &mut Core, dropped: &HashSet<u
                     }
                 }
                 Out::Pvp { id, line } => core.pvp_command(id, &line),
+                Out::GlobalBlips { on } => core.set_global_blips(on),
                 Out::PlayerBucket { id, bucket } => {
                     if !core.set_player_routing_bucket(id, bucket) {
                         log(&format!("SetPlayerRoutingBucket: no player {id}"));
@@ -971,19 +964,6 @@ fn main() {
         vimp_server::combat::HIT_RANGE_M,
         if cfg.pvp == vimp_server::pvp::Rule::Teams { ", /team N" } else { "" }
     ));
-    {
-        let mut enabled: Vec<&str> = Vec::new();
-        for (name, on) in [
-            ("global_blips", cfg.global_blips),
-        ] {
-            if on {
-                enabled.push(name);
-            }
-        }
-        if !enabled.is_empty() {
-            log(&format!("sync: server.cfg enabled: {}", enabled.join(", ")));
-        }
-    }
     let start = Instant::now();
     let ms = || start.elapsed().as_millis() as u64;
     let cfg_max = cfg.max;

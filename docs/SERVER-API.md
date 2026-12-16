@@ -276,6 +276,10 @@ Commands typed in the `vimp-server` window run with `source = 0` and full permis
 
 These three are registered by the default `pvp` resource (`VimpPvpCommand(playerId, line)`); remove it from `server.cfg` to reclaim the names for your own resources. Any server resource registering a command with the same name as a built-in admin command (`kick`, `ban`, etc.) takes precedence.
 
+`VimpSetGlobalBlips(on)` (server Lua): every player on everyone's map, not only those in `vimp_range` (`true`), or
+back to range only (`false`). The default `playerblips` resource calls it with `Config.Global` from its `config.lua`;
+it only has an effect while `playerblips` runs, and stopping that resource turns it off.
+
 ---
 
 ## ACE permissions

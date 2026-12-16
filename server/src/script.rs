@@ -103,6 +103,8 @@ pub enum Out {
     ChatMuted { id: u16, muted: bool, actor: Option<u16> },
     /// VimpPvpCommand: `/passive`, `/pvp` or `/team N` typed by player `id` (the pvp resource).
     Pvp { id: u16, line: String },
+    /// VimpSetGlobalBlips: every player on everyone's map (the playerblips resource's Config.Global).
+    GlobalBlips { on: bool },
     /// SetPlayerRoutingBucket.
     PlayerBucket { id: u16, bucket: i32 },
     /// SetEntityRoutingBucket (network id).
@@ -733,6 +735,14 @@ impl Runtime {
             "pvp_command",
             lua.create_function(move |_, (id, line): (u16, String)| {
                 h.lock().unwrap().out.push(Out::Pvp { id, line });
+                Ok(())
+            })?,
+        )?;
+        let h = host.clone();
+        t.set(
+            "global_blips",
+            lua.create_function(move |_, on: bool| {
+                h.lock().unwrap().out.push(Out::GlobalBlips { on });
                 Ok(())
             })?,
         )?;
