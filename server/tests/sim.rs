@@ -3414,11 +3414,13 @@ fn move_and_node_floods_are_dropped_and_normal_play_is_not() {
         w.core.on_datagram(aa, &m, base);
     }
     assert!(w.core.flood.moves_dropped > 1500, "{}", w.core.flood.moves_dropped);
-    // 500 changes of one node, as a client would send them.
-    for v in 0..500u16 {
-        w.cl[a].set_node(ia, vimp_proto::NODE_VEHSTATE, vec![v as u8, 1, 2]);
-    }
+    // 20 nodes changing at every frame for a second (2000 a second), as a hacked client would send them.
+    let mut v = 0u8;
     w.run(1000, |w| {
+        v = v.wrapping_add(1);
+        for k in 0..20u8 {
+            w.cl[a].set_node(ia, 100 + k, vec![v, k, 2]);
+        }
         w.walk(b, at(10.0));
     });
     assert!(w.core.flood.nodes_dropped > 300, "{}", w.core.flood.nodes_dropped);

@@ -48,6 +48,7 @@ changed.
 | gta6-hash-database (NotHGM), https://github.com/NotHGM/gta6-hash-database, `data/game/vehicles.tsv`, as elaaabozak's VI-MP took it | MIT (as its repository says; elaaabozak's file names no licence for it) | in `client/speclists.h`, the vehicles' display names |
 | Cookie Trainer, https://github.com/sn7d/Cookie-Trainer, commit 4dc049c. Copyright (c) 2026 Cookiecodes | MIT (`third_party/licenses/Cookie-Trainer-LICENSE.txt`) | in `client/combatsync.h`, a blow felt (`blowFelt`: PLAY_PAIN and a push with APPLY_FORCE_TO_ENTITY, their arguments), from `hit` in `src/animals.cpp` |
 | viper, https://github.com/viper-community/viper, commit e13baa4. Copyright (c) the viper contributors | GPL-3.0-or-later | `client/weaponsync.h`, ported from `crates/viper-rt/src/engine.rs` (weapon_exists, inventory, find_item, add_weapon_item, weapons_enabled, enable_weapons, draw_item) with the addresses and offsets of `crates/viper-layout/src/game.rs`; `client/outfitsync.h`, ported from the same file (`outfit_items`, `outfit_request`) with its outfit addresses and native hashes; in `client/outfitsync.h`, the address and first bytes of `OutfitRef_Stream` (`OUTFIT_REF_STREAM`, commit 0983f67) |
+| sixm, https://github.com/traidy2222/sixm, commit 5f40c54. Copyright (c) the sixm contributors | GPL-3.0-or-later | in `proto/src/lib.rs`, `RelSend`: a waiting item is replaced by a newer one of the same thing (the idea and the shape of `Waiting::put` in `crates/larp-net/src/outbox.rs`), here for NODE items of the reliable queue |
 
 ## Reference only, no code taken
 

@@ -25,7 +25,7 @@ pub mod sim;
 mod timeline;
 pub use timeline::Timeline;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 pub const MAGIC: [u8; 2] = *b"VM";
 pub const VERSION: u16 = 2;
@@ -1670,10 +1670,27 @@ impl Item {
 /// after `resend_ms`, or with `adaptive` (the default) after twice the measured round trip plus 30 ms, between
 /// `min_resend_ms` and `resend_ms`. With `rto_mode` (N2), uses Jacobson/Karels SRTT + 4*RTTVAR (RFC 6298),
 /// and with `fast_retransmit` (N2) resends immediately when an ACK mask reports a hole.
+///
+/// Items wait in two places: `unsent` (queued, never on the wire) and `flight` (sent, not acked). Only what is in
+/// flight is looked at for a resend, and only when something there is due (`next_check`), so a flush of a channel
+/// with nothing to do costs a comparison. A NODE still unsent is replaced in place by a newer version of the same
+/// (entity, node): the receiver would drop the older one anyway, and a lost old version is no longer resent
+/// when a newer one exists (newest wins). Ported from the idea of `Waiting::put` in sixm's
+/// `crates/larp-net/src/outbox.rs` (commit 5f40c54, (c) the sixm contributors, GPL-3.0-or-later; see THIRD_PARTY.md).
 #[derive(Debug)]
 pub struct RelSend {
     next: u32,
-    pending: BTreeMap<u32, (Item, Option<u64>)>,
+    /// Queued and never sent, in sequence order (contiguous: the first is `unsent_first`).
+    unsent: VecDeque<Item>,
+    unsent_first: u32,
+    /// The sequence of the newest unsent NODE of each (entity, node).
+    unsent_node: HashMap<(u16, u8), u32>,
+    /// The sequence of the newest unsent ENTITY or GONE of each entity: a NODE is not moved across one.
+    unsent_barrier: HashMap<u16, u32>,
+    /// Sent and not acked.
+    flight: BTreeMap<u32, Flight>,
+    /// Nothing in flight is due before this (0: look now).
+    next_check: u64,
     pub resend_ms: u64,
     pub min_resend_ms: u64,
     pub adaptive: bool,
@@ -1689,10 +1706,8 @@ pub struct RelSend {
     pub sent_total: u64,
     /// Smoothed loss ratio (0.0..1.0) estimated from retransmissions vs sends.
     pub loss_ema: f64,
-    /// When each item still pending went out, if only once (an ack of a resent item says nothing of the round trip).
-    first_sent: BTreeMap<u32, u64>,
-    /// Items flagged for fast retransmit because a higher seq was acked while they remain pending.
-    fast_due: BTreeMap<u32, u64>,
+    /// How many NODE versions replaced an older one still waiting (newest wins).
+    pub coalesced: u64,
     /// The smoothed round trip (ms) measured from acks, once there is one.
     pub srtt: Option<f64>,
     /// Round-trip variance (ms) for RFC 6298 RTO.
@@ -1700,11 +1715,27 @@ pub struct RelSend {
     last_now: u64,
 }
 
+#[derive(Debug)]
+struct Flight {
+    item: Item,
+    /// When it last went out.
+    sent: u64,
+    /// When it first went out, while it went out only once (an ack of a resent item says nothing of the round trip).
+    first: Option<u64>,
+    /// Flagged for fast retransmit (a higher sequence was acked while this one was not): since when.
+    fast: Option<u64>,
+}
+
 impl Default for RelSend {
     fn default() -> Self {
         RelSend {
             next: 1,
-            pending: BTreeMap::new(),
+            unsent: VecDeque::new(),
+            unsent_first: 1,
+            unsent_node: HashMap::new(),
+            unsent_barrier: HashMap::new(),
+            flight: BTreeMap::new(),
+            next_check: u64::MAX,
             resend_ms: 200,
             min_resend_ms: 60,
             adaptive: true,
@@ -1714,8 +1745,7 @@ impl Default for RelSend {
             fast_resents: 0,
             sent_total: 0,
             loss_ema: 0.0,
-            first_sent: BTreeMap::new(),
-            fast_due: BTreeMap::new(),
+            coalesced: 0,
             srtt: None,
             rttvar: None,
             last_now: 0,
@@ -1724,10 +1754,44 @@ impl Default for RelSend {
 }
 
 impl RelSend {
+    /// Queues an item; returns the sequence number it goes by. A NODE newer than one of the same (entity, node)
+    /// still waiting takes that one's place (and number).
     pub fn push(&mut self, item: Item) -> u32 {
+        match &item {
+            Item::Node { net, node, version, .. } => {
+                let key = (*net, *node);
+                if let Some(&seq) = self.unsent_node.get(&key) {
+                    let across = self.unsent_barrier.get(net).is_some_and(|&b| b.wrapping_sub(seq) as i32 > 0);
+                    let at = seq.wrapping_sub(self.unsent_first) as usize;
+                    if !across {
+                        if let Some(Item::Node { version: old, .. }) = self.unsent.get(at) {
+                            if newer16(*version, *old) {
+                                self.unsent[at] = item;
+                                self.coalesced += 1;
+                                return seq;
+                            }
+                        }
+                    }
+                }
+                let seq = self.next;
+                self.unsent_node.insert(key, seq);
+                self.queue(item)
+            }
+            Item::Entity { net, .. } | Item::Gone { net } => {
+                self.unsent_barrier.insert(*net, self.next);
+                self.queue(item)
+            }
+            _ => self.queue(item),
+        }
+    }
+
+    fn queue(&mut self, item: Item) -> u32 {
         let seq = self.next;
         self.next = self.next.wrapping_add(1);
-        self.pending.insert(seq, (item, None));
+        if self.unsent.is_empty() {
+            self.unsent_first = seq;
+        }
+        self.unsent.push_back(item);
         seq
     }
 
@@ -1746,40 +1810,83 @@ impl RelSend {
         }
     }
 
-    /// Collects due `(seq, Item)` pairs (initial sends, fast retransmits, and RTO timeouts), up to `max`.
+    /// Whether a flush at `now` could send anything: something never sent, or something in flight that may be due.
+    /// A comparison, so a server may ask it of every player after every datagram.
+    pub fn has_work(&self, now_ms: u64) -> bool {
+        !self.unsent.is_empty() || now_ms >= self.next_check
+    }
+
+    fn fast_cool(&self) -> u64 {
+        self.srtt.map_or(40, |s| (s * 0.6).round().clamp(25.0, 150.0) as u64)
+    }
+
+    /// Collects due `(seq, Item)` pairs (resends first, then items never sent), up to `max`.
     fn collect_due(&mut self, now_ms: u64, max: usize) -> Vec<(u32, Item)> {
         self.last_now = self.last_now.max(now_ms);
-        let wait = self.resend_after();
-        let fast_cool = self.srtt.map_or(40, |s| (s * 0.6).round().clamp(25.0, 150.0) as u64);
         let mut out = Vec::new();
-        for (&seq, (item, sent)) in self.pending.iter_mut() {
-            if out.len() >= max {
-                break;
-            }
-            match sent {
-                Some(t) => {
-                    let is_fast = self.fast_retransmit
-                        && self.fast_due.get(&seq).is_some_and(|&marked| now_ms >= marked)
-                        && now_ms.saturating_sub(*t) >= fast_cool;
-                    if !is_fast && now_ms.saturating_sub(*t) < wait {
-                        continue;
-                    }
-                    self.resent += 1;
-                    if is_fast {
-                        self.fast_resents += 1;
-                        self.fast_due.remove(&seq);
-                    }
-                    self.first_sent.remove(&seq);
-                    self.loss_ema = self.loss_ema * 0.9 + 0.1;
+        if now_ms >= self.next_check {
+            let wait = self.resend_after();
+            let fast_cool = self.fast_cool();
+            let mut next = u64::MAX;
+            let mut full = false;
+            for (&seq, f) in self.flight.iter_mut() {
+                if out.len() >= max {
+                    full = true;
+                    break;
                 }
-                None => {
-                    self.first_sent.insert(seq, now_ms);
-                    self.loss_ema *= 0.95;
+                let is_fast = self.fast_retransmit && f.fast.is_some_and(|m| now_ms >= m) && now_ms.saturating_sub(f.sent) >= fast_cool;
+                if !is_fast && now_ms.saturating_sub(f.sent) < wait {
+                    // Not due: when it will be (sooner if flagged for a fast resend).
+                    let mut at = f.sent + wait;
+                    if self.fast_retransmit {
+                        if let Some(m) = f.fast {
+                            at = at.min(m.max(f.sent + fast_cool));
+                        }
+                    }
+                    next = next.min(at);
+                    continue;
+                }
+                self.resent += 1;
+                if is_fast {
+                    self.fast_resents += 1;
+                    f.fast = None;
+                }
+                f.first = None;
+                self.loss_ema = self.loss_ema * 0.9 + 0.1;
+                self.sent_total += 1;
+                f.sent = now_ms;
+                // A NODE that has a newer version waiting goes as that one (the newest is in the queue as well,
+                // so it is delivered either way, and what the receiver holds is never older than it was).
+                if let Item::Node { net, node, .. } = &f.item {
+                    if let Some(&q) = self.unsent_node.get(&(*net, *node)) {
+                        if let Some(newer @ Item::Node { .. }) = self.unsent.get(q.wrapping_sub(self.unsent_first) as usize) {
+                            f.item = newer.clone();
+                        }
+                    }
+                }
+                next = next.min(now_ms + wait);
+                out.push((seq, f.item.clone()));
+            }
+            self.next_check = if full { now_ms } else { next };
+        }
+        while out.len() < max {
+            let Some(item) = self.unsent.pop_front() else { break };
+            let seq = self.unsent_first;
+            self.unsent_first = seq.wrapping_add(1);
+            if let Item::Node { net, node, .. } = &item {
+                if self.unsent_node.get(&(*net, *node)) == Some(&seq) {
+                    self.unsent_node.remove(&(*net, *node));
                 }
             }
+            if self.unsent.is_empty() {
+                self.unsent_barrier.clear();
+                self.unsent_node.clear();
+            }
+            self.loss_ema *= 0.95;
             self.sent_total += 1;
-            *sent = Some(now_ms);
-            out.push((seq, item.clone()));
+            self.next_check = self.next_check.min(now_ms + self.resend_after());
+            self.flight.insert(seq, Flight { item: item.clone(), sent: now_ms, first: Some(now_ms), fast: None });
+            out.push((seq, item));
         }
         out
     }
@@ -1787,12 +1894,18 @@ impl RelSend {
     /// The messages to send now: new items, and old ones not acked within `resend_after`.
     /// At most `max` (a burst limit), oldest first.
     pub fn due(&mut self, now_ms: u64, max: usize) -> Vec<Msg> {
+        if !self.has_work(now_ms) {
+            return Vec::new();
+        }
         self.collect_due(now_ms, max).into_iter().map(|(seq, item)| Msg::Rel { seq, item }).collect()
     }
 
     /// N1: Packs due reliable items into `Msg::RelBatch` datagrams up to `max_bytes` each, piggybacking
     /// `(ack_upto, ack_mask)` on every batch.
     pub fn due_batches(&mut self, now_ms: u64, max_items: usize, max_bytes: usize, ack_upto: u32, ack_mask: u32) -> Vec<Msg> {
+        if !self.has_work(now_ms) {
+            return Vec::new();
+        }
         let items = self.collect_due(now_ms, max_items);
         if items.is_empty() {
             return Vec::new();
@@ -1823,57 +1936,72 @@ impl RelSend {
         self.on_ack_at(upto, mask, now);
     }
 
-    /// An ACK that came at `now`: the items it covers are done, and those sent only once measure the round trip.
-    pub fn on_ack_at(&mut self, upto: u32, mask: u32, now: u64) {
-        self.last_now = self.last_now.max(now);
-        let mut acked: Vec<u32> = self.pending.range(..=upto).map(|(&s, _)| s).collect();
-        let mut highest_acked = upto;
-        for i in 0..32 {
-            if mask & (1 << i) != 0 {
-                let s = upto.wrapping_add(2 + i);
-                acked.push(s);
-                highest_acked = s;
-            }
-        }
-        for s in acked {
-            self.fast_due.remove(&s);
-            if self.pending.remove(&s).is_some() {
-                if let Some(t) = self.first_sent.remove(&s) {
-                    let rtt = now.saturating_sub(t) as f64;
-                    match (self.srtt, self.rttvar) {
-                        (Some(sr), Some(rv)) => {
-                            let err = (sr - rtt).abs();
-                            self.rttvar = Some(rv * 0.75 + err * 0.25);
-                            self.srtt = Some(sr * 0.875 + rtt * 0.125);
-                        }
-                        (Some(sr), None) => {
-                            self.rttvar = Some((sr - rtt).abs());
-                            self.srtt = Some(sr * 0.875 + rtt * 0.125);
-                        }
-                        _ => {
-                            self.srtt = Some(rtt);
-                            self.rttvar = Some(rtt * 0.5);
-                        }
+    fn acked(&mut self, s: u32, now: u64) {
+        if let Some(f) = self.flight.remove(&s) {
+            if let Some(t) = f.first {
+                let rtt = now.saturating_sub(t) as f64;
+                match (self.srtt, self.rttvar) {
+                    (Some(sr), Some(rv)) => {
+                        let err = (sr - rtt).abs();
+                        self.rttvar = Some(rv * 0.75 + err * 0.25);
+                        self.srtt = Some(sr * 0.875 + rtt * 0.125);
+                    }
+                    (Some(sr), None) => {
+                        self.rttvar = Some((sr - rtt).abs());
+                        self.srtt = Some(sr * 0.875 + rtt * 0.125);
+                    }
+                    _ => {
+                        self.srtt = Some(rtt);
+                        self.rttvar = Some(rtt * 0.5);
                     }
                 }
-            }
-        }
-        // Wrapped sequence numbers below `upto` (the range above misses them): as before, everything up to it.
-        self.pending.retain(|&s, _| s.wrapping_sub(upto) as i32 > 0);
-        self.first_sent.retain(|s, _| self.pending.contains_key(s));
-        self.fast_due.retain(|s, _| self.pending.contains_key(s));
-        // N2: if a higher sequence number was acked while earlier items remain pending, mark the holes for fast resend.
-        if self.fast_retransmit && mask != 0 {
-            for (&s, (_, sent)) in &self.pending {
-                if sent.is_some() && highest_acked.wrapping_sub(s) as i32 > 0 {
-                    self.fast_due.entry(s).or_insert(now);
-                }
+                // The wait changed with the round trip: look at what is in flight again.
+                self.next_check = 0;
             }
         }
     }
 
+    /// An ACK that came at `now`: the items it covers are done, and those sent only once measure the round trip.
+    pub fn on_ack_at(&mut self, upto: u32, mask: u32, now: u64) {
+        self.last_now = self.last_now.max(now);
+        let covered: Vec<u32> = self.flight.range(..=upto).map(|(&s, _)| s).collect();
+        let mut highest_acked = upto;
+        for s in covered {
+            self.acked(s, now);
+        }
+        for i in 0..32 {
+            if mask & (1 << i) != 0 {
+                let s = upto.wrapping_add(2 + i);
+                self.acked(s, now);
+                highest_acked = s;
+            }
+        }
+        // Wrapped sequence numbers below `upto` (the range above misses them): as before, everything up to it.
+        if let Some((&last, _)) = self.flight.iter().next_back() {
+            if last.wrapping_sub(upto) as i32 <= 0 || self.flight.keys().next().is_some_and(|&f| f.wrapping_sub(upto) as i32 <= 0) {
+                self.flight.retain(|&s, _| s.wrapping_sub(upto) as i32 > 0);
+            }
+        }
+        // N2: if a higher sequence number was acked while earlier items remain pending, mark the holes for fast resend.
+        if self.fast_retransmit && mask != 0 {
+            let mut marked = false;
+            for (&s, f) in self.flight.iter_mut() {
+                if highest_acked.wrapping_sub(s) as i32 > 0 && f.fast.is_none() {
+                    f.fast = Some(now);
+                    marked = true;
+                }
+            }
+            if marked {
+                self.next_check = 0;
+            }
+        }
+        if self.flight.is_empty() {
+            self.next_check = if self.unsent.is_empty() { u64::MAX } else { 0 };
+        }
+    }
+
     pub fn unacked(&self) -> usize {
-        self.pending.len()
+        self.unsent.len() + self.flight.len()
     }
 }
 
@@ -2269,6 +2397,128 @@ mod tests {
         assert_eq!(again, vec![Msg::Rel { seq: 1, item: Item::Gone { net: 1 } }]);
         s.on_ack(2, 0);
         assert_eq!(s.unacked(), 0);
+    }
+
+    fn node(net: u16, n: u8, version: u16) -> Item {
+        Item::Node { net, node: n, version, data: vec![version as u8; 4] }
+    }
+
+    #[test]
+    fn a_waiting_node_is_replaced_by_a_newer_version_in_its_place() {
+        let mut s = RelSend::default();
+        assert_eq!(s.push(node(1, 3, 1)), 1);
+        assert_eq!(s.push(Item::Event { net: 1, t: 5, event: 1, data: vec![] }), 2);
+        assert_eq!(s.push(node(2, 3, 1)), 3);
+        assert_eq!(s.push(node(1, 3, 2)), 1, "same entity and node: the waiting one is replaced");
+        assert_eq!(s.push(node(1, 4, 1)), 4, "another node is another item");
+        assert_eq!(s.push(node(1, 3, 2)), 5, "not newer than the one waiting: queued as it was");
+        assert_eq!(s.unacked(), 5);
+        assert_eq!(s.coalesced, 1);
+        let due = s.due(0, 64);
+        assert_eq!(due.len(), 5);
+        assert_eq!(due[0], Msg::Rel { seq: 1, item: node(1, 3, 2) });
+    }
+
+    #[test]
+    fn a_node_is_not_moved_across_the_entity_it_belongs_to_coming_or_going() {
+        let mut s = RelSend::default();
+        s.push(node(7, 1, 1));
+        s.push(Item::Gone { net: 7 });
+        s.push(Item::Entity { net: 7, owner: 1, kind: 1, local: 0 });
+        assert_eq!(s.push(node(7, 1, 2)), 4, "queued after the new entity, not into the old one's place");
+        assert_eq!(s.push(node(7, 1, 3)), 4, "and replaced there");
+        assert_eq!(s.unacked(), 4);
+    }
+
+    #[test]
+    fn a_node_in_flight_keeps_its_number_and_resends_as_the_newest_version() {
+        let mut s = RelSend::default();
+        s.push(node(1, 3, 5));
+        assert_eq!(s.due(0, 64).len(), 1);
+        assert_eq!(s.push(node(1, 3, 6)), 2, "5 is on the wire: 6 is a new item, not 5 rewritten");
+        s.on_ack_at(0, 0b0, 10); // nothing arrived
+        let again = s.due(300, 64);
+        assert_eq!(again[0], Msg::Rel { seq: 1, item: node(1, 3, 6) }, "the resend is the newest version");
+        assert_eq!(again[1], Msg::Rel { seq: 2, item: node(1, 3, 6) });
+        s.on_ack(2, 0);
+        assert_eq!(s.unacked(), 0);
+    }
+
+    #[test]
+    fn newest_wins_over_a_lossy_link_and_every_event_arrives_once_in_order() {
+        for loss in [0u64, 20, 50] {
+            let (mut tx, mut rx) = (RelSend { rto_mode: true, fast_retransmit: true, ..RelSend::default() }, RelRecv::default());
+            let mut rng = 0x9E37_79B9_7F4A_7C15u64 ^ loss;
+            let mut lose = move || {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                rng % 100 < loss
+            };
+            let mut held: HashMap<(u16, u8), u16> = HashMap::new();
+            let mut events = Vec::new();
+            let mut sent_events = 0u32;
+            let mut version = [0u16; 3];
+            let mut applied = 0u64;
+            let mut now = 0u64;
+            let mut flight: Vec<(u64, Msg)> = Vec::new();
+            let mut acks: Vec<(u64, Msg)> = Vec::new();
+            while now < 20_000 {
+                if now < 5_000 && now % 20 == 0 {
+                    for k in 0..3 {
+                        version[k] += 1;
+                        tx.push(node(1, k as u8, version[k]));
+                    }
+                    if now % 100 == 0 {
+                        tx.push(Item::Event { net: 1, t: sent_events, event: 1, data: vec![] });
+                        sent_events += 1;
+                    }
+                }
+                for m in tx.due(now, 64) {
+                    if !lose() {
+                        flight.push((now + 40, m));
+                    }
+                }
+                let (arrived, rest): (Vec<_>, Vec<_>) = flight.drain(..).partition(|(t, _)| *t <= now);
+                flight = rest;
+                for (_, m) in arrived {
+                    if let Msg::Rel { seq, item } = m {
+                        for it in rx.on_rel(seq, item) {
+                            match it {
+                                Item::Node { net, node, version, .. } => {
+                                    let h = held.entry((net, node)).or_insert(0);
+                                    if *h == 0 || newer16(version, *h) {
+                                        *h = version;
+                                        applied += 1;
+                                    }
+                                }
+                                Item::Event { t, .. } => events.push(t),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                if let Some(a) = rx.take_ack() {
+                    if !lose() {
+                        acks.push((now + 40, a));
+                    }
+                }
+                let (arrived, rest): (Vec<_>, Vec<_>) = acks.drain(..).partition(|(t, _)| *t <= now);
+                acks = rest;
+                for (_, a) in arrived {
+                    if let Msg::Ack { upto, mask } = a {
+                        tx.on_ack_at(upto, mask, now);
+                    }
+                }
+                now += 10;
+            }
+            assert_eq!(tx.unacked(), 0, "loss {loss}%");
+            for k in 0..3u8 {
+                assert_eq!(held[&(1, k)], version[k as usize], "loss {loss}%: the newest version is held");
+            }
+            assert_eq!(events, (0..sent_events).collect::<Vec<_>>(), "loss {loss}%: events once, in order");
+            assert!(applied <= 750, "loss {loss}%: {applied} node versions applied of 750 made");
+        }
     }
 
     #[test]

@@ -1738,6 +1738,15 @@ impl Core {
         let mut sends: Vec<(SocketAddr, u32, Vec<u8>)> = Vec::new();
         for (&i, p) in self.players.iter_mut() {
             let tok = p.session_token;
+            // Nothing queued and nothing due for this one (a comparison): skip it, but for the ack it owes the sender.
+            if !p.tx.has_work(now) {
+                if Some(i) == from {
+                    if let Some(a) = p.rx.take_ack() {
+                        sends.push((p.addr, tok, a.encode()));
+                    }
+                }
+                continue;
+            }
             if (p.net_caps & blob::NET_BATCH) != 0 {
                 let (upto, mask) = p.rx.ack_pair();
                 let batches = p.tx.due_batches(now, 64, max_dgram, upto, mask);
