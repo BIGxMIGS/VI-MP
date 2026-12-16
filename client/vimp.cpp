@@ -8894,7 +8894,6 @@ void scriptMain() {
         // Resource pages (nui.h): the vimp.exe that started the game says where it is (VIMP_NUI_HOST).
         env.nuiHost = iniString("nui_host", "");
         env.pauseMenu = []() { return pausekeep::menuUp(); };
-        env.resourceDrawing = iniString("resource_drawing", "0") == "1";
         env.measureResourceText = [](const std::string& text, float size) {
             return kit::plainMeasure(text, kit::u(size)) / kit::U;
         };

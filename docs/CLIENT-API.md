@@ -107,10 +107,10 @@ See [NATIVES.md](NATIVES.md) or browse all 6,829 entries interactively at **[vim
 | `GetGroundZFor_3dCoord(x, y, z)` / `GetGroundZFor3dCoord` | `x, y, z` (**meters**, or `vector3`; `z` default `1000.0`) | `found: bool, groundZ: number` (**meters**) | Probes ground elevation below `(x, y, z)`. |
 | `GetVehiclePedIsIn(ped [, last])` | `ped: entity`, `last?: boolean` | `entity` (`0` if none) | Current vehicle or local player's last vehicle. |
 
-### Experimental resource drawing
+### Resource drawing
 
-Set `resource_drawing=1` in the player's `vimp.ini` and restart the game to enable this client Lua API. It is
-off by default and raises a Lua error when disabled. It does not run with `scripts=0`.
+Client Lua can draw text and rectangles over the game (the `voice` resource's HUD uses it). Always on; it does
+not run with `scripts=0`.
 
 | Function | Arguments | Returns |
 |---|---|---|
@@ -324,7 +324,6 @@ Located in `<game-layer>\mods\vimp.ini` beside `vimp.asi` (see `client/vimp.ini.
 | `prompt_debug` | `0` | `0` \| `1` | Log native prompt diagnostics and label hashes. |
 | `tags` / `tag_range` / `tag_height` | `1` / `150` / `1.0` | bool / **m** / **m** | Overhead name tag visibility, range, and height offset. |
 | `ui_scale` | `1` | `0.5..3.0` | Built-in and resource drawing UI scale factor. |
-| `resource_drawing` | `0` | `0` / `1` | Enable the experimental resource drawing API; restart required. |
 | `notices` | `1` | `0` \| `1` | Top-left connection/drop notices. |
 | `conn_lost_after` / `conn_lost_countdown` / `conn_lost_quit` | `3` / `15` / `0` | **s** / **s** / bool | Disconnect banner timing and auto-exit behavior. |
 

@@ -1271,7 +1271,6 @@ void drawFont(lua_State* L, int index) {
 }
 
 void drawReserve(lua_State* L) {
-    if (!g_env.resourceDrawing) luaL_error(L, "resource drawing is disabled (resource_drawing=0)");
     if (!g_drawFrame.reserve()) luaL_error(L, "resource drawing frame limit reached");
 }
 

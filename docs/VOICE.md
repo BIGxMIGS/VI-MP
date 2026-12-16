@@ -28,8 +28,7 @@ menu's *Voice chat* row says that no resource on this server uses voice chat (th
 The HUD sits bottom right. While you are quiet it shows your push-to-talk key; while you talk, **TALKING** and what the
 server says became of your voice (`VOICE_ACK`, four times a second): HEARD BY 2 PLAYERS, NOBODY IN RANGE HEARS YOU,
 THE SERVER MUTED YOU, NO REPLY FROM THE SERVER, or THE MICROPHONE HEARS NOTHING. Above it, the players talking now.
-It draws with the experimental drawing natives (`DrawVimpText`, `DrawVimpRect`), which a player turns on with
-`resource_drawing=1`; without them the voice works and the HUD stays hidden.
+It draws with VI:MP's resource drawing natives (`DrawVimpText`, `DrawVimpRect`).
 
 A resource reads that state with `GetVimpVoiceState()` (client): `nil` while the microphone is off, else a table with
 `talking`, `mode` (`ptt` or `open`), `key`, `micLevel` (0..1), `monitor`, `muted`, `ackAgo` (seconds since the server's
