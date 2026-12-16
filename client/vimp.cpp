@@ -484,6 +484,7 @@ void step(Ped me, uint64_t now);
 namespace trafficsync {
 bool active();
 bool yieldsAt(float x, float y, float z);
+void takenByUs(Vehicle v);
 bool drivenActive();
 bool parkedActive();
 bool shares(uintptr_t p);
@@ -7150,6 +7151,7 @@ void sendStage2(Ped me, uint64_t now) {
                 for (auto& [l, mv] : g_myVehicles)
                     if (mv.veh == veh) local = l;
                 if (!local) {
+                    trafficsync::takenByUs(veh);  // one we shared as traffic: that share goes, or it shows twice
                     local = g_nextLocal;
                     g_nextLocal = static_cast<uint16_t>(g_nextLocal % 250 + 1);  // the mirror uses the low 8 bits
                     MyVehicle& mv = g_myVehicles[local];

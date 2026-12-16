@@ -1363,6 +1363,25 @@ mod handover {
     }
 
     #[test]
+    fn a_parked_car_a_player_drives_is_no_longer_traffic() {
+        // A's game shares a parked car (NODE_TRAFFIC kind 2). B takes the wheel: from then on it is B's car, handed
+        // over and kept like any player's car, and A is not counted as sharing cars because of it.
+        let xs = [0.0, 5.0];
+        let (mut w, ids, car) = setup(Conditions::PERFECT, 7, &xs);
+        let (a, b) = (ids[0], ids[1]);
+        let (ida, idb) = (w.id(a), w.id(b));
+        w.cl[a].set_node(ida, NODE_VEHICLE, vehicle(0, 0));
+        w.cl[a].set_node(car, vimp_proto::NODE_TRAFFIC, vimp_proto::traffic_meta(2, 0));
+        w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert!(w.core.traffic.is_parked(car), "shared as parked");
+        w.cl[b].request_seat(car, -1, true);
+        w.run(2000, |w| tick(w, &ids, &xs, car, 20.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car), Some((idb, 1)), "{:?}", w.core.log);
+        assert_eq!(w.core.traffic.kind(car), vimp_server::traffic::TRAFFIC_PLAYER, "a player's car now");
+        assert!(w.core.log.iter().any(|l| l.contains("a player's car now, no longer traffic")));
+    }
+
+    #[test]
     fn a_new_driver_takes_the_car_and_an_old_epoch_is_dropped() {
         for (seed, loss) in [(1, 0.0), (2, 0.10), (3, 0.10)] {
             let xs = [0.0, 5.0];

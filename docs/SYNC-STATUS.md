@@ -177,7 +177,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 |---|---|---|---|---|
 | T1 | Moving traffic near a player | Untested | Up to 12 cars within 150 m; the driver rides along when it is among the people shared | 75 |
 | T2 | Parked cars | Untested | Up to 16 | 75 |
-| T3 | A player takes a car from the traffic (pulls the NPC driver out) | Partial | | 50 |
+| T3 | A player takes a car from the traffic (pulls the NPC driver out) | Partial | Shown once: the car becomes that player's, no longer traffic | 50 |
 | T4 | Traffic reacts to a player (horn, swerve, brake, crash) | Partial | Seen through the cars' poses | 50 |
 | T5 | Traffic lights | Missing | | 0 |
 | T6 | Police, ambulances, fire trucks answering a call | Off | | 75 |
