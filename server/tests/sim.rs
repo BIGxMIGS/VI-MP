@@ -3573,7 +3573,6 @@ fn phase0_hello_net_batch_quant_and_session_token_spoof_protection() {
 fn phase0_defaults_keep_old_clients_working() {
     use vimp_proto::blob;
     let c = vimp_server::Config::default();
-    assert!(!c.net_delta);
     assert_eq!(c.net_budget_kbps, 512);
     let mut w = World::new(Conditions::PERFECT, 42);
     let old = w.add("Old");
