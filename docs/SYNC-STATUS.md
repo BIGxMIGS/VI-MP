@@ -190,10 +190,10 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | W1 | Explosions (any cause) | Done | | 100 |
 | W2 | Spreading fire (molotov, petrol, a burning car) | Missing | | 0 |
 | W3 | Particle effects from scripts (smoke, sparks, flares) | Missing | | 0 |
-| W4 | Breakable objects (street lights, hydrants, fences, glass) | Untested | | 75 |
+| W4 | Breakable objects (street lights, hydrants, fences, glass) | Untested | Only what the game says is broken; broken again when it streams back in | 75 |
 | W5 | Water from a broken hydrant, gas leaks | Untested | | 75 |
 | W6 | Loose objects knocked over (dumpsters, cones, boxes) | Missing | Only whether they are broken | 0 |
-| W7 | Doors (houses, shops, gates, garages) open, shut or locked | Missing | | 0 |
+| W7 | Doors (houses, shops, gates, garages) open, shut or locked | Missing | Not built: per rage.tools, the game's door registry faulted when scanned and the door natives were not run | 0 |
 | W8 | Pickups (money, health, ammo, weapons on the map) | Partial | Only dropped weapons | 40 |
 | W9 | Time of day and weather | Done | Set by the server | 100 |
 | W10 | Blood, bullet holes, tyre marks | Partial | Bullet impacts only | 40 |

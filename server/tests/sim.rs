@@ -3790,14 +3790,15 @@ fn a_big_download_is_paced_and_does_not_hold_back_nodes() {
     assert!(worst_lag <= 3, "Ana's node was {worst_lag} versions old at worst while Bea downloaded");
 }
 
-/// S4: broken and looted world objects are relayed and persisted for late joiners.
+/// S4: broken and looted world objects are relayed and persisted for late joiners. An older game (HELLO_OBJECTS with no
+/// OBJECTS_TRUE_BROKEN) is shown them, but its own reports are ignored: it reported objects that do not break.
 #[test]
 fn broken_world_objects_persist_for_late_joiners() {
     use vimp_proto::blob;
     let mut w = World::new(Conditions::PERFECT, 41);
     let a = w.add("Ana");
     w.run(400, |w| w.walk(a, at(10.0)));
-    w.cl[a].send_blob(blob::KIND_HELLO_OBJECTS, &[]);
+    w.cl[a].send_blob(blob::KIND_HELLO_OBJECTS, &[blob::OBJECTS_TRUE_BROKEN]);
     w.run(300, |w| w.walk(a, at(10.0)));
     w.cl[a].send_blob(blob::KIND_OBJ_STATE, &blob::obj_state(0xCAFE_0001, [12.0, 0.0, 0.0], blob::OBJ_BROKEN, 0, 0));
     w.run(300, |w| w.walk(a, at(10.0)));
@@ -3822,6 +3823,17 @@ fn broken_world_objects_persist_for_late_joiners() {
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].0, 0xCAFE_0001);
     assert_eq!(got[0].2, blob::OBJ_BROKEN);
+    // Bea's game is older: what it says is broken is not kept, nor sent to Ana.
+    let refused = w.core.world_objects.refused;
+    w.cl[b].send_blob(blob::KIND_OBJ_STATE, &blob::obj_state(0xCAFE_0002, [16.0, 0.0, 0.0], blob::OBJ_BROKEN, 0, 0));
+    w.run(400, |w| {
+        w.walk(a, at(10.0));
+        w.walk(b, at(15.0));
+    });
+    assert_eq!(w.core.world_objects.len(), 1);
+    assert_eq!(w.core.world_objects.refused, refused + 1);
+    assert!(!w.cl[a].blobs.iter().any(|(k, d)| *k == blob::KIND_OBJ_STATE && blob::read_obj_state(d).is_some_and(|o| o.0 == 0xCAFE_0002)));
+    assert!(w.core.log.iter().any(|l| l.contains("runs an older game, which reports objects that are not broken")));
 }
 
 /// S10: shared NPCs survive owner release / disconnect via KIND_OWNER handover.

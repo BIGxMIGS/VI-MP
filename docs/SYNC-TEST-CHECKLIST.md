@@ -30,7 +30,7 @@ communication is not covered.
 | S1 | `set vimp_npc_outfit_ref 1` | `0` | `npcs:` | Already in develop; verify NPC copies match original clothes |
 | S1b | `set vimp_player_outfit_ref 1` (off by default: `0`) | `1` | `outfit:` | Two players on NPC models (`SetPlayerModel`): each sees the other fully dressed, `outfit: player N: dressed from its outfit asset`; change clothes and the copy follows |
 | S2/S3 | `set vimp_world on` | `on` | `world:` | Already in develop; verify `worldtime` and `worldweather` sync |
-| S4 | always on | on | `objects:` | Break a street object; second player joins late and sees it broken |
+| S4 | always on | on | `objects:` | Break a street object; second player joins late and sees it broken. Walking around with nothing broken, the 60 s `objects:` line shows `sent 0` and the other game breaks nothing on its own. Walk 300 m away and back: the object is still broken |
 | S5 | always on | on | `activity:` | A resource starts a scenario on the player (`TaskStartScenarioInPlaceHash`); the copy plays it where it stands and stops when the player leaves it |
 | S6 | always on | on | `veh polish:` | Honk, toggle indicators, engine on remote car copy |
 | D7 | always on | on | `veh polish:` | In a police car: siren on, then lights alone (sound off), then off. The others see and hear the copy's siren the same (`siren on with sound`, `on, lights alone`, `off`) |
