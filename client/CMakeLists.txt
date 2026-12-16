@@ -214,6 +214,10 @@ target_compile_options(anim_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(blend_test blend_test.cpp)
 target_compile_options(blend_test PRIVATE /W4 /EHsc /utf-8)
 
+# paxleave_test: a passenger getting out of a car (paxleave.h), no game.
+add_executable(paxleave_test paxleave_test.cpp)
+target_compile_options(paxleave_test PRIVATE /W4 /EHsc /utf-8)
+
 # jitter_test: the adaptive playback delay and the clock slew (jitter.h) over a simulated network, no game.
 add_executable(jitter_test jitter_test.cpp)
 target_compile_options(jitter_test PRIVATE /W4 /EHsc /utf-8)

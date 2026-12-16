@@ -47,6 +47,12 @@ static void motionTests() {
     chute.bits = MB_INJURED;
     MotionNode chuteBack;
     CHECK(readMotion(motionData(chute), chuteBack) && chuteBack == chute && (chuteBack.bits & MB_INJURED));
+    // The chute open: its own bit, kept apart from the others and from a free fall.
+    MotionNode open = chute;
+    open.bits = MB_INJURED | MB_CHUTE_OPEN;
+    MotionNode openBack;
+    CHECK(readMotion(motionData(open), openBack) && openBack == open && (openBack.bits & MB_CHUTE_OPEN) && (openBack.bits & MB_INJURED));
+    CHECK(open != chute && !(chuteBack.bits & MB_CHUTE_OPEN));
 }
 
 static void jumpTests() {

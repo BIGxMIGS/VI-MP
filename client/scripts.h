@@ -125,5 +125,13 @@ bool joinBusy();
 // How long ago (ms) a resource script last set the game's clock or weather (SetClockTime, PauseClock,
 // SetWeatherType, ...); UINT64_MAX if none did. The server's clock (worldsync.h) waits while one does.
 uint64_t worldTouchedAgoMs();
+// The last scenario a resource asked a ped for (TaskStartScenarioInPlaceHash, TaskStartScenarioAtPosition): the ped,
+// the scenario's hash and a count that grows with every ask (0: none yet). ped_activity_sync sends it for ours.
+struct ScenarioAsk {
+    Entity ped;
+    uint32_t hash = 0;
+    uint32_t seq = 0;
+};
+ScenarioAsk lastScenarioAsk();
 
 }  // namespace scripts

@@ -236,6 +236,8 @@ pub const MOTION_PARACHUTE: u8 = 12;
 pub const MB_DUCK: u8 = 1;
 pub const MB_ENTERING: u8 = 2;
 pub const MB_INJURED: u8 = 4;
+/// MOTION bit, with MOTION_PARACHUTE: the chute is open (without it, free fall).
+pub const MB_CHUTE_OPEN: u8 = 8;
 
 // Pose flags: bits 0-1 the gait (0 still, 1 walk, 2 run, 3 sprint), then states.
 pub const GAIT_MASK: u8 = 3;
