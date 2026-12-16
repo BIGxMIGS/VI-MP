@@ -9,6 +9,8 @@ description: >-
 
 ## Rust Workspace
 
+First make sure the `server-data` submodule is there (the server's script tests read it): `git submodule update --init`.
+
 Run the fast core suite (proto, server unit + integration/soak, netbench, bot):
 
 ```powershell
