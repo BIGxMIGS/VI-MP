@@ -1,4 +1,4 @@
-// nui_surface.h: in-game resource pages (vimp.ini `nui_mode=ingame`), the parts with no window or thread in them.
+// nui_surface.h: in-game resource pages (always on), the parts with no window or thread in them.
 //
 // In the window mode (the default) `vimp nui` shows the pages in a window of its own over the game, which must
 // take the foreground for a page to get the keyboard: the game leaves the foreground on every open and close
@@ -8,7 +8,7 @@
 //   picture (Windows.Graphics.Capture) into a shared section of three slots and announces it with FROM_SURFACE.
 //   vimp.asi draws the newest slot INTO the game's own frame (nui_frame.h / nui_frame.cpp: a Present hook on the
 //   game's Direct3D 12 swap chain, uploading only the rectangle that changed), so exclusive fullscreen and Game
-//   Capture see it. If that cannot work (vimp.ini nui_draw=overlay, or any failure), nui_surface.cpp shows the slot
+//   Capture see it. If that cannot work (any failure), nui_surface.cpp shows the slot
 //   in a layered, never-activated, click-through window placed on the game's client area instead, as before.
 // - A message hook on the game window's thread (WH_GETMESSAGE) takes the keys, characters and mouse messages a
 //   page with the focus should get out of the game's queue (the game does not see them) and puts them in a second
@@ -221,7 +221,7 @@ inline void drawArrow(uint32_t* px, int w, int h) {
 // ---- the running part (nui_surface.cpp) -------------------------------------------------------------------
 // Called by nui.cpp on the script thread, except stop() (DllMain) and the three for nui_frame.cpp below.
 
-// vimp.ini nui_draw: true (frame, the default) draws the pages into the game's frame, false (overlay) in the layered
+// true (frame, the default) draws the pages into the game's frame, false (overlay) in the layered
 // window. Before the first open().
 void setDrawInFrame(bool frame);
 
@@ -230,7 +230,7 @@ void setDrawInFrame(bool frame);
 void open(const char* section, uint32_t w, uint32_t h, const char* frameEvent, const char* inputSection,
           const char* inputEvent);
 void setFocus(const Focus& f);
-// vimp.ini nui_cursor: 0 auto (Windows' cursor while the game shows it, else ours on the raw mouse), 1 always
+// The cursor: 0 auto (Windows' cursor while the game shows it, else ours on the raw mouse), 1 always
 // Windows' cursor, 2 always ours.
 void setCursorMode(int mode);
 // Whether any page is open (nothing is shown otherwise).

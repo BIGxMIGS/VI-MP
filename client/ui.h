@@ -615,7 +615,7 @@ std::string lineText(const kit::ChatLine& l) {
 }
 
 void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
-    // In-game pages (nui_mode=ingame): a page holding the keyboard gets the keys, not us (the page window in front
+    // In-game pages: a page holding the keyboard gets the keys, not us (the page window in front
     // used to keep them from the game's window).
     if (!isUp && nui::keyboardTaken()) return;
     switch (key) {

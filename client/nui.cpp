@@ -53,7 +53,7 @@ std::set<std::string> g_personal;  // the player's own pages shown
 std::map<std::string, bool> g_keepInputByRes;
 std::string g_focusRes;    // the resource that holds the focus ("" none)
 bool g_kb = false, g_cursor = false;
-bool g_ingameWanted = false;  // nui_mode=ingame: the helper is asked for it (--surface)
+bool g_ingameWanted = false;  // in-game pages: the helper is asked for it (--surface)
 bool g_ingame = false;        // and it said it does it (FROM_SURFACE): pages are drawn in the game
 uint64_t g_logWindowStart = 0;
 int g_logWindowCount = 0;
@@ -222,7 +222,7 @@ void init(const std::string& hostExe, void (*logFn)(const char*), bool ingame, i
     nuisurf::setCursorMode(cursorMode);
     nuisurf::setDrawInFrame(inFrame);
     if (ingame)
-        log(std::string("nui_mode=ingame: resource pages are drawn in the game's window once the page window can (nui_draw=") +
+        log(std::string("in-game pages: resource pages are drawn in the game's window once the page window can (") +
             (inFrame ? "frame: into the game's own frame" : "overlay: in a window over the game") + ")");
 }
 

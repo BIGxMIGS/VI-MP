@@ -1,4 +1,4 @@
-//! In-game resource pages (`nui_mode=ingame` in vimp.ini): the pages are drawn by vimp.asi inside the game's
+//! In-game resource pages (always on): the pages are drawn by vimp.asi inside the game's
 //! window instead of in a window of this program over it, so the game never loses the foreground (no hitch when a
 //! page takes or gives back the keyboard) and every key reaches the page from the game's own message queue.
 //!

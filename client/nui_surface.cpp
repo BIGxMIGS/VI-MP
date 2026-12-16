@@ -2,7 +2,7 @@
 //
 // The pages are drawn into the game's own frame by nui_frame.cpp (a Present hook); this file's thread then only
 // watches that drawing (nui_frame.h: Fallback) and keeps the game window, the input hook and the cursor up to date.
-// When the frame drawing cannot work (nui_draw=overlay, or it fails), the same thread shows the pages as before:
+// When the frame drawing cannot work (it fails), the same thread shows the pages as before:
 //
 // One thread of our own (made with CreateThread, so nothing of ours runs after it returns: see stop()) shows the
 // newest picture of the helper's section in a layered window on the game's client area: WS_EX_LAYERED |
@@ -35,7 +35,7 @@ namespace {
 // ---- shared between the script thread, our thread and the game window's thread --------------------------------
 std::atomic<bool> g_kb{false}, g_cursorFocus{false}, g_keep{false}, g_shown{false};
 std::atomic<bool> g_stop{false}, g_threadDone{false}, g_relative{false}, g_failed{false};
-std::atomic<bool> g_drawInFrame{true};  // setDrawInFrame (nui_draw)
+std::atomic<bool> g_drawInFrame{true};  // setDrawInFrame
 std::atomic<bool> g_want{false};       // a page is open and the game's window is there (the pages' thread says)
 std::atomic<bool> g_drawCursor{false}; // our cursor is to be drawn (a page holds the cursor, the game hides Windows')
 std::atomic<int> g_cursorMode{0};  // setCursorMode
@@ -409,9 +409,9 @@ std::string narrow(const std::wstring& w) {
 void writeMark(const std::wstring& path) {
     HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return;
-    const char text[] = "VI:MP was trying to draw resource pages in the game's frame (nui_draw=frame). If this file is still here\r\n"
+    const char text[] = "VI:MP was trying to draw resource pages in the game's frame. If this file is still here\r\n"
                         "when the game starts, that session ended during the trial, and pages are shown in a window over the game\r\n"
-                        "instead. Delete it to try the frame drawing again; set nui_draw=overlay in vimp.ini to stop trying.\r\n";
+                        "instead. Delete it to try the frame drawing again.\r\n";
     DWORD wrote = 0;
     WriteFile(f, text, sizeof text - 1, &wrote, nullptr);
     CloseHandle(f);
@@ -444,7 +444,7 @@ DWORD WINAPI surfaceMain(void*) {
         if (fb.mode == nuiframe::Draw::Frame) {
             writeMark(mark);
             if (nuiframe::install(why)) {
-                say("in-game pages: the game's Present is hooked; pages are drawn into the game's frame (nui_draw=frame)");
+                say("in-game pages: the game's Present is hooked; pages are drawn into the game's frame");
             } else {
                 DeleteFileW(mark.c_str());
                 say("in-game pages: cannot draw in the game's frame (" + why + "); the pages are shown in a window over the game");

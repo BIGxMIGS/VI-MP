@@ -99,12 +99,12 @@ Limits, for now:
   cursor-only focus (`SetNuiFocus(false, true)`).
 - A page that holds the focus also covers the game's own cursor; the mouse is the page's until it lets go.
 
-## In-game mode (`nui_mode=ingame`, a test)
+## In-game mode (always on)
 
-With `nui_mode=ingame` in vimp.ini the pages are drawn into the game's own frame, FiveM-style, instead of in a
+The pages are drawn into the game's own frame, FiveM-style, instead of in a
 window over it, and the game keeps the foreground the whole time: no hitch when a page takes or gives back the keyboard, and every
-key reaches the page from the game's own message queue (nothing is polled). Off by default; the window mode above is
-unchanged. Resources change nothing: `SetNuiFocus`, `SetNuiFocusKeepInput`, `GetNuiCursorPosition` and
+key reaches the page from the game's own message queue (nothing is polled). There is no switch: the window mode above
+is what it falls back to. Resources change nothing: `SetNuiFocus`, `SetNuiFocusKeepInput`, `GetNuiCursorPosition` and
 `SetCursorLocation` keep their meaning.
 
 WebView2 cannot render off-screen the way CEF's OSR does, so:
@@ -116,7 +116,7 @@ WebView2 cannot render off-screen the way CEF's OSR does, so:
    does not change), copies it into a shared section of three slots (`Local\vimp-nui-surface-<pid>-<n>`, a new
    one per size) and announces it with frame 15. The slots are a lock-free triple buffer: the game always takes a
    whole, newest picture, with the rectangle that changed since the one it holds.
-3. vimp.asi draws it into the game's frame (`nui_draw=frame`, the default; `client/nui_frame.cpp`). Neither
+3. vimp.asi draws it into the game's frame (`client/nui_frame.cpp`). Neither
    ViceHook (its `drawImage` is a layered Direct2D window of its own) nor GTA VI's natives (no `DRAW_SPRITE`, no
    runtime texture dictionary) can put a picture inside the game's frame, so vimp.asi hooks the game's Direct3D 12
    swap chain the way FiveM's and ReShade's overlays do: the vtable slots of `IDXGISwapChain::Present` / `Present1`,
@@ -130,7 +130,7 @@ WebView2 cannot render off-screen the way CEF's OSR does, so:
    100 ms for the GPU (then that frame goes without the page); back buffer sizes, a new swap chain and a resize are
    followed. 8-bit and 10-bit SDR back buffers are drawn as they are, FP16 (scRGB) gets the page linearised; an HDR10
    output is not drawn on (the overlay is used).
-   With `nui_draw=overlay`, or when the frame drawing falls back, `client/nui_surface.cpp` shows the picture with
+   When the frame drawing falls back, `client/nui_surface.cpp` shows the picture with
    `UpdateLayeredWindowIndirect` in a layered, click-through, never-activated window on the game's client area, kept
    right above the game in the window order (as ViceHook's overlay keeps itself), straight from the slot (a DIB
    section on the shared section: no copy) and only the changed rectangle, from a thread of its own woken by the
@@ -143,7 +143,7 @@ WebView2 cannot render off-screen the way CEF's OSR does, so:
    acts focused). While a page has the keyboard without `SetNuiFocusKeepInput`, the game's own keys are blocked
    every frame (as `SetGameKeyboardBlocked`), key mappings and voice PTT wait, and the chat, console and settings
    menu ignore keys; raw mouse input (`WM_INPUT`) is held back from the game while a page has the cursor.
-5. The cursor (`nui_cursor`): while the game shows Windows' cursor, it is the page's. While the game hides it (it
+5. The cursor: while the game shows Windows' cursor, it is the page's. While the game hides it (it
    steers the camera), VI:MP draws an arrow of its own that the raw mouse moves: in the game's frame with the
    pages, or in a small layered window in the overlay.
 
@@ -161,7 +161,7 @@ saying why. The frame drawing gives way to the overlay window when:
 - the last session that tried it never confirmed it: before hooking, vimp.asi leaves `vimp-nui-frame-trial.txt`
   beside itself and deletes it after 600 frames drawn with a page (or when it gives up cleanly). If the game crashed,
   froze or was killed before that, the file is still there at the next start and the pages go to the overlay
-  window until it is deleted (vimp.log says so). `nui_draw=overlay` stops the frame drawing altogether.
+  window until it is deleted (vimp.log says so).
 
 The vtables are put back when it gives way and when vimp.asi unloads. The in-game mode gives way to the window mode
 for the rest of the session whenever a step of its own fails:
@@ -179,11 +179,11 @@ Where it shows:
 
 - Windowed and borderless windowed (the usual "fullscreen" of a modern game): yes, on whichever monitor the game
   is, following it when it moves or changes size, at that monitor's scale.
-- **Exclusive fullscreen: yes with `nui_draw=frame`**: the pages are part of the game's own picture. Larp and
+- **Exclusive fullscreen: yes in the frame drawing**: the pages are part of the game's own picture. Larp and
   VIctory present borderless anyway, so this matters for a layer or a setting that does not.
-- **Recordings, OBS Game Capture, Discord / NVIDIA capture: they see the pages with `nui_draw=frame`** (the overlay
+- **Recordings, OBS Game Capture, Discord / NVIDIA capture: they see the pages in the frame drawing** (the overlay
   window is only seen by a display or window capture).
-- In the overlay (`nui_draw=overlay` or the fallback): exclusive fullscreen shows nothing (a layered window over a
+- In the overlay (the fallback): exclusive fullscreen shows nothing (a layered window over a
   game in exclusive fullscreen is not drawn), while a page with the focus still takes its input; the window mode
   has the same limit. Play borderless then.
 - Alt+Tab: in the frame the pages simply stay in the game's picture. In the overlay they stay right above the game
@@ -195,8 +195,8 @@ menu, a resource can disable the look controls itself; a game that reads raw inp
 held back), whether Windows.Graphics.Capture gives pictures of a window kept off every monitor on every driver
 (the 10 s fallback covers it if not), and how the capture's cost (one GPU-to-CPU copy and compare per change, in
 the helper, and one `UpdateLayeredWindow` of the changed rectangle in the game) feels on a busy HUD. It assumes a
-game that is DPI-aware (its client area in real pixels). With `nui_cursor=auto` and a game that hides Windows'
-cursor without raw mouse input, VI:MP's cursor does not move: use `nui_cursor=windows`.
+game that is DPI-aware (its client area in real pixels). With a game that hides Windows' cursor without raw mouse
+input, VI:MP's cursor does not move.
 
 Not checked anywhere, as nobody can run the game here (vimp.asi is not even built without the ViceHook SDK): that
 larp's and VIctory's output is a DXGI flip-model swap chain on Direct3D 12 at all (nothing in ViceHook or VI:MP
@@ -204,7 +204,7 @@ touched the renderer before); that making a probe device and swap chain in the g
 layer (one that hooks DXGI's factory for its own swap chain sees ours too); that the game's queue is found (the
 three ways are in `nui_frame.h`); how it behaves with frame generation (DLSS FG presents frames of its own, from
 its own thread; such frames may go without the page); HDR (a 10-bit swap chain whose `SetColorSpace1` happened
-before the hook is taken for SDR; the pages would look washed out until `nui_draw=overlay`); and how it lives next
+before the hook is taken for SDR; the pages would look washed out); and how it lives next
 to other Present hooks (RTSS, Steam, Discord, NVIDIA overlays: hooks by inline patch keep working with a vtable hook
 and the other way round). Every one of these ends, at worst, in the overlay window with a line in vimp.log, except
 a crash or a hang inside the driver, which the trial file turns into the overlay at the next start.

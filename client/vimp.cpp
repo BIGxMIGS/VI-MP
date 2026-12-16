@@ -8894,15 +8894,12 @@ void scriptMain() {
         };
         // Resource pages (nui.h): the vimp.exe that started the game says where it is (VIMP_NUI_HOST).
         env.nuiHost = iniString("nui_host", "");
-        // nui_mode=ingame: pages drawn in the game's window, the game keeps the foreground (nui_surface.h). A test.
-        env.nuiIngame = iniString("nui_mode", "window") == "ingame";
-        {
-            const std::string c = iniString("nui_cursor", "auto");
-            env.nuiCursor = c == "windows" ? 1 : c == "own" ? 2 : 0;
-        }
-        // nui_draw=frame (default): in-game pages are drawn into the game's own frame (a Present hook, nui_frame.h);
-        // overlay: in a layered window over it. The frame drawing falls back to the overlay by itself.
-        env.nuiFrame = iniString("nui_draw", "frame") != "overlay";
+        // In-game pages, always on (no vimp.ini switch): drawn into the game's own frame (a Present hook, nui_frame.h),
+        // the game keeps the foreground (nui_surface.h). It falls back by itself, frame -> overlay -> window, and
+        // vimp.log says why. The cursor is chosen by itself too (auto).
+        env.nuiIngame = true;
+        env.nuiCursor = 0;
+        env.nuiFrame = true;
         env.pauseMenu = []() { return pausekeep::menuUp(); };
         env.measureResourceText = [](const std::string& text, float size) {
             return kit::plainMeasure(text, kit::u(size)) / kit::U;

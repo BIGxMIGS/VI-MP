@@ -13,11 +13,11 @@
 
 namespace nui {
 
-// The vimp.exe that shows the pages (empty: resource pages stay off) and the log. `ingame` (vimp.ini
-// nui_mode=ingame): the pages are drawn in the game's window and get the game's input there (nui_surface.h), the
+// The vimp.exe that shows the pages (empty: resource pages stay off) and the log. `ingame` (vimp.asi always
+// asks for it): the pages are drawn in the game's window and get the game's input there (nui_surface.h), the
 // game keeps the foreground. Until the helper says it can (FROM_SURFACE), and with an older vimp.exe, the window
 // mode goes on as before.
-// `cursorMode`: vimp.ini nui_cursor (nui_surface.h, setCursorMode). `inFrame`: vimp.ini nui_draw=frame (the default):
+// `cursorMode`: nui_surface.h, setCursorMode (0 auto). `inFrame` (vimp.asi always asks for it):
 // in-game pages are drawn into the game's own frame (nui_frame.h), else (overlay) in a layered window over it.
 void init(const std::string& hostExe, void (*log)(const char*), bool ingame = false, int cursorMode = 0, bool inFrame = true);
 // The pages are drawn in the game (in-game mode, and the helper does it).

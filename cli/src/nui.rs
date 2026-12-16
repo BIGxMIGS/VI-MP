@@ -39,7 +39,7 @@
 //! (ShellExecute, as the launcher's links), so a `https://discord.gg/...` invite opens the Discord app if it
 //! is installed, otherwise the browser; anything else is dropped. At most one address a second.
 //!
-//! In-game mode (`--surface`, vimp.ini `nui_mode=ingame`, cli/src/nui_surface.rs): the same window and pages,
+//! In-game mode (`--surface`, always asked for by vimp.asi, cli/src/nui_surface.rs): the same window and pages,
 //! but the window is kept off every monitor and never activated. Its picture is captured and handed to vimp.asi
 //! through shared memory (announced with `FROM_SURFACE`), vimp.asi draws it in the game's window, and the game's
 //! keys and mouse come back through a second shared section and go to the page with the DevTools protocol. The

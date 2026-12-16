@@ -1,4 +1,4 @@
-// nui_frame.h: in-game resource pages drawn INTO the game's own picture (vimp.ini nui_mode=ingame, nui_draw=frame),
+// nui_frame.h: in-game resource pages drawn INTO the game's own picture (always on, falls back by itself),
 // the parts with no Direct3D in them, and the running part's functions (nui_frame.cpp).
 //
 // Why a hook of our own: neither ViceHook nor the game has a way to draw a picture inside the game's frame. ViceHook's
@@ -177,11 +177,11 @@ inline const char* foundName(Found f) {
 enum class Draw { Frame, Overlay, Window };
 inline const char* drawName(Draw d) { return d == Draw::Frame ? "frame" : d == Draw::Overlay ? "overlay" : "window"; }
 
-// The mode the pages start in. `wantFrame`: nui_draw=frame (the default with nui_mode=ingame). `trialMark`: the file
+// The mode the pages start in. `wantFrame`: frame (vimp.asi always asks for it). `trialMark`: the file
 // left by a session that was trying the frame drawing and never confirmed it (it crashed, froze or was killed while
 // drawing in the game's frame was new): that one stays in the overlay until the file is deleted.
 inline Draw initialMode(bool wantFrame, bool trialMark, std::string& why) {
-    if (!wantFrame) return why = "nui_draw=overlay", Draw::Overlay;
+    if (!wantFrame) return why = "the overlay was asked for", Draw::Overlay;
     if (trialMark) return why = "the last session that tried drawing in the game's frame never confirmed it", Draw::Overlay;
     return why.clear(), Draw::Frame;
 }
