@@ -1530,12 +1530,12 @@ struct Remote {
     uint8_t chute = 0;                 // stance 4: 1 free fall, 2 chute open
     uint32_t scenario = 0;             // stance 5: the scenario it plays
     uint64_t stanceAt = 0, fallSince = 0, duckRenew = 0;
+    float duckHeadBefore = 0;  // the copy's head over it just before TASK_DUCK (0: not measured)
+    uint64_t duckCheckAt = 0;  // when to see whether TASK_DUCK lowered it (0: done)
     // duck_moving=motion: the crouched motion state given to the copy (0 none, else its hash), when, and the head check
     uint32_t crouchState = 0;
     uint64_t crouchAt = 0, crouchCheckAt = 0;
     float crouchHeadBefore = 0;
-    float duckHeadBefore = 0;  // the copy's head over it just before TASK_DUCK (0: not measured)
-    uint64_t duckCheckAt = 0;  // when to see whether TASK_DUCK lowered it (0: done)
     uint8_t prevMotion = 0;
     anim::Melee melee;                 // its last EVENT_MELEE
     bool meleeFacedSaid = false;       // melee_at_us=0: "faces us" logged for this fight
