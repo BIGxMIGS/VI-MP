@@ -1457,6 +1457,29 @@ mod handover {
     }
 
     #[test]
+    fn owners_and_seats_respect_routing_buckets() {
+        // C is nearer than B but in another world: when A leaves, B gets the car; C cannot sit in it either.
+        let xs = [0.0, 10.0, 4.0];
+        let (mut w, ids, car) = setup(Conditions::PERFECT, 1, &xs);
+        let (a, b, c) = (ids[0], ids[1], ids[2]);
+        let (idb, idc) = (w.id(b), w.id(c));
+        assert!(w.core.set_player_routing_bucket(idc, 3));
+        w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        w.cl[c].request_seat(car, 0, true);
+        w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.seat_holder(car, 0), None);
+        assert_eq!(w.cl[c].refused_seats, vec![(car, 0, 0, blob::SEAT_NO_VEHICLE)]);
+        w.cl[c].set_node(idc, NODE_VEHICLE, vehicle(car, 1));
+        w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.seat_holder(car, 1), None, "its node does not name a seat in another world");
+        let bye = w.cl[a].bye();
+        w.net.send(w.now, a + 1, SERVER, bye);
+        w.dead[a] = true;
+        w.run(2000, |w| tick(w, &ids, &xs, car, 2.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb), "{:?}", w.core.log);
+    }
+
+    #[test]
     fn a_new_owner_that_sends_nothing_for_2_s_loses_the_car() {
         let xs = [0.0, 4.0, 30.0];
         let (mut w, ids, car) = setup(Conditions::PERFECT, 1, &xs);

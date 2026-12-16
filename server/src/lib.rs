@@ -2334,7 +2334,7 @@ impl Core {
                             if let Some(e) = self.entities.get(&net) {
                                 if e.kind == ENTITY_VEHICLE && e.owner == id {
                                     let pos = e.pose.map(|p| p.1.pos);
-                                    if let Some(to) = pos.and_then(|p| self.nearest_traffic_capable(p, &[id])) {
+                                    if let Some(to) = pos.and_then(|p| self.nearest_traffic_capable(p, &[id], net)) {
                                         self.traffic.handovers += 1;
                                         self.hand_over(net, to, blob::OWNER_NEAREST);
                                     } else {
@@ -2880,11 +2880,11 @@ impl Core {
             let e = &self.entities[&net];
             match e.pose {
                 Some((_, pose)) if e.kind == ENTITY_VEHICLE && anyone => {
-                    let to = self.nearest_capable(pose.pos, &[]).unwrap_or(0);
+                    let to = self.nearest_capable(pose.pos, &[], net).unwrap_or(0);
                     self.hand_over(net, to, blob::OWNER_LEFT);
                 }
                 Some((_, pose)) if e.kind == ENTITY_PED && self.cfg.npc_handover => {
-                    if let Some(to) = self.nearest_npc_capable(pose.pos, &[id]) {
+                    if let Some(to) = self.nearest_npc_capable(pose.pos, &[id], net) {
                         self.hand_over_npc(net, to, blob::OWNER_LEFT);
                     } else {
                         self.remove_entity(net);
@@ -2911,11 +2911,18 @@ impl Core {
         self.entities.get(&net).and_then(|e| e.seats.get(&seat)).map(|s| s.0)
     }
 
-    /// The nearest player within OWNER_REACH of `pos` who takes vehicles, but those in `skip`.
-    fn nearest_capable(&self, pos: [f32; 3], skip: &[u16]) -> Option<u16> {
+    /// The routing bucket of entity `net` (the default one if it is unknown).
+    fn bucket_of(&self, net: u16) -> i32 {
+        self.entities.get(&net).map_or(entities::DEFAULT_BUCKET, |e| e.bucket)
+    }
+
+    /// The nearest player within OWNER_REACH of `pos` who takes vehicles and is in entity `net`'s routing bucket,
+    /// but those in `skip`.
+    fn nearest_capable(&self, pos: [f32; 3], skip: &[u16], net: u16) -> Option<u16> {
+        let bucket = self.bucket_of(net);
         let mut best: Option<(f32, u16)> = None;
         for (&id, p) in &self.players {
-            if !p.vehicles || skip.contains(&id) {
+            if !p.vehicles || p.bucket != bucket || skip.contains(&id) {
                 continue;
             }
             let Some(at) = self.player_pos(id) else { continue };
@@ -2928,10 +2935,11 @@ impl Core {
     }
 
     /// S16: Nearest player within OWNER_REACH who announced both HELLO_VEHICLES and HELLO_TRAFFIC (excluding `skip`).
-    fn nearest_traffic_capable(&self, pos: [f32; 3], skip: &[u16]) -> Option<u16> {
+    fn nearest_traffic_capable(&self, pos: [f32; 3], skip: &[u16], net: u16) -> Option<u16> {
+        let bucket = self.bucket_of(net);
         let mut best: Option<(f32, u16)> = None;
         for (&id, p) in &self.players {
-            if !p.vehicles || !p.traffic || skip.contains(&id) {
+            if !p.vehicles || !p.traffic || p.bucket != bucket || skip.contains(&id) {
                 continue;
             }
             let Some(at) = self.player_pos(id) else { continue };
@@ -2944,10 +2952,11 @@ impl Core {
     }
 
     /// S10: Nearest player within OWNER_REACH who announced HELLO_NPCS (excluding `skip`).
-    fn nearest_npc_capable(&self, pos: [f32; 3], skip: &[u16]) -> Option<u16> {
+    fn nearest_npc_capable(&self, pos: [f32; 3], skip: &[u16], net: u16) -> Option<u16> {
+        let bucket = self.bucket_of(net);
         let mut best: Option<(f32, u16)> = None;
         for (&id, p) in &self.players {
-            if !p.npcs || skip.contains(&id) {
+            if !p.npcs || p.bucket != bucket || skip.contains(&id) {
                 continue;
             }
             let Some(at) = self.player_pos(id) else { continue };
@@ -2994,7 +3003,7 @@ impl Core {
             return;
         }
         let pos = e.pose.map(|p| p.1.pos);
-        if let Some(to) = pos.and_then(|p| self.nearest_npc_capable(p, &[id])) {
+        if let Some(to) = pos.and_then(|p| self.nearest_npc_capable(p, &[id], net)) {
             self.hand_over_npc(net, to, blob::OWNER_NEAREST);
         } else {
             self.remove_entity(net);
@@ -3133,10 +3142,14 @@ impl Core {
         }
     }
 
-    /// Whether player `id`'s last pose is within SEAT_REACH of vehicle `net`'s last pose (None: either is unknown).
+    /// Whether player `id`'s last pose is within SEAT_REACH of vehicle `net`'s last pose, and in its routing bucket
+    /// (None: either pose is unknown).
     fn within_seat_reach(&self, id: u16, net: u16) -> Option<bool> {
         let me = self.player_pos(id)?;
         let vp = self.entities.get(&net).and_then(|e| e.pose).map(|p| p.1.pos)?;
+        if self.players.get(&id).map(|p| p.bucket) != Some(self.bucket_of(net)) {
+            return Some(false); // another world: it does not see the vehicle
+        }
         Some((me[0] - vp[0]).powi(2) + (me[1] - vp[1]).powi(2) + (me[2] - vp[2]).powi(2) <= SEAT_REACH * SEAT_REACH)
     }
 
@@ -3170,7 +3183,7 @@ impl Core {
             return;
         }
         let (owner, Some((_, pose))) = (e.owner, e.pose) else { return };
-        if let Some(to) = self.nearest_capable(pose.pos, &[]) {
+        if let Some(to) = self.nearest_capable(pose.pos, &[], net) {
             if to != owner {
                 self.hand_over(net, to, blob::OWNER_NEAREST);
             }
@@ -3185,7 +3198,7 @@ impl Core {
             return;
         }
         let Some((_, pose)) = e.pose else { return };
-        match self.nearest_capable(pose.pos, &[id]) {
+        match self.nearest_capable(pose.pos, &[id], net) {
             Some(to) => self.hand_over(net, to, blob::OWNER_NEAREST),
             None => self.hand_over(net, 0, blob::OWNER_PARKED),
         }
@@ -3220,6 +3233,10 @@ impl Core {
             return;
         }
         let Some((_, vp)) = e.pose else { return refuse(self, blob::SEAT_NO_VEHICLE, 0) };
+        // A vehicle of another routing bucket does not exist for the player.
+        if self.players.get(&id).is_some_and(|p| p.bucket != e.bucket) {
+            return refuse(self, blob::SEAT_NO_VEHICLE, 0);
+        }
         let near = self.player_pos(id).is_some_and(|me| {
             (me[0] - vp.pos[0]).powi(2) + (me[1] - vp.pos[1]).powi(2) + (me[2] - vp.pos[2]).powi(2) <= SEAT_REACH * SEAT_REACH
         });
@@ -3256,7 +3273,8 @@ impl Core {
             return;
         }
         let vp = self.entities.get(&net).and_then(|e| e.pose).map(|p| p.1.pos);
-        let near = match (vp, self.player_pos(id)) {
+        let same_world = self.players.get(&id).zip(self.entities.get(&net)).is_some_and(|(p, e)| p.bucket == e.bucket);
+        let near = same_world && match (vp, self.player_pos(id)) {
             (Some(v), Some(me)) => (me[0] - v[0]).powi(2) + (me[1] - v[1]).powi(2) + (me[2] - v[2]).powi(2) <= SEAT_REACH * SEAT_REACH,
             _ => false,
         };
@@ -3291,13 +3309,13 @@ impl Core {
             let name = self.who(failed);
             if kind == ENTITY_PED {
                 self.log.push(format!("npc {net}: {name} sent no pose of it in {HANDOVER_MS} ms"));
-                if let Some(to) = pos.and_then(|p| self.nearest_npc_capable(p, &skip)) {
+                if let Some(to) = pos.and_then(|p| self.nearest_npc_capable(p, &skip, net)) {
                     self.hand_over_npc(net, to, blob::OWNER_SILENT);
                 } else {
                     self.remove_entity(net);
                 }
             } else {
-                let to = pos.and_then(|p| self.nearest_capable(p, &skip)).unwrap_or(0);
+                let to = pos.and_then(|p| self.nearest_capable(p, &skip, net)).unwrap_or(0);
                 self.log.push(format!("vehicle {net}: {name} sent no pose of it in {HANDOVER_MS} ms"));
                 self.hand_over(net, to, blob::OWNER_SILENT);
             }
