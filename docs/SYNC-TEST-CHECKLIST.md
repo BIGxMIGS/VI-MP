@@ -1,6 +1,6 @@
 # Sync Plan In-Game Test Checklist (S35)
 
-Every new feature in Phases 0–6 ships **OFF by default** in `server.cfg` (and `vimp.ini`) until tested in-game and verified via its 60-second `vimp.log` counter line. Editing **`server.cfg` alone is enough** — all client sync/transport convars below replicate automatically (both `set` and `setr` work) and all `HELLO_*` capabilities are negotiated by the server without touching `vimp.ini`. Once a feature passes its two-player test with zero errors, flip its default to `on` in the next beta.
+Every feature in Phases 0–6 is **on by default**, with no switch: it is tested in game on `develop` and verified via its 60-second `vimp.log` counter line. If it fails, it is fixed or removed. Each `HELLO_*` capability is negotiated with the player's game, so older games are served as before. The convars left below only tune a feature (a radius, a limit, a rate).
 
 ## Chat moderation
 
@@ -30,55 +30,55 @@ communication is not covered.
 | S1 | `set vimp_npc_outfit_ref 1` | `0` | `npcs:` | Already in develop; verify NPC copies match original clothes |
 | S1b | `set vimp_player_outfit_ref 1` (off by default: `0`) | `1` | `outfit:` | Two players on NPC models (`SetPlayerModel`): each sees the other fully dressed, `outfit: player N: dressed from its outfit asset`; change clothes and the copy follows |
 | S2/S3 | `set vimp_world on` | `on` | `world:` | Already in develop; verify `worldtime` and `worldweather` sync |
-| S4 | `set vimp_object_sync on` | `off` | `objects:` | Break a street object; second player joins late and sees it broken |
-| S5 | `set vimp_ped_activity_sync off` to turn it off | `on` (`ped_activity_sync`) | `activity:` | A resource starts a scenario on the player (`TaskStartScenarioInPlaceHash`); the copy plays it where it stands and stops when the player leaves it |
-| S6 | `set vimp_veh_horn on`, `set vimp_veh_indicators on`, `set vimp_veh_engine on`, `set vimp_veh_siren on` | `off` | `veh polish:` | Honk, toggle indicators, engine, siren audio on remote car copy |
-| S7 | `set vimp_veh_radio on` | `off` | `veh polish:` | Switch radio station as driver; verify station synced |
-| S8 | `set vimp_veh_locks on` | `off` | `veh polish:` | Lock/unlock doors, open hood/trunk; verify copy matches |
+| S4 | always on | on | `objects:` | Break a street object; second player joins late and sees it broken |
+| S5 | always on | on | `activity:` | A resource starts a scenario on the player (`TaskStartScenarioInPlaceHash`); the copy plays it where it stands and stops when the player leaves it |
+| S6 | always on | on | `veh polish:` | Honk, toggle indicators, engine, siren audio on remote car copy |
+| S7 | always on | on | `veh polish:` | Switch radio station as driver; verify station synced |
+| S8 | always on | on | `veh polish:` | Lock/unlock doors, open hood/trunk; verify copy matches |
 
 ## Phase 2 — NPC Behavior & Handover (S9–S12)
 
 | Id | `server.cfg` convar | Default | 60 s log prefix | In-game test |
 | --- | --- | --- | --- | --- |
-| S9 | `set vimp_npc_reactions on` | `off` | `npcs:` | Knock down or scare a shared NPC; remote copy reacts |
-| S10 | `set vimp_npc_handover on` | `off` | `npcs:` | Owner walks away or disconnects; nearby player takes over NPC without respawn |
-| S11 | `set vimp_npc_dedup on` | `off` | `npcs:` | Two players walk into same crowd; verify no double-spawned identical peds |
-| S12 | `set vimp_npc_in_vehicles on` | `off` | `npcs:` | NPC seated in shared vehicle appears seated in remote copy |
+| S9 | always on | on | `npcs:` | Knock down or scare a shared NPC; remote copy reacts |
+| S10 | always on | on | `npcs:` | Owner walks away or disconnects; nearby player takes over NPC without respawn |
+| S11 | always on | on | `npcs:` | Two players walk into same crowd; verify no double-spawned identical peds |
+| S12 | always on | on | `npcs:` | NPC seated in shared vehicle appears seated in remote copy |
 
 ## Phase 3 — Shared Traffic (S13–S16)
 
 | Id | `server.cfg` convar | Default | 60 s log prefix | In-game test |
 | --- | --- | --- | --- | --- |
-| S13 | `set vimp_traffic_sync on` (`set vimp_traffic_max 12`, `set vimp_traffic_radius 150`) | `off` | `traffic:` | Driven ambient traffic shared up to `vimp_traffic_max` (12) |
-| S14/S15 | `set vimp_parked_sync on` (`set vimp_parked_max 16`) | `off` | `traffic:` | Parked cars shared up to `vimp_parked_max` (16); entering one matches existing entity |
-| S16 | `set vimp_traffic_handover on` | `off` | `traffic:` | Owner drives away; nearby player takes over traffic vehicle |
+| S13 | always on (`set vimp_traffic_max 12`, `set vimp_traffic_radius 150` tune it) | on | `traffic:` | Driven ambient traffic shared up to `vimp_traffic_max` (12) |
+| S14/S15 | always on (`set vimp_parked_max 16` tunes it) | on | `traffic:` | Parked cars shared up to `vimp_parked_max` (16); entering one matches existing entity |
+| S16 | always on | on | `traffic:` | Owner drives away; nearby player takes over traffic vehicle |
 
 ## Phase 4 — Police & Crime (S17–S21)
 
 | Id | `server.cfg` convar | Default | 60 s log prefix | In-game test |
 | --- | --- | --- | --- | --- |
-| S17/S20/S21 | `set vimp_crime_sync on` (optional per-item overrides: `vimp_wanted_sync`, `vimp_robbery_sync`, `vimp_alarm_sync`) | `off` | `crime:` | Gain wanted stars (`NODE_WANTED`), trigger car alarm / robbery / register loot; late joiner sees state, double-loot blocked |
-| S18/S19 | `set vimp_npc_combat_sync on` | `off` | `npcs:` | Armed/police NPCs show weapon and shots |
+| S17/S20/S21 | always on | on | `crime:` | Gain wanted stars (`NODE_WANTED`), trigger car alarm / robbery / register loot; late joiner sees state, double-loot blocked |
+| S18/S19 | always on | on | `npcs:` | Armed/police NPCs show weapon and shots |
 
 ## Phase 5 — Player & Vehicle Polish (S22–S31)
 
 | Id | `server.cfg` convar | Default | 60 s log prefix | In-game test |
 | --- | --- | --- | --- | --- |
-| S22 | `set vimp_reload_sync off` to turn it off | `on` (client default, `reload_sync` in `vimp.ini`) | `polish:` | Reload weapon; remote copy plays reload |
+| S22 | always on | on | `polish:` | Reload weapon; remote copy plays reload |
 | C7 | `set vimp_melee_guarded on` to try it | `off` (`melee_guarded`) | `melee: guard` | Let another player punch you: you see their copy throw the blows; your health drops only by their real hits; if their copy grabs you it lets go at once (`melee: guard: we are grabbed`) |
-| S23 | `set vimp_driveby_sync off` to turn it off | `on` (`driveby_sync`) | `polish:` | Aim from a car; the copy leans out and aims at the same point (`TASK_DRIVE_BY`), stops when the player does, stays seated |
-| L6–L8 | `set vimp_loadout_sync off`, `set vimp_gadget_sync off`, `set vimp_point_sync off` to turn them off | `on` (`loadout_sync`, `gadget_sync`, `point_sync`) | `gear:` | The copy carries the player's weapons on its body; binoculars raised and a lit flashlight show; holding B on foot points |
+| S23 | always on | on | `polish:` | Aim from a car; the copy leans out and aims at the same point (`TASK_DRIVE_BY`), stops when the player does, stays seated |
+| L6–L8 | always on | on | `gear:` | The copy carries the player's weapons on its body; binoculars raised and a lit flashlight show; holding B on foot points |
 | L12 | `set vimp_look_sync off` to turn it off | `on` (`look_sync`) | `look:` | Stand still and turn the camera left and right: the copy turns its head that way (not while aiming, in a vehicle, or with the camera behind you) |
-| F15 | `set vimp_teleport_mark off` to turn it off | `on` (`teleport_mark`) | `teleport:` | Teleport (script, respawn): the copy appears there without sliding the way |
-| F16 | `set vimp_block_slowmo off` to allow it | `on` (`block_slowmo`) | `slowmo:` | Caps Lock (the special ability), Shift or the weapon wheel never slow the game down in a session; the log says which button the game read (`Caps Lock down: ...`) and the keys down when the world slowed |
-| S24–S26 | `set vimp_veh_bikes on`, `set vimp_veh_boats on`, `set vimp_veh_aircraft on` | `off` | `polish:` | Ride bike, boat, heli/plane with 2 players |
+| F15 | always on | on | `teleport:` | Teleport (script, respawn): the copy appears there without sliding the way |
+| F16 | always on | on | `slowmo:` | Caps Lock (the special ability), Shift or the weapon wheel never slow the game down in a session; the log says which button the game read (`Caps Lock down: ...`) and the keys down when the world slowed |
+| S24–S26 | always on | on | `polish:` | Ride bike, boat, heli/plane with 2 players |
 | F10 | `set vimp_down_sync off` to turn it off | `on` (`down_sync`) | `stance:` | Get knocked down (a car, a fall, a blow): the copy falls too and gets up when you do, where you are (`goes down (ragdoll)`, `is down`, `gets up`) |
-| S27 | `set vimp_veh_damage_sync on` | `off` | `polish:` | Crash car; deformation/detached parts synced |
-| S28 | `set vimp_ped_props_sync on` | `off` | `polish:` | Held props / hair / overlays synced |
-| S29 | `set vimp_injured_walk_sync off` to turn it off | `on` (`injured_walk_sync`) | `polish:` | Drop under 30 % health; the copy walks injured (native unchecked: a fault turns it off and logs it) |
+| S27 | always on | on | `polish:` | Crash car; deformation/detached parts synced |
+| S28 | always on | on | `polish:` | Held props / hair / overlays synced |
+| S29 | always on | on | `polish:` | Drop under 30 % health; the copy walks injured (native unchecked: a fault turns it off and logs it) |
 | F17 | `set vimp_ladder_sync off` to turn it off | `on` (`ladder_sync`) | `ladder:` | Climb a ladder up and down: the copy climbs it with the ladder animation, not walking in the air or jumping up it |
-| S30 | `set vimp_projectile_sync on` | `off` | `polish:` / `boom:` | Throw grenade; projectile and explosion seen by both |
-| S31 | `set vimp_parachute_sync off` to turn it off | `on` (`parachute_sync`) | `polish:` / `stance:` | Jump: the copy free falls (`TASK_SKY_DIVE`); open the chute: it opens its own (`TASK_PARACHUTE`); it lands and walks again |
+| S30 | always on | on | `polish:` / `boom:` | Throw grenade; projectile and explosion seen by both |
+| S31 | always on | on | `polish:` / `stance:` | Jump: the copy free falls (`TASK_SKY_DIVE`); open the chute: it opens its own (`TASK_PARACHUTE`); it lands and walks again |
 
 ## Phase 6 — Stability & Diagnostics (S32–S34)
 

@@ -389,14 +389,14 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 | `vimp_npc_max` | `24` | peds (`1..64`) | Max NPCs one player may claim at once. |
 | `vimp_npc_damage` | `on` | `on` \| `off` | Route hits on remote NPC copies to their owner. |
 | `vimp_vehicle_keep` | `30` | **minutes** (`0` = until stop) | How long unoccupied synced vehicles persist (up to 256). |
-| `vimp_object_sync` | `off` | `on` \| `off` | Experimental synced world objects (Phase 1). |
-| `vimp_npc_handover` | `off` | `on` \| `off` | Experimental NPC authority handover (Phase 3). |
-| `vimp_traffic_sync` | `off` | `on` \| `off` | Experimental shared AI traffic vehicles (Phase 4). |
+
+Broken world objects, NPC handover, shared traffic and parked cars (with handover) and police and crime sync are always
+on, each negotiated with the player's game. What can be tuned:
+
+| Convar | Default | Units / values | Description |
+|---|---|---|---|
 | `vimp_traffic_max` | `16` | vehicles | Max active traffic vehicles claimed per player. |
-| `vimp_parked_sync` | `off` | `on` \| `off` | Experimental shared parked vehicles (Phase 4). |
 | `vimp_parked_max` | `16` | vehicles | Max parked vehicles claimed per player. |
-| `vimp_traffic_handover` | `off` | `on` \| `off` | Experimental traffic vehicle authority handover. |
-| `vimp_crime_sync` | `off` | `on` \| `off` | Experimental wanted/police crime sync (Phase 5). |
 
 ### Sync rates
 
