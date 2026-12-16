@@ -410,18 +410,6 @@ body.in-setup #toasts { z-index: 40; }
 .su-q { font-family: var(--display); font-weight: 900; font-style: italic; font-size: 42px; text-transform: uppercase; line-height: 1; margin: 6px 0 10px; }
 .su-lead { color: var(--mist); line-height: 1.5; max-width: 620px; }
 .su-lead b { color: var(--sand); font-weight: 500; }
-.su-builds { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 22px; max-width: 660px; }
-.su-build { position: relative; background: var(--night-0); border: 1px solid var(--night-3); padding: 15px 18px 13px; cursor: pointer; display: flex; flex-direction: column; gap: 4px; }
-.su-build b { font-family: var(--display); font-weight: 900; font-style: italic; font-size: 28px; text-transform: uppercase; line-height: 1; color: var(--sand); }
-.su-build span { color: var(--mist); font-size: 13px; line-height: 1.4; padding-right: 26px; }
-.su-build small { color: var(--mist-2); font-size: 12px; font-family: "Cascadia Mono", Consolas, monospace; margin-top: 4px; }
-.su-build:hover { border-color: var(--line); background: var(--night-2); }
-.su-build.on { border-color: var(--flamingo); box-shadow: inset 4px 0 0 var(--flamingo); background: var(--night-2); }
-.su-build.unsure { grid-column: 1 / -1; }
-.su-build.unsure b { color: var(--mist); }
-.su-build .tick { position: absolute; top: 12px; right: 12px; width: 22px; height: 22px; display: grid; place-items: center; background: var(--flamingo); color: var(--night-0);
-  font-style: normal; font-weight: 700; font-size: 13px; transform: skewX(-8deg); opacity: 0; transition: opacity .12s; }
-.su-build.on .tick { opacity: 1; }
 .su-found { margin-top: 20px; max-width: 660px; }
 .su-hit { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 16px; background: var(--night-0); border: 1px solid var(--night-3); border-left: 4px solid var(--aqua); margin-bottom: 6px; }
 .su-hit > div:first-child { flex: 1; min-width: 0; }
