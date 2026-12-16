@@ -158,7 +158,7 @@ struct Settings {
     int carSpin = 1;                         // car_spin: 0 off, 1 world, 2 local (the axes of the angular velocity)
     float carSpinPull = 4.0f;                // car_spin_pull: how hard a copy is turned toward its pose's angles (1/s)
     bool carSpinWrite = false;               // car_spin_write=1: also SET_ENTITY_ANGULAR_VELOCITY on the copy (0.2.9-beta.4)
-    int jumpMode = 18;                       // jump_mode=18 (TASK_JUMP, else follow the sender's height), test, or 0..18
+    int jumpMode = 18;                       // jump_mode=18 (TASK_JUMP, else follow the sender's height), test, or 0..20
     bool placeClear = false;                 // place_clear=1: clear the walk order before placing from far
     bool aimFace = true;                     // aim_face=0: the copy does not turn to the aim point
     int taskCheck = 0;                       // task_check: 1 log the walk order's status, 2 also redo it when gone
@@ -792,7 +792,7 @@ void loadSettings() {
                 &g_cfg.mirrorVehOffset[1]);
     g_cfg.record = iniString("record", "0") == "1";
     std::string jm = iniString("jump_mode", "18");
-    g_cfg.jumpMode = jm == "test" ? -1 : (jm == "off" ? -2 : std::atoi(jm.c_str()) % 19);  // 0-18, see kJumpWayCount
+    g_cfg.jumpMode = jm == "test" ? -1 : (jm == "off" ? -2 : std::atoi(jm.c_str()) % 21);  // 0-20, see kJumpWayCount
     g_cfg.debug = iniString("debug", "0") == "1";
     {
         // car_rot: how a remote car's copy is turned. rad (default): SET_ENTITY_ROTATION gets the pose's pitch, roll
@@ -1335,6 +1335,7 @@ struct Remote {
     uint64_t farLogAt = 0;  // placings from far: when the last log line went, and how many since
     int farPlaced = 0;
     uint64_t delayedJumpAt = 0;  // jump ways 10-12: when the jump order goes
+    uint64_t standRenewAt = 0;   // jump way 19: when its standing copy's TASK_STAND_STILL(2600) is given again
     int lastTaskStatus = -1, taskStatusLogs = 0, taskRedo = 0;
     bool haveInfo = false;
     uint16_t owner = 0;
@@ -1923,9 +1924,9 @@ void applyServerSync(uint64_t now) {
     serverSwitch("vimp_catchup_mode", "snap", "slide", g_cfg.catchupSnap, g_iniSnap);
     serverSwitch("vimp_walk_order", "straight", "anymeans", g_cfg.walkStraight, g_iniStraight);
     serverSwitch("vimp_ahead_cap", "1", "0", g_cfg.aheadCap, g_iniAheadCap);
-    // vimp_jump_style <0-15>: how a remote player's jump is played (jump_mode's ways, kJumpWays), for A/B from the
-    // server (the jumptest resource goes through them; 0-18); empty: vimp.ini's jump_mode.
-    serverInt("vimp_jump_style", 0, 18, g_cfg.jumpMode, g_srvIni.jumpStyle);
+    // vimp_jump_style <0-20>: how a remote player's jump is played (jump_mode's ways, kJumpWays), for A/B from the
+    // server (the jumptest resource goes through them; 0-20); empty: vimp.ini's jump_mode.
+    serverInt("vimp_jump_style", 0, 20, g_cfg.jumpMode, g_srvIni.jumpStyle);
     // World mode (vimp_world_mode -> players_only / empty_world).
     bool worldChanged = serverBool("players_only", g_cfg.playersOnly, g_srvIni.playersOnly);
     worldChanged |= serverBool("empty_world", g_cfg.emptyWorld, g_srvIni.emptyWorld);
@@ -4697,7 +4698,7 @@ bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
 // The jump test: ways of making a ped jump, tried in turn (this build's TASK_JUMP has no documented
 // arguments; in GTA V it was ped, usePlayerLaunchForce, doSuperJump, useFullSuperJumpForce).
 // Ways 0-3 (TASK_JUMP) did nothing in the first test (0 of 6); 4 and 5 are tried now.
-constexpr int kJumpWayCount = 19;
+constexpr int kJumpWayCount = 21;
 const char* kJumpWays[kJumpWayCount] = {"TASK_JUMP(ped,0)", "TASK_JUMP(ped,1)", "clear tasks + TASK_JUMP(ped,0)",
                                         "clear tasks + TASK_JUMP(ped,1,0,0)", "push up (SET_ENTITY_VELOCITY z 5.5)",
                                         "follow the sender's height (coords each frame)", "TASK_CLIMB(ped,0)",
@@ -4706,7 +4707,9 @@ const char* kJumpWays[kJumpWayCount] = {"TASK_JUMP(ped,0)", "TASK_JUMP(ped,1)", 
                                         "move rate 1 + TASK_JUMP(ped,0), no clearing, hold jump_hold_ms",
                                         "TASK_JUMP as 15; no jump animation after 150 ms: follow the height",
                                         "15, a copy standing still cleared first (its TASK_STAND_STILL)",
-                                        "16 waiting 400 ms for the jump animation"};
+                                        "16 waiting 400 ms for the jump animation",
+                                        "18, a standing copy holds TASK_STAND_STILL(2600) given every 2 s, not -1",
+                                        "18, a standing copy holds no task (move blend ratio 0), not TASK_STAND_STILL"};
 struct JumpStats { int tried = 0, jumped = 0, anim = 0; } g_jumps[kJumpWayCount];
 uint32_t g_jumpTurn = 0;
 
@@ -4981,7 +4984,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
                  rm.jumpAnim ? (rm.jumpSeen ? "JUMPED with the jump animation" : "jump animation, no height")
                              : (rm.jumpSeen ? "rose (no jump animation)" : "did not jump"),
                  rm.jumpRise, jumpSummary().c_str());
-            if (rm.jumpWay == 16 || rm.jumpWay == 18)
+            if (rm.jumpWay == 16 || rm.jumpWay >= 18)
                 logf("jump: player %u (%s) way %d %s", id, rm.name.c_str(), rm.jumpWay,
                      rm.jumpFollowing ? "followed the height (no jump animation in time)" : "played TASK_JUMP");
             rm.jumpVariant = -1;
@@ -5027,7 +5030,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         static const int kTry[] = {6, 7, 8, 9, 5, 15};  // jump_mode=test: the candidates in turn
         int way = g_cfg.jumpMode >= 0 ? g_cfg.jumpMode : kTry[g_jumpTurn++ % 6];
         bb(id, "jump", p.pos, static_cast<float>(way));
-        if (way == 15 || way == 16 || way == 17 || way == 18) {
+        if (way >= 15 && way <= 20) {
             // 17: a copy standing still holds TASK_STAND_STILL(-1); TASK_JUMP on it did nothing 2 of 3 times (15).
             if (way == 17 && speed < 0.5f) {
                 TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
@@ -5077,8 +5080,8 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         // 16: TASK_JUMP (15), which plays the jump animation when it takes (jumptest 12-15: 6 of 9 jumps), but a copy
         // standing still often does not move at all (2 of 3); then, from 150 ms on with no jump animation, it is put on
         // its player's arc as 5 does (5: 0.23-0.31 m of 0.55 risen, never an animation).
-        bool follow16 = (rm.jumpWay == 16 || rm.jumpWay == 18) && !rm.jumpAnim &&
-                        now - rm.lastJump >= (rm.jumpWay == 18 ? 400u : 150u) &&
+        bool follow16 = (rm.jumpWay == 16 || rm.jumpWay >= 18) && !rm.jumpAnim &&
+                        now - rm.lastJump >= (rm.jumpWay >= 18 ? 400u : 150u) &&
                         !PED::IS_PED_JUMPING(rm.ped) && !PED::IS_PED_CLIMBING(rm.ped);
         if (follow16 && !rm.jumpFollowing) {
             rm.jumpFollowing = true;
@@ -5300,11 +5303,32 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         }
     }
     if (o.place && !o.caught) rm.psAt = 0;  // a placing may end the order: the next one goes at once
+    // How a copy whose player stopped is held (jump ways 19 and 20, for the jumptest; every other way: the endless
+    // TASK_STAND_STILL as before). A standing copy did not take TASK_JUMP 2 of 3 times (12-15), and the projects whose
+    // copies do jump from standing never hold an endless stand: ReVIved-MP gives TASK_STAND_STILL(2600) every 2 s
+    // (client/src/game/dedicated.rs), 4PlayersCoop sets the move blend ratio to 0 (probe/story_probe.cpp). 19 is the
+    // first, 20 the second (with TASK_STAND_STILL only when the blend ratio native is refused).
+    int holdWay = g_cfg.jumpMode == 19 ? 19 : (g_cfg.jumpMode == 20 ? 20 : 0);
     if (o.stand && !aimHolds) {
         rm.psAt = 0;
-        bb(id, "stand");
+        bb(id, "stand", nullptr, static_cast<float>(holdWay));
         TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
-        TASK::TASK_STAND_STILL(rm.ped, -1);
+        if (holdWay == 19) {
+            TASK::TASK_STAND_STILL(rm.ped, 2600);
+            rm.standRenewAt = now + 2000;
+        } else if (holdWay == 20) {
+            TASK::SET_PED_DESIRED_MOVE_BLEND_RATIO(rm.ped, 0.0f);
+            rm.standRenewAt = 0;
+        } else {
+            TASK::TASK_STAND_STILL(rm.ped, -1);
+            rm.standRenewAt = 0;
+        }
+    }
+    if (holdWay == 19 && rm.follow.standing && rm.standRenewAt && now >= rm.standRenewAt && !aimHolds) {
+        TASK::TASK_STAND_STILL(rm.ped, 2600);
+        rm.standRenewAt = now + 2000;
+    } else if (!rm.follow.standing) {
+        rm.standRenewAt = 0;
     }
     // walk_order=straight: under a running go-straight order, its blend ratio held every frame (as VI-MP by elaaabozak
     // does): a copy that falls behind a runner speeds up at once, with no new order and no restarted stride. 13-12 logs

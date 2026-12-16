@@ -426,8 +426,8 @@ only the players near it get them all. Vehicles are left out (every pose goes) u
 `vimp_distance_rates_vehicles on`. Once a minute the console says how many poses were held back (`rates:`).
 `vimp_distance_rates off`: every pose to everyone who sees the entity, as before.
 
-`vimp_jump_style <0..18>` (replicated, for tests): how each player's game plays the others' jumps, one of the
-client's jump ways (`jump test:` lines in `vimp.log` name them). Empty (the default) leaves each player's own setting.
+`vimp_jump_style <0..20>` (replicated, for tests): how each player's game plays the others' jumps, one of the
+client's jump ways (`jump test:` lines in `vimp.log` name them; 19 and 20 also change how a standing copy is held). Empty (the default) leaves each player's own setting.
 The `jumptest` resource (`server-data/resources/jumptest`) goes through several and measures each.
 
 - Never more than one of each a frame: a game at 60 fps sends 60 even when the server asks 128.
