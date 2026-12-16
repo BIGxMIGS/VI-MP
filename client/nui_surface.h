@@ -81,7 +81,7 @@ struct Event {
 #pragma pack(pop)
 static_assert(sizeof(Event) == kEventBytes, "input event");
 
-// One writer (the game window's thread). False when the ring is full (the event is dropped and counted).
+// One writer at a time (nui_surface.cpp's send() holds a lock). False when the ring is full (the event is dropped and counted).
 inline bool push(uint8_t* ring, const Event& e) {
     auto* head = reinterpret_cast<std::atomic<uint32_t>*>(ring + kInOffHead);
     auto* tail = reinterpret_cast<std::atomic<uint32_t>*>(ring + kInOffTail);
@@ -200,6 +200,18 @@ struct Cursor {
         x = std::clamp(static_cast<int>(std::clamp(fx, 0.0f, 1.0f) * static_cast<float>(w)), 0, w - 1);
         y = std::clamp(static_cast<int>(std::clamp(fy, 0.0f, 1.0f) * static_cast<float>(h)), 0, h - 1);
     }
+};
+
+// Who moves the page's cursor in relative mode. The game window's WM_INPUT when it gets any; but a game that reads
+// the mouse on a thread of its own (SDL 3, which larp loads, registers raw input to a window of its own) leaves the
+// game's window without it, and the cursor stood still in the middle. Then the steps come from a low-level mouse
+// hook: how far the mouse wants to go from where Windows' cursor is, also while the game pins or clips that cursor.
+// Never both at once: the hook counts only while no raw step came for kRawFreshMs.
+struct StepSource {
+    static constexpr uint64_t kRawFreshMs = 500;
+    uint64_t rawAt = 0;
+    void raw(uint64_t now) { rawAt = now; }
+    bool hookCounts(uint64_t now) const { return rawAt == 0 || now - rawAt >= kRawFreshMs; }
 };
 
 // The arrow drawn for the page's cursor in relative mode: 12 x 19, '#' black edge, '.' white fill.

@@ -145,7 +145,9 @@ WebView2 cannot render off-screen the way CEF's OSR does, so:
    menu ignore keys; raw mouse input (`WM_INPUT`) is held back from the game while a page has the cursor.
 5. The cursor: while the game shows Windows' cursor, it is the page's. While the game hides it (it
    steers the camera), VI:MP draws an arrow of its own that the raw mouse moves: in the game's frame with the
-   pages, or in a small layered window in the overlay.
+   pages, or in a small layered window in the overlay. A game that reads the mouse on a thread of its own (SDL 3, as
+   larp does) leaves its window without `WM_INPUT`: the steps then come from a low-level mouse hook, set only while
+   VI:MP's own cursor is the page's.
 
 Falling back, frame -> overlay -> window, never back up within a session, each step with one line in vimp.log
 saying why. The frame drawing gives way to the overlay window when:
@@ -195,8 +197,7 @@ menu, a resource can disable the look controls itself; a game that reads raw inp
 held back), whether Windows.Graphics.Capture gives pictures of a window kept off every monitor on every driver
 (the 10 s fallback covers it if not), and how the capture's cost (one GPU-to-CPU copy and compare per change, in
 the helper, and one `UpdateLayeredWindow` of the changed rectangle in the game) feels on a busy HUD. It assumes a
-game that is DPI-aware (its client area in real pixels). With a game that hides Windows' cursor without raw mouse
-input, VI:MP's cursor does not move.
+game that is DPI-aware (its client area in real pixels).
 
 Not checked anywhere, as nobody can run the game here (vimp.asi is not even built without the ViceHook SDK): that
 larp's and VIctory's output is a DXGI flip-model swap chain on Direct3D 12 at all (nothing in ViceHook or VI:MP
