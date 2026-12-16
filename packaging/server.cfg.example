@@ -175,11 +175,18 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 #set vimp_delay_max_ms 700
 #
 # Phases 1 to 5 — always on, each negotiated with the player's game: broken world objects, ped activities, vehicle
-# horn, indicators, engine, siren, radio and locks, NPC reactions, handover, dedup and NPCs in vehicles, shared
-# traffic and parked cars with handover, police, wanted level, armed NPCs, robberies and alarms, reloads, drive-bys,
-# bikes, boats, aircraft, vehicle damage, props, injured walk, projectiles and parachutes. What can be tuned:
+# horn, indicators, engine, siren, radio and locks, NPC reactions, dedup and NPCs in vehicles, police, wanted level,
+# armed NPCs, robberies and alarms, reloads, drive-bys, bikes, boats, aircraft, vehicle damage, props, injured walk,
+# projectiles and parachutes. What can be tuned:
 #set vimp_npc_outfit_ref 1
 #set vimp_player_outfit_ref 0   # players' copies are dressed from their outfit asset by default (1); 0: from the items, 2: both
+#
+# Shared NPC handover, ambient traffic and parked cars: off for now (two games on the same savegame see the same
+# ambient cars and people, so shared ones would show twice):
+#set vimp_npc_handover "on"
+#set vimp_traffic_sync "on"
+#set vimp_parked_sync "on"
+#set vimp_traffic_handover "on"
 #set vimp_traffic_max 12
 #set vimp_parked_max 16
 #set vimp_traffic_radius 150

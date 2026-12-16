@@ -41,7 +41,7 @@ communication is not covered.
 | Id | `server.cfg` convar | Default | 60 s log prefix | In-game test |
 | --- | --- | --- | --- | --- |
 | S9 | always on | on | `npcs:` | Knock down or scare a shared NPC; remote copy reacts |
-| S10 | always on | on | `npcs:` | Owner walks away or disconnects; nearby player takes over NPC without respawn |
+| S10 | `set vimp_npc_handover on` | `off` | `npcs:` | Owner walks away or disconnects; nearby player takes over NPC without respawn |
 | S11 | always on | on | `npcs:` | Two players walk into same crowd; verify no double-spawned identical peds |
 | S12 | always on | on | `npcs:` | NPC seated in shared vehicle appears seated in remote copy |
 
@@ -49,9 +49,9 @@ communication is not covered.
 
 | Id | `server.cfg` convar | Default | 60 s log prefix | In-game test |
 | --- | --- | --- | --- | --- |
-| S13 | always on (`set vimp_traffic_max 12`, `set vimp_traffic_radius 150` tune it) | on | `traffic:` | Driven ambient traffic shared up to `vimp_traffic_max` (12) |
-| S14/S15 | always on (`set vimp_parked_max 16` tunes it) | on | `traffic:` | Parked cars shared up to `vimp_parked_max` (16); entering one matches existing entity |
-| S16 | always on | on | `traffic:` | Owner drives away; nearby player takes over traffic vehicle |
+| S13 | `set vimp_traffic_sync on` (`set vimp_traffic_max 12`, `set vimp_traffic_radius 150`) | `off` | `traffic:` | Driven ambient traffic shared up to `vimp_traffic_max` (12) |
+| S14/S15 | `set vimp_parked_sync on` (`set vimp_parked_max 16`) | `off` | `traffic:` | Parked cars shared up to `vimp_parked_max` (16); entering one matches existing entity |
+| S16 | `set vimp_traffic_handover on` | `off` | `traffic:` | Owner drives away; nearby player takes over traffic vehicle |
 
 ## Phase 4 — Police & Crime (S17–S21)
 

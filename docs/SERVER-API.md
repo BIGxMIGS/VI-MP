@@ -390,13 +390,18 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 | `vimp_npc_damage` | `on` | `on` \| `off` | Route hits on remote NPC copies to their owner. |
 | `vimp_vehicle_keep` | `30` | **minutes** (`0` = until stop) | How long unoccupied synced vehicles persist (up to 256). |
 
-Broken world objects, NPC handover, shared traffic and parked cars (with handover) and police and crime sync are always
-on, each negotiated with the player's game. What can be tuned:
+Broken world objects and police and crime sync are always on, each negotiated with the player's game. Shared NPC
+handover, traffic and parked cars stay off for now: two games on the same savegame see the same ambient cars and
+people, so shared ones would show twice.
 
 | Convar | Default | Units / values | Description |
 |---|---|---|---|
+| `vimp_npc_handover` | `off` | `on` \| `off` | Experimental NPC authority handover (Phase 3). |
+| `vimp_traffic_sync` | `off` | `on` \| `off` | Experimental shared AI traffic vehicles (Phase 4). |
 | `vimp_traffic_max` | `16` | vehicles | Max active traffic vehicles claimed per player. |
+| `vimp_parked_sync` | `off` | `on` \| `off` | Experimental shared parked vehicles (Phase 4). |
 | `vimp_parked_max` | `16` | vehicles | Max parked vehicles claimed per player. |
+| `vimp_traffic_handover` | `off` | `on` \| `off` | Experimental traffic vehicle authority handover. |
 
 ### Sync rates
 
