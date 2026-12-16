@@ -117,7 +117,7 @@ vimp play 203.0.113.10:7788 --password P
 server, your name and freeroam. Graphics and controls are larp's own (its F10 menu and settings.ini): VI:MP does
 not set them. Intro movies are always skipped (the game's own `-skipToIIS`). The client is there only while that game runs: when it closes, a small
 `vimp mods-guard` takes `ViceHook.dll` and `vimp.asi` out again (and puts back another mod's `ViceHook.dll` it set
-aside), so larp or VODKA opened on their own start without VI:MP. `vimp.ini`, your in-game settings, stays.
+aside, and another multiplayer's client such as AmericasM's `americasm.asi`, which cannot share a game with VI:MP), so larp or VODKA opened on their own start without VI:MP. `vimp.ini`, your in-game settings, stays.
 Freeroam ends the prologue and puts you at the server's spawn point. `--save` starts freeroam from your save,
 `--story` plays your save as it is. A launcher can call it with `--wait` and its own `LARP_*` variables, which are
 kept. If larp has no `game-dir.txt`, tell it where the game is: `vimp config game <game_scarlett_master.exe>`.

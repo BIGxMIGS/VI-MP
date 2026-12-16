@@ -32,7 +32,8 @@ Every program VI:MP starts is one of these, started with ordinary user rights.
   for VIctory-family layers a `<family>\...\data` folder, made once from the layer's, because VIctory refuses data
   inside its own folder.
 - **The game layer's folder**, only while a game started by VI:MP runs: `ViceHook.dll` and `vimp.asi` in its
-  `mods` folder (a file already there under the same name is kept as `<name>.vimp-saved` and put back afterwards),
+  `mods` folder (a file already there under the same name is kept as `<name>.vimp-saved` and put back afterwards, and so is
+  another multiplayer's client there, AmericasM's `americasm.asi`),
   `vimp.ini` there once (your in-game settings; never replaced), and for a layer with no mods loader of its own,
   ViceHook's loader as `xinput1_4.dll` beside the layer's program. A foreign `xinput1_4.dll` is never overwritten:
   VI:MP refuses to start instead. `vimp-play-<name>.log` (the layer's output) goes in the layer's folder;
