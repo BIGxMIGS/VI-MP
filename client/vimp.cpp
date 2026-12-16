@@ -91,7 +91,6 @@ struct Settings {
     int delayMaxMs = 400;                    // delay_max_ms: the most adaptive_delay goes to
     int delayStallMs = 150;                  // delay_stall_ms: poses read after a pause of ours this long are not lateness
     float teleportM = 8.0f;
-    bool lookSync = true;                    // look_sync: a copy turns its head where its player looks (lookat.h)
     bool blockSlowmo = true;                 // block_slowmo: no special ability, no slow motion (slowmo.h)
     bool teleportMark = true;                // teleport_mark: our teleports are said (EVENT_TELEPORT), theirs never drawn as a slide
     int errorBlendMs = 200;                  // error_blend_ms: a late pose's step eased out over this (0: followed at once, as before)
@@ -277,6 +276,7 @@ struct Settings {
     bool loadoutSync = true;                 // loadout_sync (0: off): every weapon we carry is sent; copies carry theirs
     bool bodyWeapons = true;                 // body_weapons=0 (with loadout_sync): carried weapons not shown on the body
     bool gadgetSync = true;                  // gadget_sync (0: off): binoculars raised, a lit flashlight, the rod's stage
+    bool lookSync = true;                    // look_sync: a copy turns its head where its player looks (lookat.h)
     bool pointSync = true;                   // point_sync (0: off): point_key held on foot points, and the others see it
     int pointKey = 'B';                      // point_key: the key held to point (none: off)
     // What a player wears, between games (outfitsync.h).
@@ -1142,6 +1142,7 @@ void loadSettings() {
     g_cfg.bodyWeapons = iniString("body_weapons", "1") != "0";
     g_cfg.gadgetSync = iniString("gadget_sync", "1") != "0";
     g_cfg.pointSync = iniString("point_sync", "1") != "0";
+    g_cfg.lookSync = iniString("look_sync", "1") != "0";
     g_cfg.pointKey = keyByName(iniString("point_key", "B"));
     g_cfg.outfitPiece = iniString("outfit_piece", "0") == "1";
     g_cfg.outfitEdit = iniString("outfit_edit", "0") == "1";
@@ -1169,7 +1170,6 @@ void loadSettings() {
     g_cfg.teleportM = static_cast<float>(std::atof(iniString("teleport_m", "8").c_str()));
     g_cfg.teleportMark = iniString("teleport_mark", "1") != "0";
     g_cfg.blockSlowmo = iniString("block_slowmo", "1") != "0";
-    g_cfg.lookSync = iniString("look_sync", "1") != "0";
     g_cfg.errorBlendMs = std::clamp(std::atoi(iniString("error_blend_ms", "200").c_str()), 0, 1000);
     g_cfg.pedRunOnMs = std::clamp(std::atoi(iniString("ped_run_on_ms", "150").c_str()), 0, 250);
     // The test bench (the mirror, the probe, the autotest...) only with dev=1 (or VIMP_DEV=1): an old vimp.ini
@@ -1854,7 +1854,8 @@ struct ServerSyncIni {
     int wantedSync = -1, npcCombatSync = -1, robberySync = -1, alarmSync = -1;
     int reloadSync = -1, drivebySync = -1, vehBikes = -1, vehBoats = -1, vehAircraft = -1;
     int errorBlendMs = -1, pedRunOnMs = -1;
-    int loadoutSync = -1, gadgetSync = -1, pointSync = -1, teleportMark = -1, blockSlowmo = -1, lookSync = -1;
+    int loadoutSync = -1, gadgetSync = -1, pointSync = -1, teleportMark = -1, blockSlowmo = -1;
+    int lookSync = -1;
     int vehDamageSync = -1, pedPropsSync = -1, injuredWalkSync = -1, projectileSync = -1, parachuteSync = -1;
     int syncScoreboard = -1;
     int jumpStyle = -1;
@@ -2049,9 +2050,9 @@ void applyServerSync(uint64_t now) {
     serverBool("vimp_loadout_sync", g_cfg.loadoutSync, g_srvIni.loadoutSync);
     serverBool("vimp_gadget_sync", g_cfg.gadgetSync, g_srvIni.gadgetSync);
     serverBool("vimp_point_sync", g_cfg.pointSync, g_srvIni.pointSync);
+    serverBool("vimp_look_sync", g_cfg.lookSync, g_srvIni.lookSync);
     serverBool("vimp_teleport_mark", g_cfg.teleportMark, g_srvIni.teleportMark);
     serverBool("vimp_block_slowmo", g_cfg.blockSlowmo, g_srvIni.blockSlowmo);
-    serverBool("vimp_look_sync", g_cfg.lookSync, g_srvIni.lookSync);
     serverBool("vimp_driveby_sync", g_cfg.drivebySync, g_srvIni.drivebySync);
     serverBool("vimp_veh_bikes", g_cfg.vehBikes, g_srvIni.vehBikes);
     serverBool("vimp_veh_boats", g_cfg.vehBoats, g_srvIni.vehBoats);
