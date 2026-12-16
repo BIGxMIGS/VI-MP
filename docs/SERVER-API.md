@@ -335,6 +335,8 @@ Directives: `ensure <res>`, `start <res>`, `stop <res>`, `set <k> <v>` (server o
 | Convar | Default | Units / values | Description |
 |---|---|---|---|
 | `vimp_range` | `300` | **meters** (`50..1000`) | Interest culling radius within which players see each other. |
+| `vimp_stream_max_file_mb` | `64` | MB | Largest single file a resource's `stream/` folder may publish (docs/MAPS.md). |
+| `vimp_stream_max_total_mb` | `2048` | MB | Largest total of streamed files the server publishes. |
 | `vimp_spawn` | *(game default)* | `x,y,z[,heading]` (**m**, **deg**) | Freeroam initial spawn coordinates. |
 | `vimp_world_mode` | `empty` | `empty` \| `local` | Replicated (`players_only`): `empty` clears ambient game NPCs/traffic; `local` keeps each client's local world. |
 | `vimp_world` | `on` | `on` \| `off` | Enables server-synced clock, weather, and explosion broadcast. |

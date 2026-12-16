@@ -111,6 +111,10 @@
 set vimp_spawn "-2283.9,-5936.5,2.9,0"
 # Metres within which players see each other. 50 to 1000. Default: 300.
 #set vimp_range 300
+# Streamed game files (a resource's stream/ folder, docs/MAPS.md): the largest file and the largest total a
+# server may publish, in MB. Defaults: 64 and 2048.
+#set vimp_stream_max_file_mb 64
+#set vimp_stream_max_total_mb 2048
 # Global map blips: send fresh player positions to all clients while the playerblips resource is running.
 # This deliberately reveals positions server-wide; off by default. Up to 255 players, refreshed once a second.
 #set vimp_global_blips "on"
