@@ -240,7 +240,8 @@ This is not anti-cheat: someone with full control of the PC can edit or replace 
 
 ### Modified clients (what a server checks)
 
-Servers check the program files of their players' games (`docs/PROTOCOL.md`, "Game files"). When a server asks,
+Servers check the program files of their players' games (`docs/PROTOCOL.md`, "Game files"). For now a server only
+writes to its log what it would refuse and puts nobody out: the check of 0.3.3 refused clean games. When a server asks,
 the game sends the names (without folders) and SHA-256 of the `.asi`, `.dll` and `.exe` files in its mods folder
 and of the modules loaded into the game from outside Windows' own folder, and whether Windows finds a valid
 signature on each. Nothing is sent to a server that does not ask, and nothing else is read: no other folders, no
