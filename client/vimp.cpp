@@ -37,6 +37,7 @@
 #include "blend.h"
 #include "crouch.h"
 #include "gait.h"
+#include "taskgate.h"
 #include "netlost.h"
 #include "roster.h"
 #include "gamehud.h"
@@ -234,6 +235,7 @@ struct Settings {
     bool promptDebug = false;                // prompt_debug=1: the game prompts' state and labels in vimp.log
     int debugKey = VK_F11;                   // debug_key=F11 shows and hides them (larp has F5-F10; ViceHook F4)
     // Animation sync (animsync.h, anim.h).
+    bool taskGate = true;                    // task_gate=0: a dead, ragdolling, falling or getting-up copy is given orders as before
     bool pedGuard = true;                    // ped_guard=0: orders to remote peds without checking they can take them
     bool enterAnim = true;                   // enter_anim=0: remote players are put in and out of vehicles at once
     bool enterNoJack = true;
@@ -984,6 +986,7 @@ void loadSettings() {
         g_cfg.move = m == "set" ? follow::SET : (m == "task" ? follow::TASK : (m == "lead" ? follow::LEAD : follow::BLEND));
     }
     g_cfg.pedGuard = iniString("ped_guard", "1") != "0";
+    g_cfg.taskGate = iniString("task_gate", "1") != "0";
     g_cfg.enterAnim = iniString("enter_anim", "1") != "0";
     g_cfg.enterNoJack = iniString("enter_no_jack", "1") != "0";
     g_cfg.enterLockDoor = iniString("enter_lock_door", "1") != "0";
@@ -5026,6 +5029,23 @@ namespace {
 #include "blips.h"
 #include "syncreport.h"
 
+// task_gate: one condition of a remote ped, from the game (guarded: an unreadable one blocks, see taskgate.h).
+int taskGateAsk(Ped ped, taskgate::Cond c) {
+    static const bool haveGettingUp = nativeExists(0x0D0FF113D58B1E2Aull) != FALSE;  // IS_PED_GETTING_UP
+    __try {
+        switch (c) {
+        case taskgate::DEAD: return ENTITY::IS_ENTITY_DEAD(ped) ? taskgate::kYes : taskgate::kNo;
+        case taskgate::RAGDOLL: return PED::IS_PED_RAGDOLL(ped) ? taskgate::kYes : taskgate::kNo;
+        case taskgate::FALLING: return PED::IS_PED_FALLING(ped) ? taskgate::kYes : taskgate::kNo;
+        default:
+            if (!haveGettingUp) return taskgate::kNo;
+            return vh::invoke<BOOL>(0x0D0FF113D58B1E2Aull, ped) ? taskgate::kYes : taskgate::kNo;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return taskgate::kUnreadable;
+    }
+}
+
 void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (rm.kind == ENTITY_VEHICLE) {
         carControlsRemote(id, rm, now);
@@ -5166,6 +5186,28 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
                 logf("jump: player %u (%s) way %d %s", id, rm.name.c_str(), rm.jumpWay,
                      rm.jumpFollowing ? "followed the height (no jump animation in time)" : "played TASK_JUMP");
             rm.jumpVariant = -1;
+        }
+    }
+    // task_gate (taskgate.h): no new task for a copy that is dead, ragdolling, falling or getting up; its orders are
+    // worked out again once it can take them. A fall is let through while a jump plays (the jump code owns it). Far off
+    // its pose it is still put there.
+    if (g_cfg.taskGate && id != kMirrorId) {
+        const char* why = taskgate::block([&](taskgate::Cond c) { return taskGateAsk(rm.ped, c); }, now - rm.lastJump < 1500);
+        if (why) {
+            static uint32_t gated = 0;
+            if (++gated <= 8 || (gated & (gated - 1)) == 0)
+                logf("task gate: player %u (%s) is %s: no order for it (%u so far)", id, rm.name.c_str(), why, gated);
+            rm.follow.lastIssued = 0;  // its orders are worked out again when it can take them
+            rm.follow.lastTask = 0;
+            rm.follow.standing = false;
+            rm.psAt = 0;
+            rm.psStopping = false;
+            rm.standPending = false;
+            if (std::hypot(p.pos[0] - cur.x, p.pos[1] - cur.y) > g_cfg.teleportM && !PED::IS_PED_IN_ANY_VEHICLE(rm.ped, FALSE, FALSE, FALSE)) {
+                bb(id, "gate-place", p.pos);
+                ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+            }
+            return;
         }
     }
     // Events, when the timeline reaches the moment they happened (one too late by 2 s is dropped).

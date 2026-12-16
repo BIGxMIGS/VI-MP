@@ -158,6 +158,8 @@
   "opt.stand_hold.none": "Sem manter (teste)",
   "game.aim_run": "Mirar correndo (teste)",
   "game.aim_run.hint": "Uma cópia que se move enquanto seu jogador mira recebe as ordens como no GotTwoApples: menos ordens novas, classes de andar e correr.",
+  "game.task_gate": "Portão de ordens",
+  "game.task_gate.hint": "Sem ordens novas para a cópia de outro jogador enquanto ela está morta, em ragdoll, caindo ou se levantando.",
   "opt.auto.dev": "Auto (ligado no modo desenvolvedor)",
   "opt.auto.debug": "Auto (2 por segundo com o painel de depuração)",
   "opt.auto.vista": "Auto (ligado com o teste de câmera de cima)",

@@ -351,6 +351,10 @@ phone_action=INPUT_PHONE
 ; ped_guard=1: before any order to a remote player's ped, the game's own lookup says whether the ped has the parts
 ; that order reads (a far ped is simplified and lacks them; the order would close the game). [ped guard:]
 ped_guard=1
+; task_gate=1: no new task order (walk, stand, aim, jump) for a remote copy that is dead or dying, ragdolling, falling
+; or getting up (as sixm's ped_task_gate does); its orders are worked out again once it can take them. A fall is let
+; through while a jump plays. Far off its pose it is still put there. 0: orders as before.
+task_gate=1
 ; enter_anim=1: a remote player getting into a car near you walks in with the animation (TASK_ENTER_VEHICLE),
 ; and gets out with it (TASK_LEAVE_VEHICLE with leave_flags, 1 or 0); 0: put in and out at once. [enter anim:] [leave anim:]
 enter_anim=1

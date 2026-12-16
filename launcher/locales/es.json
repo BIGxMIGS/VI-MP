@@ -158,6 +158,8 @@
   "opt.stand_hold.none": "Sin sujeción (prueba)",
   "game.aim_run": "Apuntar corriendo (prueba)",
   "game.aim_run.hint": "Una copia que se mueve mientras su jugador apunta recibe las órdenes como en GotTwoApples: menos órdenes nuevas, clases de caminar y correr.",
+  "game.task_gate": "Puerta de órdenes",
+  "game.task_gate.hint": "Sin órdenes nuevas para la copia de otro jugador mientras está muerta, en ragdoll, cayendo o levantándose.",
   "opt.auto.dev": "Auto (activo en modo desarrollador)",
   "opt.auto.debug": "Auto (2 por segundo con el panel de depuración)",
   "opt.auto.vista": "Auto (activo con la prueba de cámara cenital)",

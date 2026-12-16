@@ -158,6 +158,8 @@
   "opt.stand_hold.none": "Sans maintien (test)",
   "game.aim_run": "Viser en courant (test)",
   "game.aim_run.hint": "Une copie qui bouge pendant que son joueur vise reçoit ses ordres comme dans GotTwoApples : moins de nouveaux ordres, classes marche et course.",
+  "game.task_gate": "Barrière d'ordres",
+  "game.task_gate.hint": "Pas de nouveaux ordres pour la copie d'un autre joueur tant qu'elle est morte, en ragdoll, en chute ou en train de se relever.",
   "opt.auto.dev": "Auto (activé en mode développeur)",
   "opt.auto.debug": "Auto (2 par seconde avec le panneau de débogage)",
   "opt.auto.vista": "Auto (activé avec le test de caméra du dessus)",

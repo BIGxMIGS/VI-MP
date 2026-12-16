@@ -158,6 +158,8 @@
   "opt.stand_hold.none": "Kein Halten (Test)",
   "game.aim_run": "Zielen im Laufen (Test)",
   "game.aim_run.hint": "Eine Kopie, die sich bewegt, während ihr Spieler zielt, bekommt ihre Befehle wie in GotTwoApples: weniger neue Befehle, Geh- und Laufklassen.",
+  "game.task_gate": "Befehlssperre",
+  "game.task_gate.hint": "Keine neuen Befehle für die Kopie eines anderen Spielers, solange sie tot ist, ragdollt, fällt oder aufsteht.",
   "opt.auto.dev": "Auto (an im Entwicklermodus)",
   "opt.auto.debug": "Auto (2 pro Sekunde mit der Debug-Anzeige)",
   "opt.auto.vista": "Auto (an mit dem Draufsicht-Kameratest)",
