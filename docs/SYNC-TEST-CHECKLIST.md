@@ -47,6 +47,9 @@ communication is not covered.
 
 ## Phase 3 — Shared Traffic (S13–S16)
 
+> Not available for now: shared people, traffic and parked cars (S10, S12, S13–S16 and `vimp_npc_sync`) are left out
+> of the build, and their convars are ignored. Two games on the same save showed everything twice.
+
 | Id | `server.cfg` convar | Default | 60 s log prefix | In-game test |
 | --- | --- | --- | --- | --- |
 | S13 | `set vimp_traffic_sync on` (`set vimp_traffic_max 12`, `set vimp_traffic_radius 150`) | `off` | `traffic:` | Driven ambient traffic shared up to `vimp_traffic_max` (12) |

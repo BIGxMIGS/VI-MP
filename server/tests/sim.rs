@@ -3181,7 +3181,7 @@ fn utc_dates_and_file_safe_names() {
 
 /// People shared (HELLO_NPCS): a client that says so is answered with the most it may share, may claim that many
 /// ENTITY_PED entities (apart from its vehicles), and the others see them; one that did not say so claims none.
-/// vimp_npc_sync off: no answer, no people.
+/// `npc_sync` off (as the server ships for now): no answer, no people.
 #[test]
 fn people_are_shared_after_hello_npcs_within_their_own_limit() {
     use vimp_proto::{blob, Item, ENTITY_PED};
@@ -3223,7 +3223,7 @@ fn people_are_shared_after_hello_npcs_within_their_own_limit() {
         let answer = items(&mut core, addr(1))
             .into_iter()
             .any(|i| matches!(i, Item::Blob { kind: blob::KIND_HELLO_NPCS, ref data, .. } if data == &vec![3u8, blob::NPCS_DAMAGE]));
-        assert_eq!(answer, on, "answered with the limit only when vimp_npc_sync is on");
+        assert_eq!(answer, on, "answered with the limit only when npc_sync is on");
         // Five people and a vehicle: three people (the limit) and the vehicle.
         for l in 0..5u16 {
             send(&mut core, Item::Claim { local: 0x1001 + l, kind: ENTITY_PED }, 110);
@@ -3824,6 +3824,7 @@ fn broken_world_objects_persist_for_late_joiners() {
 fn npc_handover_preserves_entity_when_owner_releases() {
     use vimp_proto::{blob, ENTITY_PED};
     let mut w = World::new(Conditions::PERFECT, 42);
+    w.core.cfg.npc_sync = true;
     w.core.cfg.npc_handover = true;
     let a = w.add("Ana");
     let b = w.add("Bea");
@@ -3945,6 +3946,7 @@ fn soak_one_hour_keeps_counters_bounded() {
 fn npc_silent_handover_removes_when_no_one_reports() {
     use vimp_proto::{blob, ENTITY_PED};
     let mut w = World::new(Conditions::PERFECT, 45);
+    w.core.cfg.npc_sync = true;
     w.core.cfg.npc_handover = true;
     let a = w.add("Ana");
     let b = w.add("Bea");
@@ -4065,4 +4067,34 @@ fn far_players_get_fewer_poses_and_near_ones_all() {
     assert!((90..=110).contains(&far), "200 m: {far}");
     assert!((40..=60).contains(&edge), "320 m: {edge}");
     assert!(aimed >= 190, "aiming at A: {aimed}");
+}
+
+/// As the server ships: the game's own people, traffic and parked cars are not shared, and no HELLO for them is
+/// answered (two games on the same save showed everything twice). Players' own vehicles are still handed over.
+#[test]
+fn ambient_people_and_traffic_are_not_shared_by_default() {
+    use vimp_proto::{blob, Item};
+    let cfg = Config::default();
+    assert!(!cfg.npc_sync && !cfg.npc_handover && !cfg.traffic_sync && !cfg.parked_sync && !cfg.traffic_handover);
+    let mut core = Core::new(cfg);
+    core.on_datagram(addr(1), &Msg::hello_with_session("Ana", "", "", 1), 0);
+    let _ = core.take_out();
+    let mut seq = 0u32;
+    for kind in [blob::KIND_HELLO_NPCS, blob::KIND_HELLO_TRAFFIC, blob::KIND_HELLO_VEHICLES] {
+        for item in blob::split(kind, &[]) {
+            seq += 1;
+            core.on_datagram(addr(1), &Msg::Rel { seq, item }.encode(), 10);
+        }
+    }
+    core.step(50);
+    let answered: Vec<u8> = core
+        .take_out()
+        .iter()
+        .filter_map(|o| match Msg::decode(&o.1) {
+            Some(Msg::Rel { item: Item::Blob { kind, .. }, .. }) => Some(kind),
+            _ => None,
+        })
+        .collect();
+    assert!(answered.contains(&blob::KIND_HELLO_VEHICLES), "players' vehicles are still shared");
+    assert!(!answered.contains(&blob::KIND_HELLO_NPCS) && !answered.contains(&blob::KIND_HELLO_TRAFFIC), "nothing of the game's own is");
 }

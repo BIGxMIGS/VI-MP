@@ -536,7 +536,6 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     // Phase 2 (NPC behavior)
     "vimp_npc_reactions",
     "vimp_npc_dedup",
-    "vimp_npc_in_vehicles",
     // Phase 3 (traffic)
     "vimp_traffic_radius",
     // Phase 4 (police & crime)

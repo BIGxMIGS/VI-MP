@@ -37,7 +37,7 @@ fn usage() -> ! {
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
-         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage, vimp_vehicle_keep, vimp_world, vimp_global_blips, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys, vimp_js, vimp_js_node, vimp_csharp, vimp_dotnet, vimp_csharp_host and vimp_resources); resources come from
+         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_client_logs, vimp_server_log, vimp_vehicle_keep, vimp_world, vimp_global_blips, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys, vimp_js, vimp_js_node, vimp_csharp, vimp_dotnet, vimp_csharp_host and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to).
@@ -146,11 +146,11 @@ fn config() -> (String, Config, Opts) {
                         _ => log(&format!("server.cfg: vimp_client_logs {d} is not on or off: keeping {}", if c.client_logs { "on" } else { "off" })),
                     }
                 }
-                if let Some(d) = cfg.var("vimp_npc_sync").filter(|s| !s.trim().is_empty()) {
-                    match d.trim().to_ascii_lowercase().as_str() {
-                        "on" | "1" | "true" | "yes" => c.npc_sync = true,
-                        "off" | "0" | "false" | "no" => c.npc_sync = false,
-                        _ => log(&format!("server.cfg: vimp_npc_sync {d} is not on or off: keeping {}", if c.npc_sync { "on" } else { "off" })),
+                // The game's own people, traffic and parked cars are not shared for now (two games on the same save
+                // each showed their own and the other's copy: everything twice). These settings do nothing.
+                for gone in ["vimp_npc_sync", "vimp_npc_handover", "vimp_npc_in_vehicles", "vimp_traffic_sync", "vimp_parked_sync", "vimp_traffic_handover"] {
+                    if cfg.var(gone).is_some_and(|s| !s.trim().is_empty()) {
+                        log(&format!("server.cfg: {gone} is ignored: the game's own people and traffic are not shared in this version"));
                     }
                 }
                 if let Some(d) = cfg.var("vimp_npc_damage").filter(|s| !s.trim().is_empty()) {
@@ -186,11 +186,7 @@ fn config() -> (String, Config, Opts) {
                 }
                 for (key, slot) in [
                     ("vimp_object_sync", &mut c.object_sync),
-                    ("vimp_npc_handover", &mut c.npc_handover),
                     ("vimp_global_blips", &mut c.global_blips),
-                    ("vimp_traffic_sync", &mut c.traffic_sync),
-                    ("vimp_parked_sync", &mut c.parked_sync),
-                    ("vimp_traffic_handover", &mut c.traffic_handover),
                     ("vimp_crime_sync", &mut c.crime_sync),
                 ] {
                     if let Some(d) = cfg.var(key).filter(|s| !s.trim().is_empty()) {
@@ -960,10 +956,6 @@ fn main() {
         let mut enabled: Vec<&str> = Vec::new();
         for (name, on) in [
             ("object_sync", cfg.object_sync),
-            ("npc_handover", cfg.npc_handover),
-            ("traffic_sync", cfg.traffic_sync),
-            ("parked_sync", cfg.parked_sync),
-            ("traffic_handover", cfg.traffic_handover),
             ("crime_sync", cfg.crime_sync),
         ] {
             if on {
