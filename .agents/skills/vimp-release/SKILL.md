@@ -7,7 +7,7 @@ description: >-
 
 # Cutting a VI:MP Release
 
-1. Verify you are on `develop` (for Beta `-beta.N`) or merging `develop` into `main` (for Stable `X.Y.Z`).
+1. Verify you are on `develop` (for Beta `-beta.N`) or merging `develop` into `main` (for Stable `X.Y.Z`). For Stable, push the bump to `main` first (the workflow tags that commit), then merge `main` into `develop`. Check first that nobody has already opened a release pull request for that version.
 2. Set the exact same `version` in all 4 crates:
    - `cli/Cargo.toml`
    - `server/Cargo.toml`
