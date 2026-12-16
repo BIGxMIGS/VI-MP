@@ -523,6 +523,22 @@ bool logServerTime(uint32_t& ms);
 // What the F8 console shows (console.h): every line of the log as it is written.
 concore::Log g_conLog;
 
+// The revision of the server's streamed files that the launcher put in place before the game started
+// (VIMP_STREAM_REV, 64 hex digits; cli/src/streamcache.rs), as KIND_HELLO_STREAM sends it: 32 bytes, or none.
+std::vector<uint8_t> streamRevision() {
+    char hex[80] = {};
+    DWORD n = GetEnvironmentVariableA("VIMP_STREAM_REV", hex, sizeof hex);
+    std::vector<uint8_t> out;
+    if (n != 64) return out;
+    auto nib = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
+    for (int i = 0; i < 64; i += 2) {
+        int h = nib(hex[i]), l = nib(hex[i + 1]);
+        if (h < 0 || l < 0) return {};
+        out.push_back(static_cast<uint8_t>(h * 16 + l));
+    }
+    return out;
+}
+
 void logf(const char* fmt, ...) {
     char line[1024];
     va_list a;
@@ -3170,6 +3186,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             if (g_cfg.netDelta) g_netWant |= NET_DELTA;
             if (g_cfg.netSessionToken) g_netWant |= NET_TOKEN;
             if (g_netWant != 0) sendBlob(41, {g_netWant});
+            sendBlob(53, streamRevision());      // KIND_HELLO_STREAM: the streamed files the launcher got (none: empty)
             if (g_cfg.scripts) {
                 sendBlob(14, {});                 // KIND_HELLO_LATENT: before the scripts, so none is sent whole
                 if (scripts::caching()) sendBlob(32, {});  // KIND_HELLO_CACHE: the files' hashes, not the files
