@@ -352,7 +352,7 @@ struct Settings {
     bool worldSweepNew = true;
     // npc_sync=1 (npcsync.h), with a server that says HELLO_NPCS: the game's own people near us are shared, and the
     // others' shown. 0: each game keeps its people, as before.
-    bool npcSync = true;
+    bool npcSync = false;  // off for now, no setting: two games on the same save showed everyone twice
     bool npcDamage = true;                   // npc_damage=0: copies of shared people stay invincible, as before
     bool npcOutfit = true;                   // npc_outfit=0: shared people's clothes are not sent or put on, as before
     bool npcOutfitFallback = true;           // npc_outfit_fallback=0: a person's copy left half undressed stays so, as before
@@ -398,12 +398,12 @@ struct Settings {
     bool vehRadio = false;                   // S7: veh_radio=1
     bool vehLocks = false;                   // S8: veh_locks=1
     bool npcReactions = false;               // S9: npc_reactions=1
-    bool npcHandover = true;                 // S10: npc_handover=1 (server gate: vimp_npc_handover)
+    bool npcHandover = false;                // S10: off for now, no setting (see npcSync)
     bool npcDedup = false;                   // S11: npc_dedup=1
-    bool npcInVehicles = false;              // S12: npc_in_vehicles=1
-    bool trafficSync = true;                 // S13: traffic_sync=1 (server gate: vimp_traffic_sync)
-    bool parkedSync = true;                  // S14/S15: parked_sync=1 (server gate: vimp_parked_sync)
-    bool trafficHandover = true;             // S16: traffic_handover=1 (server gate: vimp_traffic_handover)
+    bool npcInVehicles = false;              // S12: off for now, no setting (see npcSync)
+    bool trafficSync = false;                // S13: off for now, no setting (see npcSync)
+    bool parkedSync = false;                 // S14/S15: off for now, no setting (see npcSync)
+    bool trafficHandover = false;            // S16: off for now, no setting (see npcSync)
     int trafficMax = 12;                     // S13: traffic_max
     int parkedMax = 16;                      // S14: parked_max
     float trafficRadius = 150.0f;            // S13: traffic_radius
@@ -1051,12 +1051,7 @@ void loadSettings() {
     g_cfg.vehRadio = iniString("veh_radio", "0") == "1";
     g_cfg.vehLocks = iniString("veh_locks", "0") == "1";
     g_cfg.npcReactions = iniString("npc_reactions", "0") == "1";
-    g_cfg.npcHandover = iniString("npc_handover", "1") != "0";
     g_cfg.npcDedup = iniString("npc_dedup", "0") == "1";
-    g_cfg.npcInVehicles = iniString("npc_in_vehicles", "0") == "1";
-    g_cfg.trafficSync = iniString("traffic_sync", "1") != "0";
-    g_cfg.parkedSync = iniString("parked_sync", "1") != "0";
-    g_cfg.trafficHandover = iniString("traffic_handover", "1") != "0";
     g_cfg.trafficMax = std::max(1, std::min(48, std::atoi(iniString("traffic_max", "12").c_str())));
     g_cfg.parkedMax = std::max(1, std::min(48, std::atoi(iniString("parked_max", "16").c_str())));
     g_cfg.trafficRadius = std::max(40.0f, std::min(300.0f, static_cast<float>(std::atof(iniString("traffic_radius", "150").c_str()))));
@@ -1091,7 +1086,6 @@ void loadSettings() {
     g_cfg.logPreviousKb = std::max(16, std::min(4096, std::atoi(iniString("log_previous_kb", "256").c_str())));
     g_cfg.chatFontWarm = iniString("chat_font_warm", "1") != "0";
     g_cfg.pauseKeepRunning = iniString("pause_keep_running", "1") != "0";
-    g_cfg.npcSync = iniString("npc_sync", "1") != "0";
     g_cfg.npcDamage = iniString("npc_damage", "1") != "0";
     g_cfg.npcOutfit = iniString("npc_outfit", "1") != "0";
     g_cfg.carrySync = iniString("carry_sync", "1") != "0";
@@ -1895,7 +1889,7 @@ struct ServerSyncIni {
     float trafficRadius = -1.0f;
     int playersOnly = -1, emptyWorld = -1, worldSweepNew = -1;
     int pedActivitySync = -1, vehHorn = -1, vehIndicators = -1, vehEngine = -1, vehSiren = -1, vehRadio = -1, vehLocks = -1;
-    int npcReactions = -1, npcDedup = -1, npcInVehicles = -1;
+    int npcReactions = -1, npcDedup = -1;
     int wantedSync = -1, npcCombatSync = -1, robberySync = -1, alarmSync = -1;
     int reloadSync = -1, drivebySync = -1, vehBikes = -1, vehBoats = -1, vehAircraft = -1;
     int errorBlendMs = -1, pedRunOnMs = -1;
@@ -2058,7 +2052,6 @@ void applyServerSync(uint64_t now) {
     serverBool("vimp_veh_locks", g_cfg.vehLocks, g_srvIni.vehLocks);
     serverBool("vimp_npc_reactions", g_cfg.npcReactions, g_srvIni.npcReactions);
     serverBool("vimp_npc_dedup", g_cfg.npcDedup, g_srvIni.npcDedup);
-    serverBool("vimp_npc_in_vehicles", g_cfg.npcInVehicles, g_srvIni.npcInVehicles);
     serverFloat("vimp_traffic_radius", 40.0f, 300.0f, g_cfg.trafficRadius, g_srvIni.trafficRadius);
     serverBool("vimp_wanted_sync", g_cfg.wantedSync, g_srvIni.wantedSync);
     serverBool("vimp_npc_combat_sync", g_cfg.npcCombatSync, g_srvIni.npcCombatSync);
