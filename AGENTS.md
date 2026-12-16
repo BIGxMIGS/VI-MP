@@ -52,7 +52,7 @@ branch, so a merge there is live for players within minutes.
 | `bot/` | `vimp-bot`, fake players for tests |
 | `dotnet/` | The C# API for resources |
 | `server-data/` | Submodule. To change a default resource: commit in `VI-MP/server-data`, then move the pointer here |
-| `packaging/` | What a release adds: `server.cfg.example`, `README-RELEASE.txt`, `installer.iss` |
+| `packaging/` | What a release adds: `server.cfg.example`, `README-RELEASE.txt`, `installer.iss`, and for the server-only archives `README-SERVER.txt`, `start-server.*`, `server-resources.txt` |
 | `tools/` | Build, install, fetch dependencies, package a release, netbench, test scripts, doc generators |
 | `testdata/`, `examples/` | Test servers and recordings; other ways to run the server (Pterodactyl) |
 | `docs/` | Documentation, indexed in `docs/README.md`. `docs/releases/` holds the notes of every release |
