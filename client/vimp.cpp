@@ -1857,9 +1857,9 @@ struct ServerSyncIni {
     int loadoutSync = -1, gadgetSync = -1, pointSync = -1, teleportMark = -1, blockSlowmo = -1;
     int vehDamageSync = -1, pedPropsSync = -1, injuredWalkSync = -1, projectileSync = -1, parachuteSync = -1;
     int syncScoreboard = -1;
-    int downSync = -1;
     int jumpStyle = -1;
     float walkCatchup = -1.0f;
+    int downSync = -1;
     float standTurnDps = -1.0f;
     int stopAhead = -1;
     float stopSlide = -1.0f;
