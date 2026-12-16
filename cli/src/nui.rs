@@ -38,6 +38,12 @@
 //! never opens a browser window of its own. An `https:`, `http:` or `discord:` address goes to Windows
 //! (ShellExecute, as the launcher's links), so a `https://discord.gg/...` invite opens the Discord app if it
 //! is installed, otherwise the browser; anything else is dropped. At most one address a second.
+//!
+//! In-game mode (`--surface`, vimp.ini `nui_mode=ingame`, cli/src/nui_surface.rs): the same window and pages,
+//! but the window is kept off every monitor and never activated. Its picture is captured and handed to vimp.asi
+//! through shared memory (announced with `FROM_SURFACE`), vimp.asi draws it in the game's window, and the game's
+//! keys and mouse come back through a second shared section and go to the page with the DevTools protocol. The
+//! game keeps the foreground the whole time.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -71,6 +77,15 @@ const FROM_CALL: u8 = 10;
 const FROM_HELLO: u8 = 11;
 const FROM_LOG: u8 = 13;
 const TO_DEVTOOLS: u8 = 14;
+// In-game mode only (`--surface`): the picture's section and the input ring (nui_surface.rs). Fields: picture
+// section, width, height, frame event, input section, input event. An older vimp.asi never passes `--surface`.
+const FROM_SURFACE: u8 = 15;
+// In-game mode only: vimp.asi cannot show the pictures or take the game's input (it says why in its log): back to
+// the window over the game. No fields.
+const TO_SURFACE_OFF: u8 = 16;
+/// In-game mode: how long the capture may run, with a page shown, before its first picture; past it the window
+/// mode takes over (vimp.asi has not heard FROM_SURFACE yet, so it is still in the window mode).
+const FIRST_PICTURE_WAIT: Duration = Duration::from_secs(10);
 
 /// Maximum incoming TCP frame size (64 MiB): guards against a corrupt length field causing an OOM.
 const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
@@ -110,6 +125,28 @@ extern "system" {
     fn IsWindowVisible(hwnd: isize) -> i32;
     fn GetWindowRect(hwnd: isize, r: *mut Rect) -> i32;
     fn GetClassNameW(hwnd: isize, name: *mut u16, max: i32) -> i32;
+    fn GetSystemMetrics(index: i32) -> i32;
+    fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
+    fn GetDoubleClickTime() -> u32;
+}
+
+#[link(name = "shcore")]
+extern "system" {
+    fn GetDpiForMonitor(monitor: isize, kind: u32, x: *mut u32, y: *mut u32) -> i32;
+}
+
+/// The scale of the monitor the game is on (what the page window had over the game in the window mode).
+fn game_monitor_scale(game: isize) -> f64 {
+    let (mut x, mut y) = (96u32, 96u32);
+    // MONITOR_DEFAULTTONEAREST, MDT_EFFECTIVE_DPI
+    let ok = unsafe { GetDpiForMonitor(MonitorFromWindow(game, 2), 0, &mut x, &mut y) } == 0;
+    if ok && x >= 48 { x as f64 / 96.0 } else { 1.0 }
+}
+
+/// In-game mode: where the page window waits, right of every monitor (Windows.Graphics.Capture reads it there).
+fn off_screen_x() -> i32 {
+    // SM_XVIRTUALSCREEN + SM_CXVIRTUALSCREEN: the right edge of the desktop.
+    unsafe { GetSystemMetrics(76) + GetSystemMetrics(78) + 64 }
 }
 
 #[link(name = "dwmapi")]
@@ -133,6 +170,7 @@ const GWL_EXSTYLE: i32 = -20;
 const WS_EX_NOACTIVATE: i32 = 0x0800_0000;
 const HWND_TOPMOST: isize = -1;
 const SW_HIDE: i32 = 0;
+const SW_SHOWNOACTIVATE: i32 = 4;
 
 /// Toggles `WS_EX_NOACTIVATE` so cursor-only `keepInput` clicks do not steal foreground keyboard focus.
 fn set_no_activate(hwnd: isize, on: bool) {
@@ -482,6 +520,8 @@ impl FocusState {
 
 enum Ev {
     Frame(u8, Vec<Vec<u8>>),
+    /// In-game mode: the game's keys and mouse (nui_surface.rs).
+    Input(Vec<crate::nui_surface::InputEvent>),
     RootReady,
     Tick,
     Quit(String),
@@ -561,6 +601,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // The window vimp.asi saw first; the one followed is looked for again while running (see `Ev::Tick`).
     let mut game: isize = arg("--hwnd").and_then(|h| h.parse::<u64>().ok()).unwrap_or(0) as isize;
     let pid: u32 = arg("--pid").and_then(|p| p.parse().ok()).unwrap_or(0);
+    // In-game mode (see the header): vimp.asi draws the pages. An older vimp.asi never asks for it.
+    let surface_mode = args.iter().any(|a| a == "--surface");
 
     let stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("nui: cannot reach the game: {e}"))?;
     let _ = stream.set_nodelay(true);
@@ -579,6 +621,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .with_always_on_top(false)
         .with_visible(false)
         .with_inner_size(PhysicalSize::new(1280u32, 720u32));
+    // In-game mode: off every monitor from the start, and shown only while a page is open (see `Ev::Tick`).
+    let builder = if surface_mode {
+        builder.with_position(PhysicalPosition::new(off_screen_x(), 0))
+    } else {
+        builder
+    };
     // No owner window (#83): see the header.
     let window = builder.build(&event_loop).map_err(|e| format!("nui: cannot open the window: {e}"))?;
     click_through(&window, true);
@@ -647,7 +695,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let cfx_files = files.clone();
     let calls = writer.clone();
     let ready_proxy = event_loop.create_proxy();
-    let webview = WebViewBuilder::new_with_web_context(&mut web)
+    let builder = WebViewBuilder::new_with_web_context(&mut web)
         .with_transparent(true)
         .with_visible(false)
         .with_custom_protocol("nui".into(), move |_id, req| serve(&served, req))
@@ -669,12 +717,48 @@ pub fn run(args: &[String]) -> Result<(), String> {
             false
         })
         .with_devtools(std::env::var_os("VIMP_NUI_DEVTOOLS").is_some())
-        .with_url("http://nui.localhost/")
+        .with_url("http://nui.localhost/");
+    // In-game mode: the window is off-screen, so Chromium must not count it as hidden (it would stop drawing and
+    // slow the pages' timers). wry's own defaults are kept.
+    let builder = if surface_mode {
+        use wry::WebViewBuilderExtWindows;
+        builder.with_additional_browser_args(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion \
+             --disable-backgrounding-occluded-windows --disable-renderer-backgrounding \
+             --disable-background-timer-throttling",
+        )
+    } else {
+        builder
+    };
+    let webview = builder
         .build(&window)
         .map_err(|e| format!("nui: cannot start WebView2 (is the WebView2 runtime installed?): {e}"))?;
     install_cfx_nui_protocol(&webview, cfx_files);
     if std::env::var_os("VIMP_NUI_DEVTOOLS").is_none() {
         game_like(&webview);
+    }
+
+    // In-game mode: the input ring and the frame event (the picture's sections come with the capture).
+    let me_pid = std::process::id();
+    let frame_event_name = format!("Local\\vimp-nui-frame-{me_pid}");
+    let input_name = format!("Local\\vimp-nui-input-{me_pid}");
+    let input_event_name = format!("Local\\vimp-nui-input-event-{me_pid}");
+    let mut frame_event: Option<Arc<crate::nui_surface::Event>> = None;
+    if surface_mode {
+        frame_event = Some(Arc::new(crate::nui_surface::Event::create(&frame_event_name).map_err(|e| format!("nui: {e}"))?));
+        let ring = crate::nui_surface::InputRing::create(&input_name, &input_event_name).map_err(|e| format!("nui: {e}"))?;
+        let proxy = event_loop.create_proxy();
+        std::thread::spawn(move || {
+            let mut batch = Vec::new();
+            loop {
+                ring.read(100, &mut batch);
+                if !batch.is_empty() && proxy.send_event(Ev::Input(std::mem::take(&mut batch))).is_err() {
+                    return;
+                }
+            }
+        });
+        // The page acts as if its window had the focus (caret, :focus, keydown) though it never gets it.
+        cdp(&webview, "Emulation.setFocusEmulationEnabled", r#"{"enabled":true}"#);
     }
     send(&writer, FROM_HELLO, &[]);
 
@@ -687,8 +771,29 @@ pub fn run(args: &[String]) -> Result<(), String> {
         pid
     };
     let mut looked_at: Option<std::time::Instant> = None;
+    // Nothing is shown until a page is open (and, in the window mode, the game is in front).
     let mut shown = false;
+    // Cleared if the capture cannot start: the window mode then takes over (vimp.asi never heard FROM_SURFACE, so it
+    // still works the window mode's way).
+    let surface_on = std::cell::Cell::new(surface_mode);
     let mut shown_why: &'static str = "";
+    // In-game mode.
+    let mut capture: Option<crate::nui_surface::Capture> = None;
+    let mut capture_failed = false;
+    // When the capture started (the watchdog's), and the in-game mode's state between this thread and the capture's:
+    // SURF_WAITING (no picture announced yet), SURF_ANNOUNCED (vimp.asi heard FROM_SURFACE), SURF_OFF (given way to
+    // the window mode: nothing more is announced). One atomic, so the watchdog and a first picture cannot both win.
+    let mut capture_since: Option<std::time::Instant> = None;
+    const SURF_WAITING: u8 = 0;
+    const SURF_ANNOUNCED: u8 = 1;
+    const SURF_OFF: u8 = 2;
+    let surf_state = Arc::new(std::sync::atomic::AtomicU8::new(SURF_WAITING));
+    // Set when the in-game mode must give way to the window mode (applied on the next tick): why, and whether to say
+    // it in vimp.log (not when vimp.asi asked for it: it said so itself).
+    let mut fall_back: Option<(String, bool)> = None;
+    let mut scale = 0.0f64; // the page's device pixel ratio: the game's monitor's (0: not set yet)
+    let mut translator = crate::nui_surface::Translator::new(unsafe { GetDoubleClickTime() } as u64);
+    let started = std::time::Instant::now();
     let mut raised_at = std::time::Instant::now();
     let mut root_ready = false;
     let mut pending_msgs: Vec<RootMsg> = Vec::new();
@@ -798,6 +903,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let ev = match event {
             Event::UserEvent(ev) => ev,
             Event::WindowEvent { event: WindowEvent::Focused(false), .. } => {
+                if surface_on.get() {
+                    return; // off-screen and never in front: the tick alone shows and hides it
+                }
                 let any_page = !pages.is_empty() || !personal_pages.is_empty();
                 let (want, why) = game_in_use(any_page, game, game_pid);
                 if !want && (shown || unsafe { IsWindowVisible(window.hwnd() as isize) } != 0) {
@@ -811,6 +919,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Ev::Quit(why) => {
                 eprintln!("vimp nui: {why}");
                 *flow = ControlFlow::Exit;
+            }
+            Ev::Input(events) => {
+                let now = started.elapsed().as_millis() as u64;
+                for c in translator.translate(&events, scale, now) {
+                    cdp(&webview, c.method, &c.params);
+                }
             }
             Ev::RootReady => {
                 root_ready = true;
@@ -846,6 +960,102 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 if game != 0 && unsafe { IsWindow(game) } == 0 {
                     hide_overlay(&window, &webview, &writer, &mut shown, &mut shown_why, "no game window");
                     *flow = ControlFlow::Exit;
+                    return;
+                }
+                if surface_on.get() {
+                    // The capture shows nothing after a while: vimp.asi never heard FROM_SURFACE, so it is still in
+                    // the window mode; this side follows.
+                    if fall_back.is_none()
+                        && capture_since.is_some_and(|t| t.elapsed() >= FIRST_PICTURE_WAIT)
+                        && surf_state
+                            .compare_exchange(SURF_WAITING, SURF_OFF, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire)
+                            .is_ok()
+                    {
+                        fall_back = Some((format!("no picture from the capture in {} s", FIRST_PICTURE_WAIT.as_secs()), true));
+                    }
+                    if let Some((why, tell_game)) = fall_back.take() {
+                        // Back to the window over the game, applying the focus held anew the window mode's way.
+                        surf_state.store(SURF_OFF, std::sync::atomic::Ordering::Release);
+                        capture = None; // stops the capture (Capture's Drop)
+                        capture_since = None;
+                        capture_failed = true;
+                        surface_on.set(false);
+                        set_page_scale(&webview, 0.0);
+                        shown = false;
+                        last = (0, 0, 0, 0);
+                        focus_dirty = true; // the focus held now: show_overlay applies it
+                        let msg = format!("in-game pages off: {why}; pages are shown in the window over the game");
+                        eprintln!("vimp nui: {msg}");
+                        // One line in vimp.log: when vimp.asi asked for it (TO_SURFACE_OFF), it wrote its own.
+                        if tell_game {
+                            send(&writer, FROM_LOG, &[b"surface", msg.as_bytes()]);
+                        }
+                        return;
+                    }
+                    // Off-screen, as big as the game's client area, drawn at the game's monitor's scale, shown
+                    // (so it draws and can be captured) only while a page is open.
+                    let me = window.hwnd() as isize;
+                    let any_page = !pages.is_empty() || !personal_pages.is_empty();
+                    if any_page != shown {
+                        shown = any_page;
+                        let _ = webview.set_visible(any_page); // made hidden; a hidden page draws nothing to capture
+                        unsafe { ShowWindow(me, if any_page { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
+                        let msg = if any_page { "page window drawing off-screen" } else { "page window idle: no page is open" };
+                        send(&writer, FROM_LOG, &[b"window", msg.as_bytes()]);
+                    }
+                    let mut r = Rect::default();
+                    unsafe { GetClientRect(game, &mut r) };
+                    let now = (off_screen_x(), 0, r.right - r.left, r.bottom - r.top);
+                    // Also when the window's size moved on its own (a DPI change where it waits resizes it).
+                    let size_off = window.inner_size() != PhysicalSize::new(now.2.max(0) as u32, now.3.max(0) as u32);
+                    if (now != last || size_off) && now.2 > 0 && now.3 > 0 {
+                        last = now;
+                        window.set_outer_position(PhysicalPosition::new(now.0, now.1));
+                        window.set_inner_size(PhysicalSize::new(now.2 as u32, now.3 as u32));
+                    }
+                    let want = game_monitor_scale(game);
+                    if (want - scale).abs() > 0.001 {
+                        scale = want;
+                        set_page_scale(&webview, scale);
+                    }
+                    if any_page && capture.is_none() && !capture_failed {
+                        let w = writer.clone();
+                        let w_log = writer.clone();
+                        let (fe, inp, inp_ev) = (frame_event_name.clone(), input_name.clone(), input_event_name.clone());
+                        let state = surf_state.clone();
+                        let announce = move |a: crate::nui_surface::Announce| {
+                            // Not after the window mode took over (a picture in flight when the capture stopped).
+                            if state.load(std::sync::atomic::Ordering::Acquire) == SURF_OFF
+                                || state
+                                    .compare_exchange(SURF_WAITING, SURF_ANNOUNCED, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire)
+                                    == Err(SURF_OFF)
+                            {
+                                return;
+                            }
+                            let (wd, ht) = (a.width.to_string(), a.height.to_string());
+                            send(
+                                &w,
+                                FROM_SURFACE,
+                                &[a.section.as_bytes(), wd.as_bytes(), ht.as_bytes(), fe.as_bytes(), inp.as_bytes(), inp_ev.as_bytes()],
+                            );
+                        };
+                        let log = move |m: String| send(&w_log, FROM_LOG, &[b"surface", m.as_bytes()]);
+                        match crate::nui_surface::Capture::start(
+                            me,
+                            format!("Local\\vimp-nui-surface-{me_pid}"),
+                            frame_event.clone().expect("made with surface_mode"),
+                            announce,
+                            log,
+                        ) {
+                            Ok(c) => {
+                                capture = Some(c);
+                                capture_since = Some(std::time::Instant::now());
+                                send(&writer, FROM_LOG, &[b"surface", b"capturing the page window"]);
+                            }
+                            // vimp.asi has not heard FROM_SURFACE: it is still in the window mode too.
+                            Err(e) => fall_back = Some((format!("cannot capture the page window: {e}"), true)),
+                        }
+                    }
                     return;
                 }
                 let any_page = !pages.is_empty() || !personal_pages.is_empty();
@@ -926,10 +1136,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         pages.remove(&res);
                         files.lock().unwrap().remove(&res.to_ascii_lowercase());
                         if let Some(eff) = focus.drop_resource(&res) {
-                            apply_focus(&window, &webview, &eff, game, shown, &mut focus_dirty);
+                            if !surface_on.get() {
+                                apply_focus(&window, &webview, &eff, game, shown, &mut focus_dirty);
+                            }
                         }
                         emit(RootMsg::plain(format!(r#"{{"t":"drop","res":{}}}"#, js_str(&res))));
-                        if pages.is_empty() && personal_pages.is_empty() && (shown || unsafe { IsWindowVisible(window.hwnd() as isize) } != 0) {
+                        if !surface_on.get() && pages.is_empty() && personal_pages.is_empty() && (shown || unsafe { IsWindowVisible(window.hwnd() as isize) } != 0) {
                             hide_overlay(&window, &webview, &writer, &mut shown, &mut shown_why, "no page is open");
                         }
                     }
@@ -946,7 +1158,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
                             cursor
                         )));
                         let eff = focus.apply(&res, kb, cursor, keep_input);
-                        apply_focus(&window, &webview, &eff, game, shown, &mut focus_dirty);
+                        // In-game mode the window never takes the foreground: vimp.asi routes the game's input to the page.
+                        if !surface_on.get() {
+                            apply_focus(&window, &webview, &eff, game, shown, &mut focus_dirty);
+                        }
                     }
                     TO_PFILE => {
                         if let (Some(name), Some(path), Some(bytes)) = (f.first(), f.get(1), f.get(2)) {
@@ -975,7 +1190,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         personal_pages.remove(&name);
                         personal.lock().unwrap().remove(&name);
                         emit(RootMsg::plain(format!(r#"{{"t":"pdrop","name":{}}}"#, js_str(&name))));
-                        if pages.is_empty() && personal_pages.is_empty() && (shown || unsafe { IsWindowVisible(window.hwnd() as isize) } != 0) {
+                        if !surface_on.get() && pages.is_empty() && personal_pages.is_empty() && (shown || unsafe { IsWindowVisible(window.hwnd() as isize) } != 0) {
                             hide_overlay(&window, &webview, &writer, &mut shown, &mut shown_why, "no page is open");
                         }
                     }
@@ -991,6 +1206,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     }
                     TO_DEVTOOLS => {
                         open_devtools(&webview, &writer);
+                    }
+                    TO_SURFACE_OFF => {
+                        if surface_on.get() {
+                            fall_back = Some(("vimp.asi cannot show the pictures (vimp.log says why)".into(), false));
+                        }
                     }
                     _ => {}
                 }
@@ -1074,6 +1294,45 @@ fn install_cfx_nui_protocol(webview: &wry::WebView, files: ResourceStore) {
     })();
     if let Err(e) = result {
         eprintln!("vimp nui: could not register https://cfx-nui-* handler: {e}");
+    }
+}
+
+/// A DevTools protocol call on the root page (in-game mode: the game's input, the focus emulation). Calls go to the
+/// browser in the order made; the answer is not waited for.
+fn cdp(webview: &wry::WebView, method: &str, params: &str) {
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    use windows_core::HSTRING;
+    use wry::WebViewExtWindows;
+    let result: windows_core::Result<()> = (|| unsafe {
+        let core = webview.controller().CoreWebView2()?;
+        core.CallDevToolsProtocolMethod(
+            &HSTRING::from(method),
+            &HSTRING::from(params),
+            &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(()))),
+        )
+    })();
+    if let Err(e) = result {
+        eprintln!("vimp nui: {method}: {e}");
+    }
+}
+
+/// In-game mode: the page is drawn at the game's monitor's scale, not at the one of the monitor nearest the
+/// off-screen window (which can be another), so pages look as they do over the game in the window mode.
+/// `scale` 0: back to WebView2's own (the monitor the window is on), for the window mode.
+fn set_page_scale(webview: &wry::WebView, scale: f64) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller3;
+    use windows_core::Interface;
+    use wry::WebViewExtWindows;
+    let result: windows_core::Result<()> = (|| unsafe {
+        let c3 = webview.controller().cast::<ICoreWebView2Controller3>()?;
+        if scale <= 0.0 {
+            return c3.SetShouldDetectMonitorScaleChanges(true);
+        }
+        c3.SetShouldDetectMonitorScaleChanges(false)?;
+        c3.SetRasterizationScale(scale)
+    })();
+    if let Err(e) = result {
+        eprintln!("vimp nui: could not set the page scale: {e}");
     }
 }
 

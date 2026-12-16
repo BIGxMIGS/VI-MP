@@ -2310,7 +2310,7 @@ void init(const Env& env, const std::string& dataDir) {
     g_env = env;
     g_dataDir = dataDir;
     g_enabled = env.enabled;
-    nui::init(env.nuiHost, env.log);
+    nui::init(env.nuiHost, env.log, env.nuiIngame, env.nuiCursor, env.nuiFrame);
     if (g_enabled && env.js) {
         js::Env je;
         je.lua = runtimeLua;
@@ -2496,7 +2496,9 @@ void tick() {
         for (const auto& piece : g_latentOut.pump(GetTickCount64(), g_env.pending ? g_env.pending() : 0))
             if (g_env.sendBlob) g_env.sendBlob(KIND_LATENT, piece);
     if (g_vms.empty()) return;
-    bool focused = gameFocused() || (nui::focused() && nui::keepingInput() && nui::helperFocused());
+    // In-game mode the game stays in front: keys count unless a page holds the keyboard (without keepInput).
+    bool focused = nui::ingame() ? gameFocused() && !nui::keyboardTaken()
+                                 : gameFocused() || (nui::focused() && nui::keepingInput() && nui::helperFocused());
     for (size_t i = 0; i < g_keys.size(); ++i) {
         KeyMap k = g_keys[i];
         bool down = focused && (GetAsyncKeyState(k.vk) & 0x8000) != 0;
@@ -2534,6 +2536,9 @@ void tick() {
             if ((vm = findVm(name)) != nullptr) charge(vm, t0);
         }
     }
+    // In-game mode: a page with the keyboard keeps it from the game, as the page window in front did (the game reads
+    // its keys with GetAsyncKeyState, which the message hook cannot hold back).
+    if (nui::keyboardTaken()) blockGameInput(VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV);
     // SetGameKeyboardBlocked: ViceHook's block lapses each frame, so it is asked for every frame while one is set.
     for (auto& v : g_vms)
         if (v->blockKeys) {
