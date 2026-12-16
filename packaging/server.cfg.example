@@ -76,11 +76,9 @@
 #set vimp_server_log_dir "server-logs"
 #set vimp_server_log_total_mb 500
 
-# The game's own people (NPCs) shared: each player's game shares the people near it (ENTITY_PED entities) and shows
-# the others', so everyone near sees the same people. On by default; off: each game keeps its own, as before.
-# vimp_npc_max: the most people one player shares at once (1 to 64).
-#set vimp_npc_sync "on"
-#set vimp_npc_max 24
+# The game's own people (NPCs), traffic and parked cars are not shared between players for now: two games on the same
+# save each showed their own and the other's copy. vimp_npc_sync, vimp_npc_handover, vimp_npc_in_vehicles,
+# vimp_traffic_sync, vimp_parked_sync and vimp_traffic_handover are ignored.
 # Hits on a shared person's copy go to its owner, whose game hurts it (on by default; off: copies are invincible).
 #set vimp_npc_damage "on"
 # Minutes a vehicle no one drives stays in everyone's game, kept by the server (left parked, or its owner left).
@@ -188,14 +186,9 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 #
 # Phase 2 — NPC reactions, seamless handover, dedup and NPCs in vehicles:
 #set vimp_npc_reactions "on"
-#set vimp_npc_handover "on"
 #set vimp_npc_dedup "on"
-#set vimp_npc_in_vehicles "on"
 #
 # Phase 3 — Shared ambient traffic and parked cars:
-#set vimp_traffic_sync "on"
-#set vimp_parked_sync "on"
-#set vimp_traffic_handover "on"
 #set vimp_traffic_max 12
 #set vimp_parked_max 16
 #set vimp_traffic_radius 150
