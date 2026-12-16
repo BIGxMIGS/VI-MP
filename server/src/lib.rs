@@ -1968,6 +1968,9 @@ impl Core {
         }
         let range = range.clamp(0.0, MAX_VOICE_RANGE);
         let here = self.player_pos(id);
+        // Nearness counts only within the speaker's routing bucket: a player in another one does not see the speaker,
+        // so does not hear them either. A channel or a player the script names reaches across buckets (a call, a radio).
+        let bucket = self.players.get(&id).map_or(entities::DEFAULT_BUCKET, |p| p.bucket);
         let mut to = Vec::new();
         for (&rid, r) in &self.players {
             if rid == id {
@@ -1975,6 +1978,7 @@ impl Core {
             }
             let by_channel = channels.iter().any(|&c| c != 0 && (r.voice_channel == c || r.voice_listens.contains(&c)));
             let near = flags & VF_PROXIMITY != 0
+                && r.bucket == bucket
                 && match (here, self.player_pos(rid)) {
                     (Some(a), Some(b)) => {
                         let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
