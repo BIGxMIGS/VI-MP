@@ -1427,6 +1427,139 @@ mod handover {
     }
 
     #[test]
+    fn a_distant_player_naming_a_seat_in_its_vehicle_node_gets_neither_the_seat_nor_the_car() {
+        // Like sixm's corrected_passenger_pose_and_distant_driver_cannot_transfer_vehicle: B is 500 m away and says it
+        // sits at the wheel (and in a rear seat). The server believes neither; once B stands next to it, it does.
+        let far = [0.0, 500.0];
+        let (mut w, ids, car) = setup(Conditions::PERFECT, 1, &far);
+        let (a, b) = (ids[0], ids[1]);
+        let (ida, idb) = (w.id(a), w.id(b));
+        w.run(500, |w| tick(w, &ids, &far, car, 1.0, &[]));
+        w.cl[a].set_node(ida, NODE_VEHICLE, vehicle(0, 0));
+        w.run(500, |w| tick(w, &ids, &far, car, 1.0, &[]));
+        assert_eq!(w.core.seat_holder(car, -1), None);
+        w.cl[b].set_node(idb, NODE_VEHICLE, vehicle(car, -1));
+        w.run(1000, |w| tick(w, &ids, &far, car, 1.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car), Some((ida, 0)), "{:?}", w.core.log);
+        assert_eq!(w.core.seat_holder(car, -1), None);
+        w.cl[b].set_node(idb, NODE_VEHICLE, vehicle(car, 1));
+        w.run(500, |w| tick(w, &ids, &far, car, 1.0, &[]));
+        assert_eq!(w.core.seat_holder(car, 1), None);
+        assert!(w.core.log.iter().any(|l| l.contains("more than") && l.contains("ignored")), "{:?}", w.core.log);
+        // B stands beside it: the same node counts.
+        let near = [0.0, 3.0];
+        w.cl[b].set_node(idb, NODE_VEHICLE, vehicle(0, 0));
+        w.run(300, |w| tick(w, &ids, &near, car, 1.0, &[]));
+        w.cl[b].set_node(idb, NODE_VEHICLE, vehicle(car, -1));
+        w.run(1000, |w| tick(w, &ids, &near, car, 1.0, &[]));
+        assert_eq!(w.core.seat_holder(car, -1), Some(idb));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb), "{:?}", w.core.log);
+    }
+
+    #[test]
+    fn owners_and_seats_respect_routing_buckets() {
+        // C is nearer than B but in another world: when A leaves, B gets the car; C cannot sit in it either.
+        let xs = [0.0, 10.0, 4.0];
+        let (mut w, ids, car) = setup(Conditions::PERFECT, 1, &xs);
+        let (a, b, c) = (ids[0], ids[1], ids[2]);
+        let (idb, idc) = (w.id(b), w.id(c));
+        assert!(w.core.set_player_routing_bucket(idc, 3));
+        w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        w.cl[c].request_seat(car, 0, true);
+        w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.seat_holder(car, 0), None);
+        assert_eq!(w.cl[c].refused_seats, vec![(car, 0, 0, blob::SEAT_NO_VEHICLE)]);
+        w.cl[c].set_node(idc, NODE_VEHICLE, vehicle(car, 1));
+        w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.seat_holder(car, 1), None, "its node does not name a seat in another world");
+        let bye = w.cl[a].bye();
+        w.net.send(w.now, a + 1, SERVER, bye);
+        w.dead[a] = true;
+        w.run(2000, |w| tick(w, &ids, &xs, car, 2.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb), "{:?}", w.core.log);
+    }
+
+    fn proximity_world(on: bool, xs: &[f32]) -> (World, Vec<usize>, u16) {
+        let mut cfg = Config::default();
+        cfg.owner_proximity = on;
+        let mut w = World::with(cfg, Conditions::PERFECT, 7);
+        let ids: Vec<usize> = xs.iter().enumerate().map(|(i, _)| w.add(&format!("P{i}"))).collect();
+        for &i in &ids {
+            w.cl[i].hello_vehicles();
+        }
+        w.cl[ids[0]].claim(1, ENTITY_VEHICLE);
+        w.run(1500, |w| {
+            for (k, &i) in ids.iter().enumerate() {
+                w.walk(i, at(xs[k]));
+            }
+        });
+        let car = w.cl[ids[0]].mine[&1];
+        (w, ids, car)
+    }
+
+    #[test]
+    fn a_driverless_car_goes_to_whoever_stays_near_it_while_its_owner_is_far() {
+        // A leaves the car at x 1 and is 299 m away; B stands 19 m from it: after 5 s (not before) the car is B's.
+        for on in [false, true] {
+            let start = [0.0, 20.0];
+            let (mut w, ids, car) = proximity_world(on, &start);
+            let (a, b) = (ids[0], ids[1]);
+            let (ida, idb) = (w.id(a), w.id(b));
+            w.run(500, |w| tick(w, &ids, &start, car, 1.0, &[]));
+            w.cl[a].set_node(ida, NODE_VEHICLE, vehicle(0, 0));
+            let xs = [300.0, 20.0];
+            w.run(3000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+            assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(ida), "not yet (on: {on}): {:?}", w.core.log);
+            w.run(5000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+            if on {
+                assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb), "{:?}", w.core.log);
+                assert!(w.core.log.iter().any(|l| l.contains("another player is near it and its owner is far")));
+                assert!(w.cl[b].driving.contains_key(&car), "B was told it is its");
+            } else {
+                assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(ida), "off: no change");
+            }
+        }
+    }
+
+    #[test]
+    fn a_car_whose_owner_is_near_or_whose_new_neighbour_only_passes_by_stays_put() {
+        // The owner 60 m away (inside AREA_LEAVE): B beside the car takes nothing. A driver is never replaced.
+        let start = [0.0, 20.0];
+        let (mut w, ids, car) = proximity_world(true, &start);
+        let (a, _b) = (ids[0], ids[1]);
+        let ida = w.id(a);
+        w.run(500, |w| tick(w, &ids, &start, car, 1.0, &[]));
+        w.cl[a].set_node(ida, NODE_VEHICLE, vehicle(0, 0));
+        let xs = [60.0, 20.0];
+        w.run(8000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(ida));
+        // A far but at the wheel: stays.
+        w.cl[a].set_node(ida, NODE_VEHICLE, vehicle(car, -1));
+        let xs = [250.0, 20.0];
+        w.run(8000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(ida), "{:?}", w.core.log);
+    }
+
+    #[test]
+    fn a_car_the_server_holds_goes_to_the_first_player_who_comes_near() {
+        let start = [0.0, 200.0];
+        let (mut w, ids, car) = proximity_world(true, &start);
+        let (a, b) = (ids[0], ids[1]);
+        let idb = w.id(b);
+        w.run(500, |w| tick(w, &ids, &start, car, 1.0, &[]));
+        let bye = w.cl[a].bye();
+        w.net.send(w.now, a + 1, SERVER, bye);
+        w.dead[a] = true;
+        w.run(2000, |w| tick(w, &ids, &start, car, 1.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(0), "the server keeps it");
+        w.run(3000, |w| tick(w, &ids, &start, car, 1.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(0), "B is 200 m away");
+        let near = [0.0, 30.0];
+        w.run(2500, |w| tick(w, &ids, &near, car, 1.0, &[a]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb), "{:?}", w.core.log);
+    }
+
+    #[test]
     fn a_new_owner_that_sends_nothing_for_2_s_loses_the_car() {
         let xs = [0.0, 4.0, 30.0];
         let (mut w, ids, car) = setup(Conditions::PERFECT, 1, &xs);
@@ -2957,6 +3090,87 @@ fn client_logs_reach_their_file_in_order_with_20_percent_loss() {
     w.run(1_000, |_| {});
     assert!(w.cl[b].blobs.iter().all(|(k, _)| *k != blob::KIND_HELLO_LOGS));
     assert!(w.core.take_client_logs().is_empty());
+}
+
+/// A client's own state bag writes are cut to a size and a rate, a foreign bag is refused, and a removed entity
+/// tells the scripts (its bag goes with it: ids are reused).
+#[test]
+fn client_state_writes_are_limited_and_a_removed_entity_is_told() {
+    use vimp_proto::blob;
+    use vimp_server::ScriptIn;
+    let mut w = World::new(Conditions::PERFECT, 51);
+    let a = w.add("Ana");
+    w.cl[a].hello_vehicles();
+    let ida = w.id(a);
+    let own = format!("player:{ida}");
+    w.cl[a].send_blob(blob::KIND_STATE, &blob::state(&own, "ok", &[0x01]));
+    w.cl[a].send_blob(blob::KIND_STATE, &blob::state("player:9999", "x", &[0x01]));
+    w.cl[a].send_blob(blob::KIND_STATE, &blob::state(&own, "big", &vec![0x01; vimp_server::STATE_MAX_VALUE + 1]));
+    w.run(300, |_| {});
+    let states = |w: &mut World| -> Vec<(String, String)> {
+        w.core
+            .take_script_in()
+            .into_iter()
+            .filter_map(|i| match i {
+                ScriptIn::State { bag, key, .. } => Some((bag, key)),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(states(&mut w), vec![(own.clone(), "ok".to_string())]);
+    assert!(w.core.log.iter().any(|l| l.contains("the most is")), "{:?}", w.core.log);
+    // A flood: only about the burst gets through.
+    for i in 0..200 {
+        w.cl[a].send_blob(blob::KIND_STATE, &blob::state(&own, &format!("k{i}"), &[0x01]));
+    }
+    w.run(300, |_| {});
+    let n = states(&mut w).len();
+    assert!(n >= 1 && n <= vimp_server::STATE_BURST as usize + 5, "{n} writes passed");
+    // A claimed vehicle that goes: the scripts hear of it.
+    w.cl[a].claim(1, ENTITY_VEHICLE);
+    w.run(500, |_| {});
+    let car = w.cl[a].mine[&1];
+    let _ = w.core.take_script_in();
+    w.cl[a].release(1);
+    w.run(500, |_| {});
+    let gone = w.core.take_script_in().into_iter().any(|i| matches!(i, ScriptIn::EntityRemoved { net } if net == car));
+    assert!(gone, "removing an entity is told to the scripts");
+}
+
+/// vimp_state_scope: an entity's state bag key goes to its owner and who sees it; a deletion to everyone.
+#[test]
+fn entity_state_goes_only_to_who_sees_it_with_state_scope() {
+    use vimp_proto::blob;
+    let mut cfg = Config::default();
+    cfg.state_scope = true;
+    let mut w = World::with(cfg, Conditions::PERFECT, 52);
+    let (a, b, c) = (w.add("Ana"), w.add("Bea"), w.add("Cai"));
+    for &i in &[a, b, c] {
+        w.cl[i].send_blob(blob::KIND_HELLO_SCRIPTS, &[]);
+    }
+    w.cl[a].claim(1, ENTITY_VEHICLE);
+    let xs = [0.0, 3000.0, 10.0];
+    let ids = [a, b, c];
+    w.run(300, |_| {});
+    let car = w.cl[a].mine[&1];
+    w.run(1500, |w| {
+        for (k, &i) in ids.iter().enumerate() {
+            w.walk(i, at(xs[k]));
+        }
+        if w.now % 50 == 0 {
+            let l = w.local(a);
+            w.cl[a].send_vehicle_move(car, at(1.0), l);
+        }
+    });
+    assert!(w.cl[c].remotes.contains_key(&car) && !w.cl[b].remotes.contains_key(&car));
+    let states = |w: &World, i: usize| w.cl[i].blobs.iter().filter(|(k, _)| *k == blob::KIND_STATE).count();
+    let before = [states(&w, a), states(&w, b), states(&w, c)];
+    w.core.send_state(&format!("entity:{car}"), "fuel", &[0x28]);
+    w.core.send_state("global", "g", &[0x01]);
+    w.core.send_state(&format!("entity:{car}"), "fuel", &[0xc0]);
+    w.run(300, |_| {});
+    let got = [states(&w, a) - before[0], states(&w, b) - before[1], states(&w, c) - before[2]];
+    assert_eq!(got, [3, 2, 3], "owner and viewer: all three; the far one: the global key and the deletion");
 }
 
 #[test]

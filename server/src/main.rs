@@ -37,7 +37,7 @@ fn usage() -> ! {
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
-         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage, vimp_vehicle_keep, vimp_world, vimp_global_blips, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys, vimp_js, vimp_js_node, vimp_csharp, vimp_dotnet, vimp_csharp_host and vimp_resources); resources come from
+         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage, vimp_vehicle_keep, vimp_state_scope, vimp_owner_proximity, vimp_world, vimp_global_blips, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys, vimp_js, vimp_js_node, vimp_csharp, vimp_dotnet, vimp_csharp_host and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to).
@@ -197,6 +197,8 @@ fn config() -> (String, Config, Opts) {
                     ("vimp_session_token", &mut c.session_token),
                     ("vimp_object_sync", &mut c.object_sync),
                     ("vimp_npc_handover", &mut c.npc_handover),
+                    ("vimp_state_scope", &mut c.state_scope),
+                    ("vimp_owner_proximity", &mut c.owner_proximity),
                     ("vimp_global_blips", &mut c.global_blips),
                     ("vimp_traffic_sync", &mut c.traffic_sync),
                     ("vimp_parked_sync", &mut c.parked_sync),
@@ -518,7 +520,7 @@ fn handle_out_with_dropped(s: &mut Scripts, core: &mut Core, dropped: &HashSet<u
                 Out::Print(t) => log(&t),
                 Out::ClientEvent { target, name, args } => core.trigger_client(target, &name, &args),
                 Out::LatentClientEvent { target, name, args, rate } => core.trigger_client_latent(target, &name, &args, rate),
-                Out::State { bag, key, value } => core.send_blob(-1, blob::KIND_STATE, &blob::state(&bag, &key, &value)),
+                Out::State { bag, key, value } => core.send_state(&bag, &key, &value),
                 Out::Convar { name, value } => core.send_blob(-1, blob::KIND_CONVAR, &blob::convar(&name, &value)),
                 Out::Connect { id, verdict } => core.connecting(id, verdict),
                 Out::Chat { target, line } => match u16::try_from(target) {
@@ -672,6 +674,10 @@ fn handle_in_batch(scripts: Option<&mut Scripts>, core: &mut Core, ins: Vec<Scri
                     core.send_blob(t, blob::KIND_CONVAR, &blob::convar(&n, &v));
                 }
                 for (bag, key, value) in rt.replicated_state() {
+                    // vimp_state_scope: an entity's bag comes when the entity comes into range (EntitySeen).
+                    if core.cfg.state_scope && bag.starts_with("entity:") {
+                        continue;
+                    }
                     core.send_blob(t, blob::KIND_STATE, &blob::state(&bag, &key, &value));
                 }
                 core.send_resources(id);
@@ -707,6 +713,12 @@ fn handle_in_batch(scripts: Option<&mut Scripts>, core: &mut Core, ins: Vec<Scri
             ScriptIn::PlayerWeapon { id, weapon } => rt.player_weapon(id, weapon),
             ScriptIn::Model { net, owner, kind, model, was } => rt.entity_model(net, owner, kind, model, was),
             ScriptIn::EntityCreated { net, owner, kind } => rt.entity_created(net, owner, kind),
+            ScriptIn::EntityRemoved { net } => rt.entity_removed(net),
+            ScriptIn::EntitySeen { for_player, net } => {
+                for (key, value) in rt.replicated_bag(&format!("entity:{net}")) {
+                    core.send_blob(for_player as i32, blob::KIND_STATE, &blob::state(&format!("entity:{net}"), &key, &value));
+                }
+            }
             ScriptIn::Life { id, dead, killer, weapon } => rt.player_life(id, dead, killer, weapon),
         }
         handle_out_with_dropped(s, core, &dropped);
