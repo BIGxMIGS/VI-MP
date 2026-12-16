@@ -120,11 +120,11 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 # With instant: poses that come within this many ms go on together, one datagram per player (with 32 players, at
 # most 100 a second per player instead of ~620). 0 to 50; 0: each pose at once. Default: 10.
 #set vimp_relay_batch_ms 10
-# Snapshots a second the server sends. 10 to 60 (30 before 0.2.9). Default: 20. (Clients send 20 a second.)
+# Snapshots a second the server sends. 10 to 60 (30 before 0.2.9). Default: 20. (Clients send 30 a second, 60 with another player near.)
 #set vimp_tick_hz 20
-# How often each player sends its pose, for the players of this server (replicated: setr). 10 to 60; a player never
-# sends more than one a frame. Default: 20. Clients before 0.2.9 take more than 30 as 30.
-#setr vimp_pose_hz 20
+# Players send their pose 30 times a second, fixed since 0.3.3. Only older clients read vimp_pose_hz (default 20);
+# set it to 30 so they match.
+#setr vimp_pose_hz 30
 # How the players' copies follow them, for the players of this server (replicated: setr), in place of their vimp.ini
 # (walk_order, catchup_mode, ahead_cap; see client/vimp.ini.example). Default: straight, snap, 1. Unset: each
 # player's vimp.ini. Clients before this version ignore them.

@@ -87,7 +87,7 @@ impl Default for Opts {
             delay_pct: 0.9,
             delay_margin: 10.0,
             tick: 20,
-            pose_hz: 20,
+            pose_hz: 30,
             fps: (45.0, 90.0),
             instant: true,
             csv: false,

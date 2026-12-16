@@ -121,3 +121,16 @@ What the baseline says:
   range of each other (7 % of a core). Fine today; to watch once people and traffic are shared.
 - **Bandwidth is not the limit for players** (138 kbps down for 16, 466 for 64). It will be once people and traffic
   are shared (S13, S14): option N5 (rates by distance under a budget) is measured with them.
+
+## Pose rate: 20, 30 or 60 a second (0.3.3)
+
+`--phase0 --players 32 --secs 15 --seed 1`, normal profile, per client:
+
+| pose_hz | err_p95_m | car_p95_m | jumps_min | up_kbps | down_kbps |
+| --- | --- | --- | --- | --- | --- |
+| 20 | 0.204 | 0.277 | 0.08 | 23 | 155 |
+| 30 | 0.143 | 0.192 | 0.04 | 32 | 167 |
+| 60 | 0.164 | 0.258 | 0.06 | 56 | 211 |
+
+30 is the best of the three for a little more traffic; 60 is no better and costs 75% more upload. Since 0.3.3 the
+client's pose rate is fixed at 30, near or far, and the near rate (60 near another player) is gone.
