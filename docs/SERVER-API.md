@@ -449,16 +449,24 @@ The `jumptest` resource (`server-data/resources/jumptest`) goes through several 
 | `vimp_relay` | `instant` | `instant` \| `tick` | Relay player poses immediately (`instant`) or on snapshot ticks. |
 | `vimp_relay_batch_ms` | `10` | **ms** (`0..50`) | Relay coalescing window (`0` = no batching). |
 | `vimp_recv_batch` | `64` | datagrams (`1..1024`) | Max UDP datagrams drained per server loop pass. |
-| `vimp_net_batch` | `off` | `on` \| `off` | UDP packet batching (`HELLO_NET_V2`). |
-| `vimp_net_rto` | `off` | `on` \| `off` | Adaptive RTT-based retransmit timeout (RFC 6298). |
-| `vimp_net_fast_retransmit` | `off` | `on` \| `off` | Fast retransmit on duplicate ACKs. |
-| `vimp_net_quant` | `off` | `on` \| `off` | Quantized compact pose encoding. |
-| `vimp_net_delta` | `off` | `on` \| `off` | Baseline delta compression for snapshots. |
-| `vimp_priority_sync` | `off` | `on` \| `off` | Distance/relevance priority scheduler. |
+| `vimp_net_batch` | `on` | `on` \| `off` | UDP packet batching (`HELLO_NET_V2`). |
+| `vimp_net_rto` | `on` | `on` \| `off` | Adaptive RTT-based retransmit timeout (RFC 6298). |
+| `vimp_net_fast_retransmit` | `on` | `on` \| `off` | Fast retransmit on duplicate ACKs. |
+| `vimp_net_quant` | `on` | `on` \| `off` | Quantized compact pose encoding. |
+| `vimp_net_delta` | `off` | `on` \| `off` | Baseline delta compression for snapshots. Off: it costs ~18 kbps of upload (snapshot confirmations) and more server CPU; it pays only with many stationary entities. |
+| `vimp_priority_sync` | `on` | `on` \| `off` | Distance/relevance priority scheduler. |
 | `vimp_congestion_control` | `off` | `on` \| `off` | Adaptive bandwidth congestion control. |
-| `vimp_net_budget_kbps` | `0` | **kbit/s** (`0` = uncapped) | Per-client outbound bandwidth cap when priority sync is on. |
+| `vimp_net_budget_kbps` | `512` | **kbit/s** (`0` = uncapped) | Per-client outbound bandwidth cap when priority sync is on. |
 | `vimp_max_dgram_bytes` | `1200` | **bytes** (`512..1400`) | Max UDP payload size per datagram. |
-| `vimp_session_token` | `off` | `on` \| `off` | Session cookie anti-spoofing handshake check. |
+| `vimp_session_token` | `on` | `on` \| `off` | Session cookie anti-spoofing handshake check. |
+| `vimp_flood_move` | `1000` | **MOVE/s** per player (`0` = no limit) | Anti-flood: all the poses one player sends (its own, its vehicle, the people it shares), burst 0.5 s. Excess is dropped; one log line per player every 10 s. A client sends at most 128 a second per entity. |
+| `vimp_flood_move_entity` | `150` | **MOVE/s** per entity (`0` = no limit) | Anti-flood: poses for one entity (burst 0.25 s). |
+| `vimp_flood_node` | `600` | **NODE/s** per player (`0` = no limit) | Anti-flood: node changes one player sends (burst 0.5 s). |
+| `vimp_flood_node_key` | `30` | **NODE/s** per (entity, node) (`0` = no limit) | Anti-flood: one node of one entity (burst 1 s). |
+| `vimp_unauth_reply_bps` | `4096` | **bytes/s** per address (`0` = no limit) | PING / INFO from an address that is not a player is answered only within this budget when the reply is bigger than the request (reflection amplification). |
+| `vimp_unauth_reply_total_bps` | `262144` | **bytes/s** (`0` = no limit) | The same budget for all such addresses together. |
+| `vimp_bulk_kbps` | `8192` | **kbit/s** per player (`0` = no pacing) | Pace of big blobs on the reliable lane (resource files, long script events, 2 kB and up): they go after what else is queued, so entities, nodes and events do not wait for a download. A blob already half sent keeps the lane: other blobs wait for its last piece, other items do not. |
+| `vimp_bulk_window` | `256` | **pieces** (`8..65536`) | How many 200-byte pieces of big blobs may be on the wire unacked per player. |
 | `rateLimiter_netEvent_rate` / `_burst` | `50` / `200` | **events/s** / burst | Per-client `TriggerServerEvent` soft limit (excess dropped). |
 | `rateLimiter_netEventFlood_rate` / `_burst` | `75` / `300` | **events/s** / burst | Flood threshold (client kicked when exceeded). |
 | `rateLimiter_netEventSize_rate` / `_burst` | `131072` / `393216` | **bytes/s** / **bytes** | Event payload bandwidth limit (128 KB/s, 384 KB burst). |

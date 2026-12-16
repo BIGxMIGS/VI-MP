@@ -34,7 +34,8 @@ Measured with the real server (`vimp_server::Core`) and simulated protocol clien
 ### Recommended Configuration (`N1 + N2 + N3 + N5 + N7 + N9 + N12`)
 
 - `vimp_net_batch on`, `vimp_net_rto on`, `vimp_net_fast_retransmit on`, `vimp_net_quant on`, `vimp_priority_sync on`, `vimp_session_token on`, client `interp=hermite`, `delay_max_ms=700`.
-- All flags default to **off** in `server.cfg` and `vimp.ini` until in-game verification is complete, and are negotiated via `KIND_HELLO_NET` (blob 41) so 0.2.x/0.3.0 peers continue working unchanged.
+- On the server these are **on by default** (`vimp_net_budget_kbps 512`); `vimp_net_delta` and `vimp_congestion_control` stay off. Each is negotiated via `KIND_HELLO_NET` (blob 41), so 0.2.x/0.3.0 clients that never say it are served as before (`phase0_defaults_keep_old_clients_working` in `server/tests/sim.rs`). Set a convar to `off` to turn one off. `vimp-netbench --phase0` runs exactly this set.
+- `vimp_net_delta` stays off: with `--pose delta` on top of the set, `down_kbps` goes 94 -> 88 (16 players, `normal`) but `up_kbps` 19 -> 38 and server CPU +65 %. It is worth it only with many stationary entities.
 
 ### Scale (32 and 64 players, `normal`, combined `N1 + N2 + N3 + N5 + N7`)
 

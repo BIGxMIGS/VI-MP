@@ -17,6 +17,11 @@ cargo run --release -p vimp-netbench -- --profile all --players 16 --secs 60
   --fps LO-HI                               the games' frame rates (default 45-90)
   --relay instant|tick                      vimp_relay
   --csv                                     CSV instead of a Markdown table
+  --phase0                                  the set the server turns on by default (docs/NETBENCH-PHASE0.md)
+  --npcs N --traffic N --parked N           shared people, driven cars and parked cars in all, dealt out to the players
+  --npc-hz HZ                               their poses a second (10; parked ones once a second)
+  --churn                                   CONTROLS (10 Hz) and MOTION nodes that change as in play
+  --no-grid                                 the server scans every entity for every player (no spatial grid)
 ```
 
 ## What it simulates
@@ -44,6 +49,23 @@ cargo run --release -p vimp-netbench -- --profile all --players 16 --secs 60
 | awful | 200 ms | 0-80 ms | 15 % | 500 ms, every 10 s on average | 1 % duplicates, 1 Mbit/s up, 4 Mbit/s down (a queue; over 500 ms waiting is dropped) |
 
 Jitter reorders datagrams. Bandwidth counts 28 bytes of IP and UDP headers per datagram.
+
+With `--npcs/--traffic/--parked` the players claim and move them (around the middle, 10-150 m, so they are in range of
+everyone): 24 people at most for each (`vimp_npc_max`). Parked cars are stationary with `NODE_TRAFFIC` kind 2. `--churn`
+makes every player and every moving entity change its CONTROLS node at 10 Hz and its MOTION node as they do in play, so
+the reliable lane carries what it does with a world to sync.
+
+Example (32 players, 96 people, 32 cars, 128 parked, `normal`, 20 s, seed 1, 4 cores shared with other work):
+
+| options | down_kbps | up_kbps | server_ms_s |
+| --- | --- | --- | --- |
+| `--phase0` | 556 | 51 | 76.5 |
+| `--phase0 --pose delta` | 502 | 56 | 106.9 |
+| `--phase0 --no-grid` | 556 | 51 | 73.9 |
+
+Delta saves 10 % of the download here for 40 % more CPU, so `vimp_net_delta` stays off. The 512 kbps budget
+(`vimp_net_budget_kbps`) holds the download at about 550 kbps with headers. The spatial grid does not show at 320
+entities: the cost is elsewhere (snapshot priority and encoding, the relay), and the grid is for thousands.
 
 ## What it measures
 

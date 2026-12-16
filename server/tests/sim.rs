@@ -3361,6 +3361,225 @@ fn phase0_hello_net_batch_quant_and_session_token_spoof_protection() {
     assert_eq!(w.core.spoof_dropped, before + 1);
 }
 
+/// Phase 0 is on by default, and a client that never says HELLO_NET (0.3.0 and older) is served as before,
+/// beside one that does.
+#[test]
+fn phase0_defaults_keep_old_clients_working() {
+    use vimp_proto::blob;
+    let c = vimp_server::Config::default();
+    assert!(c.net_batch && c.net_rto && c.net_fast_retransmit && c.net_quant && c.session_token && c.priority_sync);
+    assert!(!c.net_delta && !c.congestion_control);
+    assert_eq!(c.net_budget_kbps, 512);
+    let mut w = World::new(Conditions::PERFECT, 42);
+    let old = w.add("Old");
+    let new = w.add("New");
+    w.cl[new].set_rto(true, true);
+    w.run(400, |w| {
+        w.walk(old, at(0.0));
+        w.walk(new, at(10.0));
+    });
+    w.cl[new].hello_net(blob::NET_BATCH | blob::NET_QUANT | blob::NET_TOKEN);
+    w.run(1500, |w| {
+        w.walk(old, at(2.0));
+        w.walk(new, at(12.0));
+    });
+    let (oid, nid) = (w.cl[old].id.unwrap(), w.cl[new].id.unwrap());
+    assert_eq!(w.cl[old].net_caps, 0);
+    assert_eq!(w.cl[old].session_token, 0);
+    assert_ne!(w.cl[new].session_token, 0);
+    assert!(w.cl[old].remotes.contains_key(&nid), "the old client sees the new one");
+    assert!(w.cl[new].remotes.contains_key(&oid), "the new client sees the old one");
+    let before = w.core.spoof_dropped;
+    assert_eq!(before, 0, "an old client's datagrams are not taken for spoofed ones");
+}
+
+/// Anti-flood: a player's MOVE and NODE datagrams over the limits are dropped (and logged once a window), a client at
+/// its normal pace loses nothing, and one flooding does not take another's place.
+#[test]
+fn move_and_node_floods_are_dropped_and_normal_play_is_not() {
+    let mut w = World::new(Conditions::PERFECT, 43);
+    let a = w.add("Ana");
+    let b = w.add("Bea");
+    w.run(3000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(10.0));
+    });
+    assert_eq!(w.core.flood.moves_dropped, 0, "20 poses a second are well within the limits");
+    assert_eq!(w.core.flood.nodes_dropped, 0);
+    let (ia, aa) = (w.id(a), addr(a + 1));
+    // 2000 poses in one instant, as a hacked client would.
+    let base = w.now;
+    for i in 0..2000u32 {
+        let m = Msg::Move { net: ia, seq: 100_000 + i, t: i, pose: at(1.0) }.encode();
+        w.core.on_datagram(aa, &m, base);
+    }
+    assert!(w.core.flood.moves_dropped > 1500, "{}", w.core.flood.moves_dropped);
+    // 20 nodes changing at every frame for a second (2000 a second), as a hacked client would send them.
+    let mut v = 0u8;
+    w.run(1000, |w| {
+        v = v.wrapping_add(1);
+        for k in 0..20u8 {
+            w.cl[a].set_node(ia, 100 + k, vec![v, k, 2]);
+        }
+        w.walk(b, at(10.0));
+    });
+    assert!(w.core.flood.nodes_dropped > 300, "{}", w.core.flood.nodes_dropped);
+    // The log says it once, not once per datagram.
+    w.run(12_000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(10.0));
+    });
+    let logs: Vec<String> = std::mem::take(&mut w.core.log).into_iter().filter(|l| l.starts_with("flood:")).collect();
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    assert!(logs[0].contains("Ana"), "{logs:?}");
+    // Bea was not touched by Ana's flood, and Ana, back to its pace, is let in again.
+    w.run(2000, |w| {
+        w.walk(a, at(3.0));
+        w.walk(b, at(10.0));
+    });
+    let before = w.core.flood.moves_dropped;
+    w.run(2000, |w| w.walk(a, at(4.0)));
+    assert_eq!(w.core.flood.moves_dropped, before);
+}
+
+/// A PING or INFO from an address that is no player is answered only within a byte budget: a forged source cannot
+/// have a flood of replies sent to its victim. Players in a session are not held to it.
+#[test]
+fn unknown_peers_get_a_bounded_number_of_replies() {
+    let mut w = World::new(Conditions::PERFECT, 44);
+    let a = w.add("Ana");
+    let stranger = SocketAddr::from(([203, 0, 113, 9], 4000));
+    w.core.take_out();
+    let req = vimp_proto::info_request(7);
+    let mut bytes = 0usize;
+    for _ in 0..1000 {
+        w.core.on_datagram(stranger, &req, w.now);
+    }
+    let out = w.core.take_out();
+    for (to, b) in &out {
+        assert_eq!(*to, stranger);
+        bytes += b.len();
+    }
+    assert!(!out.is_empty(), "a server list still gets its answer");
+    assert!(bytes <= 4096 + 128, "{bytes} bytes of replies to 1000 requests");
+    assert!(out.len() < 200);
+    for _ in 0..1000 {
+        w.core.on_datagram(stranger, &Msg::Ping { t: 1 }.encode(), w.now);
+    }
+    assert!(w.core.take_out().len() < 250);
+    // Another address has its own budget; a player is not limited.
+    let other = SocketAddr::from(([203, 0, 113, 10], 4000));
+    w.core.on_datagram(other, &req, w.now);
+    assert_eq!(w.core.take_out().len(), 1);
+    for _ in 0..1000 {
+        w.core.on_datagram(addr(a + 1), &Msg::Ping { t: 2 }.encode(), w.now);
+    }
+    assert_eq!(w.core.take_out().len(), 1000);
+    // The budget fills again with time.
+    w.core.on_datagram(stranger, &req, w.now + 2000);
+    assert_eq!(w.core.take_out().len(), 1);
+}
+
+/// Who sees whom is the same with the spatial grid and with a scan of every entity: 14 players on foot, spread over
+/// ~1.5 km so some sit at the edge of each other's 300 m range (and its 350 m hysteresis), walking back and forth.
+#[test]
+fn the_grid_and_a_scan_give_the_same_world() {
+    fn run(grid_min: usize) -> (Vec<Vec<u16>>, u64, Vec<u64>) {
+        let mut w = World::new(Conditions::PERFECT, 45);
+        w.core.grid_min = grid_min;
+        let n = 14usize;
+        let mut ids = Vec::new();
+        for i in 0..n {
+            ids.push(w.add(&format!("P{i}")));
+        }
+        let place = |i: usize, t: u64| -> Pose {
+            let a = i as f32 * 0.9;
+            let x = (i as f32 * 113.0) % 1500.0 - 750.0 + (t as f32 / 1000.0 * 6.0 * a.sin());
+            let y = (i as f32 * 211.0) % 1100.0 - 550.0 + (t as f32 / 1000.0 * 6.0 * a.cos());
+            Pose { pos: [x, y, 0.0], ..Pose::default() }
+        };
+        let mut seen_counts = vec![0u64; n];
+        w.run(60_000, |w| {
+            for i in 0..n {
+                let p = place(i, w.now);
+                w.walk(i, p);
+            }
+            if w.now % 1000 == 0 {
+                for i in 0..n {
+                    seen_counts[i] += w.cl[i].remotes.len() as u64;
+                }
+            }
+        });
+        let remotes = (0..n)
+            .map(|i| {
+                let mut v: Vec<u16> = w.cl[i].remotes.keys().copied().collect();
+                v.sort_unstable();
+                v
+            })
+            .collect();
+        (remotes, w.to_clients, seen_counts)
+    }
+    let scan = run(usize::MAX);
+    let grid = run(0);
+    assert!(scan.0.iter().any(|v| !v.is_empty() && v.len() < 13), "the world is neither empty nor everyone: {:?}", scan.0);
+    assert_eq!(scan.0, grid.0, "the same ones seen");
+    assert_eq!(scan.2, grid.2, "the same number seen second by second");
+    assert_eq!(scan.1, grid.1, "the same datagrams sent");
+}
+
+/// A resource's big file goes at the bulk pace (here 100 kB/s), after its small file and before its START, and the
+/// nodes another player changes meanwhile reach the downloader without waiting for it.
+#[test]
+fn a_big_download_is_paced_and_does_not_hold_back_nodes() {
+    use vimp_proto::blob;
+    let mut cfg = Config::default();
+    cfg.bulk_kbps = 800;
+    let mut w = World::with(cfg, Conditions::PERFECT, 46);
+    let big: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    w.core.set_client_resources(vec![vimp_server::ClientResource {
+        name: "map".into(),
+        files: vec![("map".into(), "shared.lua".into(), b"Cfg = {}".to_vec().into()), ("map".into(), "client/data.bin".into(), big.clone().into())],
+        scripts: vec!["shared.lua".into()],
+        ..Default::default()
+    }]);
+    let a = w.add("Ana");
+    let b = w.add("Bea");
+    w.cl[b].send_blob(blob::KIND_HELLO_SCRIPTS, &[]);
+    w.run(1500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    let (ida, idb) = (w.id(a), w.id(b));
+    w.core.take_script_in();
+    let t0 = w.now;
+    w.core.send_resources(idb);
+    let mut worst_lag = 0u16;
+    let mut v = 0u8;
+    let mut done_at = None;
+    w.run(8_000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+        if w.now % 100 == 0 {
+            v = v.wrapping_add(1).max(1);
+            w.cl[a].set_node(ida, vimp_proto::NODE_HEALTH, vec![v, 0, 0]);
+        }
+        if done_at.is_none() && w.cl[b].blobs.iter().any(|x| x.0 == blob::KIND_START) {
+            done_at = Some(w.now - t0);
+        }
+        if let Some((_, d)) = w.cl[b].remotes.get(&ida).and_then(|r| r.nodes.get(&vimp_proto::NODE_HEALTH)) {
+            worst_lag = worst_lag.max(v.wrapping_sub(d[0]) as u16);
+        }
+    });
+    let done = done_at.expect("the resource came");
+    assert!((2500..8000).contains(&done), "300 kB at 100 kB/s took {done} ms");
+    let got = &w.cl[b].blobs;
+    assert_eq!(got.len(), 3);
+    assert_eq!(blob::read_file(&got[0].1).unwrap().1, "shared.lua");
+    assert_eq!(blob::read_file(&got[1].1).unwrap().2, big);
+    assert_eq!(blob::read_start(&got[2].1).map(|s| s.0), Some("map".into()));
+    assert!(worst_lag <= 3, "Ana's node was {worst_lag} versions old at worst while Bea downloaded");
+}
+
 /// S4: broken and looted world objects are relayed and persisted for late joiners.
 #[test]
 fn broken_world_objects_persist_for_late_joiners() {
