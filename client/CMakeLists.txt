@@ -182,6 +182,10 @@ target_compile_options(netlost_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(filecache_test filecache_test.cpp)
 target_compile_options(filecache_test PRIVATE /W4 /EHsc /utf-8)
 
+# mapper_test: mapper.h (map files of resources: .rmp and IMZ, props made and removed by distance), no game.
+add_executable(mapper_test mapper_test.cpp)
+target_compile_options(mapper_test PRIVATE /W4 /EHsc /utf-8)
+
 # serverkeys_test: serverkeys.h (per-server keys: HMAC-SHA256, the key for a server, what HELLO says), no game.
 add_executable(serverkeys_test serverkeys_test.cpp)
 target_compile_options(serverkeys_test PRIVATE /W4 /EHsc /utf-8)
