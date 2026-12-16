@@ -75,11 +75,12 @@ inline bool retaskDue(const float was[3], const float at[3], const float from[3]
     return std::acos(c) > turnRad;
 }
 
-// aim_run=1: a copy that walks or runs while it aims is re-ordered as GotTwoApples does (crates/gottwoapples-game/src/ped/
+// A copy that walks or runs while it aims is re-ordered as GotTwoApples does (crates/gottwoapples-game/src/ped/
 // state.rs, AimStateMachine, GPL-3.0-or-later, https://github.com/TideOPL/GotTwoApples): three movement classes (still,
 // walk, run), the order's blend ratio 1 (walk) or 2 (run), the wanted blend ratio held every frame (clamped 0..2) with no
 // move rate override, and a new order only after 6 frames and a turn of ~20 degrees of the aim or ~25 of the way (or a
-// change of class), not 3 and 8 degrees every 300 ms: every order restarts the walk-while-aiming task's stride.
+// change of class): every order restarts the walk-while-aiming task's stride. (The walk-while-aiming task keeps its own
+// pace, ~2.2 m/s, whatever the blend ratio, so the blend ratio is what sets the speed.)
 constexpr float kRunStillMps = 0.35f;    // under this: still
 constexpr float kRunWalkMps = 2.4f;      // under this: a walk, above: a run
 constexpr uint64_t kRunMinMs = 100;      // 6 frames at 60 fps
@@ -191,22 +192,6 @@ inline Action decide(State& s, bool want, const float at[3], bool moving, bool w
     for (int i = 0; i < 3; ++i) s.was[i] = at[i];
     s.given = now;
     return moving ? AIM_WALK : AIM_STAND;
-}
-
-// The walk-while-aiming task keeps its own pace (~2.2 m/s at rate 1 whatever the blend ratio, jumptest aim-walk 16-12),
-// so while a copy walks and aims ONE thing sets its speed: the move rate override, every frame (aimsync.h; vimp.cpp
-// leaves the rate alone then). The blend ratio only picks the gait class (walk or run) from the speed. The catch-up
-// for a copy behind its player's pose is applied once, here, in the rate: `behind` is metres behind along the way
-// (negative: ahead). It used to be applied twice (+0.6 behind in the blend ratio, +0.4 behind again after a 0.8
-// factor that was tuned before the rate worked), and a later frame set the rate to 1.0-1.15 over it: copies walked
-// ~20 % faster than their player.
-constexpr float kAimTaskMps = 2.2f;     // the walk-while-aiming task's own pace at rate 1
-constexpr float kAimRateMin = 0.6f, kAimRateMax = 1.25f;
-inline float walkAimRate(float speedMps, float behind) {
-    float catchup = 1.0f + 0.3f * behind;
-    catchup = catchup < 0.8f ? 0.8f : (catchup > 1.25f ? 1.25f : catchup);
-    float r = speedMps / kAimTaskMps * catchup;
-    return r < kAimRateMin ? kAimRateMin : (r > kAimRateMax ? kAimRateMax : r);
 }
 
 // Our own aim flag as it is sent. The game's "free aiming" drops for a frame or two several times a second while

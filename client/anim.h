@@ -55,7 +55,7 @@ inline uint8_t motionOf(const MotionIn& s) {
 // `rearmMs` after the last one started.
 struct JumpDetector {
     float vz = 2.5f;          // jump_vz (0: IS_PED_JUMPING only)
-    // jump_vz_air (0: off): rising faster than this (1.2 m/s, as sixm's takeoff.rs) is also a jump, but only while the
+    // jump_vz_air (1.2 by default): rising faster than this (1.2 m/s, as sixm's takeoff.rs) is also a jump, but only while the
     // ped is in the air and not ragdolling: a standing jump has IS_PED_JUMPING false and rises at 1.2-2.5 m/s, while
     // stairs and slopes make a grounded ped rise at about the same speed (so the ground check is what tells them apart).
     float vzAir = 0.0f;

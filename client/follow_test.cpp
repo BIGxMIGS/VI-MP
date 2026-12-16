@@ -561,7 +561,7 @@ int main(int argc, char** argv) {
               lead.avg < task.avg;
     ok = ok && trimBad == 0;
     {
-        // stand_hold=none: the drift of a standing copy is closed gently.
+        // A copy left with no stand-still task: the drift of a standing copy is closed gently.
         float cur[3] = {0, 0, 5}, pose[3] = {0.5f, 0, 5}, out[3];
         bool fine = follow::standConverge(cur, pose, 0.016f, out) && out[0] > 0 && out[0] < 0.01f && out[2] == 5.0f;
         float near[3] = {0.05f, 0, 5};

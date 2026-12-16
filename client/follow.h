@@ -374,7 +374,7 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
     return o;
 }
 
-// stand_hold=none: a copy left with no stand-still task drifts a little (its go-straight order ends within ~0.5 m of
+// A copy left with no stand-still task drifts a little (its go-straight order ends within ~0.5 m of
 // the spot). While it stands (no animation to break) it is moved a fraction of the way to its player's pose each
 // frame, slowly (sixm's soft_converge, mods/sixm/src/walk.rs, GPL-3.0-or-later): nothing inside `deadM`, at most
 // `maxMps` and never more than half the gap, so it never visibly slides. false: leave it where it is.
