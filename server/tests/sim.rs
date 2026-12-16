@@ -4113,6 +4113,129 @@ fn streamed_files_are_checked_on_hello_stream() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Game files (integrity.rs): one game from another machine against a server, by hand.
+struct Remote {
+    core: Core,
+    cl: Client,
+    at: SocketAddr,
+    now: u64,
+}
+
+impl Remote {
+    fn new(cfg: Config, ip: [u8; 4]) -> Remote {
+        let mut cl = Client::new("Ana");
+        cl.session = 7; // a game that says its version: this server's own
+        let mut r = Remote { core: Core::new(cfg), cl, at: SocketAddr::from((ip, 4000)), now: 0 };
+        r.run(500);
+        assert!(r.cl.id.is_some());
+        r
+    }
+
+    fn run(&mut self, ms: u64) {
+        let end = self.now + ms;
+        while self.now < end {
+            for b in self.cl.tick(self.now) {
+                self.core.on_datagram(self.at, &b, self.now);
+            }
+            self.core.step(self.now);
+            for (to, b) in self.core.take_out() {
+                assert_eq!(to, self.at);
+                self.cl.on_datagram(&b, self.now);
+            }
+            self.now += 10;
+        }
+    }
+
+    fn report(&mut self, files: &[vimp_proto::blob::IntegrityFile]) {
+        use vimp_proto::blob;
+        self.cl.send_blob(blob::KIND_HELLO_INTEGRITY, &[]);
+        self.run(200);
+        assert!(self.cl.blobs.iter().any(|(k, _)| *k == blob::KIND_HELLO_INTEGRITY), "the server answers HELLO_INTEGRITY");
+        self.cl.send_blob(blob::KIND_INTEGRITY, &blob::integrity(files));
+        self.run(200);
+    }
+
+    fn release(&mut self, hash: u8) {
+        use vimp_server::integrity::{hex, parse_sums};
+        let wants = self.core.take_integrity_wants();
+        assert_eq!(wants, vec![env!("CARGO_PKG_VERSION").to_string()], "the release the game says it is, asked once");
+        let sums = format!("{0}  vimp.asi\n{0}  ViceHook.dll\n{0}  loader/xinput1_4.dll\n", hex(&[hash; 32]));
+        self.core.set_official(&wants[0], parse_sums(&sums).unwrap());
+        self.run(200);
+    }
+}
+
+fn game_files(extra: &[(u8, u8, &str)]) -> Vec<vimp_proto::blob::IntegrityFile> {
+    use vimp_proto::blob::{IntegrityFile, FILE_LOADED, PLACE_GAME, PLACE_MODS};
+    let mut v = vec![
+        IntegrityFile { place: PLACE_MODS, flags: FILE_LOADED, sha256: [1; 32], name: "vimp.asi".into() },
+        IntegrityFile { place: PLACE_MODS, flags: FILE_LOADED, sha256: [1; 32], name: "vicehook.dll".into() },
+        IntegrityFile { place: PLACE_GAME, flags: FILE_LOADED, sha256: [1; 32], name: "xinput1_4.dll".into() },
+        IntegrityFile { place: PLACE_GAME, flags: FILE_LOADED, sha256: [5; 32], name: "game.exe".into() },
+    ];
+    v.extend(extra.iter().map(|&(place, flags, name)| IntegrityFile { place, flags, sha256: [6; 32], name: name.into() }));
+    v
+}
+
+#[test]
+fn a_clean_game_stays_and_one_with_a_trainer_is_put_out() {
+    use vimp_proto::blob::{FILE_LOADED, PLACE_MODS};
+    let mut r = Remote::new(Config::default(), [203, 0, 113, 5]);
+    r.report(&game_files(&[]));
+    assert!(r.cl.refused.is_none(), "not judged before its release is known");
+    r.release(1);
+    assert!(r.cl.refused.is_none(), "{:?}", r.cl.refused);
+    assert!(r.core.log.iter().any(|l| l.contains("integrity: Ana") && l.contains(" ok: ")), "{:?}", r.core.log);
+    // The same report again asks nothing and changes nothing; long after the deadline it is still in.
+    r.cl.send_blob(vimp_proto::blob::KIND_INTEGRITY, &vimp_proto::blob::integrity(&game_files(&[])));
+    r.run(vimp_server::integrity::REPORT_MS + 5_000);
+    assert!(r.core.take_integrity_wants().is_empty());
+    assert_eq!(r.core.player_names().len(), 1);
+    // A trainer is dropped into mods and loaded while playing: the next report puts the player out.
+    r.cl.send_blob(vimp_proto::blob::KIND_INTEGRITY, &vimp_proto::blob::integrity(&game_files(&[(PLACE_MODS, FILE_LOADED, "trainer.asi")])));
+    r.run(300);
+    let said = r.cl.refused.clone().expect("put out");
+    assert!(said.contains("mods\\trainer.asi"), "{said}");
+    assert!(r.core.player_names().is_empty());
+}
+
+#[test]
+fn a_changed_client_is_put_out_unless_server_cfg_allows_it() {
+    let mut r = Remote::new(Config::default(), [203, 0, 113, 5]);
+    r.report(&game_files(&[]));
+    r.release(2); // the release's files have another hash than this game's
+    assert!(r.cl.refused.as_deref().is_some_and(|s| s.contains("vimp.asi")), "{:?}", r.cl.refused);
+
+    let (allowed, _) = vimp_server::integrity::parse_rules("vimp.asi ViceHook.dll xinput1_4.dll");
+    let mut cfg = Config::default();
+    cfg.integrity.allowed = allowed;
+    let mut r = Remote::new(cfg, [203, 0, 113, 5]);
+    r.report(&game_files(&[]));
+    r.release(2);
+    assert!(r.cl.refused.is_none(), "{:?}", r.cl.refused);
+}
+
+#[test]
+fn a_game_that_never_reports_is_put_out_but_not_on_the_server_s_own_machine() {
+    let mut r = Remote::new(Config::default(), [203, 0, 113, 5]);
+    r.run(vimp_server::integrity::REPORT_MS - 5_000);
+    assert!(r.cl.refused.is_none());
+    r.run(10_000);
+    assert!(r.cl.refused.as_deref().is_some_and(|s| s.contains("no report")), "{:?}", r.cl.refused);
+
+    let mut r = Remote::new(Config::default(), [127, 0, 0, 1]);
+    r.run(vimp_server::integrity::REPORT_MS + 10_000);
+    assert!(r.cl.refused.is_none());
+    assert!(r.core.log.iter().any(|l| l.contains("would be refused from another machine")), "{:?}", r.core.log);
+    // A report that cannot be read is a refusal too.
+    let mut r = Remote::new(Config::default(), [203, 0, 113, 5]);
+    r.cl.send_blob(vimp_proto::blob::KIND_HELLO_INTEGRITY, &[]);
+    r.run(200);
+    r.cl.send_blob(vimp_proto::blob::KIND_INTEGRITY, &[9, 9, 9]);
+    r.run(200);
+    assert!(r.cl.refused.is_some());
+}
+
 /// As the server ships: the game's own people, traffic and parked cars are not shared, and no HELLO for them is
 /// answered (two games on the same save showed everything twice). Players' own vehicles are still handed over.
 #[test]

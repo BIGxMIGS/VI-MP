@@ -209,6 +209,89 @@ pub const KIND_HELLO_GLOBAL_BLIPS: u8 = 52;
 /// (`vimp_stream`) puts out a game with another revision; an older server ignores it.
 pub const KIND_HELLO_STREAM: u8 = 53;
 
+/// Client to server, after WELCOME (empty): "I can say which program files my game has loaded". The server answers
+/// the same; only then does the client send KIND_INTEGRITY, at once and again whenever the list changes. A server
+/// that never answers is sent nothing (docs/PROTOCOL.md, "Game files").
+pub const KIND_HELLO_INTEGRITY: u8 = 53;
+/// Client to server, after the server's KIND_HELLO_INTEGRITY: the files of the game process (see `integrity`).
+pub const KIND_INTEGRITY: u8 = 54;
+
+/// Where a file of a KIND_INTEGRITY report is.
+pub const PLACE_MODS: u8 = 1; // the mods folder (where vimp.asi is), loaded or not
+pub const PLACE_GAME: u8 = 2; // loaded, from the folder of the game's exe (the layer's own files, the loader)
+pub const PLACE_OTHER: u8 = 3; // loaded, from anywhere else but Windows' own folder
+/// Flags of a file of a KIND_INTEGRITY report.
+pub const FILE_SIGNED: u8 = 1 << 0; // Windows says its Authenticode signature is valid
+pub const FILE_UNREAD: u8 = 1 << 1; // it could not be read: the hash is all zeros
+pub const FILE_LOADED: u8 = 1 << 2; // it is a module of the game process now
+/// The most files a report carries, and the longest name (bytes).
+pub const MAX_INTEGRITY_FILES: usize = 512;
+pub const MAX_INTEGRITY_NAME: usize = 64;
+const INTEGRITY_FORMAT: u8 = 1;
+
+/// One file of a KIND_INTEGRITY report: its name without the folder, lower case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntegrityFile {
+    pub place: u8,
+    pub flags: u8,
+    pub sha256: [u8; 32],
+    pub name: String,
+}
+
+/// Encodes KIND_INTEGRITY: `u8 format (1)`, `u16 count`, count x (`u8 place`, `u8 flags`, 32 bytes SHA-256,
+/// `u8 name length`, name). Files past `MAX_INTEGRITY_FILES` are left out; names are cut to `MAX_INTEGRITY_NAME`.
+pub fn integrity(files: &[IntegrityFile]) -> Vec<u8> {
+    let files = &files[..files.len().min(MAX_INTEGRITY_FILES)];
+    let mut v = Vec::with_capacity(3 + files.len() * 48);
+    v.push(INTEGRITY_FORMAT);
+    v.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    for f in files {
+        let mut n = f.name.len().min(MAX_INTEGRITY_NAME);
+        while !f.name.is_char_boundary(n) {
+            n -= 1;
+        }
+        v.push(f.place);
+        v.push(f.flags);
+        v.extend_from_slice(&f.sha256);
+        v.push(n as u8);
+        v.extend_from_slice(&f.name.as_bytes()[..n]);
+    }
+    v
+}
+
+/// Decodes KIND_INTEGRITY. None: not this format, cut short, too many files, or a name that is not a plain file
+/// name (empty, too long, not UTF-8, a path, a control character).
+pub fn read_integrity(b: &[u8]) -> Option<Vec<IntegrityFile>> {
+    if b.len() < 3 || b[0] != INTEGRITY_FORMAT {
+        return None;
+    }
+    let count = u16::from_le_bytes([b[1], b[2]]) as usize;
+    if count > MAX_INTEGRITY_FILES {
+        return None;
+    }
+    let mut at = 3;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let head = b.get(at..at + 35)?;
+        let (place, flags) = (head[0], head[1]);
+        if !(PLACE_MODS..=PLACE_OTHER).contains(&place) {
+            return None;
+        }
+        let sha256: [u8; 32] = head[2..34].try_into().ok()?;
+        let n = head[34] as usize;
+        if n == 0 || n > MAX_INTEGRITY_NAME {
+            return None;
+        }
+        let name = std::str::from_utf8(b.get(at + 35..at + 35 + n)?).ok()?;
+        if name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':')) {
+            return None;
+        }
+        out.push(IntegrityFile { place, flags, sha256, name: name.to_lowercase() });
+        at += 35 + n;
+    }
+    (at == b.len()).then_some(out)
+}
+
 pub const CRIME_ROBBERY_START: u8 = 1;
 pub const CRIME_ROBBERY_PROGRESS: u8 = 2;
 pub const CRIME_ROBBERY_END: u8 = 3;
@@ -917,6 +1000,31 @@ pub fn clean_chat(body: &[u8]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn integrity_round_trip() {
+        use super::*;
+        let files = vec![
+            IntegrityFile { place: PLACE_MODS, flags: FILE_LOADED, sha256: [7; 32], name: "vimp.asi".into() },
+            IntegrityFile { place: PLACE_OTHER, flags: FILE_LOADED | FILE_SIGNED, sha256: [9; 32], name: "overlay64.dll".into() },
+        ];
+        let b = integrity(&files);
+        assert_eq!(read_integrity(&b), Some(files.clone()));
+        assert_eq!(read_integrity(&b[..b.len() - 1]), None, "cut short");
+        let mut more = b.clone();
+        more.push(0);
+        assert_eq!(read_integrity(&more), None, "bytes after the last file");
+        let mut path = files.clone();
+        path[0].name = "..\\vimp.asi".into();
+        assert_eq!(read_integrity(&integrity(&path)), None, "a path is not a file name");
+        let mut place = b.clone();
+        place[3] = 9;
+        assert_eq!(read_integrity(&place), None, "no such place");
+        assert_eq!(read_integrity(&[2, 0, 0]), None, "another format");
+        assert_eq!(read_integrity(&integrity(&[])), Some(vec![]));
+        let upper = vec![IntegrityFile { place: PLACE_MODS, flags: 0, sha256: [0; 32], name: "Trainer.ASI".into() }];
+        assert_eq!(read_integrity(&integrity(&upper)).unwrap()[0].name, "trainer.asi");
+    }
 
     #[test]
     fn drops_round_trip() {
