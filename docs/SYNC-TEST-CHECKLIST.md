@@ -76,7 +76,8 @@ communication is not covered.
 | F15 | always on | on | `teleport:` | Teleport (script, respawn): the copy appears there without sliding the way |
 | F16 | always on | on | `slowmo:` | Caps Lock (the special ability), Shift or the weapon wheel never slow the game down in a session; the log says which button the game read (`Caps Lock down: ...`) and the keys down when the world slowed |
 | S24–S26 | always on | on | `polish:` | Ride bike, boat, heli/plane with 2 players |
-| F10 | `set vimp_down_sync off` to turn it off | `on` (`down_sync`) | `stance:` | Get knocked down (a car, a fall, a blow): the copy falls too and gets up when you do, where you are (`goes down (ragdoll)`, `is down`, `gets up`) |
+| F10 | always on | on | `stance:` | Get knocked down (a car, a blow, a fall that ragdolls you): the copy falls too and gets up when you do, where you are (`goes down (ragdoll)`, `is down`, `gets up`) |
+| F9 | always on | on | `fall:` / `stance:` | Walk or run off a ledge or a roof (one storey, then higher): the copy falls from where you are and lands on its feet or rolls with you, not lying down (`falls: ...`, `its copy falls itself`, `lands (... s falling)`); if you ragdoll, it goes down with you. Your own log says `motion: ours falls` when your game tells the fall |
 | S27 | always on | on | `polish:` | Crash car; deformation/detached parts synced |
 | S28 | always on | on | `polish:` | Held props / hair / overlays synced |
 | S29 | always on | on | `polish:` | Drop under 30 % health; the copy walks injured (native unchecked: a fault turns it off and logs it) |

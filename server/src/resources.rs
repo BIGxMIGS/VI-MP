@@ -530,7 +530,6 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     // Phase 5 (player & vehicle polish)
     "vimp_melee_guarded",
     "vimp_look_sync",
-    "vimp_down_sync",
     "vimp_ladder_sync",
     // Phase 6 (diagnostics)
     "vimp_sync_scoreboard",

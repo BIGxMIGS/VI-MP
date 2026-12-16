@@ -248,7 +248,7 @@ struct Settings {
     float jumpVzAir = 1.2f;                  // jump_vz_air: rising faster than this IN THE AIR is also a jump (anim.h)
     float jumpVz = 2.5f;                     // jump_vz: rising faster than this on foot is a jump (0: IS_PED_JUMPING only)
     int jumpHoldMs = 800;                    // jump_hold_ms: jump_mode=15 leaves the jump alone this long
-    bool downSync = false, duckSync = false, climbSync = false;  // stance_sync=1 (all) or down_sync, duck_sync, climb_sync
+    bool duckSync = false, climbSync = false;  // duck_sync, climb_sync (going down and falling are always on, animsync.h)
     int duckDetect = 4;                      // duck_detect: how we tell we crouch: 4 input (default: the crouch button, checked by the head; crouch.h), 3 head, 0 ducking (IS_PED_DUCKING), 1 crouch, 2 height
     float duckDropM = 0.28f;                 // duck_drop_m: duck_detect=head, crouched with the head this far below standing
     bool bodyPointsAll = true;               // body_points_all: every attach point is shown on a copy (0: the 7 the scripts show)
@@ -970,9 +970,6 @@ void loadSettings() {
     g_cfg.jumpHoldMs = std::max(100, std::atoi(iniString("jump_hold_ms", "800").c_str()));
     {
         bool all = iniString("stance_sync", "0") == "1";
-        // On by default after 0.3.3-beta.10: logs of 12-15/16 had 546 ragdolls of other players, and their copies
-        // stood through every one. down_sync=0 or vimp_down_sync off: as before.
-        g_cfg.downSync = iniString("down_sync", "1") != "0";
         g_cfg.duckSync = iniString("duck_sync", "1") == "1";
         {
             // "0" was what vimp.ini.example wrote before 0.3.3-beta.11 (off then meant only no slide): it now means the
@@ -1228,9 +1225,9 @@ void loadSettings() {
     logf("placing: place_offset %d, car_snap_lift %.2f, car_snap_lift_moving %.2f", (int)g_cfg.placeOffset, g_cfg.carSnapLift,
          g_cfg.carSnapLiftMoving);
     logf("anim options: ped_guard %d, enter_anim %d, enter_keep %d, leave_flags %d, jump_mode %d, jump_vz %.1f, jump_hold_ms %d, "
-         "down_sync %d, duck_sync %d, climb_sync %d, melee_sync %d, car_controls %s, jack_guard %d",
+         "duck_sync %d, climb_sync %d, melee_sync %d, car_controls %s, jack_guard %d",
          (int)g_cfg.pedGuard, (int)g_cfg.enterAnim, (int)g_cfg.enterKeep, g_cfg.leaveFlags, g_cfg.jumpMode, g_cfg.jumpVz, g_cfg.jumpHoldMs,
-         (int)g_cfg.downSync, (int)g_cfg.duckSync, (int)g_cfg.climbSync, (int)g_cfg.meleeSync,
+         (int)g_cfg.duckSync, (int)g_cfg.climbSync, (int)g_cfg.meleeSync,
          g_cfg.carControls == 1 ? "1" : g_cfg.carControls == 2 ? "bias" : "0", (int)g_cfg.jackGuard);
     logf("jack options: jack_sync %d, jacked_leave %d", (int)g_cfg.jackSync, g_cfg.jackedLeave);
     logf("duck options: duck_detect %s, duck_height %.2f, duck_drop_m %.2f",
@@ -1389,9 +1386,12 @@ struct Remote {
     int8_t seat = 0;
     uint64_t lastSeatTry = 0, leaving = 0;
     bool hiddenNoCar = false;  // in a vehicle we have no copy of: hidden, not walking in the air (seatPed)
-    // down_sync: since when its player is in a ragdoll, whether the copy went down (-1 not checked), and when it got up
+    // Going down: since when its player is in a ragdoll, whether the copy went down (-1 not checked), and when it got up
     // (while down: when it was last put at its pose)
     uint64_t ragdollSince = 0, upAt = 0;
+    // Falling (stance 8): -1 not checked yet, 1 the copy falls itself, 0 it is not in the air; when it was last placed
+    int8_t fallTook = -1;
+    uint64_t fallPlacedAt = 0;
     int8_t downTook = -1;
     uint64_t weapon = 0;
     bool aiming = false;
@@ -1838,7 +1838,6 @@ struct ServerSyncIni {
     int meleeGuarded = -1;
     int jumpStyle = -1;
     float walkCatchup = -1.0f;
-    int downSync = -1;
     float standTurnDps = -1.0f;
     int stopAhead = -1;
     float stopSlide = -1.0f;
@@ -1984,7 +1983,6 @@ void applyServerSync(uint64_t now) {
     serverBool("vimp_melee_guarded", g_cfg.meleeGuarded, g_srvIni.meleeGuarded);
     // On by default after 0.3.3-beta.6: a server can turn each off for everyone, without a release.
     serverBool("vimp_look_sync", g_cfg.lookSync, g_srvIni.lookSync);
-    serverBool("vimp_down_sync", g_cfg.downSync, g_srvIni.downSync);
     serverBool("vimp_ladder_sync", g_cfg.ladderSync, g_srvIni.ladderSync);
     serverBool("vimp_sync_scoreboard", g_cfg.syncScoreboard, g_srvIni.syncScoreboard);
 }
