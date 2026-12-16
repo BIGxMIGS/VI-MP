@@ -448,14 +448,14 @@ choice of key was made before HELLO.
 
 ## Rules
 
-- Distance rates (after 0.3.3-beta.3, `vimp_distance_rates`, on by default): with `vimp_relay instant` the server passes a
+- Distance rates (after 0.3.3-beta.3; always on, vehicles too): with `vimp_relay instant` the server passes a
   player every pose of what is within 50 m of it, and of what is farther one every 50 ms of the poses' own times to
   150 m, every 100 ms to 300 m and every 200 ms past it (`entities::rate_interval_ms`, `rate_due`: on average, so 30
   a second thinned to 20 sends two of three), and every pose of what it aims at (its WEAPON node aims within 12 m of
-  the entity). A pose held back goes at no tick either. Vehicles are left out unless `vimp_distance_rates_vehicles`.
-  Nothing changes on the wire: a receiver measures each sender's interval itself (`adaptive_delay`). A game
-  (after 0.3.3-beta.3, `pose_near=1`) sends its pose `vimp_pose_hz_near` (30) times a second while another player's copy is
-  within `vimp_pose_near_m` (50) and it is on foot; an older server passes all of them on.
+  the entity). A pose held back goes at no tick either.
+  Nothing changes on the wire: a receiver measures each sender's interval itself (`adaptive_delay`). A game sends its
+  pose 30 times a second, near or far, on foot or driving (fixed since 0.3.3; 0.3.3-beta.3 to beta.11 sent 30 near
+  another player on foot and `vimp_pose_hz` otherwise).
 - Corrections (after 0.3.3-beta.6, client/blend.h): a person's copy is carried past its newest pose for at most
   `vimp_ped_run_on_ms` (150; 250 before, as a car still is), and a step of the point it follows that its own motion
   does not explain (a late pose, the end of a pause) is eased out over `vimp_error_blend_ms` (200; 0: followed at

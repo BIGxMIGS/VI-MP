@@ -169,12 +169,6 @@ pub struct Config {
     /// PER_PACKET poses), not one per pose. With 32 players a client got ~640 datagrams a second, the server ~20 000;
     /// 10 ms: at most ~100 a second per client, and no wait at all with a few players. 0: each at once.
     pub relay_batch_ms: u64,
-    /// vimp_distance_rates (on by default): a player is sent fewer poses of what is far from it, as GTA V's update
-    /// levels do: every pose within 50 m, 20 a second to 150 m, 10 to 300 m, 5 past it (`entities::rate_interval_ms`),
-    /// but every one of what it aims at. Off: every pose to everyone who sees the entity, as up to 0.3.3-beta.3.
-    pub distance_rates: bool,
-    /// vimp_distance_rates_vehicles (off by default): the same for vehicles; off, a vehicle's poses all go, as before.
-    pub distance_rates_vehicles: bool,
     /// vimp_npc_sync (on by default): players whose game says HELLO_NPCS share the game's own people near them
     /// (ENTITY_PED claims) and see the others'. Off: no answer to HELLO_NPCS, so no one shares any.
     pub npc_sync: bool,
@@ -270,8 +264,6 @@ impl Default for Config {
             server_log_total_mb: 500,
             relay_instant: true,
             relay_batch_ms: 10,
-            distance_rates: true,
-            distance_rates_vehicles: false,
             recv_batch: 64,
             min_client: None,
             server_keys: true,
@@ -1722,11 +1714,11 @@ impl Core {
         }
     }
 
-    /// Distance rates: whether this pose of `net` (taken at `t`) goes on to player `to`.
-    fn rate_goes(&mut self, to: u16, net: u16, kind: u8, t: u32, pose: &Pose) -> bool {
-        if !self.cfg.distance_rates || (kind == ENTITY_VEHICLE && !self.cfg.distance_rates_vehicles) {
-            return true;
-        }
+    /// Distance rates, always on, players and vehicles alike: a player is sent fewer poses of what is far from it, as
+    /// GTA V's update levels do: every pose within 50 m, 20 a second to 150 m, 10 to 300 m, 5 past it
+    /// (`entities::rate_interval_ms`), but every one of what it aims at. Whether this pose of `net` (taken at `t`)
+    /// goes on to player `to`.
+    fn rate_goes(&mut self, to: u16, net: u16, _kind: u8, t: u32, pose: &Pose) -> bool {
         let Some(me) = self.entities.get(&to) else { return true };
         let Some((_, my)) = me.pose else { return true };
         let mut every = entities::rate_interval_ms(my.dist2(pose));
@@ -3561,7 +3553,7 @@ impl Core {
             self.explosions_logged = e;
             self.log.push(format!("explosions: {} told, {} the same one from another game, {} refused (so far)", e.0, e.1, e.2));
         }
-        if self.cfg.distance_rates && now.saturating_sub(self.rate_log_at) >= 60_000 {
+        if now.saturating_sub(self.rate_log_at) >= 60_000 {
             self.rate_log_at = now;
             let (sent, held) = (std::mem::take(&mut self.rate_sent), std::mem::take(&mut self.rate_held));
             if held > 0 {

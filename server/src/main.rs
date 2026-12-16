@@ -32,7 +32,7 @@ fn usage() -> ! {
         "vimp-server [--bind 127.0.0.1:{DEFAULT_PORT}] [--max 32] [--range 300] [--hz 20] [--name VI:MP] [--spawn x,y,z[,heading]]
                      [--password P] [--cfg server.cfg] [--resources dir]
          --range: metres within which players see each other ({MIN_RANGE} to {MAX_RANGE}; cfg: vimp_range).
-         --hz: snapshots a second ({MIN_TICK_HZ} to {MAX_TICK_HZ}; cfg: vimp_tick_hz). Clients send 20 poses a second, or setr vimp_pose_hz (10 to 128).
+         --hz: snapshots a second ({MIN_TICK_HZ} to {MAX_TICK_HZ}; cfg: vimp_tick_hz). Clients send 30 poses a second (fixed since 0.3.3; older clients follow setr vimp_pose_hz).
          --bind 0.0.0.0:{DEFAULT_PORT} accepts players from other PCs (open the UDP port in the firewall).
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
@@ -186,8 +186,6 @@ fn config() -> (String, Config, Opts) {
                 }
                 for (key, slot) in [
                     ("vimp_net_delta", &mut c.net_delta),
-                    ("vimp_distance_rates", &mut c.distance_rates),
-                    ("vimp_distance_rates_vehicles", &mut c.distance_rates_vehicles),
                     ("vimp_congestion_control", &mut c.congestion_control),
                     ("vimp_object_sync", &mut c.object_sync),
                     ("vimp_npc_handover", &mut c.npc_handover),
@@ -964,7 +962,6 @@ fn main() {
         let mut enabled: Vec<&str> = Vec::new();
         for (name, on) in [
             ("net_delta", cfg.net_delta),
-            ("distance_rates_vehicles", cfg.distance_rates_vehicles),
             ("congestion_control", cfg.congestion_control),
             ("object_sync", cfg.object_sync),
             ("npc_handover", cfg.npc_handover),

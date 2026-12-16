@@ -4012,9 +4012,8 @@ fn spawn_resources_load_and_compile() {
 }
 
 /// Distance rates: how many of A's poses reach B (30 m away) and C (`far` m away) in 10 s, with C aiming at A or not.
-fn poses_by_distance(rates: bool, far: f32, c_aims: bool) -> (usize, usize) {
-    let mut cfg = Config::default();
-    cfg.distance_rates = rates;
+fn poses_by_distance(far: f32, c_aims: bool) -> (usize, usize) {
+    let cfg = Config::default();
     let mut w = World::with(cfg, Conditions { loss: 0.0, duplicate: 0.0, delay_ms: 20, jitter_ms: 0 }, 31);
     let (a, b, c) = (w.add("Ana"), w.add("Beto"), w.add("Caro"));
     let ida = w.id(a);
@@ -4059,14 +4058,12 @@ fn poses_by_distance(rates: bool, far: f32, c_aims: bool) -> (usize, usize) {
 
 #[test]
 fn far_players_get_fewer_poses_and_near_ones_all() {
-    let (near, far) = poses_by_distance(true, 200.0, false);
-    let (_, edge) = poses_by_distance(true, 320.0, false);
-    let (_, aimed) = poses_by_distance(true, 200.0, true);
-    let (_, off) = poses_by_distance(false, 200.0, false);
-    eprintln!("A's poses in 10 s (20 a second sent): 30 m {near}, 200 m {far}, 320 m {edge}, 200 m aiming at A {aimed}, rates off {off}");
+    let (near, far) = poses_by_distance(200.0, false);
+    let (_, edge) = poses_by_distance(320.0, false);
+    let (_, aimed) = poses_by_distance(200.0, true);
+    eprintln!("A's poses in 10 s (20 a second sent): 30 m {near}, 200 m {far}, 320 m {edge}, 200 m aiming at A {aimed}");
     assert!(near >= 190, "near: {near}");
     assert!((90..=110).contains(&far), "200 m: {far}");
     assert!((40..=60).contains(&edge), "320 m: {edge}");
     assert!(aimed >= 190, "aiming at A: {aimed}");
-    assert!(off >= 190, "rates off: {off}");
 }

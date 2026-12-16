@@ -102,7 +102,7 @@ pub struct EntityView {
     pub pos: Option<[f32; 3]>,
 }
 
-/// Distance rates (`vimp_distance_rates`, on by default): the least time between two poses of one entity that go
+/// Distance rates (always on, vehicles too): the least time between two poses of one entity that go
 /// on to a player this far (squared metres) from it, in ms of the shared clock the poses carry. 0: every pose.
 /// Within 50 m a player gets everything its sender sends (30 a second from a game with someone that near, after 0.3.3-beta.3);
 /// to 150 m 20 a second, to 300 m 10, past it (up to the 350 m where it stops seeing the entity) 5.
