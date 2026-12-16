@@ -236,6 +236,7 @@ struct Settings {
     float jumpVz = 2.5f;                     // jump_vz: rising faster than this on foot is a jump (0: IS_PED_JUMPING only)
     int jumpHoldMs = 800;                    // jump_hold_ms: jump_mode=15 leaves the jump alone this long
     bool downSync = false, duckSync = false, climbSync = false;  // stance_sync=1 (all) or down_sync, duck_sync, climb_sync
+    bool ladderSync = true;                  // ladder_sync: ladders sent (MB_LADDER) and played with TASK_CLIMB_LADDER (animsync.h)
     int duckDetect = 3;                      // duck_detect: how we tell we crouch: 3 head (default, crouch.h), 0 ducking (IS_PED_DUCKING), 1 crouch, 2 height
     float duckDropM = 0.28f;                 // duck_drop_m: duck_detect=head, crouched with the head this far below standing
     bool bodyPointsAll = true;               // body_points_all: every attach point is shown on a copy (0: the 7 the scripts show)
@@ -986,6 +987,7 @@ void loadSettings() {
         g_cfg.duckMoving = iniString("duck_moving", "0") == "slide";  // on by default now (a crouched sender's copy ducks)
         (void)all;
         g_cfg.climbSync = iniString("climb_sync", "1") == "1";  // on by default after 0.3.3-beta.7
+        g_cfg.ladderSync = iniString("ladder_sync", "1") != "0";
     }
     // On by default since 0.2.7-beta.5 (punches were not shown at all), with copy_hit_guard: the copy's own blows
     // take nothing from us, only its player's real hits (HURT) do.
@@ -1521,7 +1523,8 @@ struct Remote {
     anim::BoardState board;            // getting in and out with the animation
     bool guardBlocked = false;         // ped guard: it cannot take orders now
     int guardBlocks = 0;
-    uint8_t stance = 0;                // 0 none, 1 down (knocked out), 2 ducking, 3 climbing, 4 parachute, 5 scenario
+    uint8_t stance = 0;                // 0 none, 1 down (knocked out), 2 ducking, 3 climbing, 4 parachute, 5 scenario, 6 ladder
+    int8_t ladderTook = -1;            // ladder_sync: -1 not checked yet, 1 the copy is on the ladder itself, 0 it is not (followed)
     uint8_t chute = 0;                 // stance 4: 1 free fall, 2 chute open
     uint32_t scenario = 0;             // stance 5: the scenario it plays
     uint64_t stanceAt = 0, fallSince = 0, duckRenew = 0;
@@ -2099,7 +2102,8 @@ bool applyNode(Remote& rm, uint8_t node, const std::vector<uint8_t>& d) {
         if (anim::readMotion(d, m)) {
             bool special = m.motion >= anim::M_JUMP || (rm.haveMotion && rm.motion.motion >= anim::M_JUMP);
             if (!rm.haveMotion || m.bits != rm.motion.bits || m.enterNet != rm.motion.enterNet || (special && m.motion != rm.motion.motion))
-                logf("%s: motion %s%s%s", rm.name.c_str(), anim::motionName(m.motion), (m.bits & anim::MB_DUCK) ? " ducking" : "",
+                logf("%s: motion %s%s%s%s", rm.name.c_str(), anim::motionName(m.motion), (m.bits & anim::MB_DUCK) ? " ducking" : "",
+                     (m.bits & anim::MB_LADDER) ? " on a ladder" : "",
                      (m.bits & anim::MB_ENTERING) ? (" getting into vehicle " + std::to_string(m.enterNet) + " seat " +
                                                      std::to_string(m.enterSeat)).c_str() : "");
             uint64_t came = nowMs();
