@@ -378,9 +378,10 @@ stance_sync=0
 ; metres above the ground. [crouch:]
 duck_detect=input
 duck_height=0.70
-; duck_moving=slide: a crouched player moving (under 3 m/s) is shown ducked too, slid along its way (this build names
-; no native for a crouched walk). 0 (default): ducked only while still, walking upright as before.
-duck_moving=0
+; duck_moving: motion (default): a crouched player's copy crouches standing and walking (the game's crouched motion
+; states; if this build's copies do not crouch with them, TASK_DUCK while still). slide: TASK_DUCK, slid along its
+; way. off: TASK_DUCK only while still. [duck:]
+duck_moving=motion
 ; melee_sync=1 (default since 0.2.7-beta.5): a remote player punching a player is played with the game's own fighting
 ; (TASK_COMBAT_PED, real AI). Your punches are always sent. 0: not played (as before). [melee:]
 melee_sync=1
