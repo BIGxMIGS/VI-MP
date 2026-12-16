@@ -538,12 +538,14 @@ void shotPlay(uint16_t id, Remote& rm, const float at[3], uint64_t now) {
                  at[1], at[2], w ? w : kDefaultGun, g_shots.played);
         return;
     }
-    if (aimsync::shot(id, rm, at, now)) {
+    // In cover (stance 9): no weapon task and no turning, either would take the copy out of its cover task.
+    bool covered = rm.stance == 9;
+    if (!covered && aimsync::shot(id, rm, at, now)) {
         if (often(++g_shots.played))
             logf("shot: player %u (%s) fires at %.1f %.1f %.1f with its own weapon (%u shown so far)", id, rm.name.c_str(), at[0], at[1], at[2], g_shots.played);
         return;
     }
-    if (!wasAiming) ENTITY::SET_ENTITY_HEADING(rm.ped, h);  // an aiming copy is turned by its aim order
+    if (!wasAiming && !covered) ENTITY::SET_ENTITY_HEADING(rm.ped, h);  // an aiming copy is turned by its aim order
     // From the muzzle of the weapon in its hand, passing that weapon (gecko-vimp's copy_bullet); else the gun hand.
     Entity gun{};
     bool fromMuzzle = aimsync::muzzle(rm.ped, copy, at, hand, gun);

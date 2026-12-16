@@ -1504,6 +1504,9 @@ struct Remote {
     uint32_t scenario = 0;             // stance 5: the scenario it plays
     uint64_t stanceAt = 0, fallSince = 0, duckRenew = 0;
     int8_t climbTook = -1;  // climb_follow=anim: -1 not checked yet, 1 the copy plays the climb, 0 it does not (followed)
+    // Cover is stance 9.
+    int8_t coverTook = -1;             // stance 9: -1 not checked yet, 1 the copy is in cover (task 413), 0 it is not
+    uint64_t coverPutAt = 0;           // stance 9: when the copy was last put into cover
     float duckHeadBefore = 0;  // the copy's head over it just before TASK_DUCK (0: not measured)
     uint64_t duckCheckAt = 0;  // when to see whether TASK_DUCK lowered it (0: done)
     // duck_moving=motion: the crouched motion state given to the copy (0 none, else its hash), when, and the head check
@@ -8509,8 +8512,11 @@ void personalStep(Ped me, uint64_t now) {
 void tickBody();
 // A pass of ours over 500 ms: the game stood still for it (a copy being made waits up to 300 ticks).
 // Every frame: the crouch button's taps (IS_CONTROL_JUST_PRESSED, INPUT_DUCK) and the sprint button, for duckWatch.
-// The first crouch tap and the first climb of the session also start the task probe for 20 s ("tasks:" in the log,
-// actionprobe.h; task_probe=0: not), so a game shows which of the game's tasks a crouch and a climb are.
+// The first crouch tap, the first climb and the first cover press (or start of the cover task) of the session also
+// start the task probe for 20 s ("tasks:" in the log, actionprobe.h; task_probe=0: not), so a game shows which of the
+// game's tasks a crouch, a climb and cover are.
+// The cover button: INPUT_COVER, the joaat of V's name as the others here; whether this build answers to it is not known
+// yet: "cover:" lines say when it was read and whether the cover task (413) ran 600 ms later.
 bool guardedJustPressed(Hash action, bool& out) {
     __try {
         out = PAD::IS_CONTROL_JUST_PRESSED(0, action) != 0;
@@ -8519,7 +8525,10 @@ bool guardedJustPressed(Hash action, bool& out) {
 }
 void inputFrame(Ped me, uint64_t now) {
     static const Hash kDuck = static_cast<Hash>(joaatName("INPUT_DUCK")), kSprint = static_cast<Hash>(joaatName("INPUT_SPRINT"));
-    static bool broken = false, probedDuck = false, probedClimb = false;
+    static const Hash kCover = static_cast<Hash>(joaatName("INPUT_COVER"));
+    static bool broken = false, probedDuck = false, probedClimb = false, probedCover = false;
+    static uint64_t coverPressAt = 0;
+    static int coverLines = 0;
     if (broken || !ENTITY::DOES_ENTITY_EXIST(me)) return;
     bool tap = false, sprint = false;
     if (!guardedJustPressed(kDuck, tap) || !guardedControl(kSprint, sprint)) {
@@ -8530,7 +8539,23 @@ void inputFrame(Ped me, uint64_t now) {
     g_sprintHeld = sprint;
     g_mySpeed = ENTITY::GET_ENTITY_SPEED(me);
     if (tap) ++g_duckTaps;
+    bool coverTap = false;
+    guardedJustPressed(kCover, coverTap);
+    if (coverTap && coverLines < 20) coverPressAt = now;
+    if (coverPressAt && now - coverPressAt >= 600) {
+        coverPressAt = 0;
+        bool in = false;
+        bool ok = guardedInCover(me, in);
+        ++coverLines;
+        logf("cover: the cover button (INPUT_COVER) was pressed; 600 ms on, our cover task (413) %s%s", !ok ? "could not be read" : in ? "runs" : "does not run",
+             coverLines == 20 ? " (last such line)" : "");
+    }
     if (!g_cfg.taskProbe || actionprobe::g.until) return;
+    if ((coverTap || g_ourCover) && !probedCover) {
+        probedCover = true;
+        actionprobe::start(20, coverTap ? "the first cover press" : "the cover task starting", false);
+        return;
+    }
     if (tap && !probedDuck) {
         probedDuck = true;
         actionprobe::start(20, "the first crouch tap", false);
