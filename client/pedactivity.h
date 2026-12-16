@@ -111,7 +111,7 @@ inline bool start(Ped copy, uint32_t hash) {
 }
 
 inline void step(Ped me, uint64_t now) {
-    if (!g_cfg.pedActivitySync || g.broken || g_myId < 0) return;
+    if (g.broken || g_myId < 0) return;
     if (now - g.sumAt >= 60000) {
         if (g.sumAt && (g.txCount || g.rxCount || g.applyCount || g.errCount))
             logf("activity: sent %u, recv %u, applied %u, err %u", g.txCount, g.rxCount, g.applyCount, g.errCount);

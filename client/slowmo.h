@@ -107,7 +107,7 @@ void say(const char* fmt, ...) {
 }
 
 void step(Ped me, uint64_t now) {
-    if (!g_cfg.blockSlowmo || !ENTITY::DOES_ENTITY_EXIST(me)) return;
+    if (!ENTITY::DOES_ENTITY_EXIST(me)) return;
     if (!g.mem) {
         auto* base = static_cast<uint8_t*>(getGameBase());
         g.mem = base && std::memcmp(base + kSetScale, kSetScaleBytes, sizeof kSetScaleBytes) == 0 ? 1 : -1;

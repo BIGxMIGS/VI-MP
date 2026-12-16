@@ -61,10 +61,8 @@ inline void onNode(uint16_t net, const std::vector<uint8_t>& d) {
 
 inline void hello() {
     reset();
-    if (g_cfg.trafficSync || g_cfg.parkedSync) {
-        g.asked = true;
-        sendBlob(KIND_HELLO_TRAFFIC, {});
-    }
+    g.asked = true;
+    sendBlob(KIND_HELLO_TRAFFIC, {});
 }
 
 inline bool onBlob(uint8_t kind, const std::vector<uint8_t>& b) {

@@ -144,7 +144,7 @@ void hello() {
 
 // S9: incoming NODE_NPC_REACT for a remote NPC copy.
 void onReactNode(uint16_t net, const std::vector<uint8_t>& d) {
-    if (!g_cfg.npcReactions || d.size() < 7) return;
+    if (d.size() < 7) return;
     uint8_t reactKind = d[0];
     if (g.remoteReact[net] == reactKind) return;
     g.remoteReact[net] = reactKind;
@@ -240,7 +240,6 @@ inline bool guardedVehOfPed(Ped ref, Vehicle& v) {
 // air where the others have no car.
 inline bool ridesUnshared(Ped ref) {
     if (!PED::IS_PED_IN_ANY_VEHICLE(ref, FALSE, FALSE, FALSE)) return false;
-    if (!g_cfg.npcInVehicles) return true;
     Vehicle v;
     if (!guardedVehOfPed(ref, v)) return true;
     bool shared = false;
@@ -257,7 +256,7 @@ inline bool guardedPedShooting(Ped ref, bool& shooting) {
 
 // S11: Before spawning a new NPC copy, look for an unshared ambient ped of the same model within 2.5 m to adopt.
 bool adoptAmbient(const Remote& rm, Ped& out) {
-    if (!g_cfg.npcDedup || rm.kind != ENTITY_PED || !rm.model || population::g.posAt < 0 || rm.samples.empty()) return false;
+    if (rm.kind != ENTITY_PED || !rm.model || population::g.posAt < 0 || rm.samples.empty()) return false;
     const Pose& p = rm.samples.back().second;
     const float r2 = 2.5f * 2.5f;
     for (uintptr_t ptr : poolEntries(3, 4096)) {
@@ -490,49 +489,45 @@ void step(Ped me, uint64_t now) {
         m.prevT = now;
         p.flags = stateFlags(m.ref);
         // S9: detect NPC reaction state (knockdown / fleeing) and send NODE_NPC_REACT when changed.
-        if (g_cfg.npcReactions) {
-            uint8_t rk = REACT_NONE;
-            guardedReactCheck(m.ref, rk);
-            if (rk != m.sentReact) {
-                m.sentReact = rk;
-                std::vector<uint8_t> rd(7, 0);
-                rd[0] = rk;
-                uint32_t ts = sharedNow(now);
-                std::memcpy(rd.data() + 3, &ts, 4);
-                node(m, NODE_NPC_REACT, rd);
-                ++g.reactSent;
-            }
+        uint8_t rk = REACT_NONE;
+        guardedReactCheck(m.ref, rk);
+        if (rk != m.sentReact) {
+            m.sentReact = rk;
+            std::vector<uint8_t> rd(7, 0);
+            rd[0] = rk;
+            uint32_t ts = sharedNow(now);
+            std::memcpy(rd.data() + 3, &ts, 4);
+            node(m, NODE_NPC_REACT, rd);
+            ++g.reactSent;
         }
         // S12: if NPC is inside a shared vehicle, send NODE_VEHICLE.
-        if (g_cfg.npcInVehicles) {
-            uint16_t vnet = 0;
-            int8_t seat = -1;
-            if (PED::IS_PED_IN_ANY_VEHICLE(m.ref, FALSE, FALSE, FALSE)) {
-                // Its car: a player's, shared traffic or a remote's copy (0 while its CLAIM has no answer), and the
-                // seat it sits in (it was always sent as the driver).
-                Vehicle v;
-                bool shared = false;
-                if (guardedVehOfPed(m.ref, v)) vnet = sharedVehicleNet(v, shared);
-                if (vnet) {
-                    for (int s = -1; s < 15; ++s)
-                        if (pedInSeat(v, s) == m.ref) {
-                            seat = static_cast<int8_t>(s);
-                            break;
-                        }
-                }
-            }
-            if (vnet != m.sentVehNet || seat != m.sentSeat) {
-                m.sentVehNet = vnet;
-                m.sentSeat = seat;
-                std::vector<uint8_t> vd(3);
-                std::memcpy(vd.data(), &vnet, 2);
-                vd[2] = static_cast<uint8_t>(seat);
-                node(m, NODE_VEHICLE, vd);
-                if (vnet) ++g.inVehSeated;
+        uint16_t vnet = 0;
+        int8_t seat = -1;
+        if (PED::IS_PED_IN_ANY_VEHICLE(m.ref, FALSE, FALSE, FALSE)) {
+            // Its car: a player's, shared traffic or a remote's copy (0 while its CLAIM has no answer), and the
+            // seat it sits in (it was always sent as the driver).
+            Vehicle v;
+            bool shared = false;
+            if (guardedVehOfPed(m.ref, v)) vnet = sharedVehicleNet(v, shared);
+            if (vnet) {
+                for (int s = -1; s < 15; ++s)
+                    if (pedInSeat(v, s) == m.ref) {
+                        seat = static_cast<int8_t>(s);
+                        break;
+                    }
             }
         }
+        if (vnet != m.sentVehNet || seat != m.sentSeat) {
+            m.sentVehNet = vnet;
+            m.sentSeat = seat;
+            std::vector<uint8_t> vd(3);
+            std::memcpy(vd.data(), &vnet, 2);
+            vd[2] = static_cast<uint8_t>(seat);
+            node(m, NODE_VEHICLE, vd);
+            if (vnet) ++g.inVehSeated;
+        }
         // S18/S19: armed & police NPCs — sync held weapon (NODE_WEAPON) and firing (EVENT_SHOOT).
-        if (g_cfg.npcCombatSync && !dead) {
+        if (!dead) {
             uint64_t w = currentWeapon(m.ref);
             if (w != m.sentWeapon) {
                 m.sentWeapon = w;

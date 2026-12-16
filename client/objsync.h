@@ -45,7 +45,7 @@ inline void reset() {
 
 inline void hello() {
     reset();
-    if (g_cfg.objectSync) sendBlob(KIND_HELLO_OBJECTS, {});
+    sendBlob(KIND_HELLO_OBJECTS, {});
 }
 
 inline bool onBlob(uint8_t kind, const std::vector<uint8_t>& b) {
