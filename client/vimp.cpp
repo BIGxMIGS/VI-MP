@@ -36,6 +36,7 @@
 #include "interp.h"
 #include "blend.h"
 #include "crouch.h"
+#include "gait.h"
 #include "netlost.h"
 #include "roster.h"
 #include "gamehud.h"
@@ -218,6 +219,10 @@ struct Settings {
     int duckDetect = 3;                      // duck_detect: how we tell we crouch: 3 head (default, crouch.h), 0 ducking (IS_PED_DUCKING), 1 crouch, 2 height
     float duckDropM = 0.28f;                 // duck_drop_m: duck_detect=head, crouched with the head this far below standing
     bool bodyPointsAll = true;               // body_points_all: every attach point is shown on a copy (0: the 7 the scripts show)
+    bool inputGait = true;                   // input_gait: the sprint button and the speed raise the gait we send (gait.h)
+    bool vaultDetect = true;                 // vault_detect: IS_PED_VAULTING counts as climbing (a wall jumped over)
+    bool runHorizon = true;                  // run_horizon: a running copy's go-straight order looks 3 s ahead (gait.h)
+    bool climbFollow = true;                 // climb_follow: a climbing copy is put at its pose every frame while it lasts
     bool crouchProbe = true;                 // crouch_probe: config flags that change on foot go to the log (nothing changed)
     float duckHeight = 0.70f;                // duck_height: duck_detect=height, crouched below this height above the ground
     bool meleeSync = true;                   // melee_sync: a remote's punches are played (TASK_COMBAT_PED: real AI); 0 off
@@ -956,7 +961,7 @@ void loadSettings() {
         g_cfg.duckSync = iniString("duck_sync", "1") == "1";
         g_cfg.duckMoving = iniString("duck_moving", "0") == "slide";  // on by default now (a crouched sender's copy ducks)
         (void)all;
-        g_cfg.climbSync = iniString("climb_sync", all ? "1" : "0") == "1";
+        g_cfg.climbSync = iniString("climb_sync", "1") == "1";  // on by default after 0.3.3-beta.7
     }
     // On by default since 0.2.7-beta.5 (punches were not shown at all), with copy_hit_guard: the copy's own blows
     // take nothing from us, only its player's real hits (HURT) do.
@@ -1074,6 +1079,10 @@ void loadSettings() {
         std::string dd = iniString("duck_detect", "head");
         g_cfg.duckDetect = dd == "crouch" || dd == "1" ? 1 : dd == "height" || dd == "2" ? 2 : dd == "ducking" || dd == "0" ? 0 : 3;
         g_cfg.crouchProbe = iniString("crouch_probe", "1") != "0";
+        g_cfg.inputGait = iniString("input_gait", "1") != "0";
+        g_cfg.vaultDetect = iniString("vault_detect", "1") != "0";
+        g_cfg.runHorizon = iniString("run_horizon", "1") != "0";
+        g_cfg.climbFollow = iniString("climb_follow", "1") != "0";
         g_cfg.bodyPointsAll = iniString("body_points_all", "1") != "0";
         g_cfg.duckDropM = std::clamp(static_cast<float>(std::atof(iniString("duck_drop_m", "0.28").c_str())), 0.10f, 0.80f);
         g_cfg.duckHeight = static_cast<float>(std::atof(iniString("duck_height", "0.70").c_str()));
@@ -3375,7 +3384,9 @@ bool keepStraight(Remote& rm, const float cur[3], float tx, float ty, float mbr,
         float ox = rm.psTarget[0] - cur[0], oy = rm.psTarget[1] - cur[1];
         float along = ox * rm.psDir[0] + oy * rm.psDir[1];
         float lateral = std::fabs(ox * rm.psDir[1] - oy * rm.psDir[0]);
-        renew = cosA < 0.9397f || along < 4.0f || lateral > 1.5f;  // 20 deg; past half of the 8 m horizon
+        // 20 deg; less than renewWhenLeft of the horizon left (run_horizon: 40 % of it, else 4 m)
+        float sp = ENTITY::GET_ENTITY_SPEED(rm.ped);
+        renew = cosA < 0.9397f || along < gait::renewWhenLeft(gait::horizon(sp, g_cfg.runHorizon), g_cfg.runHorizon) || lateral > 1.5f;
     }
     if (!renew && mbr > 0.2f && now - rm.psAt > 600 && ENTITY::GET_ENTITY_SPEED(rm.ped) < 0.3f) {
         renew = true;
@@ -3519,6 +3530,7 @@ uint8_t stateFlags(Ped me) {
     if (PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) f |= F_VEHICLE;
     if (PED::IS_PED_SWIMMING(me)) f |= F_SWIM;
     if (PED::IS_PED_CLIMBING(me)) f |= F_CLIMB;
+    if (g_cfg.vaultDetect && PED::IS_PED_VAULTING(me)) f |= F_CLIMB;  // a wall jumped over: the copy climbs it too
     return f;
 }
 
@@ -3629,6 +3641,38 @@ uint8_t duckWatch(Ped me, uint8_t f, uint64_t now) {
         lastDrop = drop;
     }
     return f;
+}
+
+// The buttons that tell how we move (gait.h): INPUT_SPRINT, INPUT_JUMP and INPUT_DUCK (the joaat of V's names, as
+// INPUT_VEH_EXIT already answers in this build). Their changes go to the log ("input: ..."), 120 lines at most, so a
+// game shows whether this build answers them; the sprint button and the speed raise the gait we send (input_gait).
+bool guardedControl(Hash action, bool& out) {
+    __try {
+        out = PAD::IS_CONTROL_PRESSED(0, action) != 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+uint8_t inputGait(uint8_t f, float speed, uint64_t now) {
+    static const Hash kSprint = static_cast<Hash>(joaatName("INPUT_SPRINT")), kJump = static_cast<Hash>(joaatName("INPUT_JUMP")),
+                      kDuck = static_cast<Hash>(joaatName("INPUT_DUCK"));
+    static bool broken = false;
+    static int lines = 0, last = -1;
+    bool sprint = false, jump = false, duck = false;
+    if (!broken && !(guardedControl(kSprint, sprint) && guardedControl(kJump, jump) && guardedControl(kDuck, duck))) {
+        broken = true;
+        logf("input: IS_CONTROL_PRESSED failed (guarded): the buttons are not read");
+    }
+    int bits = (sprint ? 1 : 0) | (jump ? 2 : 0) | (duck ? 4 : 0);
+    if (bits != last && lines < 120) {
+        ++lines;
+        logf("input: sprint %d jump %d duck %d, at %.1f m/s, the game says %s%s", (int)sprint, (int)jump, (int)duck, speed,
+             flagText(f).c_str(), lines == 120 ? " (last input line)" : "");
+    }
+    last = bits;
+    (void)now;
+    if (f & (F_VEHICLE | F_SWIM | F_CLIMB | F_FALL)) return f;
+    uint8_t g = gait::fromInput(f & GAIT_MASK, speed, sprint, g_cfg.inputGait);
+    return static_cast<uint8_t>((f & ~GAIT_MASK) | g);
 }
 
 // Models the game would not make this session: spawnPed holds the script up to 300 frames
@@ -5320,7 +5364,8 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     // walk_order=straight: the blend ratio for the speed the copy must make, a little more while behind (v + 0.6 x the
     // gap along the way, at most 1.4 v + 1), worked out every frame: given with each order and held between them.
     float spNow = std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]);
-    float straightMbr = mbrForSpeed(std::fmin(spNow + 0.6f * std::fmax(o.behind, 0.0f), 1.4f * spNow + 1.0f));
+    float straightMbr = gait::pace(mbrForSpeed(std::fmin(spNow + 0.6f * std::fmax(o.behind, 0.0f), 1.4f * spNow + 1.0f)),
+                                   g_cfg.inputGait ? static_cast<uint8_t>(p.flags & GAIT_MASK) : 0);
     if (o.task && !aimHolds) {
         // blend_as=speed: give the walk order the speed itself (m/s, a little more while behind), in case
         // this build reads that argument as a speed; gait (default): 1 walk, 2 run, 3 sprint as in GTA V.
@@ -5335,7 +5380,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             // 2 s of the speed), at a blend ratio from the speed it must make, a little more while behind (v + 0.6 x the
             // gap along the way, at most 1.4 v + 1). A new order only when it changes something (keepStraight).
             float gx = o.goal[0] - curA[0], gy = o.goal[1] - curA[1], gl = std::sqrt(gx * gx + gy * gy);
-            float horizon = std::fmax(8.0f, 2.0f * sp);
+            float horizon = gait::horizon(sp, g_cfg.runHorizon);
             float tx = o.goal[0], ty = o.goal[1];
             if (gl > 0.1f) { tx = curA[0] + gx / gl * horizon; ty = curA[1] + gy / gl * horizon; }
             float mbr = straightMbr;
@@ -8200,6 +8245,7 @@ void tickBody() {
         std::memcpy(g_sentPos[g_sentPosN].pos, p.pos, sizeof p.pos);
         g_sentPosN++;
         p.flags = duckWatch(me, stateFlags(me), now);
+        p.flags = inputGait(p.flags, std::hypot(p.vel[0], p.vel[1]), now);
         // The jump: IS_PED_JUMPING or rising fast on foot (jump_vz); the motion node goes from here too.
         bool jumped = false;
         p.flags = ourMotion(me, p.flags, p.vel[2], now, jumped);
