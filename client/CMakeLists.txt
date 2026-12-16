@@ -158,6 +158,16 @@ set_target_properties(vimp PROPERTIES SUFFIX ".asi")
 vimp_use_js(vimp)
 vimp_use_cs(vimp)
 
+# vimp_stream.dll: the server's streamed files (stream/ folders of resources), for the game layer's mods folder, which
+# loads it before the game reads its first file (vimp_stream.cpp). VISE's vise-vfs Layer 2, MIT: third_party/vise_vfs.
+set(VISE_VFS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/vise_vfs")
+add_library(vimp_stream SHARED vimp_stream.cpp "${VISE_VFS_DIR}/stream_hook.cpp" "${VISE_VFS_DIR}/hook_memory.cpp"
+            "${VISE_VFS_DIR}/thread_suspend.cpp")
+target_include_directories(vimp_stream PRIVATE "${VISE_VFS_DIR}" "${VISE_VFS_DIR}/include")
+target_compile_definitions(vimp_stream PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_features(vimp_stream PRIVATE cxx_std_20)
+target_compile_options(vimp_stream PRIVATE /W4 /permissive- /EHsc /utf-8)
+
 # wire_test: the C++ protocol (wire.h) against a real vimp-server, no game (see wire_test.cpp).
 add_executable(wire_test wire_test.cpp)
 target_link_libraries(wire_test PRIVATE ws2_32)

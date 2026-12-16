@@ -189,6 +189,12 @@ impl Ctx {
         self.find("asi", &[d.join("vimp.asi"), d.join("mods").join("vimp.asi"), d.join(r"..\..\build\client\Release\vimp.asi")])
     }
 
+    /// vimp_stream.dll (a server's streamed files, client/vimp_stream.cpp): beside vimp.exe, or the repo's build.
+    fn stream_dll(&self) -> Option<PathBuf> {
+        let d = exe_dir();
+        self.find("stream_dll", &[d.join("vimp_stream.dll"), d.join(r"..\..\build\client\Release\vimp_stream.dll")])
+    }
+
     fn vicehook(&self) -> Option<PathBuf> {
         let d = exe_dir();
         self.find(
@@ -307,9 +313,16 @@ fn client_targets(ctx: &Ctx, rt: &Runtime) -> Vec<(&'static str, Option<PathBuf>
         client_files(ctx).into_iter().map(|(name, src)| (name, src, rt.mods.join(name))).collect();
     if rt.loader {
         v.push((LOADER, ctx.loader(), loader_path(rt)));
+    } else if let Some(src) = ctx.stream_dll() {
+        // A layer whose mods folder loads DLLs as the game starts (larp and its forks): servers' streamed files.
+        // Only when there is one to copy: a build without it plays as before, without streamed files.
+        v.push((STREAM_DLL, Some(src), rt.mods.join(STREAM_DLL)));
     }
     v
 }
+
+/// The DLL that gives the game a server's streamed files (client/vimp_stream.cpp), in the layer's mods.
+const STREAM_DLL: &str = "vimp_stream.dll";
 
 /// What the client in the layer's mods looks like, without changing anything: one word per file for people
 /// (`ready`, `missing`, `other version`, `not from this release`, `installed`), and whether Connect can fix.
@@ -438,7 +451,7 @@ fn client_wants(ctx: &Ctx, rt: &Runtime, guard: &modguard::Guard) -> Vec<modguar
         .into_iter()
         .map(|(name, _, dst)| {
             let existing_is_ours = match name {
-                "vimp.asi" => true,
+                "vimp.asi" | STREAM_DLL => true,
                 LOADER => is_our_loader(&dst),
                 _ => old_install,
             };
@@ -599,7 +612,7 @@ fn cmd_remove(ctx: &Ctx, a: &mut Args) -> ExitCode {
         }
         Err(e) => return fail(e),
     };
-    let mut files: Vec<PathBuf> = ["ViceHook.dll", "vimp.asi", "vimp.ini"].iter().map(|f| rt.mods.join(f)).collect();
+    let mut files: Vec<PathBuf> = ["ViceHook.dll", "vimp.asi", "vimp.ini", STREAM_DLL].iter().map(|f| rt.mods.join(f)).collect();
     files.retain(|f| !restored.contains(f));
     // The loader only if it is ours (another mod may have put an xinput1_4.dll there).
     if is_our_loader(&loader_path(&rt)) {

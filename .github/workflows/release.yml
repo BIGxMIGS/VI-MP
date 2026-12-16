@@ -144,7 +144,7 @@ jobs:
         run: |
           cmake -S client -B build/client -A x64 "-DVICEHOOK_DIR=$env:VICEHOOK_DIR" -DVIMP_JS=ON -DVIMP_CSHARP=ON
           if ($LASTEXITCODE) { throw 'vimp.asi configure failed' }
-          cmake --build build/client --config Release --target vimp
+          cmake --build build/client --config Release --target vimp vimp_stream
           if ($LASTEXITCODE) { throw 'vimp.asi build failed' }
           if (-not (Test-Path build/client/Release/cs/CitizenFX.Core.Client.dll)) { throw 'the client C# API was not built' }
           dotnet build dotnet/CitizenFX.Core.Server -c Release -nologo -v q -o target/release/cs
@@ -161,7 +161,7 @@ jobs:
         run: |
           $files = @(
             'target/release/vimp.exe', 'target/release/vimp-server.exe', 'target/release/vimp-bot.exe',
-            'build/client/Release/vimp.asi',
+            'build/client/Release/vimp.asi', 'build/client/Release/vimp_stream.dll',
             "$env:VICEHOOK_DIR/build/Release/ViceHook.dll", "$env:VICEHOOK_DIR/build/Release/xinput1_4.dll"
           )
           $files | ForEach-Object { if (-not (Test-Path $_)) { throw "missing: $_" } }

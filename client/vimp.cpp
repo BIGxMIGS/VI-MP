@@ -8332,7 +8332,32 @@ void personalStep(Ped me, uint64_t now) {
 
 void tickBody();
 // A pass of ours over 500 ms: the game stood still for it (a copy being made waits up to 300 ticks).
+// vimp_stream.dll (the server's streamed files, vimp_stream.cpp), when the launcher put it in the mods folder: what
+// loads after the game started is bound on the game's thread, from here. Its state goes to our log when it changes.
+void streamTick() {
+    using SyncFn = int (*)();
+    using StatusFn = const char* (*)();
+    static SyncFn sync = nullptr;
+    static StatusFn status = nullptr;
+    static int looked = 0, last = 0;
+    if (!sync) {
+        if (looked++ % 300) return;  // once every 300 frames until it is there (it never is without streamed files)
+        HMODULE m = GetModuleHandleA("vimp_stream.dll");
+        if (!m) return;
+        sync = reinterpret_cast<SyncFn>(GetProcAddress(m, "vimp_stream_sync"));
+        status = reinterpret_cast<StatusFn>(GetProcAddress(m, "vimp_stream_status"));
+        if (!sync) return;
+    }
+    const int s = sync();
+    if (s != last) {
+        last = s;
+        logf("stream: %s (%s)", s == 2 ? "on" : s == 1 ? "waiting for the game" : s < 0 ? "off" : "no streamed files",
+             status ? status() : "");
+    }
+}
+
 void tick() {
+    streamTick();
     uint64_t t0 = nowMs();
     static uint64_t lastStart = 0;
     g_passGap = lastStart ? t0 - lastStart : 0;
