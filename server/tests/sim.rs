@@ -3222,7 +3222,7 @@ fn people_are_shared_after_hello_npcs_within_their_own_limit() {
         core.step(100);
         let answer = items(&mut core, addr(1))
             .into_iter()
-            .any(|i| matches!(i, Item::Blob { kind: blob::KIND_HELLO_NPCS, ref data, .. } if data == &vec![3u8, blob::NPCS_DAMAGE]));
+            .any(|i| matches!(i, Item::Blob { kind: blob::KIND_HELLO_NPCS, ref data, .. } if data == &vec![3u8, blob::NPCS_HANDOVER | blob::NPCS_DAMAGE]));
         assert_eq!(answer, on, "answered with the limit only when vimp_npc_sync is on");
         // Five people and a vehicle: three people (the limit) and the vehicle.
         for l in 0..5u16 {
@@ -3790,7 +3790,6 @@ fn a_big_download_is_paced_and_does_not_hold_back_nodes() {
 fn broken_world_objects_persist_for_late_joiners() {
     use vimp_proto::blob;
     let mut w = World::new(Conditions::PERFECT, 41);
-    w.core.cfg.object_sync = true;
     let a = w.add("Ana");
     w.run(400, |w| w.walk(a, at(10.0)));
     w.cl[a].send_blob(blob::KIND_HELLO_OBJECTS, &[]);
@@ -3825,7 +3824,6 @@ fn broken_world_objects_persist_for_late_joiners() {
 fn npc_handover_preserves_entity_when_owner_releases() {
     use vimp_proto::{blob, ENTITY_PED};
     let mut w = World::new(Conditions::PERFECT, 42);
-    w.core.cfg.npc_handover = true;
     let a = w.add("Ana");
     let b = w.add("Bea");
     w.run(400, |w| {
@@ -3864,10 +3862,6 @@ fn npc_handover_preserves_entity_when_owner_releases() {
 fn traffic_and_crime_sync_end_to_end() {
     use vimp_proto::blob;
     let mut w = World::new(Conditions::PERFECT, 43);
-    w.core.cfg.traffic_sync = true;
-    w.core.cfg.parked_sync = true;
-    w.core.cfg.traffic_handover = true;
-    w.core.cfg.crime_sync = true;
     let a = w.add("Ana");
     w.run(400, |w| w.walk(a, at(0.0)));
     w.cl[a].send_blob(blob::KIND_HELLO_TRAFFIC, &[]);
@@ -3896,8 +3890,6 @@ fn traffic_and_crime_sync_end_to_end() {
 fn soak_one_hour_keeps_counters_bounded() {
     use vimp_proto::blob;
     let mut w = World::new(Conditions::PERFECT, 44);
-    w.core.cfg.object_sync = true;
-    w.core.cfg.crime_sync = true;
     let a = w.add("Ana");
     let b = w.add("Bea");
     w.run(400, |w| {
@@ -3946,7 +3938,6 @@ fn soak_one_hour_keeps_counters_bounded() {
 fn npc_silent_handover_removes_when_no_one_reports() {
     use vimp_proto::{blob, ENTITY_PED};
     let mut w = World::new(Conditions::PERFECT, 45);
-    w.core.cfg.npc_handover = true;
     let a = w.add("Ana");
     let b = w.add("Bea");
     w.run(400, |w| {
@@ -3982,8 +3973,6 @@ fn npc_silent_handover_removes_when_no_one_reports() {
 fn traffic_claims_expand_vehicle_quota() {
     use vimp_proto::{blob, ENTITY_VEHICLE};
     let mut w = World::new(Conditions::PERFECT, 46);
-    w.core.cfg.traffic_sync = true;
-    w.core.cfg.parked_sync = true;
     let a = w.add("Ana");
     w.run(400, |w| w.walk(a, at(0.0)));
     w.cl[a].send_blob(blob::KIND_HELLO_TRAFFIC, &[]);
