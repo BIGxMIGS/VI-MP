@@ -241,7 +241,8 @@ copy it while the server is stopped (or keep `vimp.db-wal` with it).
 own keys. Every write is kept at once (`FlushResourceKvp` does nothing).
 
 **SQL through oxmysql.** FiveM's economy, garage and inventory resources (ESX, QBCore, ox) use MySQL through
-oxmysql. VI:MP has no MySQL: its `oxmysql` resource answers the same calls from SQLite, so they run unchanged:
+oxmysql. VI:MP has no MySQL of its own: its `oxmysql` resource answers the same calls from SQLite, so they run
+unchanged (for a MariaDB or MySQL server, see below):
 
 ```lua
 -- fxmanifest.lua: server_scripts { '@oxmysql/lib/MySQL.lua', 'server.lua' }
@@ -269,6 +270,28 @@ MySQL.update('UPDATE users SET money = ? WHERE id = ?', { money + 50, id }, func
 VI:MP's own names, without oxmysql: `VimpDbQuery(sql, params)` (rows, then the column names; or
 `{ affectedRows, insertId }`; an error raises) and `VimpDbTransaction({ { sql, params }, ... })` (true, or false and
 why).
+
+**MariaDB or MySQL.** To keep what resources save through oxmysql in a database server instead, run FiveM's own
+oxmysql in place of VI:MP's:
+
+1. Replace the folder `resources/oxmysql` with a [release of oxmysql](https://github.com/overextended/oxmysql/releases)
+   (the release zip, which has `dist/build.js`, not the source code).
+2. In `server.cfg`, before the resources that use it:
+
+   ```
+   set vimp_js 1
+   set mysql_connection_string "mysql://user:password@127.0.0.1:3306/database"
+   ensure oxmysql
+   ```
+
+3. oxmysql is JavaScript, so it needs Node.js: [JAVASCRIPT.md](JAVASCRIPT.md) says where it comes from.
+
+- `set`, never `setr`: `setr` sends the value to every player. Keep `server.cfg` private, as it holds the password.
+- `[oxmysql] Database server connection established!` in the console says it works. The line
+  `database: vimp.db (SQLite; ...)` still shows: server KVP, `VimpDbQuery` and `VimpDbTransaction` stay in SQLite.
+- SQL reaches the database as written, so triggers, stored procedures and `FOR UPDATE` work. Nothing is copied over
+  from `vimp.db`.
+- Tried with oxmysql 2.6.0 and MariaDB 11.8. That version has no `MySQL.startTransaction`.
 
 **Files.** `SaveResourceFile(resource, 'data/x.json', text, length)` writes inside that resource's folder only (no
 `..`, no full paths), making the folders on the way. With `vimp_autoreload 1` a resource that saves into its own
