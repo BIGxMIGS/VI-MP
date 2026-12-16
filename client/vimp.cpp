@@ -65,6 +65,7 @@
 #include "speclists.h"
 #include "aim.h"
 #include "logup.h"
+#include "integrity.h"
 #include "crashlog.h"
 #include "pausecalc.h"
 #include "syncrates.h"
@@ -2935,6 +2936,10 @@ void onItem(const Item& it, uint64_t now) {
             }
             else if (logsend::onBlob(it.blobKind, now)) {
             }
+            else if (it.blobKind == integrity::KIND_HELLO_INTEGRITY) {
+                integrity::ask();
+                logf("integrity: this server checks its players' game files: the programs in mods and the modules loaded into the game are reported (names and SHA-256, no paths)");
+            }
             else if (npcsync::onBlob(it.blobKind, body)) {
             }
             else if (wsync::onBlob(it.blobKind, body, now)) {
@@ -3317,6 +3322,8 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             csync::hello();                      // KIND_HELLO_COMBAT: we report hits and take hurts
             drops::hello();                      // KIND_HELLO_DROPS: weapons on the ground
             logsend::hello();                    // KIND_HELLO_LOGS: we can send our log
+            integrity::stop();                   // until this server asks:
+            sendBlob(integrity::KIND_HELLO_INTEGRITY, {});  // we can say which program files the game has
             npcsync::hello();                    // KIND_HELLO_NPCS: we share the people near us
             wsync::reset();
             wsync::hello();                      // KIND_HELLO_WORLD: the server's clock and weather
@@ -8503,6 +8510,7 @@ void netDisconnect(uint64_t now) {
     scripts::reset();
     drops::reset();
     logsend::reset();
+    integrity::stop();
     ui::rosterReset();
     g_lostAt = now;
     if (g_cfg.connLostQuit) {
@@ -8998,6 +9006,14 @@ void tickBody() {
     csync::step(me, now);
     drops::step(me, now);
     logsend::step(now);
+    {
+        std::vector<uint8_t> report;
+        size_t files = 0;
+        if (integrity::take(report, files)) {
+            sendBlob(integrity::KIND_INTEGRITY, report);
+            logf("integrity: reported %zu file(s) to the server (%zu bytes)", files, report.size());
+        }
+    }
     // pad=: a minute in, whether the game asks XInput at all (if it reads pads another way, the filter does nothing).
     static uint64_t padsSince = 0;
     static bool padsSaid = false;
@@ -9222,6 +9238,7 @@ void scriptMain() {
             sendMsg(w);
         }
     }).detach();
+    integrity::start(g_self, &g_keepAlive);  // scans only once a server asks (HELLO_INTEGRITY)
     scriptRegister(g_self, spawnWorker);  // the test car, the scripts' cars and the remotes' copies, on a fiber of their own
     while (true) {
         tick();
