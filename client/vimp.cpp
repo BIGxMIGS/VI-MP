@@ -61,6 +61,7 @@
 #include "arm.h"
 #include "gear.h"
 #include "outfit.h"
+#include "bodyshape.h"
 #include "combat.h"
 #include "speclists.h"
 #include "aim.h"
@@ -5032,6 +5033,7 @@ void pushEvent(uint8_t event, const std::vector<uint8_t>& data, uint64_t now);
 namespace {
 
 #include "pendingguard.h"
+#include "pedbody.h"
 #include "boom.h"
 #include "worldsync.h"
 #include "vehsync.h"
@@ -8587,6 +8589,7 @@ void tickBody() {
     g_carMe = me;  // spawnWorker makes the car
     g_step = "scripts";
     scripts::tick();
+    pedbody::g_peds.step(now);
     native_prompts::tick();
     g_step = "voice";
     voiceFrame(me, now, nui::ingame() ? gameInFront() && !nui::keyboardTaken()
@@ -9049,6 +9052,16 @@ void scriptMain() {
             logf("outfit: a resource dressed us in %zu items: %s", l.size(), ok ? "asked" : why);
             return ok ? 1 : 0;
         };
+        env.setBodyShape = [](Entity ped, const std::vector<bodyshape::Control>& offsets, const std::string& resource) {
+            return pedbody::g_peds.setShape(ped.a, ped.b, offsets, resource, nowMs());
+        };
+        env.bodyShape = [](Entity ped, std::vector<bodyshape::Control>& offsets) { return pedbody::g_peds.shape(ped.a, ped.b, offsets); };
+        env.bodyControls = [](Entity ped, std::vector<bodyshape::Control>& own) { return pedbody::g_peds.controls(ped.a, ped.b, own); };
+        env.setBodyScale = [](Entity ped, float scale, const std::string& resource) {
+            return pedbody::g_peds.setScale(ped.a, ped.b, scale, resource);
+        };
+        env.resetBody = [](Entity ped) { return pedbody::g_peds.reset(ped.a, ped.b); };
+        env.bodyResourceStopped = [](const std::string& resource) { pedbody::g_peds.resourceStopped(resource); };
         env.setOutfitPiece = [](uint32_t hash, uint32_t variant, bool remove) -> const char* {
             if (!g_cfg.outfitEdit || !g_cfg.outfitPiece) return "disabled";
             return osync::changeLocalPiece(PLAYER::PLAYER_PED_ID(), hash, variant, remove);
@@ -9165,6 +9178,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         scriptUnregister(module);
         if (g_sock != INVALID_SOCKET) closesocket(g_sock);
         if (!reserved) gameHudRestore();
+        if (!reserved) pedbody::leave();  // the peds' own body values go back
         if (!reserved) pads::restore();  // unloaded while the game goes on: its imports point back at XInput
         if (!reserved) keyfilter::restore();  // and GetAsyncKeyState's at user32 (phone_key)
         if (!reserved) nui::shutdown();  // and the page window goes (ViceHook's reload: else two of each page)

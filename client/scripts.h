@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "types.h"
+#include "bodyshape.h"
 #include "resource_draw.h"
 
 namespace scripts {
@@ -64,6 +65,14 @@ struct Env {
     // GetPlayerOutfit: what the player's own ped wears as last read (outfitsync.h, once a second): the item's hash,
     // its variant and its category, each.
     std::vector<std::array<uint32_t, 3>> (*myOutfit)() = nullptr;
+    // SetPedBodyShape and the others (bodyshape.h, pedbody.h), on any ped: null when done, otherwise a reason. What a
+    // resource holds is put back when it stops (bodyResourceStopped).
+    const char* (*setBodyShape)(Entity ped, const std::vector<bodyshape::Control>& offsets, const std::string& resource) = nullptr;
+    bool (*bodyShape)(Entity ped, std::vector<bodyshape::Control>& offsets) = nullptr;
+    const char* (*bodyControls)(Entity ped, std::vector<bodyshape::Control>& own) = nullptr;
+    const char* (*setBodyScale)(Entity ped, float scale, const std::string& resource) = nullptr;
+    const char* (*resetBody)(Entity ped) = nullptr;
+    void (*bodyResourceStopped)(const std::string& resource) = nullptr;
     // The vimp.exe that shows resource pages (nui.h); empty: none.
     std::string nuiHost;
     // In-game pages: drawn in the game's window (nui_surface.h). On; false only in tests.

@@ -7,11 +7,11 @@ For server-side and client-side APIs, events, commands, and configuration, see [
 
 ## Overview
 
-VI:MP exposes **6,829** GTA VI game natives (build `1.0.2.1`) to client Lua scripts, plus **167** FiveM-compatible & VI:MP scripting API functions and **19** built-in events:
+VI:MP exposes **6,829** GTA VI game natives (build `1.0.2.1`) to client Lua scripts, plus **172** FiveM-compatible & VI:MP scripting API functions and **19** built-in events:
 
 | Category | Count | Notes |
 |---|---:|---|
-| CFX / VI:MP scripting API | 167 | Server, client, and shared framework functions (`prelude.lua` / `prelude_compat.lua`) |
+| CFX / VI:MP scripting API | 172 | Server, client, and shared framework functions (`prelude.lua` / `prelude_compat.lua`) |
 | Built-in events | 19 | Server & client lifecycle, player, combat, entity, and NUI events |
 | Confirmed GTA VI natives | 1,502 | Reviewed names exposed in FiveM PascalCase (`GET_ENTITY_COORDS` -> `GetEntityCoords`), including 1 named by VI:MP |
 | Guide-named GTA VI natives | 552 | Unreviewed community guide names (`_...` in NativeDB), also callable in PascalCase |
@@ -51,6 +51,11 @@ Where GTA VI differs from GTA V (async spawning, 64-bit model keys, inventory we
 | `SetPlayerModel` | Changes the local player's ped model in freeroam. |
 | `GetPlayerModelChangeState` | VI:MP extension: returns the status of the latest SetPlayerModel() request. |
 | `SetPlayerOutfit` | VI:MP extension: dresses the local player using GTA VI MetaPed item database hashes. |
+| `SetPedBodyShape` | VI:MP extension: holds a ped's body shape on this client, as offsets on its own values. |
+| `GetPedBodyShape` | VI:MP extension: the body offsets held on a ped. |
+| `GetPedBodyControls` | VI:MP extension: the body controls a ped has, with its own values. |
+| `SetPedBodyScale` | VI:MP extension: holds a ped's size on this client. |
+| `ResetPedBody` | VI:MP extension: gives a ped its own body shape and size back. |
 | `GetPlayerOutfit` | VI:MP extension: returns the MetaPed outfit items currently worn by the local player. |
 | `DeleteEntity` | Marks an entity as a mission entity and deletes it cleanly. |
 | `GetEntityModel` | Returns the full 64-bit model key of an entity. |

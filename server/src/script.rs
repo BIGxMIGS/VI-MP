@@ -2698,6 +2698,61 @@ mod tests {
         assert!(errs.lock().unwrap()[0].contains("kaboom"), "{:?}", errs.lock().unwrap());
     }
 
+    /// SetPedBodyShape and the others are there only when the client's host has them (`if SetPedBodyShape`), and hand
+    /// over what the host gives.
+    #[test]
+    fn client_ped_body_functions_follow_the_host() {
+        for has in [false, true] {
+            let lua = Lua::new();
+            let host = lua.create_table().unwrap();
+            host.set("resource_name", lua.create_function(|_, ()| Ok("body")).unwrap()).unwrap();
+            host.set("is_server", lua.create_function(|_, ()| Ok(false)).unwrap()).unwrap();
+            host.set("now", lua.create_function(|_, ()| Ok(0i64)).unwrap()).unwrap();
+            host.set("my_server_id", lua.create_function(|_, ()| Ok(1i64)).unwrap()).unwrap();
+            host.set("print", lua.create_function(|_, _: mlua::MultiValue| Ok(())).unwrap()).unwrap();
+            host.set("native", lua.create_function(|_, _: String| Ok(Value::Nil)).unwrap()).unwrap(); // no such native either
+            lua.globals().set("host", &host).unwrap();
+            lua.globals().set("has", has).unwrap();
+            lua.load(
+                r#"
+                if has then
+                    function host.set_ped_body_shape(ped, c) if ped ~= 7 then return false, 'no ped' end held = c return true end
+                    function host.get_ped_body_shape(ped) return held end
+                    function host.get_ped_body_controls(ped) if ped ~= 7 then return nil, 'no ped' end return { { id = '334633c1', value = 0.5 } } end
+                    function host.set_ped_body_scale(ped, s) scale = s return true end
+                    function host.reset_ped_body(ped) held, scale = nil, nil return true end
+                end
+                "#,
+            )
+            .exec()
+            .unwrap();
+            let empty = lua.create_table().unwrap();
+            lua.globals().set("__host", host).unwrap();
+            lua.globals().set("msgpack", &empty).unwrap();
+            lua.globals().set("json", &empty).unwrap();
+            lua.load(PRELUDE).exec().unwrap();
+            lua.load(
+                r#"
+                for _, f in ipairs({ 'SetPedBodyShape', 'GetPedBodyShape', 'GetPedBodyControls', 'SetPedBodyScale', 'ResetPedBody' }) do
+                    assert((_G[f] ~= nil) == has, f)
+                end
+                if not has then return end
+                assert(GetPedBodyShape(7) == nil)
+                assert(SetPedBodyShape(7, { ['334633c1'] = 0.4 }) == true and GetPedBodyShape(7)['334633c1'] == 0.4)
+                local ok, why = SetPedBodyShape(8, {})
+                assert(ok == false and why == 'no ped')
+                assert(GetPedBodyControls(7)[1].id == '334633c1')
+                ok, why = GetPedBodyControls(8)
+                assert(ok == nil and why == 'no ped')
+                assert(SetPedBodyScale(7, 1.04) == true and scale == 1.04)
+                assert(ResetPedBody(7) == true and GetPedBodyShape(7) == nil)
+                "#,
+            )
+            .exec()
+            .unwrap();
+        }
+    }
+
     #[test]
     fn joaat_matches_the_game() {
         assert_eq!(joaat("adder"), 0xB779A091);

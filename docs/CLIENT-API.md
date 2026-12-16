@@ -100,12 +100,43 @@ See [NATIVES.md](NATIVES.md) or browse all 6,829 entries interactively at **[vim
 | `SetPlayerOutfitItem(hash, variant?)` | unsigned 32-bit integers, variant defaults to zero | `ok: bool, reason?: string` | Experimental. Enable `outfit_edit=1` in the client's vimp.ini with outfit sync and body support enabled. Replaces one occupied non-body slot inferred from the item. Captures the current body and keeps unrelated item variants. True means the game accepted a build request. Check the appearance after streaming. Wait at least 1.5 seconds between requests. Disabled by default. |
 | `SetPlayerOutfit(items)` | `items: (int\|string)[]` (max **64** MetaPed item hashes) | `ok: bool, reason?: string` | **VI:MP extension:** dresses local ped in GTA VI MetaPed items (unlisted items come off) and syncs to others within 1–2 s. |
 | `GetPlayerOutfit()` | — | `{hash, variant, category}[]` | **VI:MP extension:** last read MetaPed items worn by local ped (updated 1 Hz). |
+| `SetPedBodyShape(ped, controls)` | any ped, `{ ['334633c1'] = 0.4, ... }` (ids as 1 to 8 hex digits, or numbers; at most **256**) | `ok: bool, reason?: string` | **VI:MP extension**, see [Body shape](#body-shape). |
+| `GetPedBodyShape(ped)` | any ped | `{ [id] = offset }` or `nil` | The offsets on the ped now; not those of controls it lacks or the game took back. |
+| `GetPedBodyControls(ped)` | any ped | `{ { id, value }, ... }` or `nil, reason` | The body controls this ped has, with its **own** values (without our offsets). |
+| `SetPedBodyScale(ped, scale)` | any ped, `1.0` = its own size | `ok: bool, reason?: string` | **VI:MP extension**, see [Body shape](#body-shape). |
+| `ResetPedBody(ped)` | any ped | `ok: bool, reason?: string` | Shape and size back to the ped's own. |
 | `DeleteEntity(e)` / `DeleteVehicle` / `DeletePed` / `DeleteObject` | `e: entity` | — | Marks entity as mission entity and deletes it by value. |
 | `GetEntityModel(e)` | `e: entity` | `integer` (**64-bit key**) | Returns full 64-bit GTA VI model key (raw native keeps 32 bits). |
 | `GetEntityModelNameHash(e)` | `e: entity` | `integer` (joaat, 32 bits) or `nil` | The joaat of the model's **name**, which the game keeps beside the 64-bit key (e.g. `GetHashKey('dinghy')`). Lets a script match a 64-bit key with a model name list. Read-only. |
 | `GetLoadedVehicleModels()` | — | `{ { key, nameHash, count }, ... }` | Every vehicle model in the game's vehicle pool now, once each: 64-bit `key`, name joaat `nameHash`, `count` vehicles using it. Read-only. |
 | `GetGroundZFor_3dCoord(x, y, z)` / `GetGroundZFor3dCoord` | `x, y, z` (**meters**, or `vector3`; `z` default `1000.0`) | `found: bool, groundZ: number` (**meters**) | Probes ground elevation below `(x, y, z)`. |
 | `GetVehiclePedIsIn(ped [, last])` | `ped: entity`, `last?: boolean` | `entity` (`0` if none) | Current vehicle or local player's last vehicle. |
+
+### Body shape
+
+`SetPedBodyShape` and `SetPedBodyScale` change the body of any ped this client has: the player's own or another
+player's copy. Only this client sees it, so a server sends each player's values to the others, and every client sets them.
+
+```lua
+local function wear(ped, shape, scale)
+    if not SetPedBodyShape then return end -- a client older than these functions
+    SetPedBodyShape(ped, shape)            -- { ['334633c1'] = 0.4 }: the neck 0.4 above this ped's own value
+    SetPedBodyScale(ped, scale)            -- 1.04: 4 % taller than it is
+end
+```
+
+- A value is an **offset on the ped's own value**; the result stays within -0.5 and 1.5. Which controls exist depends
+  on the model: ask `GetPedBodyControls`. One the ped lacks is skipped, and gets its offset if it comes later.
+- `SetPedBodyShape` replaces the whole set held on the ped; what is no longer in it goes back. `{}` gives everything back.
+- The size stays between 0.942 and 1.15 of a full-sized body. 0.942 is Lucia's own, so she cannot be made smaller.
+- The values are held each frame. A control the game's animation keeps moving (more than 45 times in 3 s) is left to the
+  game until another value is asked for.
+- They are let go when the ped is gone, and go back when the resource that set them last stops or the player leaves
+  the server. A new ped (`SetPlayerModel`, a player who comes back into range) needs them again.
+- The size of the head and the game's age control are not offered: they are missing from `GetPedBodyControls` and skipped.
+- Reasons: `no ped`, `not ready` (the ped's body is not there yet: try again), `none of the controls is on this ped`,
+  `bad value`, `bad control id`, `too many controls`, `too many peds` (128 held at once), `unsupported` (not the game
+  build VI:MP knows: nothing is read or written).
 
 ### Resource drawing
 
