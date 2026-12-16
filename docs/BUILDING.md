@@ -82,6 +82,11 @@ cargo test --release
   finds it (`cli/src/runtime.rs`, `finds_each_layout` and `names_each_build`), where the client places its files
   (`client/integrity_test.cpp`) and what the server makes of its report (`server/src/integrity.rs`, `BUILDS`). A
   new build gets a row in each.
+- **Starting each build** is tested too: `cli/tests/ports.rs` lays out a folder as each build's, with a small
+  program in the place of its own, and runs `vimp play` against it: the build is found and named, the client goes
+  where it loads mods from, its program runs with the game and the server, and the client comes out afterwards.
+  `tools\test-ports.ps1 <folder>...` does the same with the builds installed on a PC, and closes each game as
+  soon as the client is loaded in it.
 - Launcher translations: `node tools/i18n-check.mjs` ([TRANSLATING.md](TRANSLATING.md)).
 - Network changes are measured with `tools/netbench` ([NETBENCH.md](NETBENCH.md)).
 

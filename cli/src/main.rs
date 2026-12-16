@@ -431,7 +431,8 @@ fn mods_guard() -> modguard::Guard {
 /// The files `vimp play` puts in for this layer, each with whether what is there now under its name is ours.
 /// vimp.asi is always ours; ViceHook's loader is ours when it is ViceHook's (a foreign one is refused before
 /// anything); ViceHook.dll is ours when it came with a vimp.asi of an install the manifest does not list (an
-/// older VI:MP, or `vimp install`), else it is another mod's and is kept aside until the game ends.
+/// older VI:MP, or `vimp install`), else it is another mod's and is kept aside until the game ends. Another
+/// multiplayer client in the same mods (`modguard::OTHER_CLIENTS`) is kept aside too.
 fn client_wants(ctx: &Ctx, rt: &Runtime, guard: &modguard::Guard) -> Vec<modguard::Want> {
     let asi = rt.mods.join("vimp.asi");
     let old_install = asi.is_file() && !guard.records(&asi);
@@ -445,6 +446,8 @@ fn client_wants(ctx: &Ctx, rt: &Runtime, guard: &modguard::Guard) -> Vec<modguar
             };
             modguard::Want { dst, existing_is_ours }
         })
+        // Another multiplayer client in the same mods (AmericasM's americasm.asi): aside until the game ends.
+        .chain(modguard::aside_wants(&rt.mods))
         .collect()
 }
 

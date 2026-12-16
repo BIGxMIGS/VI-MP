@@ -17,11 +17,18 @@
 //! with an unchanged client) and nothing more; what players may do is still decided by the server's own checks
 //! (docs/SECURITY.md, "Modified clients").
 //!
+//! For now the server only writes what it would refuse to its log and puts nobody out (`PUTS_OUT`).
+//!
 //! This file has no clock and no network of its own but `fetch`, which `vimp-server` runs on a thread.
 
 use std::collections::HashMap;
 
 use vimp_proto::blob::{IntegrityFile, FILE_LOADED, FILE_SIGNED, FILE_UNREAD, PLACE_GAME, PLACE_MODS, PLACE_OTHER};
+
+/// Whether a player whose game is not taken is put out. Not for now: the check of 0.3.3 put out players whose game
+/// was clean (a layer's own files, another multiplayer's client beside ours), so until the game of every build is
+/// known to pass, the server only writes to its log what it would refuse (`integrity: ... would be refused`).
+pub const PUTS_OUT: bool = false;
 
 /// The client's own files, by the name they have in the game (lower case).
 pub const CLIENT_FILES: [&str; 3] = ["vimp.asi", "vicehook.dll", "xinput1_4.dll"];

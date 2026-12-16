@@ -342,6 +342,8 @@ struct Player {
     integrity_judged: bool,
     /// The log said once that this player is not put out for its files (it plays on the server's own machine).
     integrity_spared: bool,
+    /// What the log last said this player would be refused for.
+    integrity_said: Vec<String>,
     name: String,
     /// The name a script gave it to be shown by (SetPlayerDisplayName); None: `name`, what HELLO said.
     shown: Option<String>,
@@ -1087,13 +1089,14 @@ impl Core {
     /// Puts a player out for its game files, unless it plays on the server's own machine (its owner, testing).
     fn integrity_refuse(&mut self, id: u16, name: &str, problems: &[String]) {
         let Some(p) = self.players.get_mut(&id) else { return };
-        if p.addr.ip().is_loopback() {
-            if !p.integrity_spared {
-                p.integrity_spared = true;
-                self.log.push(format!(
-                    "integrity: {name} (id {id}) would be refused from another machine: {} (a player on the server's own machine is not put out)",
-                    problems.join("; ")
-                ));
+        // Nobody is put out for now (`integrity::PUTS_OUT`): 0.3.3 and 0.3.4-beta.1 put out players whose game
+        // was clean. The log says what would be refused, once for each different list.
+        if !integrity::PUTS_OUT || p.addr.ip().is_loopback() {
+            p.integrity_spared = true;
+            if p.integrity_said != problems {
+                p.integrity_said = problems.to_vec();
+                let why = if integrity::PUTS_OUT { "a player on the server's own machine is not put out" } else { "nobody is put out for their game files for now" };
+                self.log.push(format!("integrity: {name} (id {id}) would be refused: {} ({why})", problems.join("; ")));
             }
             return;
         }
@@ -2141,6 +2144,7 @@ impl Core {
                 integrity_report: None,
                 integrity_judged: false,
                 integrity_spared: false,
+                integrity_said: Vec::new(),
                 name: name.clone(),
                 shown: None,
                 last_seen: now,

@@ -451,6 +451,9 @@ It is always on; an older client or server takes no part.
   and not judged), a client file of a version that is no published release, a report without a
   loaded `mods\vimp.asi`, a report it cannot read, and whatever `vimp_blocked_files` names. When the release cannot
   be looked up (no network), the client's own files go unchecked and the rest is still checked.
+- **For now nobody is put out** (`PUTS_OUT` in `server/src/integrity.rs`): the server writes
+  `integrity: <player> would be refused: ...` to its log, once for each different list, and the player stays. What
+  follows is what it does when it puts players out.
 - A refused player is put out with REFUSE (see "Putting players out"); the text names the files. A client that
   says this server's version or a newer one and has sent no report 120 s after it joined is put out too. An older
   client, which a server lets in only when `vimp_min_client_version` was lowered, cannot report and is not asked.
