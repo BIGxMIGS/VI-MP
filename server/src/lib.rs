@@ -19,6 +19,7 @@ pub mod features;
 pub mod drops;
 pub mod http;
 pub mod ident;
+pub mod integrity;
 pub mod keys;
 pub mod luaval;
 pub mod manager;
@@ -199,6 +200,9 @@ pub struct Config {
     /// 0.2.9-beta.2) is older. The 12-13 test of 0.2.9-beta.1 had a player on 0.2.8 among betas, without their fixes.
     /// vimp-server sets it to its own version unless server.cfg says otherwise ("off": anyone); None here: anyone.
     pub min_client: Option<String>,
+    /// vimp_allowed_files / vimp_blocked_files: the game files this server takes besides VI:MP's own, and the ones it
+    /// never takes (integrity.rs). Both empty by default: only VI:MP's files in mods, nothing unsigned from elsewhere.
+    pub integrity: integrity::Lists,
     /// vimp_server_keys (on by default): a HELLO that ends with a per-server key is known by it, and a license
     /// linked to one comes in only with it (keys.rs, docs/SERVER-KEYS.md). Off: the key at the end is not read.
     pub server_keys: bool,
@@ -252,6 +256,7 @@ impl Default for Config {
             jacking: true,
             weapon_drops: true,
             client_logs: false,
+            integrity: integrity::Lists::default(),
             client_logs_dir: "client-logs".into(),
             client_log_max_mb: 50,
             client_logs_total_mb: 2000,
@@ -323,6 +328,17 @@ struct TickScratch {
 
 struct Player {
     addr: SocketAddr,
+    /// The version its HELLO said ("0.3.3-beta.2"); None: a client from before it said one.
+    client_version: Option<String>,
+    /// When it joined: a client of this server's version or newer owes a file report `integrity::REPORT_MS` later.
+    joined_at: u64,
+    /// It said HELLO_INTEGRITY.
+    integrity_hello: bool,
+    /// Its last file report (KIND_INTEGRITY), and whether it is judged yet (not while its release is looked up).
+    integrity_report: Option<Vec<blob::IntegrityFile>>,
+    integrity_judged: bool,
+    /// The log said once that this player is not put out for its files (it plays on the server's own machine).
+    integrity_spared: bool,
     name: String,
     /// The name a script gave it to be shown by (SetPlayerDisplayName); None: `name`, what HELLO said.
     shown: Option<String>,
@@ -700,6 +716,13 @@ pub struct Core {
     links: keys::Links,
     /// What HELLO_KEYS will tell a game that is joining, by its address (sent after WELCOME).
     key_states: HashMap<SocketAddr, u8>,
+    /// The client version of a HELLO, until its player is in (`enter`).
+    client_versions: HashMap<SocketAddr, String>,
+    /// What is known of the releases clients say they are, and since when (integrity.rs).
+    official: HashMap<String, (integrity::Official, u64)>,
+    /// Releases to look up, for the caller (`take_integrity_wants`), and the ones asked and not answered yet.
+    integrity_wants: Vec<String>,
+    integrity_asked: HashSet<String>,
     /// How many events each client may send.
     pub limits: ratelimit::EventLimits,
     /// MOVE / NODE / unauthenticated-reply limits (see `Config::flood`).
@@ -823,6 +846,10 @@ impl Core {
             bans: bans::Bans::default(),
             links: keys::Links::default(),
             key_states: HashMap::new(),
+            client_versions: HashMap::new(),
+            official: HashMap::new(),
+            integrity_wants: Vec::new(),
+            integrity_asked: HashSet::new(),
             limits: ratelimit::EventLimits::default(),
             flood: ratelimit::Flood::new(cfg_flood),
             scratch: TickScratch::default(),
@@ -978,6 +1005,117 @@ impl Core {
             r => ("kicked from the server", format!("Kicked: {r}")),
         };
         self.put_out(id, short, &full, &full)
+    }
+
+    /// Game files (integrity.rs): the releases to look up, for the caller to answer with `set_official`.
+    pub fn take_integrity_wants(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.integrity_wants)
+    }
+
+    /// What is known of release `version`: the reports that waited for it are judged.
+    pub fn set_official(&mut self, version: &str, official: integrity::Official) {
+        self.integrity_asked.remove(version);
+        if self.official.len() >= integrity::MAX_VERSIONS && !self.official.contains_key(version) {
+            let now = self.now;
+            self.official.retain(|_, (o, at)| now.saturating_sub(*at) < Self::official_ms(o));
+            if self.official.len() >= integrity::MAX_VERSIONS {
+                self.official.clear();
+            }
+        }
+        if let integrity::Official::Unknown(why) = &official {
+            self.log.push(format!("integrity: the files of VI:MP {version} could not be looked up: {why}"));
+        }
+        self.official.insert(version.to_string(), (official, self.now));
+        let waiting: Vec<u16> = self
+            .players
+            .iter()
+            .filter(|(_, p)| !p.integrity_judged && p.integrity_report.is_some() && p.client_version.as_deref() == Some(version))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in waiting {
+            self.integrity_judge(id);
+        }
+    }
+
+    fn official_ms(o: &integrity::Official) -> u64 {
+        match o {
+            integrity::Official::Known(_) => integrity::KNOWN_MS,
+            integrity::Official::NotARelease => integrity::NOT_A_RELEASE_MS,
+            integrity::Official::Unknown(_) => integrity::UNKNOWN_MS,
+        }
+    }
+
+    /// Judges a player's file report, or asks for its release first.
+    fn integrity_judge(&mut self, id: u16) {
+        let Some(p) = self.players.get(&id) else { return };
+        let Some(files) = p.integrity_report.as_ref() else { return };
+        let name = p.name.clone();
+        let version = p.client_version.clone().filter(|v| integrity::valid_version(v));
+        let official = match &version {
+            None => integrity::Official::NotARelease,
+            Some(v) => match self.official.get(v) {
+                Some((o, at)) if self.now.saturating_sub(*at) < Self::official_ms(o) => o.clone(),
+                _ => {
+                    // Asked once; a client cannot make the server ask for more releases than it remembers.
+                    if self.integrity_asked.len() >= integrity::MAX_VERSIONS {
+                        integrity::Official::Unknown("too many releases asked at once".into())
+                    } else {
+                        if self.integrity_asked.insert(v.clone()) {
+                            self.integrity_wants.push(v.clone());
+                        }
+                        return;
+                    }
+                }
+            },
+        };
+        let shown = version.as_deref().unwrap_or("of no version");
+        let verdict = integrity::judge(files, shown, &official, &self.cfg.integrity);
+        if let Some(p) = self.players.get_mut(&id) {
+            p.integrity_judged = true;
+        }
+        if verdict.ok() {
+            self.log.push(format!("integrity: {name} (id {id}) ok: {}", verdict.notes.join("; ")));
+        } else {
+            self.integrity_refuse(id, &name, &verdict.problems);
+        }
+    }
+
+    /// Puts a player out for its game files, unless it plays on the server's own machine (its owner, testing).
+    fn integrity_refuse(&mut self, id: u16, name: &str, problems: &[String]) {
+        let Some(p) = self.players.get_mut(&id) else { return };
+        if p.addr.ip().is_loopback() {
+            if !p.integrity_spared {
+                p.integrity_spared = true;
+                self.log.push(format!(
+                    "integrity: {name} (id {id}) would be refused from another machine: {} (a player on the server's own machine is not put out)",
+                    problems.join("; ")
+                ));
+            }
+            return;
+        }
+        self.log.push(format!("integrity: {name} (id {id}) refused: {}", problems.join("; ")));
+        let full = integrity::refusal(problems);
+        self.put_out(id, "Game files not allowed", &full, "game files not allowed");
+    }
+
+    /// A client of this server's version or newer that sent no file report in time is put out. An older one (let in
+    /// only when vimp_min_client_version was lowered) cannot send one.
+    fn integrity_step(&mut self, now: u64) {
+        let late: Vec<(u16, String)> = self
+            .players
+            .iter()
+            .filter(|(_, p)| p.integrity_report.is_none() && !p.integrity_spared && now.saturating_sub(p.joined_at) > integrity::REPORT_MS)
+            .filter(|(_, p)| {
+                p.client_version
+                    .as_deref()
+                    .and_then(|v| vimp_proto::version_cmp(v, env!("CARGO_PKG_VERSION")))
+                    .is_some_and(|o| o != std::cmp::Ordering::Less)
+            })
+            .map(|(&id, p)| (id, p.name.clone()))
+            .collect();
+        for (id, name) in late {
+            self.integrity_refuse(id, &name, &["the game sent no report of its files".to_string()]);
+        }
     }
 
     /// REFUSE to a player and drop it; `why` is for the log and playerDropped.
@@ -1467,6 +1605,13 @@ impl Core {
                     self.send(from, &Msg::Refuse { reason: why.into() });
                     return;
                 }
+                if self.client_versions.len() > 4096 {
+                    self.client_versions.clear();
+                }
+                match Msg::hello_client_version(b) {
+                    Some(v) => self.client_versions.insert(from, v),
+                    None => self.client_versions.remove(&from),
+                };
                 if let Some(need) = self.cfg.min_client.clone() {
                     let have = Msg::hello_client_version(b);
                     let older = match &have {
@@ -1985,6 +2130,12 @@ impl Core {
             id,
             Player {
                 addr: from,
+                client_version: self.client_versions.remove(&from),
+                joined_at: now,
+                integrity_hello: false,
+                integrity_report: None,
+                integrity_judged: false,
+                integrity_spared: false,
                 name: name.clone(),
                 shown: None,
                 last_seen: now,
@@ -2297,6 +2448,23 @@ impl Core {
                             self.blob_to(id, blob::KIND_HELLO_NET, &blob::hello_net(agreed, tok));
                         }
                     }
+                    blob::KIND_HELLO_INTEGRITY if !p.integrity_hello => {
+                        p.integrity_hello = true;
+                        self.blob_to(id, blob::KIND_HELLO_INTEGRITY, &[]);
+                    }
+                    blob::KIND_INTEGRITY if p.integrity_hello => match blob::read_integrity(&body) {
+                        Some(files) => {
+                            if p.integrity_report.as_ref() != Some(&files) {
+                                p.integrity_report = Some(files);
+                                p.integrity_judged = false;
+                                self.integrity_judge(id);
+                            }
+                        }
+                        None => {
+                            let name = p.name.clone();
+                            self.integrity_refuse(id, &name, &["its file report cannot be read".to_string()]);
+                        }
+                    },
                     blob::KIND_HELLO_OBJECTS if !p.objects && self.cfg.object_sync => {
                         p.objects = true;
                         self.blob_to(id, blob::KIND_HELLO_OBJECTS, &[]);
@@ -3484,6 +3652,7 @@ impl Core {
         }
         self.kicked.retain(|_, k| now < k.until);
         self.connecting_step(now);
+        self.integrity_step(now);
         if let Some((players, unauth)) = self.flood.report(now) {
             for (id, moves, nodes) in players {
                 let name = self.players.get(&id).map_or_else(|| "?".to_string(), |p| p.name.clone());
