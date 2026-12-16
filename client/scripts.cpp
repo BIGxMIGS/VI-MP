@@ -1812,7 +1812,7 @@ int h_entity_model(lua_State* L) {
 int h_entity_model_name_hash(lua_State* L) {
     Entity e = entityOf(luaL_checkinteger(L, 1));
     uint32_t h = (e.valid() && g_env.modelNameHash) ? g_env.modelNameHash(e) : 0;
-    if (h) lua_pushinteger(L, static_cast<lua_Integer>(h));
+    if (h) lua_pushinteger(L, static_cast<int32_t>(h));  // signed, as GetHashKey gives it
     else lua_pushnil(L);
     return 1;
 }
@@ -1825,7 +1825,7 @@ int h_loaded_vehicle_models(lua_State* L) {
         lua_createtable(L, 0, 3);
         lua_pushinteger(L, static_cast<lua_Integer>(m.key));
         lua_setfield(L, -2, "key");
-        lua_pushinteger(L, static_cast<lua_Integer>(m.nameHash));
+        lua_pushinteger(L, static_cast<int32_t>(m.nameHash));  // signed, as GetHashKey gives it
         lua_setfield(L, -2, "nameHash");
         lua_pushinteger(L, m.count);
         lua_setfield(L, -2, "count");
