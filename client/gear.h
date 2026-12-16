@@ -1,5 +1,5 @@
 // What a player carries and does with their hands, between games, with no game (gear_test.exe checks it); the game
-// side is gearsync.h. Three parts, each behind its own switch in vimp.ini, off by default until tested in game:
+// side is gearsync.h. Three parts, each behind its own switch in vimp.ini, on by default (=0 turns it off):
 //
 // - loadout_sync: every weapon a player carries, not only the one in hand. Their game reads the weapons in their
 //   inventory every 2 s and sends them in a LOADOUT node when the set changes; a copy is given the ones it lacks
@@ -50,6 +50,8 @@ constexpr uint64_t kBodyAfterMs = 1500;     // the body attach points are shown 
 // The attach points the game's scripts show on the story characters after a scene (0, 2, 3, 9, 10) and on armed
 // guards (7, 8, 9, 10): 0 is the hand, the others places on the body (gecko-vimp's BODY_POINTS).
 constexpr int kBodyPoints[7] = {0, 2, 3, 7, 8, 9, 10};
+// body_points_all=1 (default): every attach point this build has (the exe checks point < 18: 0x12), not only those 7.
+constexpr int kAttachPoints = 18;
 
 // What is compared and sent: sorted, no repeats, no zero, at most kMaxLoadout.
 inline std::vector<uint32_t> canonical(std::vector<uint32_t> v) {

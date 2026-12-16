@@ -43,6 +43,10 @@ pub struct Client {
     pub blobs: Vec<(u8, Vec<u8>)>,
     /// The server hands vehicles over and checks seats (it answered HELLO_VEHICLES).
     pub vehicles: bool,
+    /// The server answered HELLO_GLOBAL_BLIPS.
+    pub global_blips: bool,
+    /// Unreliable position chunks received for global player blips.
+    pub global_blip_packets: Vec<Msg>,
     /// Vehicles the server handed to me (or kept with me): net -> epoch. Their MOVEs carry the epoch.
     pub driving: BTreeMap<u16, u16>,
     /// Every vehicle's owner as the server last said: net -> (owner, epoch).
@@ -101,6 +105,8 @@ impl Client {
             events: Vec::new(),
             blobs: Vec::new(),
             vehicles: false,
+            global_blips: false,
+            global_blip_packets: Vec::new(),
             driving: BTreeMap::new(),
             owners: BTreeMap::new(),
             seats: BTreeMap::new(),
@@ -249,6 +255,7 @@ impl Client {
                     }
                 }
             }
+            m @ Msg::GlobalBlips { .. } => self.global_blip_packets.push(m),
             _ => {}
         }
     }
@@ -286,6 +293,9 @@ impl Client {
                         }
                         _ => {
                             self.latent |= kind == blob::KIND_HELLO_LATENT;
+                            if kind == blob::KIND_HELLO_GLOBAL_BLIPS {
+                                self.global_blips = true;
+                            }
                             if kind == blob::KIND_HELLO_NET {
                                 if let Some((flags, tok)) = blob::read_hello_net(&body) {
                                     self.net_caps = flags & self.net_want;

@@ -9,6 +9,7 @@
 //! | larp    | `bin\larp.exe`                 | `LARP_*`   | `<folder>\mods` (larp loads it; an older larp     |
 //! |         |                                |            | without its own loader gets ViceHook's loader)    |
 //! | victory | `victory.exe`, `bin\`, `target\release\` | `VICTORY_*` | none of its own: ViceHook's loader beside the program, `mods` by it |
+//! | bogdy   | `victory-amd.exe`, `bogdy.exe` | `BOGDY_*`  | `<folder>\mods` (loads its own; else ViceHook's loader) |
 //! | darner  | `bin\darner.exe`               | `DARNER_*` | `%DARNER_HOME%\mods`, else `%LOCALAPPDATA%\darner\mods` |
 //! | custom  | a command line (`runtime_command`) | -      | `runtime_mods`                                    |
 //!
@@ -17,14 +18,17 @@
 //! beside it, saves, settings.ini and caches where its launcher puts them (`paths.dataDir` / `cacheDir` in
 //! `%APPDATA%\app.skuza.vodka\launcher-config.json`, by default that folder's `data` and `cache`), else in
 //! `%LOCALAPPDATA%\larp` (`vodka.exe config`).
+//! VIctory Bogdy (`ByBogdy/victory-bogdy`, `victory-amd.exe` / `bogdy.exe`) has its own `mods` loader
+//! (`BOGDY_NO_MODS`), `BOGDY_*` variables, `game-folder.txt` (or `%LOCALAPPDATA%\VIctoryBogdy\launcher\config.json`),
+//! and saves/caches under `%LOCALAPPDATA%\VIctoryBogdy\` (`data` and `bogdy-cache`, or `<folder>\data` / `cache`).
 //! Other forks that renamed the program (minixs, ...) are found by what is inside it: a program that reads
-//! `LARP_DATA_DIR` is larp, `DARNER_DATA_DIR` Darner, `VICTORY_DATA_DIR` VIctory (`family_by_signature`), so a
-//! new fork plays without a VI:MP release; the names above are only the quick way.
-//! All three programs start the game the same way: `<exe> run <game> --console series-x --execute`.
+//! `LARP_DATA_DIR` is larp, `DARNER_DATA_DIR` Darner, `BOGDY_DATA_DIR` VIctory Bogdy, `VICTORY_DATA_DIR` VIctory
+//! (`family_by_signature`), so a new fork plays without a VI:MP release; the names above are only the quick way.
+//! All programs start the game the same way: `<exe> run <game> --console series-x --execute`.
 //! Their networks only cut the game's own connections; vimp.asi's Winsock is the host's and goes out.
 //!
 //! config.ini: `larp` is the layer's folder (the key keeps its old name), `runtime` = auto (default) | larp |
-//! victory | darner | custom; for custom, `runtime_command` (`{game}` stands for the game exe) and `runtime_mods`.
+//! victory | bogdy | darner | custom; for custom, `runtime_command` (`{game}` stands for the game exe) and `runtime_mods`.
 
 use std::path::{Path, PathBuf};
 
@@ -32,6 +36,7 @@ use std::path::{Path, PathBuf};
 pub enum Family {
     Larp,
     Victory,
+    Bogdy,
     Darner,
     Custom,
 }
@@ -41,6 +46,7 @@ impl Family {
         match self {
             Family::Larp => "larp",
             Family::Victory => "victory",
+            Family::Bogdy => "bogdy",
             Family::Darner => "darner",
             Family::Custom => "custom",
         }
@@ -52,19 +58,26 @@ impl Family {
             "" | "auto" => Ok(None),
             "larp" | "larpcity" | "cnf" | "larp-amd" | "gimzzy" => Ok(Some(Family::Larp)),
             "victory" | "raptor" | "victory-nvidia" | "vicious" => Ok(Some(Family::Victory)),
+            "bogdy" | "victory-bogdy" | "victory_bogdy" | "victory-amd" | "victory_amd" => Ok(Some(Family::Bogdy)),
             "darner" => Ok(Some(Family::Darner)),
             "custom" => Ok(Some(Family::Custom)),
-            o => Err(format!("runtime: {o} is not auto, larp, victory, darner or custom")),
+            o => Err(format!("runtime: {o} is not auto, larp, victory, bogdy, darner or custom")),
         }
     }
 
-    /// The program's file names (larp's forks that renamed it too).
-    fn exe_names(self) -> &'static [&'static str] {
+    /// The program's file names: those of every known build of the family ([`BUILDS`]).
+    fn exe_names(self) -> Vec<&'static str> {
+        BUILDS.iter().filter(|b| b.family == self).flat_map(|b| b.exes.iter().copied()).collect()
+    }
+
+    /// The family's name for people.
+    pub fn name(self) -> &'static str {
         match self {
-            Family::Larp => &["larp.exe", "vodka.exe", "minixs.exe"],
-            Family::Victory => &["victory.exe"],
-            Family::Darner => &["darner.exe"],
-            Family::Custom => &[],
+            Family::Larp => "larp",
+            Family::Victory => "VIctory",
+            Family::Bogdy => "VIctory Bogdy",
+            Family::Darner => "Darner",
+            Family::Custom => "a custom layer",
         }
     }
 
@@ -73,16 +86,59 @@ impl Family {
         match self {
             Family::Larp => "LARP_",
             Family::Victory => "VICTORY_",
+            Family::Bogdy => "BOGDY_",
             Family::Darner => "DARNER_",
             Family::Custom => "",
         }
     }
 
-    /// Whether it takes the folder of NVIDIA's DLSS files in `<prefix>DLSS_PATH` (larp and Darner, VIctory-NVIDIA's
-    /// names; VIctory forks such as Raptor find theirs themselves).
+    /// Whether it takes the folder of NVIDIA's DLSS files in `<prefix>DLSS_PATH` (larp, Darner and VIctory Bogdy;
+    /// upstream VIctory forks such as Raptor find theirs themselves).
     pub fn has_dlss_path(self) -> bool {
-        matches!(self, Family::Larp | Family::Darner)
+        matches!(self, Family::Larp | Family::Darner | Family::Bogdy)
     }
+}
+
+/// A known build ("port"): one row per build in [`BUILDS`]. A new port of a family VI:MP already knows is one row
+/// there and nothing else: the family says how it starts, where its mods and files go and which variables it
+/// reads. A port that is not in the table still plays when its program reads a family's `<PREFIX>DATA_DIR`
+/// ([`family_by_signature`]); the row only gives it its name and lets VI:MP find it by its file name.
+pub struct Build {
+    /// What people call it: "VODKA", "VIctory Raptor"...
+    pub name: &'static str,
+    pub family: Family,
+    /// Its program's file names, lower case. Empty for a port that kept its family's program name: it is then
+    /// told by its folder's name.
+    pub exes: &'static [&'static str],
+    /// Words in its folder's name (lower case): how a port that kept its family's program name is named, and
+    /// which folders the quick setup looks into on this PC.
+    pub words: &'static [&'static str],
+}
+
+/// Every build VI:MP knows by name. Ports that kept the program name of their family go before the family's own
+/// row (their folder name is what tells them apart).
+pub const BUILDS: &[Build] = &[
+    Build { name: "larp-amd", family: Family::Larp, exes: &[], words: &["larp-amd", "larp_amd"] },
+    Build { name: "GIMZZY", family: Family::Larp, exes: &[], words: &["gimzzy"] },
+    Build { name: "larp", family: Family::Larp, exes: &["larp.exe"], words: &["larp"] },
+    Build { name: "VODKA", family: Family::Larp, exes: &["vodka.exe"], words: &["vodka"] },
+    Build { name: "minixs", family: Family::Larp, exes: &["minixs.exe"], words: &["minixs"] },
+    Build { name: "VIctory Bogdy", family: Family::Bogdy, exes: &["victory-amd.exe", "bogdy.exe"], words: &["bogdy"] },
+    Build { name: "VIctory Raptor", family: Family::Victory, exes: &[], words: &["raptor"] },
+    Build { name: "VIcious Scarlett", family: Family::Victory, exes: &[], words: &["vicious"] },
+    Build { name: "VIctory", family: Family::Victory, exes: &["victory.exe"], words: &["victory"] },
+    Build { name: "Darner", family: Family::Darner, exes: &["darner.exe"], words: &["darner"] },
+];
+
+/// The known build a program of `family` in `root` is: a port named in the folder's name first (it kept the
+/// family's program name), else the one whose program it is.
+pub fn build_of(family: Family, exe: &Path, root: &Path) -> Option<&'static Build> {
+    let folder = root.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let program = exe.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let mine = || BUILDS.iter().filter(move |b| b.family == family);
+    mine()
+        .find(|b| b.exes.is_empty() && b.words.iter().any(|w| folder.contains(w)))
+        .or_else(|| mine().find(|b| b.exes.contains(&program.as_str())))
 }
 
 /// The layer VI:MP plays with.
@@ -101,9 +157,10 @@ pub struct Runtime {
     pub command: Option<String>,
 }
 
-/// The places a layer keeps its program: `bin\`, the folder itself, `target\release\`.
-fn places(dir: &Path) -> [PathBuf; 3] {
-    [dir.join("bin"), dir.to_path_buf(), dir.join("target").join("release")]
+/// The places a layer keeps its program: `bin\`, the folder itself, `target\release\`, `target\amd\`.
+fn places(dir: &Path) -> [PathBuf; 4] {
+    let target = dir.join("target");
+    [dir.join("bin"), dir.to_path_buf(), target.join("release"), target.join("amd")]
 }
 
 /// The program of `family` in `dir`, or in the usual places under it, by its known names.
@@ -141,20 +198,29 @@ fn candidates(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Which family a program is by what it reads: the data folder variable of each family (`LARP_DATA_DIR`...).
-/// larp first: it comes from VIctory and may still hold VIctory's names.
+/// larp first: it comes from VIctory and may still hold VIctory's names. Bogdy before VIctory for the same reason.
 pub fn family_by_signature(exe: &Path) -> Option<Family> {
     let Ok(bytes) = std::fs::read(exe) else { return None };
-    [Family::Larp, Family::Darner, Family::Victory].into_iter().find(|f| bytes_have(&bytes, &format!("{}DATA_DIR", f.prefix())))
+    [Family::Larp, Family::Darner, Family::Bogdy, Family::Victory]
+        .into_iter()
+        .find(|f| bytes_have(&bytes, &format!("{}DATA_DIR", f.prefix())))
 }
 
-/// The folder people mean for a program: the one above `bin` or `target\release`, else its own.
+/// A layer built from its source: `dir` or a folder above it is a Rust workspace or a git checkout (larp, VODKA as
+/// AmericasLauncher installs it, `<repo>\target\release\vodka.exe`). Newer larp builds refuse to keep game data
+/// anywhere inside that tree, so VI:MP's own data folder cannot be there.
+pub fn in_source_tree(dir: &Path) -> bool {
+    dir.ancestors().any(|d| d.join("Cargo.toml").is_file() || d.join(".git").exists())
+}
+
+/// The folder people mean for a program: the one above `bin` or `target\<profile>`, else its own.
 fn root_of(exe: &Path) -> PathBuf {
     let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let is = |p: &Path, n: &str| p.file_name().is_some_and(|f| f.eq_ignore_ascii_case(n));
     if is(&dir, "bin") {
         return dir.parent().map(Path::to_path_buf).unwrap_or(dir);
     }
-    if is(&dir, "release") && dir.parent().is_some_and(|t| is(t, "target")) {
+    if (is(&dir, "release") || is(&dir, "amd")) && dir.parent().is_some_and(|t| is(t, "target")) {
         return dir.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or(dir);
     }
     dir
@@ -163,19 +229,16 @@ fn root_of(exe: &Path) -> PathBuf {
 /// Which family a program is: by its file name, else by its signature.
 fn family_of_exe(exe: &Path) -> Option<Family> {
     let n = exe.file_name()?.to_string_lossy().to_ascii_lowercase();
-    [Family::Larp, Family::Victory, Family::Darner]
-        .into_iter()
-        .find(|f| f.exe_names().contains(&n.as_str()))
-        .or_else(|| family_by_signature(exe))
+    BUILDS.iter().find(|b| b.exes.contains(&n.as_str())).map(|b| b.family).or_else(|| family_by_signature(exe))
 }
 
 /// Finds the layer in `path` (its folder, or its program): the family asked for, else the first that is there
-/// (larp, then Darner, then VIctory).
+/// (larp, then Darner, then VIctory Bogdy, then VIctory).
 pub fn detect(path: &Path, want: Option<Family>) -> Result<(Family, PathBuf, PathBuf), String> {
     if path.is_file() {
         let f = family_of_exe(path).ok_or_else(|| format!(
-                "{} is not a game layer VI:MP knows: not larp (or a fork of it), VIctory or Darner (for another layer, \
-                 `vimp config runtime custom` with runtime_command and runtime_mods)",
+                "{} is not a game layer VI:MP knows: not larp (or a fork of it), VIctory, VIctory Bogdy or Darner \
+                 (for another layer, `vimp config runtime custom` with runtime_command and runtime_mods)",
                 path.display()
             ))?;
         if want.is_some_and(|w| w != f && w != Family::Custom) {
@@ -185,7 +248,7 @@ pub fn detect(path: &Path, want: Option<Family>) -> Result<(Family, PathBuf, Pat
     }
     let order: Vec<Family> = match want {
         Some(f) => vec![f],
-        None => vec![Family::Larp, Family::Darner, Family::Victory],
+        None => vec![Family::Larp, Family::Darner, Family::Bogdy, Family::Victory],
     };
     for &f in &order {
         if let Some(exe) = find_exe(path, f) {
@@ -203,8 +266,8 @@ pub fn detect(path: &Path, want: Option<Family>) -> Result<(Family, PathBuf, Pat
             f.word()
         ),
         None => format!(
-            "{} is not a game folder VI:MP knows: no larp (or a fork of it, such as VODKA or minixs), VIctory or Darner in it, \
-             its bin\\ or target\\release\\ (for another layer, \
+            "{} is not a game folder VI:MP knows: no larp (or a fork of it, such as VODKA or minixs), VIctory, \
+             VIctory Bogdy or Darner in it, its bin\\ or target\\release\\ (for another layer, \
              `vimp config runtime custom` with runtime_command and runtime_mods)",
             path.display()
         ),
@@ -248,21 +311,31 @@ impl Runtime {
                 (home.or(local).unwrap_or_else(|| root.clone()).join("mods"), false)
             }
             Family::Victory => (by_exe, true),
+            // VIctory Bogdy loads <exe_dir>\mods itself (BOGDY_NO_MODS turns it off, and it leaves .asi files to ViceHook.dll).
+            Family::Bogdy => (by_exe, !file_has(&exe, "BOGDY_NO_MODS")),
             Family::Custom => unreachable!(),
         };
         Ok(Runtime { family, root, exe, mods, loader, command: None })
     }
 
-    /// The program's name without .exe, lower case: "larp", "vodka", "victory"...
+    /// The program's name without .exe, lower case: "larp", "vodka", "victory", "victory-amd"...
     pub fn variant(&self) -> String {
         self.exe.file_stem().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_else(|| self.family.word().into())
     }
 
-    /// A short name for people: "larp · Larp", "vodka · vodka-win64", "victory · VIctory-Raptor".
+    /// The build's name for people: a known build's ("VODKA", "VIctory Raptor"), else its program's and family's
+    /// ("newfork (larp)") for a port VI:MP found by its signature.
+    pub fn build_name(&self) -> String {
+        match self.family {
+            Family::Custom => "custom".into(),
+            f => build_of(f, &self.exe, &self.root).map(|b| b.name.to_string()).unwrap_or_else(|| format!("{} ({})", self.variant(), f.name())),
+        }
+    }
+
+    /// A short name for people: "larp · Larp", "VODKA · vodka-win64", "VIctory Raptor · VIctory-Raptor".
     pub fn label(&self) -> String {
         let folder = self.root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| self.root.display().to_string());
-        let what = if self.family == Family::Custom { "custom".into() } else { self.variant() };
-        format!("{what} · {folder}")
+        format!("{} · {folder}", self.build_name())
     }
 
     /// The layer's own name for a setting (`DATA_DIR` -> `LARP_DATA_DIR`); None when it has no such variable.
@@ -270,6 +343,10 @@ impl Runtime {
         match self.family {
             Family::Custom => None,
             Family::Victory if !matches!(name, "DATA_DIR" | "CACHE_DIR") => None,
+            Family::Bogdy if !matches!(
+                name,
+                "DATA_DIR" | "CACHE_DIR" | "DLSS_PATH" | "FSR_PATH" | "SDL_PATH" | "GAME_DIR"
+            ) => None,
             f => Some(format!("{}{name}", f.prefix())),
         }
     }
@@ -303,6 +380,11 @@ impl Runtime {
             .unwrap_or_default()
     }
 
+    /// VIctory Bogdy's base folder under `%LOCALAPPDATA%\VIctoryBogdy`.
+    fn bogdy_home() -> Option<PathBuf> {
+        std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("VIctoryBogdy"))
+    }
+
     /// Where the layer keeps its saves and settings when nothing says otherwise.
     pub fn default_data(&self) -> Option<PathBuf> {
         let local = || std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
@@ -314,6 +396,11 @@ impl Runtime {
                 .or_else(|| self.vodka_launcher_dir("dataDir", "data"))
                 .or_else(|| local().map(|l| l.join("larp").join("data"))),
             Family::Victory => local().map(|l| l.join("victory").join("data")),
+            Family::Bogdy => Some(self.root.join("data"))
+                .filter(|d| d.is_dir())
+                .or_else(|| Self::bogdy_home().map(|h| h.join("data")).filter(|d| d.is_dir()))
+                .or_else(|| local().map(|l| l.join("bogdy").join("data")).filter(|d| d.is_dir()))
+                .or_else(|| Self::bogdy_home().map(|h| h.join("data"))),
             Family::Darner => local().map(|l| l.join("darner").join("data")),
             Family::Custom => None,
         }
@@ -327,16 +414,28 @@ impl Runtime {
                 .or_else(|| self.vodka_launcher_dir("cacheDir", "cache"))
                 .or_else(|| local().map(|l| l.join("larp").join("cache"))),
             Family::Victory => local().map(|l| l.join("victory").join("cache")),
+            Family::Bogdy => Some(self.root.join("cache"))
+                .filter(|d| d.is_dir())
+                .or_else(|| {
+                    let home = Self::bogdy_home()?;
+                    let note = std::fs::read_to_string(home.join("launcher-cache-dir.txt")).ok()?;
+                    let chosen = PathBuf::from(note.trim());
+                    (chosen.file_name().is_some_and(|n| n == "bogdy-cache") && chosen.is_dir()).then_some(chosen)
+                })
+                .or_else(|| Self::bogdy_home().map(|h| h.join("bogdy-cache")).filter(|d| d.is_dir()))
+                .or_else(|| local().map(|l| l.join("bogdy").join("cache")).filter(|d| d.is_dir()))
+                .or_else(|| Self::bogdy_home().map(|h| h.join("bogdy-cache"))),
             Family::Darner => local().map(|l| l.join("darner").join("cache-next")),
             Family::Custom => None,
         }
     }
 
-    /// VI:MP's own data folders (freeroam without a save game): in larp's folder as before; for the others under
-    /// %LOCALAPPDATA%\ViMP\<family>, since VIctory refuses data inside its source folder.
+    /// VI:MP's own data folders (freeroam without a save game): in larp's folder as before; for the others, and
+    /// for a larp built from its source (VODKA from AmericasLauncher: the program in `<repo>\target\...`), under
+    /// %LOCALAPPDATA%\ViMP\<family>, since VIctory and newer larp builds refuse game data inside their source tree.
     pub fn vimp_data(&self, player: &str) -> PathBuf {
         let base = match self.family {
-            Family::Larp => self.root.join("vimp"),
+            Family::Larp if !in_source_tree(&self.root) => self.root.join("vimp"),
             f => std::env::var_os("LOCALAPPDATA")
                 .map(|l| PathBuf::from(l).join("ViMP").join(f.word()))
                 .unwrap_or_else(|| self.root.join("vimp")),
@@ -344,19 +443,33 @@ impl Runtime {
         base.join(player).join("data")
     }
 
-    /// The game the layer was pointed at: larp's game-dir.txt (a folder), Raptor's game-path.txt (the exe).
+    /// The game the layer was pointed at: larp's game-dir.txt, Raptor's game-path.txt, VIctory Bogdy's
+    /// game-folder.txt (or its launcher's config.json).
     /// larp's configure.cmd writes it with Windows PowerShell's `Set-Content -Encoding utf8`, which starts it with a
     /// byte order mark: not part of the path.
     pub fn known_game(&self) -> Option<PathBuf> {
-        for f in ["game-dir.txt", "game-path.txt"] {
-            let line = std::fs::read_to_string(self.root.join(f)).unwrap_or_default();
-            let p = PathBuf::from(line.trim_start_matches('\u{feff}').lines().next().unwrap_or("").trim().trim_matches('"'));
+        let from_entry = |raw: &str| -> Option<PathBuf> {
+            let p = PathBuf::from(raw.trim_start_matches('\u{feff}').lines().next().unwrap_or("").trim().trim_matches('"'));
             if p.as_os_str().is_empty() {
-                continue;
+                return None;
             }
             let exe = if p.is_dir() { p.join("game_scarlett_master.exe") } else { p };
-            if exe.is_file() {
+            exe.is_file().then_some(exe)
+        };
+        for f in ["game-dir.txt", "game-path.txt", "game-folder.txt"] {
+            let line = std::fs::read_to_string(self.root.join(f)).unwrap_or_default();
+            if let Some(exe) = from_entry(&line) {
                 return Some(exe);
+            }
+        }
+        if self.family == Family::Bogdy {
+            if let Some(cfg) = Self::bogdy_home().map(|h| h.join("launcher").join("config.json")) {
+                let text = std::fs::read_to_string(cfg).unwrap_or_default();
+                if let Some(dir) = json_string(&text, "game_dir") {
+                    if let Some(exe) = from_entry(&dir) {
+                        return Some(exe);
+                    }
+                }
             }
         }
         None
@@ -538,6 +651,52 @@ mod tests {
     }
 
     #[test]
+    fn vimp_data_stays_out_of_a_source_tree() {
+        // An unpacked larp: VI:MP's data in its folder, as before.
+        let larp = tmp("larp-zip");
+        std::fs::create_dir_all(larp.join("bin")).unwrap();
+        std::fs::write(larp.join("bin").join("larp.exe"), b"..L\0A\0R\0P\0_\0N\0O\0_\0M\0O\0D\0S\0..").unwrap();
+        let rt = Runtime::open(&larp, None, None, None).unwrap();
+        assert!(!in_source_tree(&rt.root));
+        assert_eq!(rt.vimp_data("Alex"), larp.join("vimp").join("Alex").join("data"));
+
+        // VODKA built from its source (AmericasLauncher): the program in target\release under a Rust workspace.
+        // larp refuses game data inside that tree, so VI:MP's goes to %LOCALAPPDATA%\ViMP\larp.
+        let repo = tmp("vodka-src");
+        std::fs::create_dir_all(repo.join("target").join("release")).unwrap();
+        std::fs::write(repo.join("Cargo.toml"), "[workspace]").unwrap();
+        std::fs::write(repo.join("target").join("release").join("vodka.exe"), b"..L\0A\0R\0P\0_\0D\0A\0T\0A\0_\0D\0I\0R\0..").unwrap();
+        let rt = Runtime::open(&repo, None, None, None).unwrap();
+        assert_eq!(rt.family, Family::Larp);
+        assert!(in_source_tree(&rt.root));
+        let data = rt.vimp_data("Alex");
+        assert!(!data.starts_with(&repo), "{}", data.display());
+        assert!(data.ends_with(Path::new("ViMP").join("larp").join("Alex").join("data")), "{}", data.display());
+
+        // A git checkout without a workspace file at its top counts too.
+        let git = tmp("larp-git");
+        std::fs::create_dir_all(git.join(".git")).unwrap();
+        assert!(in_source_tree(&git.join("bin")));
+    }
+
+    #[test]
+    fn names_each_build() {
+        let name = |family, exe: &str, root: &str| build_of(family, Path::new(exe), Path::new(root)).map(|b| b.name);
+        assert_eq!(name(Family::Larp, "C:/G/Larp/bin/larp.exe", "C:/G/Larp"), Some("larp"));
+        assert_eq!(name(Family::Larp, "C:/G/larp-amd/bin/larp.exe", "C:/G/larp-amd"), Some("larp-amd"));
+        assert_eq!(name(Family::Larp, "C:/G/GIMZZY-larp/bin/larp.exe", "C:/G/GIMZZY-larp"), Some("GIMZZY"));
+        assert_eq!(name(Family::Larp, "C:/G/vodka-win64/vodka.exe", "C:/G/vodka-win64"), Some("VODKA"));
+        assert_eq!(name(Family::Victory, "C:/G/VIctory-Raptor/victory.exe", "C:/G/VIctory-Raptor"), Some("VIctory Raptor"));
+        assert_eq!(name(Family::Victory, "C:/G/VIctory/victory.exe", "C:/G/VIctory"), Some("VIctory"));
+        assert_eq!(name(Family::Bogdy, "C:/G/VIctory Bogdy/victory-amd.exe", "C:/G/VIctory Bogdy"), Some("VIctory Bogdy"));
+        assert_eq!(name(Family::Larp, "C:/G/x/newfork.exe", "C:/G/x"), None);
+        // Every program name belongs to one build only, so a program's name alone says its family.
+        let mut seen = std::collections::HashSet::new();
+        assert!(BUILDS.iter().flat_map(|b| b.exes.iter()).all(|e| seen.insert(*e)));
+        assert_eq!(Family::Larp.exe_names(), ["larp.exe", "vodka.exe", "minixs.exe"]);
+    }
+
+    #[test]
     fn finds_each_layout() {
         let larp = tmp("larp");
         std::fs::create_dir_all(larp.join("bin")).unwrap();
@@ -580,7 +739,7 @@ mod tests {
         assert_eq!(rt.family, Family::Larp);
         assert_eq!(rt.mods, vodka.join("mods"));
         assert!(!rt.loader);
-        assert!(rt.label().starts_with("vodka · "));
+        assert!(rt.label().starts_with("VODKA · "));
         assert_eq!(Runtime::open(&vodka.join("vodka.exe"), None, None, None).unwrap().root, vodka);
         let _ = std::fs::remove_dir_all(&vodka);
 
@@ -606,13 +765,33 @@ mod tests {
         assert!(Runtime::open(&fork.join("bin").join("helper.exe"), None, None, None).is_err());
         let _ = std::fs::remove_dir_all(&fork);
 
-        // A larp fork that kept VIctory's names inside is still larp; a VIctory fork is VIctory.
+        // A larp fork that kept VIctory's names inside is still larp; a VIctory Bogdy fork is Bogdy; a VIctory fork is VIctory.
         let both = tmp("both");
         std::fs::write(both.join("x.exe"), b"VICTORY_DATA_DIR LARP_DATA_DIR").unwrap();
         assert_eq!(Runtime::open(&both, None, None, None).unwrap().family, Family::Larp);
+        std::fs::write(both.join("x.exe"), b"VICTORY_DATA_DIR BOGDY_DATA_DIR").unwrap();
+        assert_eq!(Runtime::open(&both, None, None, None).unwrap().family, Family::Bogdy);
         std::fs::write(both.join("x.exe"), b"VICTORY_DATA_DIR").unwrap();
         assert_eq!(Runtime::open(&both, None, None, None).unwrap().family, Family::Victory);
         let _ = std::fs::remove_dir_all(&both);
+
+        // VIctory Bogdy: victory-amd.exe with its own mods loader (BOGDY_NO_MODS), BOGDY_* vars and game-folder.txt.
+        let bogdy = tmp("bogdy");
+        std::fs::write(bogdy.join("victory-amd.exe"), b"..BOGDY_DATA_DIR..BOGDY_NO_MODS..").unwrap();
+        let game = bogdy.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("game_scarlett_master.exe"), b"x").unwrap();
+        std::fs::write(bogdy.join("game-folder.txt"), game.display().to_string()).unwrap();
+        let rt = Runtime::open(&bogdy, None, None, None).unwrap();
+        assert_eq!(rt.family, Family::Bogdy);
+        assert!(!rt.loader);
+        assert_eq!(rt.mods, bogdy.join("mods"));
+        assert_eq!(rt.var("DATA_DIR").as_deref(), Some("BOGDY_DATA_DIR"));
+        assert_eq!(rt.var("CACHE_DIR").as_deref(), Some("BOGDY_CACHE_DIR"));
+        assert_eq!(rt.var("FSR_PATH").as_deref(), Some("BOGDY_FSR_PATH"));
+        assert_eq!(rt.known_game(), Some(game.join("game_scarlett_master.exe")));
+        assert_eq!(Runtime::open(&bogdy.join("victory-amd.exe"), None, None, None).unwrap().root, bogdy);
+        let _ = std::fs::remove_dir_all(&bogdy);
 
         assert!(Runtime::open(&tmp("empty"), None, None, None).is_err());
         for d in [larp, vic, flat] {
@@ -663,6 +842,8 @@ mod tests {
         assert_eq!(Family::parse("auto").unwrap(), None);
         assert_eq!(Family::parse("larp-amd").unwrap(), Some(Family::Larp));
         assert_eq!(Family::parse("Raptor").unwrap(), Some(Family::Victory));
+        assert_eq!(Family::parse("victory-bogdy").unwrap(), Some(Family::Bogdy));
+        assert_eq!(Family::parse("bogdy").unwrap(), Some(Family::Bogdy));
         assert!(Family::parse("xenia").is_err());
     }
 }

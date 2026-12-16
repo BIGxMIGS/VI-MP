@@ -157,10 +157,92 @@ void receive() {
     }
 }
 
+void putTestString(std::vector<uint8_t>& out, const std::string& s) {
+    out.push_back(static_cast<uint8_t>(s.size()));
+    out.push_back(static_cast<uint8_t>(s.size() >> 8));
+    out.insert(out.end(), s.begin(), s.end());
+}
+
+void startTestResource(const std::string& name, const std::string& code) {
+    std::vector<uint8_t> file;
+    putTestString(file, name);
+    putTestString(file, "client.lua");
+    file.insert(file.end(), code.begin(), code.end());
+    scripts::onBlob(3, file);
+    std::vector<uint8_t> start;
+    putTestString(start, name);
+    putTestString(start, "client.lua");
+    scripts::onBlob(4, start);
+}
+
+int drawingTest() {
+    scripts::Env env;
+    env.log = [](const char* line) {
+        std::printf("%s\n", line);
+        if (std::strstr(line, "script error")) ++g_errors;
+    };
+    env.measureResourceText = [](const std::string& text, float size) { return static_cast<float>(text.size()) * size; };
+    scripts::init(env, ".");
+    scripts::beginDrawFrame();
+    startTestResource("disabled", "assert(not pcall(DrawVimpRect, 0, 0, 10, 10, 0, 1))");
+    if (!scripts::drawCommands().empty()) ++g_errors;
+    scripts::reset();
+
+    env.resourceDrawing = true;
+    env.enabled = false;
+    scripts::init(env, ".");
+    startTestResource("scripts_off", "DrawVimpRect(0, 0, 1, 1, 0, 1)");
+    if (scripts::running() != 0 || !scripts::drawCommands().empty()) ++g_errors;
+    scripts::reset();
+
+    env.enabled = true;
+    scripts::init(env, ".");
+    scripts::beginDrawFrame();
+    startTestResource("first", R"lua(
+        assert(MeasureVimpText("abc", 10, "plain") == 30)
+        assert(not pcall(MeasureVimpText, "x", 10, "plain\0bad"))
+        assert(not pcall(MeasureVimpText, string.rep("a", 257), 10, "plain"))
+        assert(not pcall(DrawVimpText, "a\0b", 0, 0, 10, "plain", 0, 1, 0))
+        assert(not pcall(DrawVimpRect, 0/0, 0, 1, 1, 0, 1))
+        assert(not pcall(DrawVimpRect, 0, 0, -1, 1, 0, 1))
+        assert(not pcall(DrawVimpRect, 0, 0, 1, 1, 0, 2))
+        assert(not pcall(DrawVimpText, "a", 0, 0, 10, "plain", 0, 1, 3))
+        DrawVimpRect(1, 2, 30, 40, 0xabcdef, 0.5)
+        DrawVimpText("hello", 3, 4, 12, "plain", 0xffffff, 1, 2)
+        AddEventHandler("onResourceStop", function() DrawVimpRect(0, 0, 1, 1, 0, 1) end)
+    )lua");
+    startTestResource("second", "DrawVimpRect(5, 6, 7, 8, 0, 1)");
+    const auto& cmds = scripts::drawCommands();
+    if (cmds.size() != 3 || cmds[0].resource != "first" || cmds[0].kind != resource_draw::Command::Rect ||
+        cmds[0].width != 30 || cmds[1].text != "hello" || cmds[1].align != 2 || cmds[2].resource != "second") ++g_errors;
+    scripts::onBlob(5, std::vector<uint8_t>{'f','i','r','s','t'});
+    if (cmds.size() != 1 || cmds[0].resource != "second") ++g_errors;
+    scripts::beginDrawFrame();
+    if (!cmds.empty()) ++g_errors;
+    startTestResource("limit", R"lua(
+        for i = 1, 256 do MeasureVimpText("x", 10, "plain") end
+        assert(not pcall(DrawVimpRect, 0, 0, 1, 1, 0, 1))
+    )lua");
+    if (!cmds.empty()) ++g_errors;
+    scripts::reset();
+    startTestResource("reset_limit", "assert(not pcall(DrawVimpRect, 0, 0, 1, 1, 0, 1))");
+    scripts::beginDrawFrame();
+    startTestResource("again", R"lua(
+        for i = 1, 256 do DrawVimpRect(0, 0, 1, 1, 0, 1) end
+        assert(not pcall(MeasureVimpText, "x", 10, "plain"))
+    )lua");
+    if (cmds.size() != 256) ++g_errors;
+    scripts::reset();
+    if (!cmds.empty()) ++g_errors;
+    std::printf(g_errors ? "drawing test failed: %d\n" : "drawing test passed\n", g_errors);
+    return g_errors ? 1 : 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc > 1 && std::strcmp(argv[1], "--draw-test") == 0) return drawingTest();
     std::string addr = argc > 1 ? argv[1] : "127.0.0.1:7799";
     int seconds = argc > 2 ? atoi(argv[2]) : 12;
     WSADATA wsa;
@@ -235,6 +317,14 @@ int main(int argc, char** argv) {
             Writer w(HELLO);
             w.put<uint16_t>(kVersion);
             w.str("scripts_test");
+            // As vimp.asi sends it: an empty install key, an empty password, a session number, then our version.
+            // A server with vimp_min_client_version (its own version by default) turns a HELLO without one away.
+            w.put<uint8_t>(0);
+            w.put<uint8_t>(0);
+            w.put<uint64_t>(1);
+            const char* ver = VIMP_VERSION_STR;
+            w.put<uint8_t>(static_cast<uint8_t>(std::strlen(ver)));
+            for (const char* p = ver; *p; ++p) w.put<uint8_t>(static_cast<uint8_t>(*p));
             send(w);
             lastHello = now;
         }

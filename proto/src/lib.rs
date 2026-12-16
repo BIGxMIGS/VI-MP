@@ -102,6 +102,10 @@ pub const REL_BATCH: u8 = 22;
 pub const TOKEN_WRAP: u8 = 23;
 /// Compact quantized / delta snapshot (`NET_QUANT` / `NET_DELTA`, N3/N4).
 pub const SNAPSHOT_QUANT: u8 = 24;
+/// Unreliable, server-controlled global player positions for the optional map blips feature.
+pub const GLOBAL_BLIPS: u8 = 25;
+pub const GLOBAL_BLIPS_PER_PACKET: usize = 32;
+pub const GLOBAL_BLIPS_MAX_PLAYERS: usize = 255;
 
 // Field presence bits for `SNAPSHOT_QUANT` entries.
 pub const Q_POS: u8 = 1 << 0;
@@ -210,6 +214,8 @@ pub const EVENT_EXPLOSION: u8 = 7;
 pub const EVENT_RELOAD: u8 = 8;
 /// S30: Thrown grenade / projectile event: u32 weapon_hash, f32 x, y, z, f32 vx, vy, vz.
 pub const EVENT_PROJECTILE: u8 = 9;
+/// A player was put somewhere else (a script, a respawn, a loading screen): f32 x, y, z, where (client/blend.h).
+pub const EVENT_TELEPORT: u8 = 10;
 
 // MOTION node: one exclusive state (the pose flags stay as they were).
 pub const MOTION_IDLE: u8 = 0;
@@ -230,6 +236,8 @@ pub const MOTION_PARACHUTE: u8 = 12;
 pub const MB_DUCK: u8 = 1;
 pub const MB_ENTERING: u8 = 2;
 pub const MB_INJURED: u8 = 4;
+/// MOTION bit, with MOTION_PARACHUTE: the chute is open (without it, free fall).
+pub const MB_CHUTE_OPEN: u8 = 8;
 
 // Pose flags: bits 0-1 the gait (0 still, 1 walk, 2 run, 3 sprint), then states.
 pub const GAIT_MASK: u8 = 3;
@@ -370,6 +378,8 @@ pub enum Msg {
     VoiceFrom { from: u16, seq: u16, range: f32, data: Vec<u8> },
     /// Server to client: our frame `seq` arrived and went to `heard_by` players (`VA_*` flags).
     VoiceAck { seq: u16, heard_by: u16, flags: u8 },
+    /// Server to a client that negotiated global blips: a bounded chunk of the current player-position set.
+    GlobalBlips { seq: u32, part: u8, parts: u8, players: Vec<(u16, [f32; 3])> },
 }
 
 /// Is version `a` newer than `b` (16-bit, wrapping)?
@@ -693,6 +703,21 @@ impl Msg {
                 w.u8(*flags);
                 w.0
             }
+            Msg::GlobalBlips { seq, part, parts, players } => {
+                let mut w = W::new(GLOBAL_BLIPS);
+                w.u32(*seq);
+                w.u8(*part);
+                w.u8(*parts);
+                let entries = &players[..players.len().min(GLOBAL_BLIPS_PER_PACKET)];
+                w.u8(entries.len() as u8);
+                for (id, pos) in entries {
+                    w.u16(*id);
+                    for c in pos {
+                        w.f32(*c);
+                    }
+                }
+                w.0
+            }
         }
     }
 
@@ -755,6 +780,22 @@ impl Msg {
             VOICE_STATE => Msg::VoiceState { channel: r.u32()? as i32, listens: r.list(|r| Some(r.u32()? as i32))? },
             VOICE_FROM => Msg::VoiceFrom { from: r.u16()?, seq: r.u16()?, range: r.f32()?, data: r.bytes()? },
             VOICE_ACK => Msg::VoiceAck { seq: r.u16()?, heard_by: r.u16()?, flags: r.u8()? },
+            GLOBAL_BLIPS => {
+                let seq = r.u32()?;
+                let part = r.u8()?;
+                let parts = r.u8()?;
+                let count = r.u8()? as usize;
+                if parts == 0 || part >= parts || count > GLOBAL_BLIPS_PER_PACKET {
+                    return None;
+                }
+                let mut players = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let id = r.u16()?;
+                    let pos = [r.f32()?, r.f32()?, r.f32()?];
+                    players.push((id, pos));
+                }
+                Msg::GlobalBlips { seq, part, parts, players }
+            }
             _ => return None,
         };
         Some(m)
@@ -1987,6 +2028,7 @@ mod tests {
             Msg::VoiceState { channel: 5, listens: vec![5, 6] },
             Msg::VoiceFrom { from: 2, seq: 3, range: 6.0, data: vec![1, 2, 3] },
             Msg::VoiceAck { seq: 7, heard_by: 3, flags: VA_MUTED },
+            Msg::GlobalBlips { seq: 12, part: 0, parts: 1, players: vec![(3, [1.0, 2.0, 3.0]), (7, [-4.0, 0.5, 6.0])] },
         ];
         for m in all {
             assert_eq!(Msg::decode(&m.encode()), Some(m));

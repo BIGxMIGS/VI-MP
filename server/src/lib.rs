@@ -154,6 +154,12 @@ pub struct Config {
     /// PER_PACKET poses), not one per pose. With 32 players a client got ~640 datagrams a second, the server ~20 000;
     /// 10 ms: at most ~100 a second per client, and no wait at all with a few players. 0: each at once.
     pub relay_batch_ms: u64,
+    /// vimp_distance_rates (on by default): a player is sent fewer poses of what is far from it, as GTA V's update
+    /// levels do: every pose within 50 m, 20 a second to 150 m, 10 to 300 m, 5 past it (`entities::rate_interval_ms`),
+    /// but every one of what it aims at. Off: every pose to everyone who sees the entity, as up to 0.3.3-beta.3.
+    pub distance_rates: bool,
+    /// vimp_distance_rates_vehicles (off by default): the same for vehicles; off, a vehicle's poses all go, as before.
+    pub distance_rates_vehicles: bool,
     /// vimp_npc_sync (on by default): players whose game says HELLO_NPCS share the game's own people near them
     /// (ENTITY_PED claims) and see the others'. Off: no answer to HELLO_NPCS, so no one shares any.
     pub npc_sync: bool,
@@ -169,6 +175,9 @@ pub struct Config {
     /// vimp_world (on by default): the server's clock and weather go to every game that takes them
     /// (KIND_HELLO_WORLD), so all show the same time and sky. Off: each game keeps its own, as before.
     pub world: bool,
+    /// vimp_global_blips (off by default): send fresh positions of up to 255 players to clients that negotiated
+    /// global map blips while the playerblips resource is running.
+    pub global_blips: bool,
     /// server.cfg's world convars (`world::CONVARS`: vimp_time, vimp_weather, ...), in order, applied at the start.
     pub world_settings: Vec<(String, String)>,
     /// vimp_recv_batch: datagrams read in one pass of the server's loop, those already waiting after the first
@@ -245,6 +254,8 @@ impl Default for Config {
             server_log_total_mb: 500,
             relay_instant: true,
             relay_batch_ms: 10,
+            distance_rates: true,
+            distance_rates_vehicles: false,
             recv_batch: 64,
             min_client: None,
             server_keys: true,
@@ -253,6 +264,7 @@ impl Default for Config {
             npc_damage: true,
             vehicle_keep_ms: DEFAULT_VEHICLE_KEEP_MS,
             world: true,
+            global_blips: false,
             world_settings: Vec::new(),
             net_batch: false,
             net_rto: false,
@@ -326,6 +338,8 @@ struct Player {
     chat: bool,
     /// It said it lists every player (HELLO_PLAYERS): it is sent KIND_PLAYERS then and at every join and leave.
     roster: bool,
+    /// It supports global map blips (HELLO_GLOBAL_BLIPS): it is sent periodic GLOBAL_BLIPS snapshots when enabled.
+    global_blips: bool,
     /// When its last chat lines arrived (for the rate limit).
     said: VecDeque<u64>,
     /// Voice: the channel this player is in (0: none), the ones they listen to, and the rate limit
@@ -543,6 +557,8 @@ struct Entity {
     owner: u16,
     kind: u8,
     pose: Option<(u32, Pose)>,
+    /// When the latest pose arrived, for bounded freshness checks independent of range replication.
+    last_pose_at: Option<u64>,
     /// The poses that came since the last tick, older than `pose` (at most FRESH_KEPT): a game sends when its frames
     /// come, not in step with the tick, so two MOVEs often land between two ticks. Each snapshot carries them before
     /// `pose`, so no pose the owner sent is lost on the way (they were: one in five on a perfect network).
@@ -579,6 +595,7 @@ impl Entity {
             owner,
             kind,
             pose: None,
+            last_pose_at: None,
             fresh: Vec::new(),
             fresh_since_tick: false,
             relayed: false,
@@ -614,11 +631,19 @@ pub struct Core {
     entities: BTreeMap<u16, Entity>,
     next_id: u16,
     tick: u32,
+    global_blips_seq: u32,
+    global_blips_sent_at: Option<u64>,
     out: Vec<(SocketAddr, Vec<u8>)>,
     /// relay_instant: poses waiting for their batch, by the player they go to, with when it goes; when each player
     /// was last sent a batch; and the soonest batch.
     relay_out: HashMap<u16, (Vec<Moved>, u64)>,
     relay_last: HashMap<u16, u64>,
+    /// Distance rates: (player, entity) -> when the next pose of that entity is due to that player (shared clock).
+    rate_next: HashMap<(u16, u16), u32>,
+    /// Poses relayed and held back by distance rates, for the minute's `rates:` line.
+    rate_sent: u64,
+    rate_held: u64,
+    rate_log_at: u64,
     relay_due: Option<u64>,
     /// Lines for the console, for the caller to take.
     pub log: Vec<String>,
@@ -726,9 +751,15 @@ impl Core {
             entities: BTreeMap::new(),
             next_id: 0,
             tick: 0,
+            global_blips_seq: 0,
+            global_blips_sent_at: None,
             out: Vec::new(),
             relay_out: HashMap::new(),
             relay_last: HashMap::new(),
+            rate_next: HashMap::new(),
+            rate_sent: 0,
+            rate_held: 0,
+            rate_log_at: 0,
             relay_due: None,
             log: Vec::new(),
             client_resources: Vec::new(),
@@ -832,7 +863,8 @@ impl Core {
     /// Sets how many real ms a game minute lasts (0: the clock stands still) and tells every game.
     pub fn set_world_scale(&mut self, ms_per_minute: u16) {
         self.clock.set_scale(self.now, ms_per_minute);
-        self.log.push(if ms_per_minute == 0 { "world: the clock stands still".into() } else { format!("world: a game minute lasts {ms_per_minute} ms") });
+        let message = self.clock.describe_scale(ms_per_minute);
+        self.log.push(format!("world: {message}"));
         self.tell_world();
     }
 
@@ -1214,6 +1246,13 @@ impl Core {
         self.entities.get(&id).and_then(|e| e.pose).map(|(_, p)| p.pos)
     }
 
+    /// A player's measured round-trip time in whole milliseconds (GetPlayerPing on the server):
+    /// the smoothed RTT the reliability layer already keeps. 0 while nothing has been measured
+    /// yet, and for a player who is not connected.
+    pub fn player_ping(&self, id: u16) -> i64 {
+        self.players.get(&id).and_then(|p| p.tx.srtt).map_or(0, |r| r.round() as i64)
+    }
+
     pub fn entity_count(&self) -> usize {
         self.entities.len()
     }
@@ -1436,6 +1475,8 @@ impl Core {
                 e.fresh_since_tick = true;
                 e.relayed = instant;
                 e.pose = Some((t, pose));
+                e.last_pose_at = Some(now);
+                let kind = e.kind;
 
                 if reported {
                     let what = if e.kind == ENTITY_PED { "npc" } else { "vehicle" };
@@ -1454,6 +1495,11 @@ impl Core {
                         self.players.iter().filter(|(&i, p)| i != id && p.sees.contains(&net)).map(|(&i, _)| i).collect();
                     let batch = self.cfg.relay_batch_ms;
                     for i in to {
+                        // Distance rates: fewer of a far one's poses (a pose held back goes at no tick either: the
+                        // entity counts as relayed). The receiver's playback measures each sender's interval itself.
+                        if !self.rate_goes(i, net, kind, t, &pose) {
+                            continue;
+                        }
                         let due = self.relay_last.get(&i).map_or(now, |&l| (l + batch).max(now));
                         let q = self.relay_out.entry(i).or_insert_with(|| (Vec::new(), due));
                         // Older poses of the same entity still waiting go too, oldest first (at most FRESH_KEPT of
@@ -1528,6 +1574,87 @@ impl Core {
         if self.relay_due.is_some_and(|d| now >= d) {
             self.flush_relay(now);
         }
+        self.global_blips_step(now);
+    }
+
+    fn global_blips_step(&mut self, now: u64) {
+        const EVERY_MS: u64 = 1000;
+        const MAX_POSE_AGE_MS: u64 = 2000;
+
+        if !self.cfg.global_blips || !self.features.playerblips {
+            self.global_blips_sent_at = None;
+            return;
+        }
+        let recipients: Vec<(u16, SocketAddr, u32)> = self
+            .players
+            .iter()
+            .filter(|(_, p)| p.global_blips)
+            .map(|(&id, p)| (id, p.addr, p.session_token))
+            .collect();
+        if recipients.is_empty() || self.global_blips_sent_at.is_some_and(|last| now.saturating_sub(last) < EVERY_MS) {
+            return;
+        }
+        self.global_blips_sent_at = Some(now);
+        self.global_blips_seq = self.global_blips_seq.wrapping_add(1);
+        let seq = self.global_blips_seq;
+        let positions: Vec<(u16, [f32; 3])> = self
+            .players
+            .iter()
+            .filter_map(|(&id, p)| {
+                if p.dead {
+                    return None;
+                }
+                let e = self.entities.get(&id)?;
+                if now.saturating_sub(e.last_pose_at?) > MAX_POSE_AGE_MS {
+                    return None;
+                }
+                let (_, pose) = e.pose?;
+                pose.pos.iter().all(|v| v.is_finite()).then_some((id, pose.pos))
+            })
+            .take(vimp_proto::GLOBAL_BLIPS_MAX_PLAYERS)
+            .collect();
+        for (recipient, addr, token) in recipients {
+            let visible: Vec<_> = positions.iter().copied().filter(|(id, _)| *id != recipient).collect();
+            let parts = visible.len().div_ceil(vimp_proto::GLOBAL_BLIPS_PER_PACKET).max(1) as u8;
+            for (part, players) in visible.chunks(vimp_proto::GLOBAL_BLIPS_PER_PACKET).enumerate() {
+                let dgram = Msg::GlobalBlips { seq, part: part as u8, parts, players: players.to_vec() }.encode();
+                self.send_player_raw(addr, token, dgram);
+            }
+            if visible.is_empty() {
+                let dgram = Msg::GlobalBlips { seq, part: 0, parts: 1, players: Vec::new() }.encode();
+                self.send_player_raw(addr, token, dgram);
+            }
+        }
+    }
+
+    /// Distance rates: whether this pose of `net` (taken at `t`) goes on to player `to`.
+    fn rate_goes(&mut self, to: u16, net: u16, kind: u8, t: u32, pose: &Pose) -> bool {
+        if !self.cfg.distance_rates || (kind == ENTITY_VEHICLE && !self.cfg.distance_rates_vehicles) {
+            return true;
+        }
+        let Some(me) = self.entities.get(&to) else { return true };
+        let Some((_, my)) = me.pose else { return true };
+        let mut every = entities::rate_interval_ms(my.dist2(pose));
+        // What it aims at (its WEAPON node: aiming, and the point within 12 m of this one) comes in full.
+        if every > 0 && me.nodes.get(&NODE_WEAPON).and_then(|(_, d)| sync::aim_point(d)).is_some_and(|a| {
+            let d = [a[0] - pose.pos[0], a[1] - pose.pos[1], a[2] - pose.pos[2]];
+            d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= 12.0 * 12.0
+        }) {
+            every = 0;
+        }
+        if every == 0 {
+            self.rate_next.remove(&(to, net));
+            self.rate_sent += 1;
+            return true;
+        }
+        let (go, next) = entities::rate_due(self.rate_next.get(&(to, net)).copied(), t, every);
+        self.rate_next.insert((to, net), next);
+        if go {
+            self.rate_sent += 1;
+        } else {
+            self.rate_held += 1;
+        }
+        go
     }
 
     fn flush_relay(&mut self, now: u64) {
@@ -1814,6 +1941,7 @@ impl Core {
                 offered: HashSet::new(),
                 chat: false,
                 roster: false,
+                global_blips: false,
                 said: VecDeque::new(),
                 voice_channel: 0,
                 voice_listens: HashSet::new(),
@@ -2044,6 +2172,10 @@ impl Core {
                         p.roster = true;
                         let body = self.roster();
                         self.blob_to(id, blob::KIND_PLAYERS, &body);
+                    }
+                    blob::KIND_HELLO_GLOBAL_BLIPS if self.cfg.global_blips && !p.global_blips => {
+                        p.global_blips = true;
+                        self.blob_to(id, blob::KIND_HELLO_GLOBAL_BLIPS, &[]);
                     }
                     blob::KIND_HELLO_VEHICLES if !p.vehicles => {
                         p.vehicles = true;
@@ -2679,6 +2811,7 @@ impl Core {
         self.sync.forget(id);
         self.drops.forget(id);
         self.world_objects.forget(id);
+        self.rate_next.retain(|&(to, net), _| to != id && net != id);
         self.log.push(format!("leave: {} (id {id}): {why}", p.name));
         self.roster_news();
         self.script_in.push(ScriptIn::Dropped { id, reason: why.to_string() });
@@ -2903,6 +3036,17 @@ impl Core {
             if e.jacked.get(&seat).is_some_and(|j| j.0 == id) {
                 vnet = 0;
             }
+        }
+        // A seat another player holds (as a seat request would refuse it: taken) is not this player's, and neither
+        // is the vehicle: its game may have mistaken that vehicle for one of its own (a parked car of the same model
+        // close by), and taking it would hand the car over and wreck it for the one who drives it.
+        let held = self.entities.get(&vnet).and_then(|e| e.seats.get(&seat)).and_then(|&(h, since, said)| {
+            (h != id && self.players.contains_key(&h) && (said || now.saturating_sub(since) < SEAT_HOLD_MS)).then_some(h)
+        });
+        if let Some(h) = held {
+            let (who, holder) = (self.who(id), self.who(h));
+            self.log.push(format!("vehicle {vnet}: {who} says it sits in seat {seat}, held by {holder}: ignored"));
+            vnet = 0;
         }
         let mut news = Vec::new();
         let mut left_driving = Vec::new();
@@ -3150,6 +3294,17 @@ impl Core {
             self.explosions_logged = e;
             self.log.push(format!("explosions: {} told, {} the same one from another game, {} refused (so far)", e.0, e.1, e.2));
         }
+        if self.cfg.distance_rates && now.saturating_sub(self.rate_log_at) >= 60_000 {
+            self.rate_log_at = now;
+            let (sent, held) = (std::mem::take(&mut self.rate_sent), std::mem::take(&mut self.rate_held));
+            if held > 0 {
+                let all = (sent + held).max(1);
+                self.log.push(format!(
+                    "rates: {sent} poses went on, {held} of far entities held back ({}% fewer) in the last minute",
+                    held * 100 / all
+                ));
+            }
+        }
         let o = (self.world_objects.accepted, self.world_objects.deduped, self.world_objects.refused);
         if now.saturating_sub(self.objects_log_at) >= 60_000 && o != self.objects_logged {
             self.objects_log_at = now;
@@ -3234,6 +3389,7 @@ impl Core {
             }
             for &net in p.sees.difference(&sees) {
                 p.tx.push(Item::Gone { net });
+                self.rate_next.remove(&(id, net));
                 p.quant_confirmed.remove(&net);
                 p.prio.forget(net);
                 if self.entities.get(&net).is_some_and(|e| e.kind == ENTITY_PLAYER) {

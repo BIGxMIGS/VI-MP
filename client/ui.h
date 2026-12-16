@@ -878,13 +878,16 @@ void onChat(const std::vector<uint8_t>& b) {
 // the menu). Set by tick before draw.
 bool g_pauseHud = false;
 
-int draw(Ped me, bool meValid, uint64_t now) {
+void prepareFrame(uint64_t now) {
     static bool loaded = false;
     if (!loaded) { load(); chatLoad(); loaded = true; }
     g_now = now;
     lookAtWindow(now);
     if (!kit::g_log) kit::g_log = [](const char* m) { logf("%s", m); };
     kit::begin(g_w, g_h, s.scale, now);
+}
+
+int draw(Ped me, bool meValid, uint64_t now) {
     if ((GetAsyncKeyState(s.listKey) & 1) && !g_menuOpen) g_listShown = !g_listShown;
     if (g_sentHealth != INT32_MIN) g_maxHealth = std::max<int>(g_maxHealth, static_cast<int16_t>(g_sentHealth & 0xFFFF));
 

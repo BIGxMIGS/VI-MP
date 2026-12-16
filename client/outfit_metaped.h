@@ -66,6 +66,76 @@ bool ready() {
     return true;
 }
 
+// One piece onto a ped (Kerosene 0.10.0 metaped.cpp, MIT, ACDevkit/Kerosene; checked against the 1.0.2.1 executable): the game's
+// item key, the resident test, the loader request; then the script command _0x33E80177B03DA5B6 (ped, key, TRUE) puts it on and
+// _0xD91AA37E72B91618 (ped, item) takes an item off. Neither rebuilds the whole look from a list.
+constexpr uint64_t kKeyRva = 0x01A67930, kResidentRva = 0x019E4DD0, kRequestRva = 0x007A0E80;
+constexpr uint32_t kModelInfoOff = 0x20, kGenderOff = 0x264, kGenderOther = 0xF6A70676u;
+constexpr uint64_t kWearNative = 0x33E80177B03DA5B6ull, kTakeOffNative = 0xD91AA37E72B91618ull;
+const GameFn kKeyFn = {0x01A67930, {0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x44, 0x89, 0xC0, 0x44, 0x89, 0xC5, 0x89, 0x11}, "piece key"};
+const GameFn kResidentFn = {0x019E4DD0, {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCE, 0x48, 0x8D, 0x7C, 0x24, 0x20, 0x48, 0x89}, "piece resident"};
+const GameFn kRequestFn = {0x007A0E80, {0x56, 0x57, 0x48, 0x83, 0xEC, 0x78, 0x4C, 0x89, 0xC8, 0x4C, 0x8B, 0x8C, 0x24, 0xB8, 0x00, 0x00}, "piece request"};
+using KeyFn = uint8_t* (__fastcall*)(uint8_t*, uint32_t, uint32_t, uint32_t);
+using ResidentFn = uint8_t(__fastcall*)(const uint8_t*);
+using RequestFn = void* (__fastcall*)(uint8_t*, const uint8_t*, uint32_t, const float*, const Delegate*, const Delegate*);
+
+uint64_t resolvePed(Ped p);
+
+// The routines of the one-piece path match the dump (once).
+bool pieceReady() {
+    static int on = -1;
+    if (on >= 0) return on == 1;
+    on = 0;
+    if (!ready()) return false;
+    for (const GameFn* f : {&kKeyFn, &kResidentFn, &kRequestFn})
+        if (!headMatches(g_base, *f)) {
+            logf("outfit piece: off: the %s at +0x%X is not what the dump has", f->what, f->rva);
+            return false;
+        }
+    on = 1;
+    logf("outfit piece: on (item key, resident test and loader match the dump)");
+    return true;
+}
+// The 12-byte key of `item` in `pack` (0: its default) for this ped's body; false if the game has no such piece.
+bool pieceKey(Ped p, uint32_t item, uint32_t pack, uint8_t key[16]) {
+    if (!pieceReady()) return false;
+    const uint64_t ped = resolvePed(p);
+    if (!ped) return false;
+    __try {
+        const uint64_t mi = *reinterpret_cast<const uint64_t*>(ped + kModelInfoOff);
+        if (!mi) return false;
+        const uint32_t h = *reinterpret_cast<const uint32_t*>(mi + kGenderOff);
+        const uint32_t gender = h != 0 && h != kGenderOther ? 1u : 0u;
+        memset(key, 0, 16);
+        reinterpret_cast<KeyFn>(g_base + kKeyRva)(key, item, gender, pack);
+        key[10] = 0x0F;  // every LOD
+        uint32_t got = 0;
+        memcpy(&got, key, 4);
+        return got == item;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool pieceResident(const uint8_t* key) {
+    __try {
+        return reinterpret_cast<ResidentFn>(g_base + kResidentRva)(key) != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// True when the game took the load request.
+bool pieceRequest(const uint8_t* key) {
+    alignas(16) uint8_t out[16] = {};
+    alignas(16) float pos[4] = {};
+    alignas(16) Delegate none[2] = {};
+    __try {
+        reinterpret_cast<RequestFn>(g_base + kRequestRva)(out, key, 0, pos, &none[0], &none[1]);
+        return memcmp(out, key, 12) == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 uint64_t resolvePed(Ped p) {
     alignas(16) uint64_t ref[2] = {p.a, p.b};
     __try {

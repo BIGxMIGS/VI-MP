@@ -109,6 +109,7 @@ bool g_latent = false;
 latent::Outbox g_latentOut;
 latent::Inbox g_latentIn;
 std::vector<std::unique_ptr<Vm>> g_vms;
+resource_draw::Frame g_drawFrame;
 // Files that came for each resource, until (and after) it starts: resource -> path -> bytes.
 std::map<std::string, std::map<std::string, std::string>> g_files;
 script_guard::FileBudget g_fileBudget;  // what g_files holds (script_guard.h)
@@ -920,8 +921,17 @@ bool setsWorld(const char* name) {
     return false;
 }
 
+// TASK_START_SCENARIO_IN_PLACE_HASH and TASK_START_SCENARIO_AT_POSITION: both take the ped, then the scenario's hash.
+constexpr uint64_t kScenarioInPlaceHash = 0xEDD6EAB0ADB4ABC9ull, kScenarioAtPosition = 0xCB50C32EB2E09E03ull;
+ScenarioAsk g_scenarioAsk;
+
 int callTyped(lua_State* L, const NativeDef* d, int first) {
     if (setsWorld(d->name)) g_worldTouchedAt.store(GetTickCount64(), std::memory_order_relaxed);
+    if ((d->id == kScenarioInPlaceHash || d->id == kScenarioAtPosition) && lua_isinteger(L, first)) {
+        g_scenarioAsk.ped = entityOf(lua_tointeger(L, first));
+        g_scenarioAsk.hash = static_cast<uint32_t>(argHash(L, first + 1));
+        ++g_scenarioAsk.seq;
+    }
     // Nothing here raises a Lua error before the results: it would jump over `strs`.
     struct Slot {
         alignas(16) uint8_t bytes[32];
@@ -1239,6 +1249,81 @@ int h_is_server(lua_State* L) { lua_pushboolean(L, 0); return 1; }
 int h_now(lua_State* L) { lua_pushinteger(L, static_cast<lua_Integer>(GetTickCount64() - g_start)); return 1; }
 int h_print(lua_State* L) { logLine("[" + vmOf(L)->name + "] " + luaL_checkstring(L, 1)); return 0; }
 int h_error(lua_State* L) { reportError(vmOf(L)->name, luaL_checkstring(L, 1)); return 0; }
+
+double drawNumber(lua_State* L, int index, double min, double max) {
+    const double n = luaL_checknumber(L, index);
+    if (!resource_draw::inRange(n, min, max)) luaL_argerror(L, index, "number out of range or not finite");
+    return n;
+}
+
+const char* drawTextArg(lua_State* L, size_t& n) {
+    const char* text = luaL_checklstring(L, 1, &n);
+    if (n > resource_draw::kMaxTextBytes || std::memchr(text, '\0', n))
+        luaL_argerror(L, 1, "text must be at most 256 bytes without NUL");
+    return text;
+}
+
+void drawFont(lua_State* L, int index) {
+    size_t n;
+    const char* font = luaL_checklstring(L, index, &n);
+    if (n != 5 || std::memcmp(font, "plain", 5) != 0)
+        luaL_argerror(L, index, "only the plain font is supported");
+}
+
+void drawReserve(lua_State* L) {
+    if (!g_env.resourceDrawing) luaL_error(L, "resource drawing is disabled (resource_drawing=0)");
+    if (!g_drawFrame.reserve()) luaL_error(L, "resource drawing frame limit reached");
+}
+
+int l_draw_text(lua_State* L) {
+    size_t n;
+    const char* text = drawTextArg(L, n);
+    const double x = drawNumber(L, 2, -8192, 8192), y = drawNumber(L, 3, -8192, 8192);
+    const double size = drawNumber(L, 4, 6, 200);
+    drawFont(L, 5);
+    const lua_Integer colour = luaL_checkinteger(L, 6);
+    if (colour < 0 || colour > 0xFFFFFF) return luaL_argerror(L, 6, "colour must be 0x000000..0xFFFFFF");
+    const double alpha = drawNumber(L, 7, 0, 1);
+    const lua_Integer align = luaL_checkinteger(L, 8);
+    if (align < 0 || align > 2) return luaL_argerror(L, 8, "alignment must be 0, 1 or 2");
+    drawReserve(L);
+    resource_draw::Command c;
+    c.kind = resource_draw::Command::Text;
+    c.resource = vmOf(L)->name;
+    c.text.assign(text, n);
+    c.x = static_cast<float>(x); c.y = static_cast<float>(y); c.size = static_cast<float>(size);
+    c.colour = static_cast<uint32_t>(colour); c.alpha = static_cast<float>(alpha); c.align = static_cast<int>(align);
+    g_drawFrame.add(std::move(c));
+    return 0;
+}
+
+int l_measure_text(lua_State* L) {
+    size_t n;
+    const char* text = drawTextArg(L, n);
+    const double size = drawNumber(L, 2, 6, 200);
+    drawFont(L, 3);
+    if (!g_env.measureResourceText) return luaL_error(L, "resource text measurement is unavailable");
+    drawReserve(L);
+    lua_pushnumber(L, g_env.measureResourceText(std::string(text, n), static_cast<float>(size)));
+    return 1;
+}
+
+int l_draw_rect(lua_State* L) {
+    const double x = drawNumber(L, 1, -8192, 8192), y = drawNumber(L, 2, -8192, 8192);
+    const double w = drawNumber(L, 3, 0, 8192), h = drawNumber(L, 4, 0, 8192);
+    const lua_Integer colour = luaL_checkinteger(L, 5);
+    if (colour < 0 || colour > 0xFFFFFF) return luaL_argerror(L, 5, "colour must be 0x000000..0xFFFFFF");
+    const double alpha = drawNumber(L, 6, 0, 1);
+    drawReserve(L);
+    resource_draw::Command c;
+    c.kind = resource_draw::Command::Rect;
+    c.resource = vmOf(L)->name;
+    c.x = static_cast<float>(x); c.y = static_cast<float>(y);
+    c.width = static_cast<float>(w); c.height = static_cast<float>(h);
+    c.colour = static_cast<uint32_t>(colour); c.alpha = static_cast<float>(alpha);
+    g_drawFrame.add(std::move(c));
+    return 0;
+}
 
 int h_trigger_local(lua_State* L) {
     size_t n;
@@ -1642,6 +1727,20 @@ int h_player_model_state(lua_State* L) {
     lua_pushinteger(L, g_env.playerModelState ? g_env.playerModelState() : 0);
     return 1;
 }
+int h_set_outfit_piece(lua_State* L) {
+    const lua_Integer hash = luaL_checkinteger(L, 1);
+    const lua_Integer variant = luaL_optinteger(L, 2, 0);
+    luaL_argcheck(L, hash > 0 && hash <= UINT32_MAX, 1, "expected nonzero uint32");
+    luaL_argcheck(L, variant >= 0 && variant <= UINT32_MAX, 2, "expected uint32");
+    luaL_checktype(L, 3, LUA_TBOOLEAN);
+    const char* reason = g_env.setOutfitPiece
+        ? g_env.setOutfitPiece(static_cast<uint32_t>(hash), static_cast<uint32_t>(variant), lua_toboolean(L, 3) != 0)
+        : "not available";
+    lua_pushboolean(L, !reason);
+    if (!reason) return 1;
+    lua_pushstring(L, reason);
+    return 2;
+}
 int h_replace_outfit_item(lua_State* L) {
     const lua_Integer hash = luaL_checkinteger(L, 1);
     const lua_Integer variant = luaL_optinteger(L, 2, 0);
@@ -1716,6 +1815,31 @@ int h_entity_model(lua_State* L) {
     nativePush64(e.b);
     const uint64_t* r = nativeCall();
     lua_pushinteger(L, r ? static_cast<lua_Integer>(r[0]) : 0);
+    return 1;
+}
+// The joaat of the name of an entity's model (e.g. joaat("dinghy")), or nil if it cannot be read.
+int h_entity_model_name_hash(lua_State* L) {
+    Entity e = entityOf(luaL_checkinteger(L, 1));
+    uint32_t h = (e.valid() && g_env.modelNameHash) ? g_env.modelNameHash(e) : 0;
+    if (h) lua_pushinteger(L, static_cast<int32_t>(h));  // signed, as GetHashKey gives it
+    else lua_pushnil(L);
+    return 1;
+}
+// The vehicle models loaded now: an array of { key = <64-bit key>, nameHash = <joaat>, count = <vehicles> }.
+int h_loaded_vehicle_models(lua_State* L) {
+    lua_newtable(L);
+    if (!g_env.loadedVehicleModels) return 1;
+    lua_Integer i = 0;
+    for (auto& m : g_env.loadedVehicleModels()) {
+        lua_createtable(L, 0, 3);
+        lua_pushinteger(L, static_cast<lua_Integer>(m.key));
+        lua_setfield(L, -2, "key");
+        lua_pushinteger(L, static_cast<int32_t>(m.nameHash));  // signed, as GetHashKey gives it
+        lua_setfield(L, -2, "nameHash");
+        lua_pushinteger(L, m.count);
+        lua_setfield(L, -2, "count");
+        lua_rawseti(L, -2, ++i);
+    }
     return 1;
 }
 // GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD from (x, y, z): the ground's height under it, or nil.
@@ -1890,9 +2014,11 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"nui_message", h_nui_message}, {"nui_focus", h_nui_focus}, {"nui_keep_input", h_nui_keep_input},
         {"nui_is_focused", h_nui_is_focused}, {"nui_is_keeping_input", h_nui_is_keeping_input},
         {"nui_cursor_pos", h_nui_cursor_pos}, {"nui_set_cursor", h_nui_set_cursor}, {"nui_reply", h_nui_reply},
+        {"set_outfit_piece", h_set_outfit_piece},
         {"replace_outfit_item", h_replace_outfit_item},
         {"nui_has_page", h_nui_has_page}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"set_player_outfit", h_set_player_outfit}, {"get_player_outfit", h_get_player_outfit}, {"spawn_result", h_spawn_result},
-        {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model},
+        {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model}, {"entity_model_name_hash", h_entity_model_name_hash},
+        {"loaded_vehicle_models", h_loaded_vehicle_models},
         {"set_player_model", h_set_player_model}, {"player_model_state", h_player_model_state}, {"rt_ref", h_rt_ref},
     };
     lua_newtable(L);
@@ -1939,6 +2065,14 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         }
     }
     luaL_unref(L, LUA_REGISTRYINDEX, hostRef);
+    const std::pair<const char*, lua_CFunction> drawFns[] = {
+        {"DrawVimpText", l_draw_text}, {"MeasureVimpText", l_measure_text}, {"DrawVimpRect", l_draw_rect},
+    };
+    for (const auto& f : drawFns) {
+        lua_pushlightuserdata(L, raw);
+        lua_pushcclosure(L, f.second, 1);
+        lua_setglobal(L, f.first);
+    }
     // Citizen.InvokeNative and its result markers.
     lua_getglobal(L, "Citizen");
     lua_pushcfunction(L, l_invoke);
@@ -2050,6 +2184,7 @@ void stopResource(const std::string& nameIn) {
     dispatch("onResourceStop", arg, 0, false, name.c_str());
     it = std::find_if(g_vms.begin(), g_vms.end(), [&](auto& v) { return v->name == name; });
     if (it == g_vms.end()) return;
+    g_drawFrame.remove(name);
     if ((*it)->kvpDirty) kvpSave(it->get());
     nui::drop(name);
     deletePrompts(name);
@@ -2393,8 +2528,12 @@ void tick() {
     }
 }
 
+void beginDrawFrame() { g_drawFrame.begin(); }
+const std::vector<resource_draw::Command>& drawCommands() { return g_drawFrame.commands(); }
+
 void reset() {
     while (!g_vms.empty()) stopResource(std::string(g_vms.back()->name));
+    g_drawFrame.clear();
     g_keys.clear();  // none of them belongs to a resource that runs now
     g_commands.clear();
     nui::reset();
@@ -2464,6 +2603,8 @@ uint64_t worldTouchedAgoMs() {
     uint64_t at = g_worldTouchedAt.load(std::memory_order_relaxed);
     return at ? GetTickCount64() - at : UINT64_MAX;
 }
+
+ScenarioAsk lastScenarioAsk() { return g_scenarioAsk; }
 
 bool joinBusy() {
     if (!g_enabled) return false;

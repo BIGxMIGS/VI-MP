@@ -47,6 +47,7 @@ A v1 client (HELLO with version 1) is answered REFUSE "protocol 1, server speaks
 | 10 | WELCOME | u16 player id, u16 tick rate, u64 server ms; u64 session number, when the HELLO had one | server, answer to HELLO (again if HELLO repeats) |
 | 11 | REFUSE | string reason; then, optionally, u16 + the whole reason (UTF-8, at most 512 bytes) | server: wrong version, server full, banned, kicked |
 | 12 | SNAPSHOT | u32 tick, u8 count, count × (u16 net, u32 t, pose); then, when any entry has a spin, a tail: u8 1 (SNAP_SPIN), u8 n, n × (u8 entry index, spin) | server: 20 Hz, the entities in your range, at most 27 per datagram and at most 1,200 bytes (fewer entries when spins ride along). An older client reads the entries and stops before the tail. An entity may come more than once: the poses that arrived since the last tick (at most 3), oldest first, then its newest. With `vimp_relay instant` (default) each MOVE also goes on at once to the players who see it, and the tick leaves out a pose that already went: a player is sent such a SNAPSHOT at most once in `vimp_relay_batch_ms` (10), the poses that came meanwhile together; reliable items go as soon as they are queued |
+| 25 | GLOBAL_BLIPS | u32 snapshot sequence, u8 part index, u8 part count, u8 player count, count × (u16 player id, f32 x, f32 y, f32 z) | server: once a second, only to clients that sent HELLO_GLOBAL_BLIPS, while `vimp_global_blips` and the `playerblips` resource are enabled. Full snapshots are split into at most 8 parts of at most 32 players (255 total); coordinates are finite game metres. Players without a pose newer than 2 s and dead players are omitted. Clients apply only complete, newer snapshots and expire them after 3 s. This deliberately reveals every live player's position server-wide; it does not change proximity replication. |
 | 6 | INFO | u64 asker's time | anyone, no HELLO needed: the server list (`vimp servers`) and freeroam |
 | 13 | INFO_REPLY | u64 the INFO's time, u16 version, string server name, u8 players, u8 max, u8 has spawn, then if 1: f32 x, y, z, heading | server, answer to INFO |
 | 7 | VOICE | u16 seq, u8 flags (1: proximity), f32 range m, u8 n + n i32 channels, u8 m + m u16 players, data (one 20 ms Opus frame) | client, unreliable: see [VOICE.md](VOICE.md) |
@@ -138,8 +139,9 @@ After all of that (11 bytes, or 19 with paint) one more byte may follow, flags2,
 older reader stops before it): bit 0 the vehicle blew up (IS_ENTITY_DEAD in its driver's game, `veh_wreck`). Its
 copies are blown up too (EXPLODE_VEHICLE; quietly for a copy made of a wreck) and then left as they are.
 
-What a player carries and does with their hands (client/gear.h, client/gearsync.h; each off by default until tested
-in game). LOADOUT is every weapon the player carries, read from its inventory every 2 s and sent when the set
+What a player carries and does with their hands (client/gear.h, client/gearsync.h; each on by default after 0.3.3-beta.6;
+`=0` in vimp.ini turns it off, and a server turns it off for everyone with `set vimp_loadout_sync off`,
+`vimp_gadget_sync off` or `vimp_point_sync off`). LOADOUT is every weapon the player carries, read from its inventory every 2 s and sent when the set
 changes; a copy is given the ones it lacks with the inventory's own add (none put in its hand: that is WEAPON's) and,
 with `body_weapons`, the body attach points are shown so carried weapons sit on its back and hips. GADGET says what
 the player does with the fishing rod, binoculars or flashlight in hand: the copy's flashlight is lit, and its rod's
@@ -160,7 +162,8 @@ server passes the event on as any other; an older client ignores it.
 
 The world's clock and weather (0.3.0; on by default: the server's `vimp_world`, the client's `world_sync`). The clock (`vimp_time`) is a time of day that runs at `vimp_time_scale` real ms a game minute (2000,
 the game's own; 0 stands still), the real time (`real`: the server's UTC clock plus `vimp_time_utc_offset` hours; sent
-as 60000 ms a minute), or none (`off`, flags bit 1). The weather (`vimp_weather`) is one id, a list that changes
+as 60000 ms a minute), or none (`off`, flags bit 1). Changing the scale while the clock is `real` or `off` retains that
+mode and stores the scale for a later fixed clock. The weather (`vimp_weather`) is one id, a list that changes
 every `vimp_weather_cycle` minutes ("am_sunny:30, am_clouds:10, am_rain": id and weight; in order, or at random by
 weight and never the same twice with `vimp_weather_random`), or none. Every one of them may change while the server
 runs (SetConvar), and the console commands worldtime HH:MM, worldweather <id|none|auto> (a hand pick stops the
@@ -256,6 +259,7 @@ u16 length and UTF-8. A blob over 4 MB is dropped. Kinds:
 | 38 | PARK | u16 vehicle | client, to a server whose HELLO_VEHICLES answer has bit 0: I leave this vehicle of mine behind (below) |
 | 39 | HELLO_WORLD | (none) | client: I take the server's clock and weather; a server with `vimp_world` on answers with WORLD |
 | 40 | WORLD | u8 hour, u8 minute, u8 second, u8 flags (bit 0 the clock stands still, bit 1 no clock: each game keeps its own), u16 real ms a game minute lasts (60000: real time), u32 weather (joaat of its id; 0 each game keeps its own), u16 seconds a change of weather takes | server: on HELLO_WORLD, every 30 s and on each change (below) |
+| 52 | HELLO_GLOBAL_BLIPS | (none) | client: I can show server-wide player positions on the map. The server echoes this capability only when `vimp_global_blips` is enabled; older servers ignore it. The client sends no position data. |
 
 Chat: the server cleans each line (control characters and new lines become spaces, runs of spaces fold, at most
 150 characters), lets a player send at most 5 lines in 5 s (past that it answers that player alone with a server
@@ -436,6 +440,19 @@ choice of key was made before HELLO.
 
 ## Rules
 
+- Distance rates (after 0.3.3-beta.3, `vimp_distance_rates`, on by default): with `vimp_relay instant` the server passes a
+  player every pose of what is within 50 m of it, and of what is farther one every 50 ms of the poses' own times to
+  150 m, every 100 ms to 300 m and every 200 ms past it (`entities::rate_interval_ms`, `rate_due`: on average, so 30
+  a second thinned to 20 sends two of three), and every pose of what it aims at (its WEAPON node aims within 12 m of
+  the entity). A pose held back goes at no tick either. Vehicles are left out unless `vimp_distance_rates_vehicles`.
+  Nothing changes on the wire: a receiver measures each sender's interval itself (`adaptive_delay`). A game
+  (after 0.3.3-beta.3, `pose_near=1`) sends its pose `vimp_pose_hz_near` (30) times a second while another player's copy is
+  within `vimp_pose_near_m` (50) and it is on foot; an older server passes all of them on.
+- Corrections (after 0.3.3-beta.6, client/blend.h): a person's copy is carried past its newest pose for at most
+  `vimp_ped_run_on_ms` (150; 250 before, as a car still is), and a step of the point it follows that its own motion
+  does not explain (a late pose, the end of a pause) is eased out over `vimp_error_blend_ms` (200; 0: followed at
+  once, as before) instead of followed at once. A step past `teleport_m` (8 m) is not eased. Nothing changes on the
+  wire.
 - Range: an entity enters your view within 300 m and leaves beyond 350 m (`--range`). A player with
   no pose yet sees every entity that has one. Entering sends ENTITY and then every node; leaving
   sends GONE.
@@ -513,7 +530,7 @@ Optional `SNAPSHOT` tail `SNAP_ACK` (`u8 2`, `u32 upto`, `u32 mask`) rides after
 
 | Node | Name | Data | Feature |
 |---|---|---|---|
-| 14 | `ACTIVITY` | `u8 kind` (0 none, 1 scenario, 2 phone, 3 converse), `u32 scenario_hash`, `u16 target_net`, `u8 flags` | S5 (`ped_activity_sync`) |
+| 14 | `ACTIVITY` | `u8 kind` (0 none, 1 scenario, 2 phone, 3 converse), `u32 scenario_hash`, `u16 target_net`, `u8 flags` | S5 (`ped_activity_sync`). A player sends kind 1 while its ped is in a scenario, with the hash of the one a resource asked for (`TaskStartScenarioInPlaceHash`, `TaskStartScenarioAtPosition`), else 0; a receiver plays a non-zero hash on the copy while it lasts and leaves 0 alone |
 | 15 | `NPC_REACT` | `u8 reaction` (0..5 flinch/knockdown/hands_up/flee/cower), `u16 actor_net`, `u32 t` | S9 (`npc_reactions`) |
 | 16 | `TRAFFIC` | `u8 kind` (0 player, 1 driven, 2 parked), `u16 driver_npc_net` | S13–S16 (`traffic_sync`, `parked_sync`) |
 | 17 | `WANTED` | `u8 stars`, `u32 score`, `f32 x, y, z`, `u8 flags` | S17 (`wanted_sync`) |
@@ -522,6 +539,11 @@ Optional `SNAPSHOT` tail `SNAP_ACK` (`u8 2`, `u32 upto`, `u32 mask`) rides after
 | 20 | `PED_PROPS` | `u32 prop_model`, `u16 bone`, `u8 flags`, `u32 hair_hash` | S28 (`ped_props_sync`) |
 
 - `VEHSTATE` (`flags2` trailing byte) adds bits 1 `kHorn`, 2 `kEngineOn`, 3 `kSirenAudio`, 4 `kDoorsLocked`, 5 `kRadioKnown` (followed by `u32 radioStation`).
-- `MOTION` adds state 12 (`MOTION_PARACHUTE`, S31) and bit 2 (`MB_INJURED`, S29).
+- `MOTION` adds state 12 (`MOTION_PARACHUTE`, S31), bit 2 (`MB_INJURED`, S29) and, after 0.3.3-beta.6, bit 3 (`MB_CHUTE_OPEN`): with state 12, the chute is open; without it, free fall. A receiver that does not know the bit reads state 12 alone.
 - `EVENT_RELOAD` (8): `u64 weapon_hash` (S22).
 - `EVENT_PROJECTILE` (9): `u32 weapon_hash`, `f32 x, y, z`, `f32 vx, vy, vz` (S30).
+- `EVENT_TELEPORT` (10, after 0.3.3-beta.6): `f32 x, y, z`. A player's game (`teleport_mark=1`, the default) sends it
+  at the moment of its pose that moved more than 8 m from the one before faster than 60 m/s, or after a pause of a
+  second, on foot. A receiver draws no way between the two poses (the one before until that moment, then the one
+  after) and places the copy there once its timeline reaches it. A side that does not know it plays it as nothing.
+  A server turns it off for everyone with `set vimp_teleport_mark off`.

@@ -37,7 +37,7 @@ fn usage() -> ! {
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
-         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage, vimp_vehicle_keep, vimp_world, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys, vimp_js, vimp_js_node, vimp_csharp, vimp_dotnet, vimp_csharp_host and vimp_resources); resources come from
+         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage, vimp_vehicle_keep, vimp_world, vimp_global_blips, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys, vimp_js, vimp_js_node, vimp_csharp, vimp_dotnet, vimp_csharp_host and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to).
@@ -190,11 +190,14 @@ fn config() -> (String, Config, Opts) {
                     ("vimp_net_fast_retransmit", &mut c.net_fast_retransmit),
                     ("vimp_net_quant", &mut c.net_quant),
                     ("vimp_net_delta", &mut c.net_delta),
+                    ("vimp_distance_rates", &mut c.distance_rates),
+                    ("vimp_distance_rates_vehicles", &mut c.distance_rates_vehicles),
                     ("vimp_priority_sync", &mut c.priority_sync),
                     ("vimp_congestion_control", &mut c.congestion_control),
                     ("vimp_session_token", &mut c.session_token),
                     ("vimp_object_sync", &mut c.object_sync),
                     ("vimp_npc_handover", &mut c.npc_handover),
+                    ("vimp_global_blips", &mut c.global_blips),
                     ("vimp_traffic_sync", &mut c.traffic_sync),
                     ("vimp_parked_sync", &mut c.parked_sync),
                     ("vimp_traffic_handover", &mut c.traffic_handover),
@@ -934,6 +937,7 @@ fn main() {
             ("net_fast_retransmit", cfg.net_fast_retransmit),
             ("net_quant", cfg.net_quant),
             ("net_delta", cfg.net_delta),
+            ("distance_rates_vehicles", cfg.distance_rates_vehicles),
             ("priority_sync", cfg.priority_sync),
             ("congestion_control", cfg.congestion_control),
             ("session_token", cfg.session_token),
@@ -1137,7 +1141,7 @@ fn main() {
             h.poll(|| vimp_server::http::Info {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 max,
-                players: core.player_ids().into_iter().map(|id| (id, core.player_shown_name(id).unwrap_or("").to_string())).collect(),
+                players: core.player_ids().into_iter().map(|id| (id, core.player_shown_name(id).unwrap_or("").to_string(), core.player_ping(id))).collect(),
                 resources: rt.as_ref().map(|s| s.rt.resource_names()).unwrap_or_default(),
                 vars: public.clone(),
                 icon: icon.clone(),
@@ -1210,6 +1214,7 @@ fn main() {
             if let Some(s) = rt.as_mut() {
                 for id in core.player_ids() {
                     s.rt.set_player_pos(id, core.player_pos(id));
+                    s.rt.set_player_ping(id, core.player_ping(id));
                 }
                 s.rt.sync_entities(core.entity_views());
                 s.rt.tick();

@@ -54,7 +54,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tao::dpi::{PhysicalPosition, PhysicalSize};
-use tao::event::Event;
+use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::WindowBuilder;
@@ -161,7 +161,9 @@ extern "system" {
 }
 
 const GW_HWNDNEXT: u32 = 2;
+const GW_HWNDPREV: u32 = 3;
 const GW_OWNER: u32 = 4;
+const WS_EX_TOPMOST: i32 = 0x0008;
 const WS_EX_TOOLWINDOW: i32 = 0x0000_0080;
 const DWMWA_CLOAKED: u32 = 14;
 const GWL_EXSTYLE: i32 = -20;
@@ -184,28 +186,158 @@ fn set_no_activate(hwnd: isize, on: bool) {
     }
 }
 
-/// Whether the game is the program in use: not minimized, and the foreground window is one of the game's
-/// process (the game, ViceHook's overlay, its console) or this one (a page with the focus). `None` while no
-/// window has the foreground (Windows is switching, alt-tab): keep what is shown. The text says why, for the log.
-fn game_in_use(game: isize, game_pid: u32) -> Option<(bool, &'static str)> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VisibilityInputs {
+    any_page: bool,
+    game_valid: bool,
+    game_visible: bool,
+    game_minimized: bool,
+    game_cloaked: bool,
+    game_has_area: bool,
+    fg_is_zero: bool,
+    fg_is_game: bool,
+    fg_is_nui: bool,
+    game_covered: bool,
+}
+
+/// Decides whether the NUI overlay may be shown. Any missing or obscured game state keeps it hidden so it
+/// can never float over another program, desktop, or Alt+Tab switcher.
+fn evaluate_visibility(v: VisibilityInputs) -> (bool, &'static str) {
+    if !v.any_page {
+        return (false, "no page is open");
+    }
+    if !v.game_valid {
+        return (false, "no game window");
+    }
+    if !v.game_visible {
+        return (false, "the game window is hidden");
+    }
+    if v.game_minimized {
+        return (false, "the game is minimized");
+    }
+    if v.game_cloaked {
+        return (false, "the game is on another desktop");
+    }
+    if !v.game_has_area {
+        return (false, "the game window has no area");
+    }
+    if v.fg_is_zero {
+        return (false, "no window is in front");
+    }
+    if v.fg_is_game {
+        if v.game_covered {
+            return (false, "another window covers the game");
+        }
+        return (true, "the game is in front");
+    }
+    if v.fg_is_nui {
+        if v.game_covered {
+            return (false, "another window covers the game");
+        }
+        return (true, "a page has the focus");
+    }
+    (false, "another program is in front")
+}
+
+fn is_cloaked(hwnd: isize) -> bool {
+    let mut cloaked = 0u32;
+    unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4) == 0 && cloaked != 0 }
+}
+
+/// Whether another program's non-topmost window sits above `game` in Z-order and overlaps its client area
+/// (e.g. Discord or another app covering the game while NUI holds foreground focus).
+fn game_covered_above(game: isize, game_pid: u32, o: &Rect) -> bool {
+    if o.right <= o.left || o.bottom <= o.top {
+        return true;
+    }
+    let own = std::process::id();
     unsafe {
-        if IsIconic(game) != 0 {
-            return Some((false, "the game is minimized"));
-        }
-        let fg = GetForegroundWindow();
-        if fg == 0 {
-            return None;
-        }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(fg, &mut pid);
-        if fg == game || pid == game_pid {
-            Some((true, "the game is in front"))
-        } else if pid == std::process::id() {
-            Some((true, "a page has the focus"))
-        } else {
-            Some((false, "another program is in front"))
+        let mut h = GetWindow(game, GW_HWNDPREV);
+        let mut n = 0;
+        while h != 0 && n < 4096 {
+            n += 1;
+            let prev = GetWindow(h, GW_HWNDPREV);
+            if IsWindowVisible(h) == 0 || IsIconic(h) != 0 {
+                h = prev;
+                continue;
+            }
+            if GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOPMOST != 0 {
+                h = prev;
+                continue;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, &mut pid);
+            if pid == own || pid == game_pid {
+                h = prev;
+                continue;
+            }
+            let cls = class_name(h);
+            if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+                h = prev;
+                continue;
+            }
+            if is_cloaked(h) {
+                h = prev;
+                continue;
+            }
+            let mut r = Rect::default();
+            GetWindowRect(h, &mut r);
+            if r.left.max(o.left) < r.right.min(o.right) && r.top.max(o.top) < r.bottom.min(o.bottom) {
+                return true;
+            }
+            h = prev;
         }
     }
+    false
+}
+
+/// Whether the game is the program in use right now: visible, unminimized, on the current desktop, with a
+/// non-empty client area, and either the game or this NUI window has foreground without another window
+/// covering the game.
+fn game_in_use(any_page: bool, game: isize, game_pid: u32) -> (bool, &'static str) {
+    if !any_page {
+        return (false, "no page is open");
+    }
+    if game == 0 || unsafe { IsWindow(game) } == 0 {
+        return (false, "no game window");
+    }
+    let game_visible = unsafe { IsWindowVisible(game) } != 0;
+    let game_minimized = unsafe { IsIconic(game) } != 0;
+    let game_cloaked = is_cloaked(game);
+    let mut cr = Rect::default();
+    let mut pt = Point::default();
+    let have_rect = unsafe { GetClientRect(game, &mut cr) != 0 && ClientToScreen(game, &mut pt) != 0 };
+    let screen_rect = Rect {
+        left: pt.x,
+        top: pt.y,
+        right: pt.x + cr.right,
+        bottom: pt.y + cr.bottom,
+    };
+    let game_has_area = have_rect && screen_rect.right > screen_rect.left && screen_rect.bottom > screen_rect.top;
+    let fg = unsafe { GetForegroundWindow() };
+    let mut fg_pid = 0u32;
+    if fg != 0 {
+        unsafe { GetWindowThreadProcessId(fg, &mut fg_pid) };
+    }
+    let fg_is_game = fg != 0 && (fg == game || fg_pid == game_pid);
+    let fg_is_nui = fg != 0 && fg_pid == std::process::id();
+    let game_covered = if (fg_is_game || fg_is_nui) && game_visible && !game_minimized && !game_cloaked && game_has_area {
+        game_covered_above(game, game_pid, &screen_rect)
+    } else {
+        false
+    };
+    evaluate_visibility(VisibilityInputs {
+        any_page,
+        game_valid: true,
+        game_visible,
+        game_minimized,
+        game_cloaked,
+        game_has_area,
+        fg_is_zero: fg == 0,
+        fg_is_game,
+        fg_is_nui,
+        game_covered,
+    })
 }
 
 /// How good a top-level window of the game's process is as "the game's window": `None` for one that never is,
@@ -486,11 +618,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .with_focusable(false)
         .with_skip_taskbar(true)
         .with_undecorated_shadow(false)
-        .with_always_on_top(!surface_mode)
+        .with_always_on_top(false)
+        .with_visible(false)
         .with_inner_size(PhysicalSize::new(1280u32, 720u32));
     // In-game mode: off every monitor from the start, and shown only while a page is open (see `Ev::Tick`).
     let builder = if surface_mode {
-        builder.with_position(PhysicalPosition::new(off_screen_x(), 0)).with_visible(false)
+        builder.with_position(PhysicalPosition::new(off_screen_x(), 0))
     } else {
         builder
     };
@@ -564,6 +697,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let ready_proxy = event_loop.create_proxy();
     let builder = WebViewBuilder::new_with_web_context(&mut web)
         .with_transparent(true)
+        .with_visible(false)
         .with_custom_protocol("nui".into(), move |_id, req| serve(&served, req))
         .with_custom_protocol("personal".into(), move |_id, req| serve_personal(&served_personal, req))
         .with_ipc_handler(move |req: Request<String>| {
@@ -637,11 +771,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         pid
     };
     let mut looked_at: Option<std::time::Instant> = None;
-    let mut shown = !surface_mode;
+    // Nothing is shown until a page is open (and, in the window mode, the game is in front).
+    let mut shown = false;
     // Cleared if the capture cannot start: the window mode then takes over (vimp.asi never heard FROM_SURFACE, so it
     // still works the window mode's way).
-    let surface_on = std::rc::Rc::new(std::cell::Cell::new(surface_mode));
-    let surface_on_focus = surface_on.clone();
+    let surface_on = std::cell::Cell::new(surface_mode);
     let mut shown_why: &'static str = "";
     // In-game mode.
     let mut capture: Option<crate::nui_surface::Capture> = None;
@@ -664,17 +798,29 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut root_ready = false;
     let mut pending_msgs: Vec<RootMsg> = Vec::new();
     let mut focus = FocusState::default();
+    let mut focus_dirty = false;
     let mut pages: HashSet<String> = HashSet::new();
     let mut personal_pages: HashSet<String> = HashSet::new();
 
-    let apply_focus = move |window: &tao::window::Window, webview: &wry::WebView, eff: &FocusEffect, game: isize| {
-        // In-game mode the window never takes the foreground: vimp.asi routes the game's input to the page.
-        if !eff.changed || surface_on_focus.get() {
+    fn sync_focus_styles(window: &tao::window::Window, st: &FocusState) {
+        let wants_act = st.wants_activation();
+        click_through(window, !st.cursor);
+        let _ = window.set_focusable(wants_act);
+        set_no_activate(window.hwnd() as isize, !wants_act);
+    }
+
+    fn apply_focus(window: &tao::window::Window, webview: &wry::WebView, eff: &FocusEffect, game: isize, shown: bool, focus_dirty: &mut bool) {
+        if !eff.changed {
             return;
         }
+        if !shown {
+            *focus_dirty = true;
+            return;
+        }
+        *focus_dirty = false;
         click_through(window, eff.click_through);
-        set_no_activate(window.hwnd() as isize, eff.no_activate);
         let _ = window.set_focusable(eff.focusable);
+        set_no_activate(window.hwnd() as isize, eff.no_activate);
         if eff.activate_nui {
             unsafe { SetForegroundWindow(window.hwnd() as isize) };
         }
@@ -687,11 +833,88 @@ pub fn run(args: &[String]) -> Result<(), String> {
         if eff.give_back_game && game != 0 {
             unsafe { SetForegroundWindow(game) };
         }
-    };
+    }
+
+    fn hide_overlay(
+        window: &tao::window::Window,
+        webview: &wry::WebView,
+        writer: &Arc<Mutex<TcpStream>>,
+        shown: &mut bool,
+        shown_why: &mut &'static str,
+        why: &'static str,
+    ) {
+        let me = window.hwnd() as isize;
+        let _ = webview.set_visible(false);
+        window.set_always_on_top(false);
+        window.set_visible(false);
+        if unsafe { IsWindowVisible(me) } != 0 {
+            unsafe { ShowWindow(me, SW_HIDE) };
+        }
+        *shown = false;
+        if why != *shown_why {
+            *shown_why = why;
+            let msg = format!("window hidden: {why}");
+            eprintln!("vimp nui: {msg}");
+            send(writer, FROM_LOG, &[b"window", msg.as_bytes()]);
+        }
+    }
+
+    fn show_overlay(
+        window: &tao::window::Window,
+        webview: &wry::WebView,
+        writer: &Arc<Mutex<TcpStream>>,
+        focus: &FocusState,
+        focus_dirty: &mut bool,
+        shown: &mut bool,
+        shown_why: &mut &'static str,
+        raised_at: &mut std::time::Instant,
+        why: &'static str,
+    ) {
+        let me = window.hwnd() as isize;
+        if !*shown {
+            if *focus_dirty {
+                sync_focus_styles(window, focus);
+                *focus_dirty = false;
+            }
+            let _ = webview.set_visible(true);
+            window.set_visible(true);
+            window.set_always_on_top(true);
+            raise_topmost(me);
+            if !focus.cursor {
+                unsafe { SetLayeredWindowAttributes(me, 0, 255, 2) };
+            }
+            if focus.kb {
+                window.set_focus();
+                let _ = webview.focus();
+            }
+            *shown = true;
+            *raised_at = std::time::Instant::now();
+        }
+        if why != *shown_why {
+            *shown_why = why;
+            let msg = format!("window shown: {why}");
+            eprintln!("vimp nui: {msg}");
+            send(writer, FROM_LOG, &[b"window", msg.as_bytes()]);
+        }
+    }
 
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
-        let Event::UserEvent(ev) = event else { return };
+        let ev = match event {
+            Event::UserEvent(ev) => ev,
+            Event::WindowEvent { event: WindowEvent::Focused(false), .. } => {
+                if surface_on.get() {
+                    return; // off-screen and never in front: the tick alone shows and hides it
+                }
+                let any_page = !pages.is_empty() || !personal_pages.is_empty();
+                let (want, why) = game_in_use(any_page, game, game_pid);
+                if !want && (shown || unsafe { IsWindowVisible(window.hwnd() as isize) } != 0) {
+                    hide_overlay(&window, &webview, &writer, &mut shown, &mut shown_why, why);
+                }
+                return;
+            }
+            _ => return,
+        };
         match ev {
             Ev::Quit(why) => {
                 eprintln!("vimp nui: {why}");
@@ -713,9 +936,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 send(&writer, FROM_LOG, &[b"root", msg.as_bytes()]);
             }
             Ev::Tick => {
-                // Which window is the game's is asked again once a second: the one vimp.asi passed can be
+                // Which window is the game's is asked again once a second (or right away if the current
+                // handle disappeared, e.g. fullscreen/borderless toggle): the one vimp.asi passed can be
                 // another window of the game (larp's monitor-sized backdrop), or the game can remake its own.
-                if looked_at.map_or(true, |t| t.elapsed() >= Duration::from_secs(1)) {
+                let game_gone = game != 0 && unsafe { IsWindow(game) } == 0;
+                if game_gone || looked_at.map_or(true, |t| t.elapsed() >= Duration::from_secs(1)) {
                     looked_at = Some(std::time::Instant::now());
                     let found = find_game_window(game_pid);
                     if found != 0 && found != game {
@@ -732,10 +957,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         send(&writer, FROM_LOG, &[b"window", msg.as_bytes()]);
                     }
                 }
-                if game == 0 {
-                    return;
-                }
-                if unsafe { IsWindow(game) } == 0 {
+                if game != 0 && unsafe { IsWindow(game) } == 0 {
+                    hide_overlay(&window, &webview, &writer, &mut shown, &mut shown_why, "no game window");
                     *flow = ControlFlow::Exit;
                     return;
                 }
@@ -757,16 +980,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         capture_since = None;
                         capture_failed = true;
                         surface_on.set(false);
-                        window.set_always_on_top(true);
                         set_page_scale(&webview, 0.0);
                         shown = false;
                         last = (0, 0, 0, 0);
-                        let held = focus.clone();
-                        focus = FocusState::default();
-                        if held.kb || held.cursor {
-                            let eff = focus.apply(&held.res, held.kb, held.cursor, held.keep_input);
-                            apply_focus(&window, &webview, &eff, game);
-                        }
+                        focus_dirty = true; // the focus held now: show_overlay applies it
                         let msg = format!("in-game pages off: {why}; pages are shown in the window over the game");
                         eprintln!("vimp nui: {msg}");
                         // One line in vimp.log: when vimp.asi asked for it (TO_SURFACE_OFF), it wrote its own.
@@ -781,6 +998,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     let any_page = !pages.is_empty() || !personal_pages.is_empty();
                     if any_page != shown {
                         shown = any_page;
+                        let _ = webview.set_visible(any_page); // made hidden; a hidden page draws nothing to capture
                         unsafe { ShowWindow(me, if any_page { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
                         let msg = if any_page { "page window drawing off-screen" } else { "page window idle: no page is open" };
                         send(&writer, FROM_LOG, &[b"window", msg.as_bytes()]);
@@ -841,39 +1059,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     return;
                 }
                 let any_page = !pages.is_empty() || !personal_pages.is_empty();
-                let want_show = if !any_page { Some((false, "no page is open")) } else { game_in_use(game, game_pid) };
+                let (want_show, why) = game_in_use(any_page, game, game_pid);
                 let me = window.hwnd() as isize;
-                match want_show {
-                    Some((false, why)) => {
-                        if shown {
-                            shown = false;
-                            unsafe { ShowWindow(me, SW_HIDE) };
-                        }
-                        if why != shown_why {
-                            shown_why = why;
-                            let msg = format!("window hidden: {why}");
-                            eprintln!("vimp nui: {msg}");
-                            send(&writer, FROM_LOG, &[b"window", msg.as_bytes()]);
-                        }
-                        return;
+                if !want_show {
+                    if shown || unsafe { IsWindowVisible(me) } != 0 {
+                        hide_overlay(&window, &webview, &writer, &mut shown, &mut shown_why, why);
+                    } else if why != shown_why {
+                        shown_why = why;
+                        let msg = format!("window hidden: {why}");
+                        eprintln!("vimp nui: {msg}");
+                        send(&writer, FROM_LOG, &[b"window", msg.as_bytes()]);
                     }
-                    Some((true, why)) => {
-                        if !shown {
-                            shown = true;
-                            unsafe { ShowWindow(me, SW_SHOWNOACTIVATE) };
-                            raise_topmost(me);
-                            raised_at = std::time::Instant::now();
-                        }
-                        if why != shown_why {
-                            shown_why = why;
-                            let msg = format!("window shown: {why}");
-                            eprintln!("vimp nui: {msg}");
-                            send(&writer, FROM_LOG, &[b"window", msg.as_bytes()]);
-                        }
-                    }
-                    None => {}
-                }
-                if !shown || unsafe { IsIconic(game) } != 0 {
                     return;
                 }
                 let mut r = Rect::default();
@@ -882,6 +1078,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     GetClientRect(game, &mut r);
                     ClientToScreen(game, &mut p);
                 }
+                let now = (p.x, p.y, r.right - r.left, r.bottom - r.top);
+                if now != last && now.2 > 0 && now.3 > 0 {
+                    last = now;
+                    window.set_outer_position(PhysicalPosition::new(now.0, now.1));
+                    window.set_inner_size(PhysicalSize::new(now.2 as u32, now.3 as u32));
+                }
+                show_overlay(&window, &webview, &writer, &focus, &mut focus_dirty, &mut shown, &mut shown_why, &mut raised_at, why);
                 // Raised only when another program's topmost window covers it, at most twice a second.
                 if raised_at.elapsed() >= Duration::from_millis(500) {
                     raised_at = std::time::Instant::now();
@@ -891,12 +1094,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         eprintln!("vimp nui: {msg}");
                         send(&writer, FROM_LOG, &[b"window", msg.as_bytes()]);
                     }
-                }
-                let now = (p.x, p.y, r.right - r.left, r.bottom - r.top);
-                if now != last && now.2 > 0 && now.3 > 0 {
-                    last = now;
-                    window.set_outer_position(PhysicalPosition::new(now.0, now.1));
-                    window.set_inner_size(PhysicalSize::new(now.2 as u32, now.3 as u32));
                 }
             }
             Ev::Frame(kind, f) => {
@@ -939,9 +1136,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         pages.remove(&res);
                         files.lock().unwrap().remove(&res.to_ascii_lowercase());
                         if let Some(eff) = focus.drop_resource(&res) {
-                            apply_focus(&window, &webview, &eff, game);
+                            if !surface_on.get() {
+                                apply_focus(&window, &webview, &eff, game, shown, &mut focus_dirty);
+                            }
                         }
                         emit(RootMsg::plain(format!(r#"{{"t":"drop","res":{}}}"#, js_str(&res))));
+                        if !surface_on.get() && pages.is_empty() && personal_pages.is_empty() && (shown || unsafe { IsWindowVisible(window.hwnd() as isize) } != 0) {
+                            hide_overlay(&window, &webview, &writer, &mut shown, &mut shown_why, "no page is open");
+                        }
                     }
                     TO_MESSAGE => {
                         emit(RootMsg::with_raw_data("msg", "res", &s(0), &s(1)));
@@ -956,7 +1158,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
                             cursor
                         )));
                         let eff = focus.apply(&res, kb, cursor, keep_input);
-                        apply_focus(&window, &webview, &eff, game);
+                        // In-game mode the window never takes the foreground: vimp.asi routes the game's input to the page.
+                        if !surface_on.get() {
+                            apply_focus(&window, &webview, &eff, game, shown, &mut focus_dirty);
+                        }
                     }
                     TO_PFILE => {
                         if let (Some(name), Some(path), Some(bytes)) = (f.first(), f.get(1), f.get(2)) {
@@ -985,6 +1190,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         personal_pages.remove(&name);
                         personal.lock().unwrap().remove(&name);
                         emit(RootMsg::plain(format!(r#"{{"t":"pdrop","name":{}}}"#, js_str(&name))));
+                        if !surface_on.get() && pages.is_empty() && personal_pages.is_empty() && (shown || unsafe { IsWindowVisible(window.hwnd() as isize) } != 0) {
+                            hide_overlay(&window, &webview, &writer, &mut shown, &mut shown_why, "no page is open");
+                        }
                     }
                     TO_PMESSAGE => {
                         emit(RootMsg::with_raw_data("pmsg", "name", &s(0), &s(1)));
@@ -2232,6 +2440,39 @@ mod tests {
         let other = game_window_rank("Other", true, 0, false, full).unwrap();
         assert!(game > other);
         assert!(other > game_window_rank("Other", true, 0, false, windowed).unwrap());
+    }
+
+    #[test]
+    fn nui_only_shows_when_game_is_visible_uncovered_and_in_front() {
+        let base = VisibilityInputs {
+            any_page: true,
+            game_valid: true,
+            game_visible: true,
+            game_minimized: false,
+            game_cloaked: false,
+            game_has_area: true,
+            fg_is_zero: false,
+            fg_is_game: true,
+            fg_is_nui: false,
+            game_covered: false,
+        };
+        assert_eq!(evaluate_visibility(base), (true, "the game is in front"));
+        assert_eq!(
+            evaluate_visibility(VisibilityInputs { fg_is_game: false, fg_is_nui: true, ..base }),
+            (true, "a page has the focus")
+        );
+        // Any missing page, invalid/hidden/minimized/cloaked/empty game, missing foreground,
+        // other app in front, or another window covering the game must hide NUI.
+        assert!(!evaluate_visibility(VisibilityInputs { any_page: false, ..base }).0);
+        assert!(!evaluate_visibility(VisibilityInputs { game_valid: false, ..base }).0);
+        assert!(!evaluate_visibility(VisibilityInputs { game_visible: false, ..base }).0);
+        assert!(!evaluate_visibility(VisibilityInputs { game_minimized: true, ..base }).0);
+        assert!(!evaluate_visibility(VisibilityInputs { game_cloaked: true, ..base }).0);
+        assert!(!evaluate_visibility(VisibilityInputs { game_has_area: false, ..base }).0);
+        assert!(!evaluate_visibility(VisibilityInputs { fg_is_zero: true, fg_is_game: false, ..base }).0);
+        assert!(!evaluate_visibility(VisibilityInputs { fg_is_game: false, ..base }).0);
+        assert!(!evaluate_visibility(VisibilityInputs { game_covered: true, ..base }).0);
+        assert!(!evaluate_visibility(VisibilityInputs { fg_is_game: false, fg_is_nui: true, game_covered: true, ..base }).0);
     }
 
     #[test]

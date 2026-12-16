@@ -31,7 +31,7 @@ communication is not covered.
 | S1b | `set vimp_player_outfit_ref 1` (off by default: `0`) | `1` | `outfit:` | Two players on NPC models (`SetPlayerModel`): each sees the other fully dressed, `outfit: player N: dressed from its outfit asset`; change clothes and the copy follows |
 | S2/S3 | `set vimp_world on` | `on` | `world:` | Already in develop; verify `worldtime` and `worldweather` sync |
 | S4 | `set vimp_object_sync on` | `off` | `objects:` | Break a street object; second player joins late and sees it broken |
-| S5 | `set vimp_ped_activity_sync on` | `off` | `activity:` | Trigger a scenario on ped/player; remote copy replays it |
+| S5 | `set vimp_ped_activity_sync off` to turn it off | `on` (`ped_activity_sync`) | `activity:` | A resource starts a scenario on the player (`TaskStartScenarioInPlaceHash`); the copy plays it where it stands and stops when the player leaves it |
 | S6 | `set vimp_veh_horn on`, `set vimp_veh_indicators on`, `set vimp_veh_engine on`, `set vimp_veh_siren on` | `off` | `veh polish:` | Honk, toggle indicators, engine, siren audio on remote car copy |
 | S7 | `set vimp_veh_radio on` | `off` | `veh polish:` | Switch radio station as driver; verify station synced |
 | S8 | `set vimp_veh_locks on` | `off` | `veh polish:` | Lock/unlock doors, open hood/trunk; verify copy matches |
@@ -64,17 +64,30 @@ communication is not covered.
 
 | Id | `server.cfg` convar | Default | 60 s log prefix | In-game test |
 | --- | --- | --- | --- | --- |
-| S22 | `set vimp_reload_sync on` | `off` | `polish:` | Reload weapon; remote copy plays reload |
-| S23 | `set vimp_driveby_sync on` | `off` | `polish:` | Shoot from vehicle; copy aims and fires |
+| S22 | `set vimp_reload_sync off` to turn it off | `on` (client default, `reload_sync` in `vimp.ini`) | `polish:` | Reload weapon; remote copy plays reload |
+| S23 | `set vimp_driveby_sync off` to turn it off | `on` (`driveby_sync`) | `polish:` | Aim from a car; the copy leans out and aims at the same point (`TASK_DRIVE_BY`), stops when the player does, stays seated |
+| L6–L8 | `set vimp_loadout_sync off`, `set vimp_gadget_sync off`, `set vimp_point_sync off` to turn them off | `on` (`loadout_sync`, `gadget_sync`, `point_sync`) | `gear:` | The copy carries the player's weapons on its body; binoculars raised and a lit flashlight show; holding B on foot points |
+| F15 | `set vimp_teleport_mark off` to turn it off | `on` (`teleport_mark`) | `teleport:` | Teleport (script, respawn): the copy appears there without sliding the way |
+| F16 | `set vimp_block_slowmo off` to allow it | `on` (`block_slowmo`) | `slowmo:` | Shift (or the special ability) never slows the game down in a session |
 | S24–S26 | `set vimp_veh_bikes on`, `set vimp_veh_boats on`, `set vimp_veh_aircraft on` | `off` | `polish:` | Ride bike, boat, heli/plane with 2 players |
 | S27 | `set vimp_veh_damage_sync on` | `off` | `polish:` | Crash car; deformation/detached parts synced |
 | S28 | `set vimp_ped_props_sync on` | `off` | `polish:` | Held props / hair / overlays synced |
-| S29 | `set vimp_injured_walk_sync on` | `off` | `polish:` | Drop below 60 HP; injured gait synced |
+| S29 | `set vimp_injured_walk_sync off` to turn it off | `on` (`injured_walk_sync`) | `polish:` | Drop under 30 % health; the copy walks injured (native unchecked: a fault turns it off and logs it) |
 | S30 | `set vimp_projectile_sync on` | `off` | `polish:` / `boom:` | Throw grenade; projectile and explosion seen by both |
-| S31 | `set vimp_parachute_sync on` | `off` | `polish:` | Jump and open parachute; remote copy skydives and opens chute |
+| S31 | `set vimp_parachute_sync off` to turn it off | `on` (`parachute_sync`) | `polish:` / `stance:` | Jump: the copy free falls (`TASK_SKY_DIVE`); open the chute: it opens its own (`TASK_PARACHUTE`); it lands and walks again |
 
 ## Phase 6 — Stability & Diagnostics (S32–S34)
 
 - **S32**: `cargo test -p vimp-server --test sim soak_one_hour_keeps_counters_bounded` passes (1 simulated hour, bounded queues & tables).
 - **S33**: 32- and 64-player runs verified in `docs/NETBENCH-PHASE0.md`.
 - **S34**: Set `set vimp_sync_scoreboard on` in `server.cfg` and press **F4** in game (`scoreboard_key` in `vimp.ini`, default `F4`) to log a live `scoreboard(F4):` summary of RTT, remotes, vehicles, NPCs, traffic, objects, and crime state.
+
+## Phase 7 — Global Player Map Blips (S35)
+
+Keep the feature off unless the server intentionally shares every live player's position with every participating
+client. With two players and `ensure playerblips`, set `vimp_global_blips on`; put the players farther apart than
+`vimp_range` and verify each sees a coordinate blip for the other. Walk into and back out of range and verify the
+marker changes between the coordinate blip and the nearby-copy blip without duplication. Kill/respawn, disconnect,
+and stop/restart `playerblips`; verify dead, stale, departed, and disabled-resource markers disappear. Check
+`vimp.log` for the 60-second `blips: global summary` counters and zero errors. Repeat with an older client: it must
+not receive `GLOBAL_BLIPS` datagrams. This game-level test remains required before enabling the convar by default.

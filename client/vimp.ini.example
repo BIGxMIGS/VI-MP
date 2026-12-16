@@ -181,6 +181,8 @@ nui_draw=frame
 ; With nui_mode=ingame, the page's cursor: auto (Windows' cursor while the game shows it, else one drawn by VI:MP that
 ; the raw mouse moves), windows (always Windows' cursor) or own (always ours).
 nui_cursor=auto
+; Experimental client resource drawing API (DrawVimpText / MeasureVimpText / DrawVimpRect); restart to apply.
+resource_drawing=0
 ; The settings menu (a letter or F1-F24). It and the launcher's Settings write the keys above and below here,
 ; and a running game applies a change to this file within a second. Tab (or Page Up/Down, or the pad's shoulder
 ; buttons) in the menu shows its DEBUG · TESTS page: the sync, combat, weapon, vehicle, outfit and connection keys
@@ -499,6 +501,9 @@ outfit_sync=1
 ; game gives a slot are put in, as the game's own scripts dress a ped. 2: also only the items the game says fit that
 ; body (it knows only items already loaded, so the test is skipped when it would leave nothing). 0: every item put in.
 outfit_body=1
+; Opt-in local outfit writes. The one-piece loader also needs outfit_sync and outfit_body.
+outfit_edit=0
+outfit_piece=0
 ; outfit_allow=1: before a copy is dressed, the body each of its items is made for goes on the game's list of allowed
 ; bodies (the game's own add, checked against the dump first). The game fills that list for its two lead characters
 ; only and drops every other such item: without it a copy wore 13 to 17 of its player's 33 items. 0: list left alone.

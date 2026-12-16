@@ -162,6 +162,9 @@ vimp_use_cs(vimp)
 add_executable(wire_test wire_test.cpp)
 target_link_libraries(wire_test PRIVATE ws2_32)
 target_compile_options(wire_test PRIVATE /W4 /EHsc /utf-8)
+# The tests that join a real server say this version in their HELLO, as vimp.asi does: a server with
+# vimp_min_client_version (its own version by default) turns one that says none or an older one away.
+target_compile_definitions(wire_test PRIVATE VIMP_VERSION_STR="${VIMP_VERSION}")
 
 # follow_test: replays a recording through follow.h (how a remote ped follows its poses), no game.
 add_executable(follow_test follow_test.cpp)
@@ -187,6 +190,10 @@ target_compile_options(serverkeys_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(roster_test roster_test.cpp)
 target_compile_options(roster_test PRIVATE /W4 /EHsc /utf-8)
 
+# globalblips.h: atomic, bounded global position snapshots and map-blip transitions, no game.
+add_executable(globalblips_test globalblips_test.cpp)
+target_compile_options(globalblips_test PRIVATE /W4 /EHsc /utf-8)
+
 # personal_test: personal.h (the player's own pages and themes: the folder, the colours, the feed), no game.
 add_executable(personal_test personal_test.cpp)
 target_compile_options(personal_test PRIVATE /W4 /EHsc /utf-8)
@@ -202,6 +209,22 @@ target_compile_options(syncrates_test PRIVATE /W4 /EHsc /utf-8)
 # anim_test: the animation sync's pure decisions (anim.h: motion, jumps, getting in and out, seats, wire data), no game.
 add_executable(anim_test anim_test.cpp)
 target_compile_options(anim_test PRIVATE /W4 /EHsc /utf-8)
+
+# gait_test: the gait from the buttons and the speed, a running copy's order horizon (gait.h), no game.
+add_executable(gait_test gait_test.cpp)
+target_compile_options(gait_test PRIVATE /W4 /EHsc /utf-8)
+
+# crouch_test: crouching told by the head's height (crouch.h), no game.
+add_executable(crouch_test crouch_test.cpp)
+target_compile_options(crouch_test PRIVATE /W4 /EHsc /utf-8)
+
+# blend_test: blend.h (the error blend of a copy's followed point, the teleport mark), no game.
+add_executable(blend_test blend_test.cpp)
+target_compile_options(blend_test PRIVATE /W4 /EHsc /utf-8)
+
+# paxleave_test: a passenger getting out of a car (paxleave.h), no game.
+add_executable(paxleave_test paxleave_test.cpp)
+target_compile_options(paxleave_test PRIVATE /W4 /EHsc /utf-8)
 
 # jitter_test: the adaptive playback delay and the clock slew (jitter.h) over a simulated network, no game.
 add_executable(jitter_test jitter_test.cpp)
@@ -246,6 +269,9 @@ target_compile_options(nui_surface_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(screenproj_test screenproj_test.cpp)
 target_compile_options(screenproj_test PRIVATE /W4 /EHsc /utf-8)
 
+add_executable(gamehud_test gamehud_test.cpp)
+target_compile_options(gamehud_test PRIVATE /W4 /EHsc /utf-8)
+
 # pads_test: the one-controller-per-game filter (pads.h) on this program's own XInput imports, no game.
 add_executable(pads_test pads_test.cpp)
 target_compile_options(pads_test PRIVATE /W4 /EHsc /utf-8)
@@ -288,7 +314,7 @@ add_executable(ui_preview ui_preview.cpp ui_fonts.rc)
 target_compile_options(ui_preview PRIVATE /W4 /EHsc /utf-8)
 # scripts_test: the client scripts (scripts.cpp) against a real vimp-server, natives stubbed, no game.
 add_executable(scripts_test scripts_test.cpp scripts.cpp script_sandbox.cpp nui.cpp nui_surface.cpp nui_frame.cpp native_prompts.cpp voice.cpp)
-target_compile_definitions(scripts_test PRIVATE VICEHOOK_BUILDING)
+target_compile_definitions(scripts_test PRIVATE VICEHOOK_BUILDING VIMP_VERSION_STR="${VIMP_VERSION}")
 target_include_directories(scripts_test PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
 target_link_libraries(scripts_test PRIVATE ws2_32 lua54 opus winmm)
 target_compile_options(scripts_test PRIVATE /W4 /EHsc /utf-8)
@@ -299,6 +325,7 @@ vimp_use_cs(scripts_test)
 add_executable(voice_test voice_test.cpp voice.cpp)
 target_link_libraries(voice_test PRIVATE ws2_32 opus winmm)
 target_compile_options(voice_test PRIVATE /W4 /EHsc /utf-8)
+target_compile_definitions(voice_test PRIVATE VIMP_VERSION_STR="${VIMP_VERSION}")
 
 # script_guard_test: the checks on resource names, file paths and script blobs (script_guard.h) and
 # the client scripts' Lua libraries (script_sandbox.cpp), no game, no server.

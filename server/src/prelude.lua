@@ -490,7 +490,8 @@ if IS_SERVER then
 	function GetPlayerIdentifier(id, i) return GetPlayerIdentifiers(id)[(i or 0) + 1] end
 	function GetNumPlayerIdentifiers(id) return #GetPlayerIdentifiers(id) end
 	function GetPlayerEndpoint(id) return host.player_endpoint(tonumber(id) or 0) end
-	function GetPlayerPing(id) return 0 end
+	-- Measured round-trip time in whole milliseconds; 0 while unmeasured or not connected.
+	function GetPlayerPing(id) return host.player_ping(tonumber(id) or 0) end
 	function DropPlayer(id, reason) host.drop_player(tonumber(id) or 0, tostring(reason or '')) end
 	-- The name the others see on a player: its name tag, the player list, players.json (a roleplay character's name,
 	-- say). At most 32 bytes; '' or nil gives the player's own name back. GetPlayerName, the identifiers, the log and
@@ -809,6 +810,12 @@ if not IS_SERVER then
 	-- ("refused", "not available": a client older than this, or a game build it has no dressing path for). The others
 	-- see the change within a second or two, as any change of clothes. GetPlayerOutfit gives what the ped wears now,
 	-- as the client last read it (once a second): { { hash = , variant = , category = }, ... }.
+	if host.set_outfit_piece then
+		function SetPlayerOutfitPiece(hash, variant, remove)
+			if remove == nil then remove = false end
+			return host.set_outfit_piece(hash, variant, remove)
+		end
+	end
 	function SetPlayerOutfitItem(hash, variant)
 		if not host.replace_outfit_item then return false, 'not available' end
 		return host.replace_outfit_item(hash, variant)
@@ -834,6 +841,11 @@ if not IS_SERVER then
 	GetGroundZFor3dCoord = GetGroundZFor_3dCoord
 	-- A model is a 64-bit key in GTA VI; the plain native keeps 32 bits of it.
 	function GetEntityModel(e) return host.entity_model(e) end
+	-- The joaat of the model's name (the game keeps it beside the 64-bit key), or nil: matches name lists such as
+	-- GetHashKey('dinghy'). Read-only.
+	function GetEntityModelNameHash(e) return host.entity_model_name_hash(e) end
+	-- The vehicle models loaded now, each once: { { key = <64-bit key>, nameHash = <joaat>, count = n }, ... }.
+	function GetLoadedVehicleModels() return host.loaded_vehicle_models() end
 	function GetVehiclePedIsIn(ped, last)
 		if last then
 			local f = nat('GetPlayersLastVehicle')

@@ -1,6 +1,12 @@
 html, body { height: 100%; }
 body { min-width: 1100px; overflow: hidden; user-select: none; cursor: default; display: grid; grid-template-rows: 40px 1fr 34px; background: var(--night-0); font-size: 14px; }
 
+/* Every scroll in the launcher looks like the server list's: a thin night-3 bar, no track. */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--night-3); }
+::-webkit-scrollbar-thumb:hover { background: var(--line); }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+
 /* custom title bar */
 .titlebar { display: flex; align-items: center; padding: 0 0 0 18px; background: var(--night-0); border-bottom: 1px solid var(--night-2); }
 .titlebar .vimp { font-size: 22px; }
@@ -103,7 +109,11 @@ td.reg .flag { margin: 0; vertical-align: middle; }
 .photo .mode { color: var(--aqua); font-size: 14px; }
 .photo .title { display: flex; align-items: flex-end; gap: 12px; margin-top: 2px; }
 .photo .title .sicon { width: 48px; height: 48px; margin: 0 0 3px; border-radius: 8px; box-shadow: 0 0 0 1px rgba(255, 255, 255, .18); }
-.photo .title h2 { min-width: 0; overflow-wrap: anywhere; }
+.photo .title h2 { min-width: 0; }
+/* At most two lines, ending in "…"; words wrap whole (no "UL-/RP.COM"), only a single over-long word breaks.
+   The padding keeps the italic's last letter from being clipped. Long names step down in size (titleFit in app.js). */
+.photo h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: break-word; padding-right: .12em; padding-bottom: .04em; }
+.photo h2.fit-1 { font-size: 38px; } .photo h2.fit-2 { font-size: 32px; } .photo h2.fit-3 { font-size: 27px; line-height: 1; }
 .photo h2 { font-family: var(--display); font-weight: 900; font-style: italic; text-transform: uppercase; font-size: 46px; line-height: .95; margin-top: 2px; }
 .detail .stripe { height: 5px; margin-right: -8px; overflow: hidden; }
 .body-pane { padding: 20px 26px 0; display: flex; flex-direction: column; gap: 18px; min-height: 0; flex: 1; }
@@ -170,7 +180,14 @@ thead th { position: sticky; top: 0; z-index: 1; background: var(--night-1); bor
 .enter { flex: none; }
 /* Short windows: a smaller photo leaves room for the details; Connect stays pinned at the bottom either way. */
 @media (max-height: 720px) { .detail .photo { height: 170px; } .photo h2 { font-size: 36px; } .enter { padding: 12px 26px 14px; } }
+@media (max-height: 720px) { .photo h2.fit-1 { font-size: 32px; } .photo h2.fit-2 { font-size: 28px; } .photo h2.fit-3 { font-size: 24px; } }
 @media (max-height: 560px) { .detail .photo { height: 110px; } .photo h2 { font-size: 28px; } }
+@media (max-height: 560px) { .photo h2.fit-1, .photo h2.fit-2, .photo h2.fit-3 { font-size: 22px; } .photo h2 { -webkit-line-clamp: 1; } }
+/* Other long text in the details: links in a description wrap; a long resource or player name ends in "…". */
+.body-pane p { overflow-wrap: anywhere; }
+.resources span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who div { min-width: 0; gap: 8px; } .who div > span { flex: none; }
+.who div > b { font-weight: inherit; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 
 /* ---- notices from the host ---- */
@@ -393,17 +410,6 @@ body.in-setup #toasts { z-index: 40; }
 .su-q { font-family: var(--display); font-weight: 900; font-style: italic; font-size: 42px; text-transform: uppercase; line-height: 1; margin: 6px 0 10px; }
 .su-lead { color: var(--mist); line-height: 1.5; max-width: 620px; }
 .su-lead b { color: var(--sand); font-weight: 500; }
-.su-builds { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 22px; max-width: 660px; }
-.su-build { position: relative; background: var(--night-0); border: 1px solid var(--night-3); padding: 15px 18px 13px; cursor: pointer; display: flex; flex-direction: column; gap: 4px; }
-.su-build b { font-family: var(--display); font-weight: 900; font-style: italic; font-size: 28px; text-transform: uppercase; line-height: 1; color: var(--sand); }
-.su-build span { color: var(--mist); font-size: 13px; line-height: 1.4; padding-right: 26px; }
-.su-build small { color: var(--mist-2); font-size: 12px; font-family: "Cascadia Mono", Consolas, monospace; margin-top: 4px; }
-.su-build:hover { border-color: var(--line); background: var(--night-2); }
-.su-build.on { border-color: var(--flamingo); box-shadow: inset 4px 0 0 var(--flamingo); background: var(--night-2); }
-.su-build.unsure b { color: var(--mist); }
-.su-build .tick { position: absolute; top: 12px; right: 12px; width: 22px; height: 22px; display: grid; place-items: center; background: var(--flamingo); color: var(--night-0);
-  font-style: normal; font-weight: 700; font-size: 13px; transform: skewX(-8deg); opacity: 0; transition: opacity .12s; }
-.su-build.on .tick { opacity: 1; }
 .su-found { margin-top: 20px; max-width: 660px; }
 .su-hit { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 16px; background: var(--night-0); border: 1px solid var(--night-3); border-left: 4px solid var(--aqua); margin-bottom: 6px; }
 .su-hit > div:first-child { flex: 1; min-width: 0; }
@@ -468,6 +474,57 @@ main.only-res .list, main.only-res .detail { display: none; }
 .hub-err { color: var(--warn); border: 1px solid rgba(255,194,71,.4); padding: 10px 14px; }
 .hub-card { display: flex; flex-direction: column; gap: 8px; padding: 16px; background: var(--night-0); border: 1px solid var(--night-3); }
 .hub-card:hover { border-color: var(--line); }
+/* A resource's card: its cover on top (or its initials), the rest below; a click opens its window. */
+.hub-card { padding: 0; cursor: pointer; overflow: hidden; }
+.hub-body { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px 16px; flex: 1; }
+.hub-cover { position: relative; aspect-ratio: 16 / 9; display: grid; place-items: center; overflow: hidden; flex: none;
+  background: radial-gradient(circle at 30% 20%, rgba(255, 154, 77, .38), transparent 60%), linear-gradient(135deg, var(--night-3), var(--night-1)); }
+.hub-cover.official { background: radial-gradient(circle at 30% 20%, rgba(255, 79, 139, .36), transparent 60%), linear-gradient(135deg, var(--night-3), var(--night-1)); }
+.hub-cover.personal { background: radial-gradient(circle at 30% 20%, rgba(39, 211, 195, .32), transparent 60%), linear-gradient(135deg, var(--night-3), var(--night-1)); }
+.hub-cover span { font-family: var(--display); font-weight: 900; font-style: italic; font-size: 56px; color: rgba(255, 243, 228, .78); }
+.hub-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: transform .3s; }
+.hub-card:hover .hub-cover img { transform: scale(1.04); }
+/* A resource's window. */
+.modal-card.hub-modal { width: min(880px, 92vw); max-height: 88vh; overflow-y: auto; position: relative; padding: 22px 24px; }
+.hub-modal h3 { font-size: 34px; }
+.hub-modal > p { font-size: 14px; margin: 0; color: var(--sand); }
+.hub-modal .hub-cover { margin: -22px -24px 0; }
+.hub-x { position: absolute; top: 10px; right: 12px; z-index: 2; width: 34px; height: 34px; display: grid; place-items: center; cursor: pointer;
+  color: var(--sand); background: rgba(11, 9, 20, .7); font-size: 16px; }
+.hub-x:hover { background: var(--flamingo); color: var(--night-0); }
+.hub-gallery { display: flex; flex-direction: column; gap: 8px; margin: -22px -24px 0; }
+.hub-shot { aspect-ratio: 16 / 9; background: var(--night-0); }
+.hub-shot img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.hub-thumbs { display: flex; gap: 8px; padding: 0 24px; overflow-x: auto; }
+.hub-thumbs div { flex: none; width: 112px; aspect-ratio: 16 / 9; cursor: pointer; opacity: .55; outline: 2px solid transparent; outline-offset: -2px; }
+.hub-thumbs div.on, .hub-thumbs div:hover { opacity: 1; outline-color: var(--sun); }
+.hub-thumbs img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.hub-readme { border-top: 1px solid var(--night-3); padding-top: 14px; color: var(--mist); font-size: 13.5px; line-height: 1.55; }
+.hub-readme.muted { color: var(--mist-2); }
+.hub-readme h4, .hub-readme h5, .hub-readme h6 { color: var(--sand); font-family: var(--display); font-weight: 800; text-transform: uppercase; letter-spacing: .03em; margin: 14px 0 6px; }
+.hub-readme h4 { font-size: 22px; } .hub-readme h5 { font-size: 18px; } .hub-readme h6 { font-size: 15px; }
+.hub-readme p, .hub-readme ul, .hub-readme ol, .hub-readme pre, .hub-readme table, .hub-readme blockquote { margin: 0 0 10px; }
+.hub-readme ul, .hub-readme ol { padding-left: 20px; }
+.hub-readme li { margin: 3px 0; }
+.hub-readme b { color: var(--sand); }
+.hub-readme u { text-decoration-color: var(--aqua); color: var(--aqua); }
+.hub-readme code, .hub-readme pre { font-family: Consolas, monospace; font-size: 12.5px; background: var(--night-0); color: var(--sand); }
+.hub-readme code { padding: 1px 5px; }
+.hub-readme pre { padding: 10px 12px; overflow-x: auto; white-space: pre; }
+.hub-readme blockquote { border-left: 3px solid var(--flamingo); padding-left: 10px; }
+.hub-readme table { border-collapse: collapse; font-size: 12.5px; }
+.hub-readme th, .hub-readme td { border: 1px solid var(--night-3); padding: 4px 8px; text-align: left; }
+.hub-readme th { color: var(--sand); }
+/* All of a server's resources. */
+.modal-card.res-modal { width: min(640px, 92vw); max-height: 82vh; position: relative; }
+.res-modal h3 em { font-style: normal; color: var(--flamingo); }
+.res-modal .field { height: 40px; font-size: 18px; }
+.resources.res-all { max-height: 52vh; overflow-y: auto; align-content: flex-start; padding-right: 4px; }
+.resources.res-all em { color: var(--mist-2); font-size: 13px; }
+.resources span.more { cursor: pointer; color: var(--flamingo); border-color: var(--flamingo); }
+.resources span.more:hover { background: var(--flamingo); color: var(--night-0); }
+h3.res-h { cursor: pointer; }
+h3.res-h:hover { color: var(--sand); }
 .hub-card h3 { color: var(--sand); font-family: var(--display); font-weight: 800; font-size: 22px; text-transform: uppercase; letter-spacing: .02em; line-height: 1.05; }
 .hub-card p { color: var(--mist); font-size: 13px; line-height: 1.45; flex: 1; }
 .hub-tags .tag { margin: 0 6px 0 0; }
@@ -752,3 +809,14 @@ tbody tr.gap td { background: transparent; }
 .enter #rm-one svg { width: 18px; height: 18px; }
 .enter #rm-one:hover { background: var(--danger); border-color: var(--danger); color: var(--night-0); }
 @media (max-width: 1439px) { .enter:has(#rm-one) .connect { font-size: 26px; padding: 0 18px; } }
+
+/* ======== A server's banner behind its row ======== */
+/* Faint, sharp (no blur), behind the numbers on the right (the name stays on the plain row), fading in and
+   out at both ends; stronger on the row under the mouse or the selected one. */
+tbody tr.hasbg { position: relative; isolation: isolate; }
+tbody tr.hasbg td, tbody tr.hasbg:hover td { background: transparent; }
+tbody tr.hasbg.sel td { background: rgba(255, 255, 255, .035); }
+.rbg { position: absolute; inset: 0 0 1px 30%; z-index: -1; overflow: hidden; pointer-events: none; opacity: .30; transition: opacity .18s;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 45%, #000 85%, transparent); mask-image: linear-gradient(90deg, transparent, #000 45%, #000 85%, transparent); }
+.rbg::before { content: ""; position: absolute; inset: 0; background: var(--bg) center / cover no-repeat; filter: saturate(.85); }
+tbody tr.hasbg:hover .rbg, tbody tr.hasbg.sel .rbg { opacity: .48; }

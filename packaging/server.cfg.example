@@ -90,8 +90,10 @@
 # player can say no with world_sync=0). A resource that sets them (vimp-timeweather, a trainer) wins in the
 # games while it does. Each of these may also change while the server runs (SetConvar).
 # vimp_time: the time of day at the start (HH:MM), real (the server's clock plus vimp_time_utc_offset hours), or off
-#   (no clock: each game keeps its own). vimp_time_scale: real ms a game minute lasts (2000, the game's own pace;
-#   0: the clock stands still).
+#   (no clock: each game keeps its own). For a fixed clock, vimp_time_scale is real ms per game minute:
+#   2000 = 48 real minutes per game day (default); 4000 = 96 minutes; 6000 = 144 minutes. 0 freezes the clock.
+#   Positive values are integers up to 65535. To convert day length in real minutes, multiply it by 125/3 and
+#   round to the nearest integer. real and off keep their mode; the saved scale applies when a fixed clock is set.
 # vimp_weather: one weather id (am_sunny, am_rain, ...), a list that changes every vimp_weather_cycle minutes
 #   ("am_sunny:30, am_clouds:10, am_rain:2": id and how often), or none. vimp_weather_random: on picks the next at
 #   random by weight, off in order. vimp_weather_blend: the seconds a change takes in the games (0: at once).
@@ -109,6 +111,9 @@
 set vimp_spawn "-2283.9,-5936.5,2.9,0"
 # Metres within which players see each other. 50 to 1000. Default: 300.
 #set vimp_range 300
+# Global map blips: send fresh player positions to all clients while the playerblips resource is running.
+# This deliberately reveals positions server-wide; off by default. Up to 255 players, refreshed once a second.
+#set vimp_global_blips "on"
 # How poses and events go on: instant (as they come, the least delay) or tick (with the next snapshot, up to
 # 50 ms later at 20 Hz; as before 0.2.7). Default: instant.
 #set vimp_relay "instant"

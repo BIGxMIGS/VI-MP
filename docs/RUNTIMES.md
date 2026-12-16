@@ -14,6 +14,12 @@ the same everywhere. Only `vimp.exe` needs to know which layer it starts (`cli/s
 | Darner | `bin\darner.exe` | `DARNER_*` | `%DARNER_HOME%\mods`, else `%LOCALAPPDATA%\darner\mods` | no |
 | anything else | `runtime_command` | - | `runtime_mods` | no |
 
+Every build VI:MP knows by name is one row of `BUILDS` in `cli/src/runtime.rs`: its name, its family, its program
+names and the words of its folder name (for ports that kept their family's program, such as larp-amd, GIMZZY or
+VIctory Raptor). Adding a port of a family VI:MP already knows is one row there: the family says how it starts,
+where its mods and files go and which variables it reads. The row gives it its name in the launcher ("VODKA ·
+vodka-win64") and lets the quick setup look for its folder on the PC.
+
 A program with a name VI:MP does not know is told by what is inside it: one that reads `LARP_DATA_DIR` is larp,
 `DARNER_DATA_DIR` Darner, `VICTORY_DATA_DIR` VIctory (larp first, since larp forks may keep VIctory's names). So a
 new larp fork plays without a VI:MP release; the names in the table are only the quick way. VI:MP looks at up to 8
@@ -23,6 +29,8 @@ All three programs start the game the same way: `<program> run <game> --console 
 
 ## Picking one
 
+- The quick setup asks only for the folder: it lists the builds it found on the PC (and fills in the first),
+  and says which build the folder is. It never asks which build you play with.
 - Settings > Game folder: the layer's folder (Browse: pick its program). Settings > Build: found by itself, or
   pick one when a folder holds more than one.
 - From a terminal: `vimp config larp <folder>` (the key keeps its old name) and `vimp config runtime
@@ -42,8 +50,10 @@ All three programs start the game the same way: `<program> run <game> --console 
   at its own files, as its own launcher does: `<prefix>DLSS_PATH` (its `bin\dlss`) and, for larp, `LARP_CONTROLS_INI`
   (its `controls.ini`). `vimp play --set KEY=VALUE` still passes any of the layer's variables for one start.
 - **Saves**: freeroam without a save game copies the layer's data folder (without the saves) to a folder of VI:MP's
-  own: `<larp>\vimp\<name>\data` for larp, `%LOCALAPPDATA%\ViMP\<layer>\<name>\data` for VIctory and Darner (VIctory
-  refuses data inside its source folder). A custom layer plays from your save.
+  own: `<larp>\vimp\<name>\data` for larp, `%LOCALAPPDATA%\ViMP\<layer>\<name>\data` for VIctory and Darner, and
+  for a larp or VODKA built from its source (a folder with `Cargo.toml` or `.git`, as AmericasLauncher installs
+  VODKA): VIctory and newer larp builds refuse game data inside their source tree. A custom layer plays from your
+  save.
 - **The game exe**: `--game`, `vimp config game`, else the one the layer knows (larp's `game-dir.txt`, Raptor's
   `game-path.txt`).
 - **ViceHook's loader** (`xinput1_4.dll`): for a layer that loads no mods by itself. The layer's program imports
