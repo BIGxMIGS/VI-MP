@@ -188,8 +188,6 @@ VI:MP is made by its community. Thanks to everyone who has sent code, tests and 
   server icons, banners, regions and long names in the list, outfit fixes, the full map in freeroam.
 - [@marquezlale-creator](https://github.com/marquezlale-creator): smoother remote players on foot, sync settings from
   the server, pages that behave like a game's interface, opening links from pages, the passenger key.
-- [@CardoneZ](https://github.com/CardoneZ): the Windows installer, `vimp://` links, the OFFICIAL badge, Favorites and
-  Recent tabs, the launcher at small window sizes.
 - [@zGxgTa](https://github.com/zGxgTa): JavaScript and C# for resources.
 - [@SirKingg](https://github.com/SirKingg): chat moderation, ACE permission fixes, safe UTF-8 in the SQL layer.
 - [@BIGxMIGS](https://github.com/BIGxMIGS): `SetPlayerOutfitItem`, changing one piece of the player's clothes.
