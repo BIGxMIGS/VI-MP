@@ -113,10 +113,10 @@ play options:
   -- ARGS              more arguments for the layer's `run` (e.g. --stream-budget 4096); a second `--`
                        starts the game's own
 Graphics and controls are the layer's own: set them in its menu (larp's F10) or its settings.ini, as when
-it starts by itself. VI:MP passes none of its own; what VODKA's launcher hands the game at each start
-(output resolution, console, vsync, tearing) is passed as it would. --set passes a layer variable. Intro movies are always
-skipped: larp and its forks get the game's own -skipToIIS as its first argument (a game that ignores it
-plays them).
+it starts by itself. VI:MP passes none of its own; what VODKA's launcher or AmericasLauncher / options.ini hands
+the game at each start (output resolution, console, frame rate, stream budget, FSR FG version, vsync, tearing) is
+passed as it would. --set passes a layer variable. Intro movies are always skipped: larp and its forks get the
+game's own -skipToIIS as its first argument (a game that ignores it plays them).
 ";
 
 fn fail(msg: impl AsRef<str>) -> ExitCode {
@@ -890,13 +890,15 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     let name = a.opt("--name").or_else(|| ctx.get("name")).or_else(|| std::env::var("COMPUTERNAME").ok());
     let story = a.flag("--story");
     let freeroam = a.flag("--freeroam") || !story;
-    // What the layer's own launcher would pass (VODKA: its resolution and console profile, see
-    // Runtime::launcher_choices): the game must start as when the player opens it from there.
+    // What the layer's own launcher would pass (VODKA: its resolution and console profile; AmericasLauncher:
+    // LarpCity's OneClickCnfConsole and <root>\options.ini, see Runtime::launcher_choices): the game must start
+    // as when the player opens it from there unless VI:MP's own `--console` or config `console` overrides it.
     let chosen = rt.launcher_choices();
     let console = a
         .opt("--console")
+        .or_else(|| ctx.get("console").filter(|c| !c.eq_ignore_ascii_case("auto")))
         .or_else(|| chosen.console.clone())
-        .unwrap_or_else(|| ctx.get("console").unwrap_or_else(|| "x".into()));
+        .unwrap_or_else(|| "x".into());
     // One log per player: a second game on this PC must not fight the first one for it.
     let log = a.opt("--log").map(PathBuf::from).unwrap_or_else(|| rt.root.join(format!("vimp-play-{}.log", file_word(name.as_deref()))));
     let wait = a.flag("--wait");
@@ -942,6 +944,14 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     // intro movies. larp and its forks (VODKA too) hand what follows `--` to the game; a game build that does not
     // know the switch just plays them. No option turns it off (--no-skip-intro is an old flag, taken and left out).
     let mut extra = a.rest_after_dashes();
+    if rt.family == Family::Larp {
+        if let Some(budget) = &chosen.stream_budget {
+            let split = extra.iter().position(|x| x == "--").unwrap_or(extra.len());
+            if !extra[..split].iter().any(|x| x == "--stream-budget" || x.starts_with("--stream-budget=")) {
+                extra.splice(split..split, ["--stream-budget".into(), budget.clone()]);
+            }
+        }
+    }
     if matches!(rt.family, Family::Larp | Family::Bogdy) {
         extra = runtime::with_skip_intro(extra);
     }
@@ -1059,8 +1069,16 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
             }
         }
     }
-    if rt.family == Family::Larp && get("LARP_CONTROLS_INI", &env).is_empty() && rt.root.join("controls.ini").is_file() {
-        env.insert("LARP_CONTROLS_INI".into(), rt.root.join("controls.ini").display().to_string());
+    if rt.family == Family::Larp {
+        if get("LARP_CONTROLS_INI", &env).is_empty() && rt.root.join("controls.ini").is_file() {
+            env.insert("LARP_CONTROLS_INI".into(), rt.root.join("controls.ini").display().to_string());
+        }
+        if get("LARP_FSR_PATH", &env).is_empty() {
+            let fsr = rt.exe.parent().map(|b| b.join("fsr")).unwrap_or_default();
+            if fsr.is_dir() {
+                env.insert("LARP_FSR_PATH".into(), fsr.display().to_string());
+            }
+        }
     }
     env.insert("VIMP_SERVER".into(), server.clone());
     // Per-server keys (docs/SERVER-KEYS.md): whether this server already has the install's key.
