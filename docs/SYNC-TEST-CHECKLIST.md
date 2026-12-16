@@ -69,6 +69,7 @@ communication is not covered.
 | L6–L8 | `set vimp_loadout_sync off`, `set vimp_gadget_sync off`, `set vimp_point_sync off` to turn them off | `on` (`loadout_sync`, `gadget_sync`, `point_sync`) | `gear:` | The copy carries the player's weapons on its body; binoculars raised and a lit flashlight show; holding B on foot points |
 | F15 | `set vimp_teleport_mark off` to turn it off | `on` (`teleport_mark`) | `teleport:` | Teleport (script, respawn): the copy appears there without sliding the way |
 | F16 | `set vimp_block_slowmo off` to allow it | `on` (`block_slowmo`) | `slowmo:` | Shift (or the special ability) never slows the game down in a session |
+| F17 | `set vimp_ladder_sync off` to turn it off | `on` (`ladder_sync`) | `ladder:` | Climb a ladder up and down: the copy climbs it with the ladder animation, not walking in the air or jumping up it |
 | S24–S26 | `set vimp_veh_bikes on`, `set vimp_veh_boats on`, `set vimp_veh_aircraft on` | `off` | `polish:` | Ride bike, boat, heli/plane with 2 players |
 | S27 | `set vimp_veh_damage_sync on` | `off` | `polish:` | Crash car; deformation/detached parts synced |
 | S28 | `set vimp_ped_props_sync on` | `off` | `polish:` | Held props / hair / overlays synced |
