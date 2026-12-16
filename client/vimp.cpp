@@ -345,7 +345,7 @@ struct Settings {
     // The server's vimp_world_sweep_new sets it for everyone.
     // npc_sync=1 (npcsync.h), with a server that says HELLO_NPCS: the game's own people near us are shared, and the
     // others' shown. 0: each game keeps its people, as before.
-    bool npcSync = false;  // off for now, no setting: two games on the same save showed everyone twice
+    bool npcSync = true;  // no setting; where two players meet one game makes the people (npcowner.h)
     bool npcDamage = true;                   // npc_damage=0: copies of shared people stay invincible, as before
     bool npcOutfit = true;                   // npc_outfit=0: shared people's clothes are not sent or put on, as before
     bool npcOutfitFallback = true;           // npc_outfit_fallback=0: a person's copy left half undressed stays so, as before
@@ -444,6 +444,8 @@ void step(Ped me, uint64_t now);
 }
 namespace npcsync {  // below, after clearworld.h
 void hello();
+bool keepsNew(uintptr_t p, Ped me);
+bool yieldsAt(float x, float y, float z);
 bool damage();
 bool onBlob(uint8_t kind, const std::vector<uint8_t>& b);
 bool onEntity(uint16_t net, uint16_t local);

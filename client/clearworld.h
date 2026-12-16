@@ -248,7 +248,7 @@ bool start(Ped me, bool peds, bool cars, const char* why, float radius = kRadius
                     continue;
                 }
                 if (sharing && !PED::IS_PED_IN_ANY_VEHICLE(t.ref, FALSE, FALSE, FALSE) &&
-                    (d > npcsync::radius() || !npcsync::full())) {
+                    (d > npcsync::radius() || !npcsync::full()) && !npcsync::yieldsAt(x, y, z)) {
                     ++j.skipShared;
                     continue;
                 }
@@ -355,7 +355,7 @@ void newPedsStep(Ped me, uint64_t now) {
             uintptr_t p = g_new.waiting[i];
             if (!g_new.seen.count(p)) continue;  // gone already
             ++done;
-            if (keep.count(p) || (npcsync::active() && npcsync::shares(p))) {
+            if (keep.count(p) || (npcsync::active() && (npcsync::shares(p) || npcsync::keepsNew(p, me)))) {
                 ++g_new.kept;
                 continue;
             }

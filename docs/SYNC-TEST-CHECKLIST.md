@@ -44,12 +44,14 @@ communication is not covered.
 | S9 | always on | on | `npcs:` | Knock down or scare a shared NPC; remote copy reacts |
 | S10 | `set vimp_npc_handover on` | `off` | `npcs:` | Owner walks away or disconnects; nearby player takes over NPC without respawn |
 | S11 | always on | on | `npcs:` | Two players walk into same crowd; verify no double-spawned identical peds |
+| N2 | always on | on | `npcs:` | Two players, far apart, each with people around: walk together. The player with the higher id sees their own people go and the other's take their place (`npcs: player N shares people too and has the lower id`); count the people within 50 m on both screens: the same people, not twice as many. Walk apart again: each game fills its own area |
 | S12 | always on | on | `npcs:` | NPC seated in shared vehicle appears seated in remote copy |
 
 ## Phase 3 — Shared Traffic (S13–S16)
 
-> Not available for now: shared people, traffic and parked cars (S10, S12, S13–S16 and `vimp_npc_sync`) are left out
-> of the build, and their convars are ignored. Two games on the same save showed everything twice.
+> Not available for now: shared traffic and parked cars and handing people over (S10, S12, S13–S16) are left out of
+> the build, and their convars are ignored. Two games on the same save showed everything twice. People on foot are
+> shared again (N2).
 
 | Id | `server.cfg` convar | Default | 60 s log prefix | In-game test |
 | --- | --- | --- | --- | --- |

@@ -171,8 +171,9 @@ pub struct Config {
     /// 10 ms: at most ~100 a second per client, and no wait at all with a few players. 0: each at once.
     pub relay_batch_ms: u64,
     /// Players whose game says HELLO_NPCS share the game's own people near them (ENTITY_PED claims) and see the
-    /// others'. Off, and no server.cfg setting turns it on for now: two games on the same save each showed their own
-    /// people and the other's copies. Off: no answer to HELLO_NPCS, so no one shares any.
+    /// others'. Always on, no server.cfg setting: where two players meet, the client of the lower id makes the people
+    /// and the other removes its own (client/npcowner.h), so nobody sees them twice. An older client never says
+    /// HELLO_NPCS. Off (tests only): no answer to HELLO_NPCS, so no one shares any.
     pub npc_sync: bool,
     /// vimp_npc_max: the most people one player shares at once (1..=MAX_NPC_CLAIMS, default 24); apart from the
     /// MAX_CLAIMS vehicles.
@@ -268,7 +269,7 @@ impl Default for Config {
             recv_batch: 64,
             min_client: None,
             server_keys: true,
-            npc_sync: false,
+            npc_sync: true,
             npc_max: DEFAULT_NPC_CLAIMS,
             npc_damage: true,
             vehicle_keep_ms: DEFAULT_VEHICLE_KEEP_MS,
