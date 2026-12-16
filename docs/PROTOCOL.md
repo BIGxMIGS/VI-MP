@@ -271,6 +271,8 @@ u16 length and UTF-8. A blob over 4 MB is dropped. Kinds:
 | 52 | HELLO_GLOBAL_BLIPS | (none) | client: I can show server-wide player positions on the map. The server echoes this capability only when `vimp_global_blips` is enabled; older servers ignore it. The client sends no position data. |
 | 53 | HELLO_INTEGRITY | (none) | client: I can say which program files my game has loaded. server, in answer: the same, and it wants the report. A client sends INTEGRITY only to a server that answered; an older server ignores it. |
 | 54 | INTEGRITY | u8 format (1), u16 count, count × (u8 place, u8 flags, 32 bytes SHA-256, u8 name length, name) | client, after the server's HELLO_INTEGRITY, at once and again when the list changed: the files of the game process (see "Game files"). At most 512 files; a name is at most 64 bytes of UTF-8, without a folder. |
+| 56 | DEVTOOLS_ASK | empty | client, from the F8 console's `nui_devtools` on a server with `vimp_nui_devtools` off: may I open DevTools on your pages? Only a server that sets `vimp_nui_devtools` is asked, and an older server ignores it. |
+| 57 | DEVTOOLS | u8: 1 the access lists allow `vimp.nui_devtools`, 0 not (or no scripts) | server, the answer to DEVTOOLS_ASK. |
 
 Chat: the server cleans each line (control characters and new lines become spaces, runs of spaces fold, at most
 150 characters), lets a player send at most 5 lines in 5 s (past that it answers that player alone with a server

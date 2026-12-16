@@ -72,6 +72,7 @@ struct Env {
     int nuiCursor = 0;
     // Frame (true) or overlay: how in-game pages are drawn first (nui.h); the frame falls back to the overlay itself.
     bool nuiFrame = true;
+    bool (*devtoolsOff)() = nullptr;
     // A convar the client itself sets (vimp_client_*, what it does on its own, e.g. player blips); "": not one.
     // GetConvar reads it before the server's.
     std::string (*clientConvar)(const std::string& name) = nullptr;

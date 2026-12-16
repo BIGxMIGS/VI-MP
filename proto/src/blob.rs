@@ -379,6 +379,9 @@ pub const RESMON_DENIED: u8 = 1;
 /// The server runs no scripts.
 pub const RESMON_NO_SCRIPTS: u8 = 2;
 
+pub const KIND_DEVTOOLS_ASK: u8 = 56;
+pub const KIND_DEVTOOLS: u8 = 57;
+
 /// One resource in a KIND_RESMON.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResUsage {

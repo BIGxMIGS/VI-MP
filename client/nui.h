@@ -19,7 +19,8 @@ namespace nui {
 // mode goes on as before.
 // `cursorMode`: nui_surface.h, setCursorMode (0 auto). `inFrame` (vimp.asi always asks for it):
 // in-game pages are drawn into the game's own frame (nui_frame.h), else (overlay) in a layered window over it.
-void init(const std::string& hostExe, void (*log)(const char*), bool ingame = false, int cursorMode = 0, bool inFrame = true);
+void init(const std::string& hostExe, void (*log)(const char*), bool ingame = false, int cursorMode = 0, bool inFrame = true,
+          bool (*devtoolsOff)() = nullptr);
 // The pages are drawn in the game (in-game mode, and the helper does it).
 bool ingame();
 // In-game mode: a page holds the keyboard without SetNuiFocusKeepInput: the game must not act on keys
