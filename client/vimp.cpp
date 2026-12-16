@@ -359,6 +359,7 @@ struct Settings {
     int mapLift = 200;                       // map_lift: how far the badge and the chat go up meanwhile (0: as before)
     bool mapLiftVehicle = true;              // map_lift_vehicle=0: not lifted in a vehicle (the minimap is up there)
     int passengerKey = 'G';                  // passenger_key: into the nearest car's free passenger seat (none: off)
+    int carCopiesMax = 0;                    // car_copies_max: the most car copies made at once (0: no cap); the farthest stay uncreated
     bool carPark = true;                     // car_park=0: a car of ours left behind goes from the others' games, as before
     bool explosionSync = true;               // explosion_sync=0: explosions are neither told nor shown, as before (boom.h)
     float explosionDamage = 0.0f;            // explosion_damage: how much another game's explosion harms here (0: none)
@@ -1012,6 +1013,7 @@ void loadSettings() {
     g_cfg.meleeReact = iniString("melee_react", "1") == "0" ? 0 : 1;
     g_cfg.weaponDropSync = iniString("weapon_drop_sync", "1") != "0";
     g_cfg.carPark = iniString("car_park", "1") != "0";
+    g_cfg.carCopiesMax = std::clamp(std::atoi(iniString("car_copies_max", "0").c_str()), 0, 500);
     g_cfg.explosionSync = iniString("explosion_sync", "1") != "0";
     g_cfg.explosionDamage = std::max(0.0f, std::min(1.0f, static_cast<float>(std::atof(iniString("explosion_damage", "0").c_str()))));
     g_cfg.vehWreck = iniString("veh_wreck", "1") != "0";
@@ -8636,15 +8638,33 @@ void tickBody() {
     g_step = "remotes";
     spawnOrphans();
     if (me.valid()) {
-        bool spawnedOne = false;
+        // Copies are made one a frame, the nearest to us first (not in net-id order: a crowd of far cars made before
+        // the one beside us). car_copies_max (0: no cap) leaves the farthest car copies uncreated once that many are
+        // made; those near us come first, so it is the far ones that wait.
+        Vector3 mine = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+        std::vector<std::pair<float, uint16_t>> pending;
+        int carsMade = 0;
         for (auto& [id, rm] : g_remotes) {
             delayStep(rm, now);
             if (rm.stale) continue;  // its news first
             if (!rm.spawned) {
-                if (!spawnedOne) spawnedOne = trySpawn(id, rm, now);
+                float d = 0.0f;
+                if (!rm.samples.empty()) {
+                    const Pose& at = rm.samples.back().second;
+                    d = (at.pos[0] - mine.x) * (at.pos[0] - mine.x) + (at.pos[1] - mine.y) * (at.pos[1] - mine.y) +
+                        (at.pos[2] - mine.z) * (at.pos[2] - mine.z);
+                }
+                pending.emplace_back(d, id);
                 continue;
             }
+            if (rm.kind == ENTITY_VEHICLE) ++carsMade;
             drive(id, rm, nowMs());
+        }
+        std::sort(pending.begin(), pending.end());
+        for (auto& [d, id] : pending) {
+            Remote& rm = g_remotes[id];
+            if (rm.kind == ENTITY_VEHICLE && g_cfg.carCopiesMax > 0 && carsMade >= g_cfg.carCopiesMax) continue;
+            if (trySpawn(id, rm, now)) break;
         }
     }
 
