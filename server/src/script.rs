@@ -2946,6 +2946,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn javascript_server_scripts_have_commonjs_module_and_paths() {
+        if !node_here() {
+            return;
+        }
+        let root = tmp("jscjs");
+        let r = res(
+            &root,
+            "r",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_scripts { 'a.js', 'sub/b.js' }\n"),
+                (
+                    "a.js",
+                    r#"
+                    module.exports = { fromA: 1 };
+                    exports('ping', () => 'pong');
+                    console.log(`a:${module.exports.fromA}:${typeof exports}:${__filename.endsWith('a.js')}:${__dirname.endsWith('r')}`);
+                    "#,
+                ),
+                (
+                    "sub/b.js",
+                    r#"
+                    console.log(`b:${module.exports.fromA === undefined}:${__filename.endsWith('b.js')}:${__dirname.endsWith('sub')}`);
+                    "#,
+                ),
+            ],
+        );
+        let mut conv = HashMap::new();
+        conv.insert("vimp_js".to_string(), ("1".to_string(), false));
+        let mut rt = Runtime::new(conv);
+        rt.start(&r).unwrap();
+        let p = prints(&mut rt);
+        let has = |s: &str| p.iter().any(|x| x.contains(s));
+        assert!(has("[r] a:1:function:true:true"), "{p:#?}");
+        assert!(has("[r] b:true:true:true"), "{p:#?}");
+        assert!(!p.iter().any(|x| x.contains("ReferenceError")), "{p:#?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     fn csharp_built() -> Option<PathBuf> {
         static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
         BUILT
