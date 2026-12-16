@@ -421,7 +421,7 @@ every pose of what is within 50 m of it, and fewer of what is farther: 20 a seco
 it, but every pose of what it aims at (within 12 m of its aim point). So a game sends 30 a second and
 only the players near it get them all. Once a minute the console says how many poses were held back (`rates:`).
 
-`vimp_jump_style <0..24>` (replicated, for tests): how each player's game plays the others' jumps, one of the
+`vimp_jump_style <0..25>` (replicated, for tests): how each player's game plays the others' jumps, one of the
 client's jump ways (`jump test:` lines in `vimp.log` name them; 19 and 20 also change how a standing copy is held). Empty (the default) leaves each player's own setting.
 The `jumptest` resource (`server-data/resources/jumptest`) goes through several and measures each.
 

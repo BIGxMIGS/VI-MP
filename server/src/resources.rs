@@ -516,7 +516,7 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     "vimp_catchup_mode",
     "vimp_walk_order",
     "vimp_ahead_cap",
-    // How a remote player's jump is played (0-24, jump_mode's ways): the jumptest resource's A/B
+    // How a remote player's jump is played (0-25, jump_mode's ways): the jumptest resource's A/B
     "vimp_jump_style",
     "players_only",
     "empty_world",
