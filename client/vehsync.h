@@ -332,7 +332,10 @@ bool askBurnout(Vehicle v, bool& on) {
 
 bool putBurnout(Vehicle v, bool on) {
     __try {
-        vh::invoke<void>(0x59D3075D3CDA5945ull, v, on ? TRUE : FALSE);  // SET_VEHICLE_BURNOUT
+        // SET_VEHICLE_BURNOUT, as rage.tools names it: its handler sets bit 1 of the vehicle's word at +0xFC, next to
+        // the bit 2 IS_VEHICLE_IN_BURNOUT reads. 0x59D3075D3CDA5945, called here before, sets a flag of the entity's
+        // own instead (rage.tools: _SET_VEHICLE_CAN_BE_COMMANDEERED) and never made a burnout.
+        vh::invoke<void>(0x7DC679BC88D6D0F1ull, v, on ? TRUE : FALSE);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
