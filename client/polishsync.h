@@ -1,6 +1,9 @@
 // Phase 5 (S22-S31): Player & vehicle polish — reload, drive-by, bikes/boats/aircraft, vehicle deformation,
 // held props/hair/tattoos, injured walk, thrown projectiles, and parachutes.
-// Every feature is behind its own vimp.ini flag (all 0 / off by default) and guarded with SEH.
+// Every feature is behind its own vimp.ini flag and guarded with SEH. On by default (a server turns each off with its
+// vimp_* convar): reload_sync, driveby_sync, injured_walk_sync, parachute_sync. Off: projectile_sync (only counted: a
+// thrown grenade's blast is already seen through EXPLOSION) and the vehicle ones, which are someone else's.
+// The copy's side of a parachute is a stance (animsync.h stanceRemote); drive-by is played from seatPed (vimp.cpp).
 // Included by vimp.cpp inside its anonymous namespace.
 // Log: "polish:" every 60 s with per-feature counters.
 #pragma once
@@ -22,6 +25,11 @@ constexpr uint64_t kIsParachuteFreeFall = 0xF0E3EDFF82317425ull;    // IS_PED_IN
 constexpr uint64_t kTaskParachute = 0x68117E542D0E3AC3ull;          // TASK_PARACHUTE
 constexpr uint64_t kForceOpenParachute = 0xF4B8DDDEE91BD17Full;     // FORCE_PED_TO_OPEN_PARACHUTE
 constexpr uint64_t kIsProjectileInArea = 0x020376BEFA4FF9E1ull;     // IS_PROJECTILE_IN_AREA
+constexpr uint64_t kSkyDive = 0x1AC94F5F9FE8C930ull;                // TASK_SKY_DIVE (corroborated)
+constexpr uint64_t kTaskDriveBy = 0xD88C5E8ED0750F17ull;            // TASK_DRIVE_BY (corroborated)
+// The one native this build's table names for an injured walk: a third party's name, not checked in game ("guide").
+// Called only on copies, guarded; the first fault turns it off for the session.
+constexpr uint64_t kLocoInjured = 0xA7167B7E74C34F7Eull;            // _FAKE_SET_PED_LOCO_INJURED
 
 struct State {
     bool wasReloading = false;
@@ -30,28 +38,39 @@ struct State {
     bool wasInjured = false;
     uint64_t lastProjAt = 0;
     uint64_t stepAt = 0, sumAt = 0;
-    std::map<uint16_t, int> remoteChute;
+    std::map<uint16_t, bool> remoteInjured;
+    struct Driveby {
+        bool on = false;
+        float at[3] = {};
+        uint64_t since = 0, checked = 0;
+    };
+    std::map<uint16_t, Driveby> remoteDriveby;
+    bool injuredBroken = false;
     std::map<uint16_t, std::vector<uint8_t>> remoteAircraft;
     std::map<uint16_t, std::vector<uint8_t>> remoteDamage;
     std::map<uint16_t, std::vector<uint8_t>> remoteProps;
     uint32_t reloadsTx = 0, reloadsRx = 0, drivebyCount = 0, chuteTx = 0, chuteRx = 0;
     uint32_t projTx = 0, projRx = 0, injuredCount = 0, aircraftRx = 0, damageRx = 0, propsRx = 0, errors = 0;
+    uint32_t injuredRx = 0, drivebyRx = 0;
 } g;
 
 inline bool isChuting() { return g.lastChuteState > 0; }
+inline bool chuteOpen() { return g.lastChuteState == 2; }
 inline bool isInjured() { return g.wasInjured; }
 
 inline void reset() {
     g.wasReloading = g.wasDriveby = g.wasInjured = false;
     g.lastChuteState = -1;
-    g.remoteChute.clear();
+    g.remoteInjured.clear();
+    g.remoteDriveby.clear();
     g.remoteAircraft.clear();
     g.remoteDamage.clear();
     g.remoteProps.clear();
 }
 
 inline void forget(uint16_t net) {
-    g.remoteChute.erase(net);
+    g.remoteInjured.erase(net);
+    g.remoteDriveby.erase(net);
     g.remoteAircraft.erase(net);
     g.remoteDamage.erase(net);
     g.remoteProps.erase(net);
@@ -84,22 +103,96 @@ inline void onNode(uint16_t net, uint8_t node, const std::vector<uint8_t>& d) {
     }
 }
 
-// S31: Apply parachute state on remote copy when its motion or parachute state indicates skydiving/open chute.
-inline void applyParachute(uint16_t net, Ped copy, int state) {
-    if (!g_cfg.parachuteSync || !ENTITY::DOES_ENTITY_EXIST(copy)) return;
-    if (g.remoteChute[net] == state) return;
-    g.remoteChute[net] = state;
+// S31: the copy's parachute, from its stance (animsync.h): 1 free fall (TASK_SKY_DIVE), 2 the chute open
+// (TASK_PARACHUTE, which gives it a parachute, then FORCE_PED_TO_OPEN_PARACHUTE). False if the game faulted.
+inline bool guardedDriveby(Ped me, bool& out);
+inline bool chute(Ped copy, int state) {
     __try {
         if (state == 1) {
-            vh::invoke<void>(kTaskParachute, copy, TRUE, FALSE);
-            ++g.chuteRx;
+            vh::invoke<void>(kSkyDive, copy, TRUE);
         } else if (state == 2) {
+            vh::invoke<void>(kTaskParachute, copy, TRUE, FALSE);
             vh::invoke<void>(kForceOpenParachute, copy);
-            ++g.chuteRx;
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) { ++g.errors; }
+        ++g.chuteRx;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ++g.errors;
+        return false;
+    }
 }
 
+inline bool guardedLocoInjured(Ped copy, bool on) {
+    __try {
+        vh::invoke<void>(kLocoInjured, copy, on ? TRUE : FALSE, 1.0f);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// S29: a copy walks injured while its player's MOTION node says so (MB_INJURED); set on a change only.
+inline void injuredRemote(uint16_t net, Ped copy, bool injured) {
+    if (!g_cfg.injuredWalkSync || g.injuredBroken || !ENTITY::DOES_ENTITY_EXIST(copy)) return;
+    auto it = g.remoteInjured.find(net);
+    if (it != g.remoteInjured.end() && it->second == injured) return;
+    if (it == g.remoteInjured.end() && !injured) {
+        g.remoteInjured[net] = false;
+        return;
+    }
+    g.remoteInjured[net] = injured;
+    if (!guardedLocoInjured(copy, injured)) {
+        g.injuredBroken = true;
+        ++g.errors;
+        logf("polish: injured walk off: _FAKE_SET_PED_LOCO_INJURED faulted (guarded)");
+        return;
+    }
+    if (injured) ++g.injuredRx;
+}
+
+inline bool guardedDriveBy(Ped copy, const float at[3]) {
+    __try {
+        // No target ped or vehicle, the point it aims at, 300 m, 0 % accuracy (its shots are the SHOOT events'),
+        // the game's own firing pattern.
+        vh::invoke<void>(kTaskDriveBy, copy, Entity{}, Entity{}, vec(at[0], at[1], at[2]), 300.0f, 0, FALSE, 0u);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// S23: a seated copy whose player aims leans out and aims at the same point (TASK_DRIVE_BY), told again when the
+// point moves 3 m or the game dropped the task; when its player stops aiming, its tasks are cleared (it stays seated).
+inline void drivebyRemote(uint16_t net, Ped copy, bool aiming, const float at[3], uint64_t now) {
+    if (!g_cfg.drivebySync || !ENTITY::DOES_ENTITY_EXIST(copy)) return;
+    auto& d = g.remoteDriveby[net];
+    if (!aiming) {
+        if (d.on) {
+            d.on = false;
+            __try {
+                TASK::CLEAR_PED_TASKS(copy, FALSE, FALSE);
+            } __except (EXCEPTION_EXECUTE_HANDLER) { ++g.errors; }
+        }
+        return;
+    }
+    float dx = at[0] - d.at[0], dy = at[1] - d.at[1], dz = at[2] - d.at[2];
+    bool moved = dx * dx + dy * dy + dz * dz > 9.0f;
+    bool dropped = false;
+    if (d.on && !moved && now - d.since > 1000 && now - d.checked > 500) {
+        d.checked = now;
+        bool doing = true;
+        if (guardedDriveby(copy, doing)) dropped = !doing;
+    }
+    if (d.on && !moved && !dropped) return;
+    if (!guardedDriveBy(copy, at)) {
+        ++g.errors;
+        return;
+    }
+    if (!d.on) ++g.drivebyRx;
+    d.on = true;
+    std::memcpy(d.at, at, sizeof d.at);
+    d.since = now;
+}
+
+inline int guardedMaxHealth(Ped me) {
+    __try { return ENTITY::GET_ENTITY_MAX_HEALTH(me, FALSE); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
 inline bool guardedReloading(Ped me, bool& out) {
     __try { out = vh::invoke<BOOL>(kIsPedReloading, me) != 0; return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -120,10 +213,11 @@ inline bool guardedChute(Ped me, int& st, bool& ff) {
 inline void step(Ped me, uint64_t now) {
     if (g_myId < 0 || !me.valid()) return;
     if (now - g.sumAt >= 60000) {
-        if (g.sumAt && (g.reloadsTx || g.reloadsRx || g.drivebyCount || g.chuteTx || g.chuteRx || g.projTx || g.projRx || g.errors))
-            logf("polish: reload %u/%u, driveby %u, chute %u/%u, proj %u/%u, injured %u, air %u, dmg %u, props %u, err %u",
-                 g.reloadsTx, g.reloadsRx, g.drivebyCount, g.chuteTx, g.chuteRx, g.projTx, g.projRx,
-                 g.injuredCount, g.aircraftRx, g.damageRx, g.propsRx, g.errors);
+        if (g.sumAt && (g.reloadsTx || g.reloadsRx || g.drivebyCount || g.drivebyRx || g.chuteTx || g.chuteRx || g.projTx || g.projRx ||
+                        g.injuredRx || g.errors))
+            logf("polish: reload %u/%u, driveby %u/%u, chute %u/%u, proj %u/%u, injured %u/%u, air %u, dmg %u, props %u, err %u",
+                 g.reloadsTx, g.reloadsRx, g.drivebyCount, g.drivebyRx, g.chuteTx, g.chuteRx, g.projTx, g.projRx,
+                 g.injuredCount, g.injuredRx, g.aircraftRx, g.damageRx, g.propsRx, g.errors);
         g.sumAt = now;
     }
     if (now - g.stepAt < 100) return;
@@ -159,8 +253,11 @@ inline void step(Ped me, uint64_t now) {
 
     // S29: Injured walk detection (health low but alive).
     if (g_cfg.injuredWalkSync) {
+        // Under 30 % of its health (this build's maximum is read; 200 if it says nothing).
         int hp = ENTITY::IS_ENTITY_DEAD(me) ? 0 : ENTITY::GET_ENTITY_HEALTH(me);
-        bool inj = hp > 0 && hp < 60;
+        int mx = guardedMaxHealth(me);
+        if (mx <= 0) mx = 200;
+        bool inj = hp > 0 && hp * 100 < mx * 30;
         if (inj && !g.wasInjured) ++g.injuredCount;
         g.wasInjured = inj;
     }

@@ -158,7 +158,8 @@ The vimp.app website and the masterlist live in their own repositories: [VI-MP/w
 
 By default you start in online freeroam from a new game with its prologue ended: no story, so no texts, calls or
 objectives, the same for everyone, at the server's spawn point (the prologue locks the pause map, though). VI:MP uses
-a data folder of its own (`<larp>\vimp\<name>\data`), cleared of saves before each start, so your story save is never
+a data folder of its own (`<larp>\vimp\<name>\data`, or `%LOCALAPPDATA%\ViMP\<layer>\<name>\data` for VIctory,
+Darner and a layer built from its source), cleared of saves before each start, so your story save is never
 touched. Settings > "Start from" > Base save (or `--base-save`) starts from VI:MP's base save instead (`base-save`
 beside `vimp.exe`, past the prologue: the map opens, but the story's texts and objectives come with it); `--save`
 starts from your own save.
@@ -317,6 +318,7 @@ The main `vimp_*` convars (`set` in `server.cfg`; the `setr` ones are also sent 
 | `vimp_npc_damage` | `on` | Hits on a shared person go to its owner; off: copies cannot be hurt. |
 | `vimp_spawn` | the game's start | Where freeroam players start: `x,y,z` or `x,y,z,heading`. |
 | `vimp_range` | `300` | Metres within which players see each other (50 to 1000). |
+| `vimp_global_blips` | `off` | `on`: show coordinate blips for all live players, beyond `vimp_range`; deliberately shares positions server-wide. Requires the `playerblips` resource. |
 | `vimp_tick_hz` | `20` | Snapshots a second the server sends (10 to 128). With `vimp_relay instant` poses do not wait for it. |
 | `vimp_relay` | `instant` | Poses and events go on as they come (`instant`) or with the next snapshot (`tick`). |
 | `vimp_relay_batch_ms` | `10` | With `instant`: poses within this many ms go on together (0 to 50). |
@@ -400,6 +402,14 @@ player download again. More in [docs/HOSTING.md](docs/HOSTING.md#6-resources-and
 - The example server, a submodule (`server-data`, from [VI-MP/server-data](https://github.com/VI-MP/server-data)):
   clone with `--recurse-submodules`, or run `git submodule update --init` once. The server's tests and
   `tools\package-release.ps1` read it.
+- Only for client JavaScript (`-DVIMP_JS=ON`, as the release builds it): V8, with `tools\fetch-v8.ps1`
+  ([docs/JAVASCRIPT.md](docs/JAVASCRIPT.md)).
+- Only for C# (`-DVIMP_CSHARP=ON`, as the release builds it): the .NET 10 SDK. `tools\build.cmd` then builds the
+  server's C# host into `target\release\cs`, and a client built with C# gets its API in a `cs` folder
+  ([docs/CSHARP.md](docs/CSHARP.md)).
+- For a release: Node.js and the .NET runtime, with `tools\fetch-node.ps1` and `tools\fetch-dotnet.ps1`. They and
+  V8 go into the release's runtimes zip (`VI-MP-runtimes-v<version>-x64.zip`), apart from the main zip, so updates
+  stay small; whoever turns JavaScript or C# on extracts it once into the VI:MP folder.
 
 ### Build and install
 
@@ -448,7 +458,7 @@ VI-MP/
 |-- bot/            vimp-bot, test players
 |-- packaging/      what the release zip adds: server.cfg.example, README-RELEASE.txt
 |-- examples/       other ways to run the server (Pterodactyl)
-|-- tools/          build, install, fetch ViceHook and libopus, package a release, test scripts
+|-- tools/          build, install, fetch ViceHook, libopus and V8, package a release, test scripts
 |-- server-data/    the example server and its default resources (submodule: VI-MP/server-data)
 |-- testdata/       test configs and recordings
 |-- docs/           hosting, protocol, resources, FiveM compatibility, UI, voice, security, updates, releases
@@ -465,6 +475,8 @@ VI-MP/
 | [docs/CONSOLE.md](docs/CONSOLE.md) | The in-game F8 console and `resmon` profiler |
 | [docs/FIVEM-COMPAT.md](docs/FIVEM-COMPAT.md), [docs/FIVEM-NATIVES.md](docs/FIVEM-NATIVES.md) | What of FiveM works, counted from the code |
 | [docs/RESOURCES.md](docs/RESOURCES.md), [docs/NUI.md](docs/NUI.md) | Resources, scripts and their pages |
+| [docs/JAVASCRIPT.md](docs/JAVASCRIPT.md) | JavaScript: server in Node.js (`vimp_js`), client in V8 (`VIMP_JS`); both off by default |
+| [docs/CSHARP.md](docs/CSHARP.md) | C# in .NET: server (`vimp_csharp`), client (`VIMP_CSHARP`, `cs`); both off by default |
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | The wire protocol |
 | [docs/RUNTIMES.md](docs/RUNTIMES.md) | The game layers ("builds") VI:MP runs under |
 | [docs/UI.md](docs/UI.md), [docs/IDENTITY.md](docs/IDENTITY.md) | The in-game interface and the identity |
@@ -518,3 +530,26 @@ What it builds on (full notices in [THIRD_PARTY.md](THIRD_PARTY.md)):
 - Other ideas, not code, come from FiveM/OneSync, alt:V and gta6-coop (MIT).
 
 No game files are included. Grand Theft Auto and Rockstar Games are trademarks of Take-Two Interactive.
+
+## Credits
+
+VI:MP is made by its community. Thanks to everyone who has sent code, tests and ideas:
+
+- [@bcortezf](https://github.com/bcortezf): started VI:MP and leads it; most of the core, the sync, the server and
+  the releases.
+- [@Atomik0](https://github.com/Atomik0): the launcher and its design, the resource hub (resources.vimp.app),
+  vimp.app, the website's guides, the release process and much of the sync work.
+- [@ultimateroleplayragemp](https://github.com/ultimateroleplayragemp): script events and natives for servers
+  (`chatMessage`, `SetPlayerModel`, `SetPlayerDisplayName`, weapons, deaths), turning off the built-in interface,
+  server icons, banners, regions and long names in the list, outfit fixes, the full map in freeroam.
+- [@marquezlale-creator](https://github.com/marquezlale-creator): smoother remote players on foot, sync settings from
+  the server, pages that behave like a game's interface, opening links from pages, the passenger key.
+- [@CardoneZ](https://github.com/CardoneZ): the Windows installer, `vimp://` links, the OFFICIAL badge, Favorites and
+  Recent tabs, the launcher at small window sizes.
+- [@zGxgTa](https://github.com/zGxgTa): JavaScript and C# for resources.
+- [@SirKingg](https://github.com/SirKingg): chat moderation, ACE permission fixes, safe UTF-8 in the SQL layer.
+- [@BIGxMIGS](https://github.com/BIGxMIGS): `SetPlayerOutfitItem`, changing one piece of the player's clothes.
+- [@T0YY](https://github.com/T0YY): a fix to how the game's outfit functions are called.
+
+Want to be on this list? See [AGENTS.md](AGENTS.md) for how a change gets in: branch from `develop` and open a pull
+request.

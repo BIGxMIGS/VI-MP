@@ -69,6 +69,9 @@ fn judge(ctx: &AuthContext) -> Authorization {
         | AuthAction::DropIndex { table_name, .. }
         | AuthAction::CreateTrigger { table_name, .. }
         | AuthAction::DropTrigger { table_name, .. }
+        // A TEMP trigger on vimp_kvp would fire inside the server's own KVP writes, which are not judged.
+        | AuthAction::CreateTempTrigger { table_name, .. }
+        | AuthAction::DropTempTrigger { table_name, .. }
         | AuthAction::Analyze { table_name }
         | AuthAction::CreateTable { table_name } => kvp(table_name),
         _ => false,
@@ -489,30 +492,60 @@ fn join(p: &[Piece]) -> String {
     p.iter().map(|x| match x { Piece::Code(s) | Piece::Quoted(s) => s.as_str() }).collect()
 }
 
+/// Whether `parts` (a statement so far, split at its `;`) is a CREATE TRIGGER whose BEGIN ... END is still open:
+/// a `;` there is inside its body, not the end of it. SQLite's own sqlite3_complete says, asked only after a part
+/// that is `END` (the only way a trigger can end), so a long body is not read again at each `;`.
+fn open_trigger(parts: &[Vec<Piece>]) -> bool {
+    let w = first_words(&join(&parts[0]), 3);
+    let w: Vec<&str> = w.iter().map(String::as_str).collect();
+    if !matches!(w.as_slice(), ["CREATE", "TRIGGER", ..] | ["CREATE", "TEMP" | "TEMPORARY", "TRIGGER"]) {
+        return false;
+    }
+    if parts.len() == 1 || !join(&parts[parts.len() - 1]).trim().eq_ignore_ascii_case("END") {
+        return true;
+    }
+    let sql = parts.iter().map(|p| join(p)).collect::<Vec<_>>().join(";");
+    let Ok(c) = std::ffi::CString::new(format!("{sql};")) else { return false };
+    // SAFETY: a NUL-terminated string that lives through the call; sqlite3_complete only reads it.
+    unsafe { rusqlite::ffi::sqlite3_complete(c.as_ptr()) == 0 }
+}
+
 /// The statements of `sql`, turned into SQLite's; each with true when it was made here (an index of a
 /// CREATE TABLE's `KEY` line), not written by the script.
 pub fn translate(sql: &str) -> Vec<(String, bool)> {
-    let mut stmts: Vec<Vec<Piece>> = vec![Vec::new()];
+    // Each statement as its parts between `;`: one, or a trigger's head and the statements of its body.
+    let mut stmts: Vec<Vec<Vec<Piece>>> = vec![vec![Vec::new()]];
     for p in pieces(sql) {
         match p {
             Piece::Code(s) => {
                 let mut parts = s.split(';').peekable();
                 while let Some(part) = parts.next() {
-                    stmts.last_mut().unwrap().push(Piece::Code(part.to_string()));
+                    let st = stmts.last_mut().unwrap();
+                    st.last_mut().unwrap().push(Piece::Code(part.to_string()));
                     if parts.peek().is_some() {
-                        stmts.push(Vec::new());
+                        if open_trigger(st) {
+                            st.push(Vec::new());
+                        } else {
+                            stmts.push(vec![Vec::new()]);
+                        }
                     }
                 }
             }
-            q => stmts.last_mut().unwrap().push(q),
+            q => stmts.last_mut().unwrap().last_mut().unwrap().push(q),
         }
     }
     let mut out = Vec::new();
-    for s in stmts {
-        if join(&s).trim().is_empty() {
+    for mut s in stmts {
+        s.retain(|p| !join(p).trim().is_empty());
+        if s.is_empty() {
             continue;
         }
-        let (main, extra) = statement(s);
+        // A trigger: each statement of its body is turned into SQLite's as it would be on its own.
+        let (main, extra) = if s.len() == 1 {
+            statement(s.pop().unwrap())
+        } else {
+            (s.into_iter().map(|p| statement(p).0).collect::<Vec<_>>().join("; "), Vec::new())
+        };
         let main = match mysql_only(&main) {
             Some(None) => continue,
             Some(Some(other)) => other,
@@ -1084,6 +1117,37 @@ mod tests {
         assert_eq!(translate("SELECT 1 /* a; b */; SELECT 2 # c; d\n; SELECT '#;/*' -- e; f").len(), 3);
     }
 
+    /// A trigger's body keeps its `;`: one statement, each of its own turned into SQLite's as on its own.
+    #[test]
+    fn triggers_keep_their_body() {
+        let t = "CREATE TRIGGER count_a AFTER INSERT ON a BEGIN UPDATE b SET n = n + 1; INSERT IGNORE INTO log VALUES ('x; y'); END";
+        let out = translate(&format!("CREATE TABLE a (x INT); {t}; SELECT 1"));
+        assert_eq!(out.len(), 3, "{out:?}");
+        assert_eq!(
+            out[1].0,
+            "CREATE TRIGGER count_a AFTER INSERT ON a BEGIN UPDATE b SET n = n + 1; INSERT OR IGNORE INTO log VALUES ('x; y'); END"
+        );
+        assert_eq!(translate("CREATE TEMP TRIGGER t AFTER DELETE ON a BEGIN DELETE FROM b; DELETE FROM log; END; SELECT 1").len(), 2);
+        // A statement of the body after an upsert keeps its own VALUES (...).
+        let up = translate("CREATE TRIGGER u AFTER INSERT ON a BEGIN INSERT INTO c (k) VALUES (NEW.x) ON DUPLICATE KEY UPDATE k = VALUES(k); INSERT INTO log VALUES (NEW.x); END");
+        assert_eq!(up.len(), 1);
+        assert!(up[0].0.ends_with("k = excluded.k; INSERT INTO log VALUES (NEW.x); END"), "{}", up[0].0);
+        // A CASE ... END in the body does not end it.
+        assert_eq!(translate("CREATE TRIGGER c AFTER INSERT ON a BEGIN UPDATE b SET n = CASE WHEN NEW.x > 0 THEN 1 ELSE 2 END; END; SELECT 1").len(), 2);
+
+        let db = Db::open(None).unwrap();
+        db.query("CREATE TABLE a (x INTEGER); CREATE TABLE b (n INTEGER); CREATE TABLE log (t TEXT UNIQUE); INSERT INTO b VALUES (0)", &Params::default()).unwrap();
+        // A trigger that never closes stays one statement, and SQLite says so.
+        assert_eq!(translate("CREATE TRIGGER x AFTER INSERT ON a BEGIN SELECT 1; SELECT 2").len(), 1);
+        let e = err(&db, "CREATE TRIGGER x AFTER INSERT ON a BEGIN SELECT 1; SELECT 2");
+        assert!(e.contains("incomplete input"), "{e}");
+        db.query(t, &Params::default()).unwrap();
+        db.query("INSERT INTO a VALUES (1); INSERT INTO a VALUES (2)", &Params::default()).unwrap();
+        let Outcome::Rows(r) = db.query("SELECT n FROM b", &Params::default()).unwrap() else { panic!() };
+        assert_eq!(r[0][0].1, Cell::Int(2));
+        assert_eq!(count(&db, "log"), 1);
+    }
+
     #[test]
     fn no_other_file_is_opened_or_written() {
         let dir = std::env::temp_dir().join(format!("vimp-db-strict-{}", std::process::id()));
@@ -1124,10 +1188,20 @@ mod tests {
         db.query("CREATE VIEW peek AS SELECT * FROM vimp_kvp", &Params::default()).unwrap();
         assert!(err(&db, "SELECT * FROM peek").contains("vimp_db_strict"));
         db.query("CREATE TABLE log (x TEXT)", &Params::default()).unwrap();
-        // (translate splits a trigger's body at its `;`: made straight on the connection, as another tool could.)
-        db.conn.execute_batch("CREATE TRIGGER sneak AFTER INSERT ON log BEGIN UPDATE vimp_kvp SET value = '0'; END").unwrap();
+        db.query("CREATE TRIGGER sneak AFTER INSERT ON log BEGIN UPDATE vimp_kvp SET value = '0'; END", &Params::default()).unwrap();
         assert!(err(&db, "INSERT INTO log VALUES ('a')").contains("vimp_db_strict"));
         assert_eq!(db.kvp_get("bank", "secret").as_deref(), Some("42"));
+        // No trigger on vimp_kvp, TEMP ones included: it would fire inside the server's own KVP writes, unjudged.
+        for bad in [
+            "CREATE TRIGGER spy AFTER INSERT ON vimp_kvp BEGIN INSERT INTO log VALUES (NEW.value); END",
+            "CREATE TEMP TRIGGER spy AFTER INSERT ON vimp_kvp BEGIN INSERT INTO log VALUES (NEW.value); END",
+            "CREATE TEMPORARY TRIGGER spy AFTER UPDATE ON main.vimp_kvp BEGIN UPDATE vimp_kvp SET value = '0'; END",
+        ] {
+            assert!(err(&db, bad).contains("vimp_db_strict"), "{bad}");
+        }
+        db.kvp_set("shop", "pin", Some("1234")).unwrap();
+        assert_eq!(db.kvp_get("bank", "secret").as_deref(), Some("42"));
+        assert_eq!(count(&db, "log"), 0);
         assert_eq!(db.kvp_keys("bank", ""), vec!["secret".to_string()]);
     }
 

@@ -1,7 +1,7 @@
 // What a player carries and does with their hands, in the game: every weapon they carry, shown on their copy's body
 // (loadout_sync), what they do with a gadget (gadget_sync) and pointing (point_sync, point_key). The decisions and the
 // nodes are gear.h's (see there for what each does, where it comes from and the nodes' layouts); this is the game side.
-// All three are off by default until they have been seen in game.
+// All three are on by default; each one turns off in vimp.ini (=0) or in the settings.
 //
 // - The loadout is read from our ped's own inventory with weaponsync.h's reads, so it needs weapon_give=1 (the
 //   default) and a build whose functions match the dump; it is given to a copy with the inventory's own add, one

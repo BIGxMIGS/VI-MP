@@ -15,6 +15,41 @@ resources below; the release zip's `server\` folder is made from it. It is the
 [VI-MP/server-data](https://github.com/VI-MP/server-data) repo, included here as a git submodule: change the
 resources there, then move the submodule to the new commit.
 
+## Lua, JavaScript and C#
+
+Lua is the language every VI:MP server runs. A resource may also have JavaScript and C#, as in FiveM, with FiveM's
+APIs; both are **off by default** on servers and in games until they have been tried with real resources.
+
+| | Lua | JavaScript | C# |
+|---|---|---|---|
+| Server | always | `set vimp_js 1` (Node.js) | `set vimp_csharp 1` (.NET 10) |
+| Players' games | always | the player's `js=1` (V8) | only for the servers the player names in `cs=` |
+| Needs | nothing | the release's runtimes zip, on the server and for client JS on each player's PC | the same zip |
+
+A resource names its files in `fxmanifest.lua` the same way, whatever the language:
+
+```lua
+fx_version 'cerulean'
+game 'common'
+
+server_scripts { 'server.lua', 'server.js', 'MyResource.Server.net.dll' }
+client_scripts { 'client.lua', 'client.js', 'MyResource.Client.net.dll' }
+```
+
+- **One resource, one state.** JavaScript and C# run on top of the resource's Lua: the same events, exports,
+  commands, state bags and KVP. A JS `on('x')` sees a Lua `TriggerEvent('x')`, and a C# export is called from Lua
+  like any other (`exports.myres:triple(5)`).
+- **Where it is off, it is skipped, not broken.** A server with `vimp_js 0` starts the resource's Lua and says in the
+  console that its JavaScript was left out; the same in a game with `js=0`. So keep what a server cannot do without
+  (checks, saving, permissions) in Lua or on the server side, and let JS or C# add to it.
+- **Client C# is not sandboxed**: a `.net.dll` in the game can read the player's files. That is why it runs only for
+  servers each player names, and why most players will not run it. Prefer Lua or JavaScript for client code.
+- **Publishing on resources.vimp.app:** a server resource may hold `.js` files. Compiled C# (`.dll`) is not accepted
+  there, nor installed from there by the launcher, for now: share C# resources as source, or from your own site.
+- The guides: [JAVASCRIPT.md](JAVASCRIPT.md) (Node and npm packages, the client's V8, what is supported) and
+  [CSHARP.md](CSHARP.md) (`CitizenFX.Core`, building a `.net.dll`, what is supported). Running them on a server:
+  [HOSTING.md](HOSTING.md#javascript-and-c-resources).
+
 ## The server decides: chat, player list, name tags, blips
 
 Chat, the player list, the name tags and the player blips are drawn by the client itself (native, so they look
@@ -27,7 +62,7 @@ brings one back: `vimp.ini` only keeps the keys (`chat_key`, `players_key`) and 
 | `chat` | The text chat; the server relays chat lines. Without it only commands get through (the F8 console sends them) | Says who joins, who leaves and who dies ("Ana killed Beto", "Ana ran over Beto", "Beto died") |
 | `playerlist` | The player list (`players_key`, F3) | nothing: a manifest only |
 | `playernames` | Name tags over the other players | nothing: a manifest only |
-| `playerblips` | A blip on every other player in range (`vimp_range`, 300 m by default), minimap and map | nothing: a manifest only |
+| `playerblips` | A blip on every other player in range (`vimp_range`, 300 m by default), minimap and map; when `vimp_global_blips` is on, coordinate blips for all live players | nothing: a manifest only |
 | `pvp` | The commands `/passive`, `/pvp` and `/team` (the rule itself is `vimp_pvp`) | Registers them and hands them to the server (`VimpPvpCommand`) |
 
 How it works: the server looks at the started resources, by name or by what their fxmanifest says they
@@ -36,6 +71,11 @@ a player joins and again whenever a resource starts or stops. So a chat of your 
 default one by being named `chat` or saying `provide 'chat'` (the native chat window shows with it; add
 `setr vimp_ui_chat off` to hide the native one and draw yours). A resource with another name that draws its own
 tags or blips needs nothing: leave `playernames` or `playerblips` out.
+
+`vimp_global_blips` is off by default. When enabled in `server.cfg`, clients that support the feature receive fresh
+positions for every live player once a second, even outside `vimp_range`; nearby copies keep their ordinary attached
+blips instead of getting a duplicate coordinate marker. This discloses every player's position to every participating
+client, so enable it only when that is appropriate for the server.
 
 A server started without a `server.cfg` runs no resources and says nothing: everything is on there, as on a
 server older than 0.3.1. A client older than this change does not read `vimp_features` and keeps its own
@@ -289,6 +329,33 @@ only the badge. It holds while a player is on that server, and never brings back
 run ("The server decides" above). With the chat off its key does nothing and VI:MP's client
 commands (`/help`, `/tp`...) are not there: a chat resource carries the lines and the commands (above). The join
 screen, the connection-lost box and the settings menu always stay. Clients older than this ignore the convars.
+
+### A server with a HUD of its own
+
+GTA's HUD is the game's, not VI:MP's, so `vimp_builtin_ui` leaves it. A server that draws a HUD or a minimap of its
+own (a resource's page) can turn the game's off for its players, in five packs, one replicated convar each:
+
+| Convar | What `off` hides |
+|---|---|
+| `vimp_game_hud` | Player vitals, wanted stars, alert indicators, money, vehicle name and state, weapon preview, ammo, threat indicators, damage zone highlights |
+| `vimp_game_navigation` | Minimap, compass, GPS direction indicators, in-world markers, door and interaction indicators |
+| `vimp_game_notifications` | Area discovery, area and street names, news feed, criminal profile, relationship, help messages, tips and reminders, objective, mission updates, phone notifications |
+| `vimp_game_progress` | Progression notifications, and the activities' mini scoreboard, center messages, timer and stats |
+| `vimp_game_controls` | On-screen controls: in-game controls, mini-game interface, bottom-right interactions, persistent controls |
+
+```
+setr vimp_game_hud off
+setr vimp_game_navigation off
+setr vimp_game_notifications off
+setr vimp_game_progress off
+setr vimp_game_controls off
+```
+
+A pack set to `off` turns those options of the player's own Interface settings (Settings > UI) to Off while they
+play on that server. Not set, or `on`: the player's own choice. Their own options come back when the convar says
+`on` again, when they leave, or when VI:MP is unloaded. Only game build 1.0.2.1 is known: on another build, or when
+the game's settings are not where 1.0.2.1 keeps them, nothing is changed and `vimp.log` says why in one `gamehud:`
+line (`docs/ENGINE-ADDRESSES.md`). Clients older than this ignore the convars.
 
 ## Server events from the players' games
 

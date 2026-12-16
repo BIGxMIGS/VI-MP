@@ -372,6 +372,10 @@ pub struct ServerCfg {
     /// `endpoint_add_udp` / `endpoint_add_tcp` addresses, in order (FXServer listens on each; we
     /// take the first UDP one, and TCP is always the same port).
     pub endpoints: Vec<String>,
+    /// `load_server_icon <file>`: the PNG the server lists show beside the name, relative to the cfg that names it.
+    pub icon: Option<PathBuf>,
+    /// `load_server_banner <file>`: the wide PNG the server lists show over its details, relative to the cfg.
+    pub banner: Option<PathBuf>,
 }
 
 impl ServerCfg {
@@ -444,6 +448,8 @@ impl ServerCfg {
                     self.convars.insert(w[1].clone(), (w[2..].join(" "), true));
                 }
                 ("exec", n) if n >= 2 && depth < 8 => self.exec(&base.join(&w[1]), depth + 1)?,
+                ("load_server_icon", n) if n >= 2 => self.icon = Some(base.join(&w[1])),
+                ("load_server_banner", n) if n >= 2 => self.banner = Some(base.join(&w[1])),
                 ("endpoint_add_udp" | "endpoint_add_tcp", n) if n >= 2 => {
                     if !self.endpoints.contains(&w[1]) {
                         self.endpoints.push(w[1].clone());
@@ -492,6 +498,12 @@ pub struct Loaded {
 pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     // Existing client sync tuning
     "vimp_pose_hz",
+    // Near rate: poses a second while another player is near, and how near (client/vimp.cpp g_nearEvery)
+    "vimp_pose_hz_near",
+    "vimp_pose_near_m",
+    // A late pose's step eased out over this, and how long a person is carried past its newest pose (client/blend.h)
+    "vimp_error_blend_ms",
+    "vimp_ped_run_on_ms",
     // How many times a second each kind of sync data goes (client/syncrates.h)
     "vimp_sync_hz",
     "vimp_npc_rate",
@@ -511,12 +523,14 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     "vimp_jump_style",
     "players_only",
     "empty_world",
+    "vimp_world_sweep_new",
     // Phase 0 (client-side transport tuning)
     "vimp_net_rto",
     "vimp_net_fast_retransmit",
     "vimp_max_dgram_bytes",
     // Phase 1 (cheap & visible)
     "vimp_npc_outfit_ref",
+    "vimp_player_outfit_ref",
     "vimp_ped_activity_sync",
     "vimp_veh_horn",
     "vimp_veh_indicators",
@@ -537,6 +551,10 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     "vimp_alarm_sync",
     // Phase 5 (player & vehicle polish)
     "vimp_reload_sync",
+    "vimp_loadout_sync",
+    "vimp_gadget_sync",
+    "vimp_point_sync",
+    "vimp_teleport_mark",
     "vimp_driveby_sync",
     "vimp_veh_bikes",
     "vimp_veh_boats",

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "types.h"
+#include "resource_draw.h"
 
 namespace scripts {
 
@@ -34,6 +35,17 @@ struct Env {
     // refused. Its result: 0 still being made, 1 made (in `out`), -1 the game would not make it.
     int (*askVehicle)(uint64_t model, float x, float y, float z, float heading) = nullptr;
     int (*vehicleResult)(int ticket, Entity* out) = nullptr;
+    // GetEntityModelNameHash: the joaat of the name of an entity's model (the game keeps it beside the 64-bit key,
+    // model info +0x68), e.g. joaat("dinghy"); 0 if the entity does not resolve. Read-only, every read guarded.
+    uint32_t (*modelNameHash)(Entity e) = nullptr;
+    // GetLoadedVehicleModels: the vehicle models in the game's vehicle pool now, each once: 64-bit key, name joaat
+    // and how many vehicles use it. Read-only, every read guarded.
+    struct LoadedModel {
+        uint64_t key;
+        uint32_t nameHash;
+        int count;
+    };
+    std::vector<LoadedModel> (*loadedVehicleModels)() = nullptr;
     // GiveWeaponToPed: puts a weapon item with `ammo` rounds into the inventory of the player's own ped. 1 asked of
     // the game, 0 the game refused, -1 no such weapon in this game, -2 not our ped or weapon_give is off.
     int (*giveWeapon)(Entity ped, uint32_t item, uint32_t ammo) = nullptr;
@@ -46,6 +58,9 @@ struct Env {
     // of other players are dressed (outfit_metaped.h). 1 asked of the game, 0 the game refused, -1 this game has
     // no dressing path. What the ped wears after is read and sent to the others as any change of clothes is.
     int (*setOutfit)(const std::vector<uint32_t>& items) = nullptr;
+    // Null result means the game accepted the request, otherwise a reason.
+    const char* (*setOutfitPiece)(uint32_t hash, uint32_t variant, bool remove) = nullptr;
+    const char* (*replaceOutfitItem)(uint32_t hash, uint32_t variant) = nullptr;
     // GetPlayerOutfit: what the player's own ped wears as last read (outfitsync.h, once a second): the item's hash,
     // its variant and its category, each.
     std::vector<std::array<uint32_t, 3>> (*myOutfit)() = nullptr;
@@ -56,19 +71,35 @@ struct Env {
     std::string (*clientConvar)(const std::string& name) = nullptr;
     // IsPauseMenuActive: the game's pause menu is up (pausekeep.h sees the game ask to pause); null: never.
     bool (*pauseMenu)() = nullptr;
+    // Resource drawing is experimental and disabled unless explicitly enabled by the player.
+    bool resourceDrawing = false;
+    float (*measureResourceText)(const std::string& text, float size) = nullptr;
     // scripts=0 in vimp.ini: onBlob takes nothing.
     bool enabled = true;
+    bool js = false;
+    std::string jsDir;
+    bool cs = false;
+    // Whether this server's C# may run here (`cs` in vimp.ini names it, or is 1). Asked before each resource's C#
+    // is loaded, whatever the server announced: a server that sends .net.dll files without HELLO_CS still gets
+    // nothing run. None: no C# runs.
+    bool (*csAllowed)() = nullptr;
+    std::string csDir;
+    std::string dotnetDir;
 };
 
 void init(const Env& env, const std::string& dataDir);
 // Whether we keep the server's files on disk (VIMP_CACHE_DIR): then we say KIND_HELLO_CACHE before HELLO_SCRIPTS,
 // and the server sends the files' hashes (KIND_FILE_REF) for us to take from the cache or ask for.
 bool caching();
+bool javascript();
+bool csharp();
 // A whole blob from the server (KIND_FILE, KIND_START, KIND_STOP, KIND_EVENT, KIND_STATE, KIND_CONVAR,
 // KIND_HELLO_LATENT, KIND_LATENT).
 void onBlob(uint8_t kind, const std::vector<uint8_t>& body);
 // Every frame: threads due, key mappings.
 void tick();
+void beginDrawFrame();
+const std::vector<resource_draw::Command>& drawCommands();
 // The server dropped us or we joined again: stop every resource (the server sends them again).
 void reset();
 // resmon (the F8 console): each running resource, what its Lua took per frame on average over the last whole second,
@@ -105,5 +136,13 @@ bool joinBusy();
 // How long ago (ms) a resource script last set the game's clock or weather (SetClockTime, PauseClock,
 // SetWeatherType, ...); UINT64_MAX if none did. The server's clock (worldsync.h) waits while one does.
 uint64_t worldTouchedAgoMs();
+// The last scenario a resource asked a ped for (TaskStartScenarioInPlaceHash, TaskStartScenarioAtPosition): the ped,
+// the scenario's hash and a count that grows with every ask (0: none yet). ped_activity_sync sends it for ours.
+struct ScenarioAsk {
+    Entity ped;
+    uint32_t hash = 0;
+    uint32_t seq = 0;
+};
+ScenarioAsk lastScenarioAsk();
 
 }  // namespace scripts

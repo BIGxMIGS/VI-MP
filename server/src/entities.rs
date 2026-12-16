@@ -102,6 +102,34 @@ pub struct EntityView {
     pub pos: Option<[f32; 3]>,
 }
 
+/// Distance rates (`vimp_distance_rates`, on by default): the least time between two poses of one entity that go
+/// on to a player this far (squared metres) from it, in ms of the shared clock the poses carry. 0: every pose.
+/// Within 50 m a player gets everything its sender sends (30 a second from a game with someone that near, after 0.3.3-beta.3);
+/// to 150 m 20 a second, to 300 m 10, past it (up to the 350 m where it stops seeing the entity) 5.
+pub fn rate_interval_ms(dist_sq: f32) -> u32 {
+    if dist_sq <= 50.0 * 50.0 {
+        0
+    } else if dist_sq <= 150.0 * 150.0 {
+        50
+    } else if dist_sq <= 300.0 * 300.0 {
+        100
+    } else {
+        200
+    }
+}
+
+/// Whether a pose taken at `t` goes, when the next one was due at `next` (None: none went yet), one every `every`
+/// ms on average whatever the sender's own rate (30 a second thinned to 20 sends two of each three, not one of
+/// two); and when the one after is due. Times wrap (u32 ms).
+pub fn rate_due(next: Option<u32>, t: u32, every: u32) -> (bool, u32) {
+    let Some(next) = next else { return (true, t.wrapping_add(every)) };
+    if (t.wrapping_sub(next) as i32) < 0 {
+        return (false, next);
+    }
+    let (a, b) = (next.wrapping_add(every), t.wrapping_add(every / 2));
+    (true, if (b.wrapping_sub(a) as i32) > 0 { b } else { a })
+}
+
 /// Whether a snapshot tick should carry this entity's poses (LOD by distance).
 ///
 /// Near entities update every tick; far ones skip some ticks to match FiveM-style sync delay bands.
@@ -179,6 +207,41 @@ mod tests {
             }
         }
         assert!(skipped >= 20, "far LOD should skip most ticks, got {skipped}/32");
+    }
+
+    #[test]
+    fn rate_bands() {
+        assert_eq!(rate_interval_ms(10.0 * 10.0), 0);
+        assert_eq!(rate_interval_ms(50.0 * 50.0), 0);
+        assert_eq!(rate_interval_ms(100.0 * 100.0), 50);
+        assert_eq!(rate_interval_ms(250.0 * 250.0), 100);
+        assert_eq!(rate_interval_ms(320.0 * 320.0), 200);
+    }
+
+    /// Poses every `gap` ms thinned to one every `every`: how many go in 3 s.
+    fn thinned(gap: u32, every: u32, start: u32) -> usize {
+        let (mut next, mut n) = (None, 0);
+        let mut t = start;
+        while t.wrapping_sub(start) < 3000 {
+            let (go, nx) = rate_due(next, t, every);
+            next = Some(nx);
+            n += go as usize;
+            t = t.wrapping_add(gap);
+        }
+        n
+    }
+
+    #[test]
+    fn rate_due_keeps_the_average() {
+        // One every `every` ms on average (within one in 3 s): 30 a second to 20; 20 to 10; 20 to 20: all; 10 a
+        // second (an NPC) under a 20 a second cap: all; 20 to 5; and across the clock's wrap.
+        let near = |got: usize, want: usize| assert!(got.abs_diff(want) <= 1, "{got} poses, about {want} wanted");
+        near(thinned(33, 50, 0), 60);
+        near(thinned(50, 100, 0), 30);
+        near(thinned(50, 50, 0), 60);
+        near(thinned(100, 50, 0), 30);
+        near(thinned(50, 200, 0), 15);
+        near(thinned(50, 100, u32::MAX - 1000), 30);
     }
 
     #[test]

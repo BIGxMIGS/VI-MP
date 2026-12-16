@@ -27,6 +27,17 @@
 # Only to use another masterlist (an http or https URL). Default: https://masterlist.vimp.app/heartbeat
 #set sv_masterUrl "https://masterlist.vimp.app/heartbeat"
 
+# The picture the server list shows before the name: a square PNG beside this file, 16 to 256 pixels a side
+# (96x96 is the usual), 64 KiB at most.
+#load_server_icon icon.png
+
+# The wide picture over the server's details in the list: a PNG beside this file, 480 to 1920 pixels wide,
+# 120 to 600 high, at least twice as wide as high (1280x400 is a good one), 512 KiB at most.
+#load_server_banner banner.png
+
+# What the server says of itself, under that picture (400 characters at most).
+#sets sv_projectDesc "A short description of your server"
+
 # Where the server is: a two-letter country code (UK, DE, US, BR... or EU). The server list shows its flag.
 #sets region "UK"
 
@@ -79,8 +90,10 @@
 # player can say no with world_sync=0). A resource that sets them (vimp-timeweather, a trainer) wins in the
 # games while it does. Each of these may also change while the server runs (SetConvar).
 # vimp_time: the time of day at the start (HH:MM), real (the server's clock plus vimp_time_utc_offset hours), or off
-#   (no clock: each game keeps its own). vimp_time_scale: real ms a game minute lasts (2000, the game's own pace;
-#   0: the clock stands still).
+#   (no clock: each game keeps its own). For a fixed clock, vimp_time_scale is real ms per game minute:
+#   2000 = 48 real minutes per game day (default); 4000 = 96 minutes; 6000 = 144 minutes. 0 freezes the clock.
+#   Positive values are integers up to 65535. To convert day length in real minutes, multiply it by 125/3 and
+#   round to the nearest integer. real and off keep their mode; the saved scale applies when a fixed clock is set.
 # vimp_weather: one weather id (am_sunny, am_rain, ...), a list that changes every vimp_weather_cycle minutes
 #   ("am_sunny:30, am_clouds:10, am_rain:2": id and how often), or none. vimp_weather_random: on picks the next at
 #   random by weight, off in order. vimp_weather_blend: the seconds a change takes in the games (0: at once).
@@ -98,6 +111,9 @@
 set vimp_spawn "-2283.9,-5936.5,2.9,0"
 # Metres within which players see each other. 50 to 1000. Default: 300.
 #set vimp_range 300
+# Global map blips: send fresh player positions to all clients while the playerblips resource is running.
+# This deliberately reveals positions server-wide; off by default. Up to 255 players, refreshed once a second.
+#set vimp_global_blips "on"
 # How poses and events go on: instant (as they come, the least delay) or tick (with the next snapshot, up to
 # 50 ms later at 20 Hz; as before 0.2.7). Default: instant.
 #set vimp_relay "instant"
@@ -167,6 +183,7 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 #
 # Phase 1 — World objects, ped activities, vehicle polish and NPC outfit refs:
 #set vimp_npc_outfit_ref 1
+#set vimp_player_outfit_ref 0   # players' copies are dressed from their outfit asset by default (1); 0: from the items, 2: both
 #set vimp_object_sync "on"
 #set vimp_ped_activity_sync "on"
 #set vimp_veh_horn "on"
@@ -265,6 +282,8 @@ ensure admin
 #add_ace group.admin command.tp allow
 #add_ace group.admin command.bring allow
 #add_ace group.admin command.announce allow
+#add_ace group.admin command.mute allow
+#add_ace group.admin command.unmute allow
 #add_ace group.admin command.kick allow
 #add_ace group.admin command.ban allow
 #add_ace group.admin command.unban allow

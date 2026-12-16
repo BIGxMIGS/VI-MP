@@ -59,6 +59,8 @@
 //                    minVimp, dependencies, installed, own, ensured }] })   installed: the version the hub put here, or null;
 //                    own: a folder of that name the hub did not put there (never replaced); ensured: in server.cfg's start list
 //                    { cmd: 'hub_install', name } (what it needs too, then ensured) | { cmd: 'hub_remove', name } (to a backup)
+//                    { cmd: 'hub_info', name } -> window.vimp.hubInfo({ name, error, readme, cover, screenshots, homepage }):
+//                    a resource's README and pictures, for its window. Pictures are paths on the hub, shown from `base`.
 //                    -> window.vimp.hubJob({ name, text, busy }) while it works, then a notice and window.vimp.hub(...)
 //                    { cmd: 'hub_open', name } opens its page on the hub (no name: the hub itself)
 //   News (vimp.app/news.json, cli/src/news.rs): { cmd: 'news', force } -> window.vimp.news({ off, tried, error,
@@ -116,6 +118,15 @@
   // The community, in the footer: [name sent in 'open', label, address shown on hover]. The host keeps the
   // same list (LINKS in cli/src/window.rs).
   const LINKS = [['discord', 'Discord', 'discord.gg/PAAVfqVw6M'], ['fluxer', 'Fluxer', 'fluxer.gg/d1mOVKb1'], ['github', 'GitHub', 'github.com/VI-MP/VI-MP']];
+  // A server's icon (load_server_icon in its server.cfg), first in its row: `s.icon` is the address the host gives
+  // the picture at, once it has it (cli/src/window.rs). The same space without one, so the names line up.
+  const icon = (s) =>
+    s.icon
+      ? `<span class="sicon" style="background-image:url('${esc(s.icon)}')"></span>`
+      : `<span class="sicon none" aria-hidden="true">${esc((Array.from((s.name || '').trim())[0] || '·').toUpperCase())}</span>`;
+  // An icon for the design sample (the page opened in a browser, with no host): two letters on a colour.
+  const sampleBanner = (from, to) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient></defs><rect width="1280" height="400" fill="url(#g)"/><circle cx="980" cy="150" r="90" fill="#ffd27a" opacity=".85"/><path d="M0 330 L160 250 300 300 470 210 640 300 800 240 960 310 1120 260 1280 320 V400 H0z" fill="#0b0914" opacity=".55"/></svg>`);
+  const sampleIcon = (colour, text) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="${colour}"/><text x="48" y="62" font-family="Arial" font-weight="700" font-size="40" text-anchor="middle" fill="#fff">${text}</text></svg>`);
   // ---- flags: a server's region (sets region "UK") as a small flag before its name --------------------------
   // Drawn here, 30 x 20: Windows has no flag emoji, and the launcher carries no picture files for them. Flags of
   // plain bands are a line each; the others are drawn by hand, simplified (no coats of arms, few stars). A region
@@ -181,10 +192,11 @@
       return regionNames.of(code) || code;
     } catch { return code; }
   };
-  // The flag of a server's region before its name; the same space when it names none, so the names line up.
+  // The flag of a server's region, in a column of its own between the players and the ping (the only picture
+  // before a name is the server's icon); nothing when it names none.
   const flag = (s) => {
     const code = /^[A-Z]{2}$/.test(s.region || '') ? s.region : '';
-    if (!code) return '<span class="flag none"></span>';
+    if (!code) return '';
     const art = flagArt(code), name = regionName(code);
     return art
       ? `<svg class="flag" viewBox="0 0 30 20" role="img" aria-label="${esc(name)}"><title>${esc(name)}</title>${art}</svg>`
@@ -193,11 +205,12 @@
   // A server's mode: [its name, its css class]. The three known ones are translated; any other is shown as it comes.
   const modeOf = (k) => (['rp', 'free', 'races'].includes(k) ? [t(`mode.${k}`), k] : [k || '', '']);
   // [id, filter]: the label is t('filter.<id>').
-  const FILTERS = [
-    ['all', () => true], ['rp', (s) => s.mode === 'rp'], ['free', (s) => s.mode === 'free'],
-    ['races', (s) => s.mode === 'races'], ['room', (s) => s.players < s.slots],
-    ['open', (s) => !s.locked],
-  ];
+  // The Mode column's menu. st.filter is a mode ('all', one of MODES or any other mode a server announces);
+  // st.room and st.open are the two switches under it (has room, no password).
+  const MODES = ['rp', 'free', 'races'];
+  const TOGGLES = [['room', (s) => s.players < s.slots], ['open', (s) => !s.locked]];
+  const byMode = (m) => (m === 'all' ? () => true : (s) => (s.mode || '') === m);
+  const byToggles = (s) => TOGGLES.every(([k, f]) => !st[k] || f(s));
   // Servers' tabs: by where a server comes from (Public, Added, Local), then your own lists (Favorites,
   // Recent). A server can be in more than one (a public server you also added and starred).
   // [id, filter]: the label is t('source.<id>').
@@ -239,38 +252,56 @@
   };
 
   function visible() {
-    const f = FILTERS.find((x) => x[0] === st.filter)[1];
     const q = st.q.trim().toLowerCase();
     return st.servers
       .filter(inView)
-      .filter(f)
+      .filter(byMode(st.filter))
+      .filter(byToggles)
       .filter((s) => !q || [s.name, s.sub, s.addr, ...(s.resources || [])].join(' ').toLowerCase().includes(q))
-      .sort((a, b) => alive(b) - alive(a) || !!b.official - !!a.official || !!b.fav - !!a.fav || b.players - a.players);
+      .sort((a, b) => alive(b) - alive(a) || bySort(a, b) || !!b.official - !!a.official || !!b.fav - !!a.fav || b.players - a.players);
   }
+  // A click on Players or Ping sorts by it (players most first, ping lowest first), a second click turns it round,
+  // a third goes back to the usual order. Servers that do not answer stay at the bottom either way.
+  const SORTS = { players: (a, b) => b.players - a.players, ping: (a, b) => (a.ping ?? 1e9) - (b.ping ?? 1e9) };
+  const bySort = (a, b) => (st.sort ? SORTS[st.sort](a, b) * (st.sortRev ? -1 : 1) : 0);
+  const cycleSort = (k) => {
+    if (st.sort !== k) { st.sort = k; st.sortRev = false; } else if (!st.sortRev) st.sortRev = true; else st.sort = null;
+    drawList();
+  };
+  const drawSortHeads = () => document.querySelectorAll('th[data-sort]').forEach((h) => {
+    h.classList.toggle('sorted', st.sort === h.dataset.sort);
+    h.classList.toggle('rev', st.sort === h.dataset.sort && !!st.sortRev);
+  });
 
   function drawList() {
     const rows = visible();
     if (!rows.some((s) => s.id === st.sel)) st.sel = rows.length ? rows[0].id : null;
     const inAdded = st.view === 'all' && st.src === 'added';
-    $('#rows').innerHTML = rows.map((s) => {
+    const firstDead = rows.findIndex((s) => !alive(s));
+    const dead = firstDead < 0 ? 0 : rows.length - firstDead;
+    $('#rows').innerHTML = rows.map((s, i) => {
       const m = modeOf(s.mode);
-      const full = s.players >= s.slots;
+      const full = alive(s) && s.players >= s.slots;
+      // A line above the servers that do not answer, when some do.
+      const gap = i === firstDead && i > 0 ? `<tr class="gap"><td colspan="7">${esc(t('list.noanswer', { n: dead }))}</td></tr>` : '';
+      const play = alive(s) && !full ? `<span class="play" data-play title="${esc(t('detail.connect'))}">${esc(t('list.play'))}</span>` : '';
       const rm = removable(s) ? `<span class="rm" data-rm title="${esc(t(inRecent() ? 'list.rm.recent' : 'list.rm.added'))}">✕</span>` : '';
-      return `<tr data-id="${esc(s.id)}" class="${s.id === st.sel ? 'sel' : ''} ${alive(s) ? '' : 'offline'}">
+      return `${gap}<tr data-id="${esc(s.id)}" class="${s.id === st.sel ? 'sel' : ''} ${alive(s) ? '' : 'offline'}">
         <td><span class="fav ${s.fav ? 'on' : ''}" data-fav title="${esc(t(s.fav ? 'list.fav.off' : 'list.fav.on'))}">${s.fav ? '★' : '☆'}</span></td>
-        <td class="name">${flag(s)}<b>${esc(s.name)}</b>${s.official ? `<span class="tag official" title="${esc(t('tag.official.title'))}">${esc(t('tag.official'))}</span>` : ''}${s.locked ? `<span class="lock">${esc(t('tag.locked'))}</span>` : ''}${s.otherVersion ? `<span class="tag warn" title="${th('list.otherversion', { version: s.version, mine: st.info.clientVersion || t('list.otherversion.unknown') })}">v${esc(s.version)}</span>` : ''}${s.manual && !inAdded ? `<span class="tag" title="${esc(t('tag.added.title'))}">${esc(t('tag.added'))}</span>` : ''}<small>${esc(s.sub || s.addr)}${s.version && !s.otherVersion ? ` · v${esc(s.version)}` : ''}</small></td>
-        <td class="mode ${m[1]}">${esc(m[0])}</td>
-        <td><div class="players"><span class="num">${alive(s) ? `${s.players}<em>/${s.slots}</em>` : '–'}</span>
-          <div class="slots ${full ? 'full' : ''}"><i style="width:${alive(s) ? Math.round((100 * s.players) / Math.max(1, s.slots)) : 0}%"></i></div></div></td>
+        <td class="name"><div class="nrow">${icon(s)}<div class="ntext"><div class="nl"><b title="${esc(s.name)}">${esc(s.name)}</b>${s.official ? `<span class="tag official" title="${esc(t('tag.official.title'))}">${esc(t('tag.official'))}</span>` : ''}${s.locked ? `<span class="lock" title="${esc(t('tag.locked'))}">${LOCK}</span>` : ''}${s.manual && !inAdded ? `<span class="tag" title="${esc(t('tag.added.title'))}">${esc(t('tag.added'))}</span>` : ''}</div><small>${esc(s.sub || s.addr)}</small></div></div></td>
+        <td class="mode"><i class="mdot ${m[1]}"></i>${esc(m[0])}</td>
+        <td><div class="players ${full ? 'full' : ''}"><span class="num">${alive(s) ? `${s.players}<em>/${s.slots}</em>` : '–'}</span>${full ? `<span class="fulltag">${esc(t('list.full'))}</span>` : ''}</div></td>
+        <td class="reg">${flag(s)}</td>
         <td class="r"><span class="ping ${pingClass(s.ping)}">${alive(s) ? `${s.ping}<small>${esc(t('unit.ms'))}</small>` : '–'}</span></td>
-        <td class="x">${rm}</td></tr>`;
+        <td class="x">${play}${rm}</td></tr>`;
     }).join('');
     const empty = $('#empty');
     empty.hidden = rows.length > 0;
     if (!rows.length) empty.innerHTML = emptyText();
     const shown = st.servers.filter(inView), on = shown.filter(alive);
     $('#count').textContent = t('list.count', { online: on.length, playing: on.reduce((n, s) => n + s.players, 0) });
-    $('#filters').innerHTML = FILTERS.map((f) => `<span data-f="${f[0]}" class="${f[0] === st.filter ? 'on' : ''}">${esc(t(`filter.${f[0]}`))}</span>`).join('');
+    drawModes(shown);
+    drawSortHeads();
     $('#sources').hidden = st.view !== 'all';
     // (After the first state: until then the tab is not picked yet.)
     const pubOn = !!st.got && st.view === 'all' && (st.src || 'public') === 'public';
@@ -281,11 +312,37 @@
     const clr = $('#btn-clear');
     const n = shown.filter(removable).length;
     clr.hidden = !n;
-    clr.textContent = t(inRecent() ? 'list.clear.recent' : 'list.clear.added');
+    // A trash icon; its words are the tooltip (and what the confirm line under it says).
+    clr.innerHTML = TRASH; clr.title = t(inRecent() ? 'list.clear.recent' : 'list.clear.added');
     if (!n && st.confirm) st.confirm = null;
     drawConfirm();
     drawDetail();
   }
+  const TRASH = '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M5 1h4l.5 1H12v1.5H2V2h2.5zM3 4.5h8l-.6 8.5H3.6z" fill="currentColor"/></svg>';
+  const LOCK = '<svg viewBox="0 0 12 14" aria-hidden="true"><path d="M3 6V4a3 3 0 0 1 6 0v2h1.5v8h-9V6H3zm1.6 0h2.8V4a1.4 1.4 0 0 0-2.8 0v2z" fill="currentColor"/></svg>';
+  const FUNNEL = '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M1 2h12L8.5 7.5V12l-3 1.5v-6z" fill="currentColor"/></svg>';
+  // The Mode column's header: its name, the mode picked, and a button that opens the menu with each mode's count
+  // (in the tab, with the two switches applied) and the two switches.
+  function drawModes(shown) {
+    const pool = shown.filter(byToggles);
+    const extra = [...new Set(pool.map((s) => s.mode || '').filter((m) => m && !MODES.includes(m)))].sort();
+    const list = ['all', ...MODES, ...extra];
+    if (!list.includes(st.filter)) st.filter = 'all';
+    const label = (m) => (m === 'all' ? t('filter.all') : modeOf(m)[0]);
+    const active = st.filter !== 'all' || TOGGLES.some(([k]) => st[k]);
+    $('#modepick').innerHTML = `<span>${esc(t('list.mode'))}</span>${st.filter !== 'all' ? `<b class="mode ${modeOf(st.filter)[1]}">${esc(label(st.filter))}</b>` : ''}`
+      + `<i class="fbtn ${active ? 'on' : ''}" title="${esc(t('list.mode.filter'))}">${FUNNEL}</i>`;
+    $('#modemenu').innerHTML = list.map((m) => {
+      const n = pool.filter(byMode(m)).length;
+      return `<a data-mode="${esc(m)}" class="${m === st.filter ? 'on' : ''} ${n ? '' : 'none'}"><span class="mode ${m === 'all' ? '' : modeOf(m)[1]}">${esc(label(m))}</span><em>${n}</em></a>`;
+    }).join('')
+      + `<hr>` + TOGGLES.map(([k]) => `<a data-tog="${k}" class="tog ${st[k] ? 'on' : ''}"><i></i>${esc(t(`filter.${k}`))}</a>`).join('');
+  }
+  const toggleModes = (on) => { $('#modemenu').hidden = !(on ?? $('#modemenu').hidden); };
+  const toggleDirect = (on) => {
+    $('#directbox').hidden = !on;
+    if (on) setTimeout(() => $('#direct').focus(), 0);
+  };
   // Public's number: the list's own, the last one fetched while the tab is closed (nothing until it is opened).
   const publicCount = () => {
     const p = st.info.publicList || {};
@@ -300,7 +357,7 @@
     return t(`note.${['added', 'favorites', 'recent'].includes(st.src) ? st.src : 'local'}`);
   }
   function emptyText() {
-    const searching = st.q.trim() || st.filter !== 'all';
+    const searching = st.q.trim() || st.filter !== 'all' || TOGGLES.some(([k]) => st[k]);
     // empty.<case> is the title, empty.<case>.sub the line under it.
     const say = (k, v) => `<b>${esc(t(`empty.${k}`))}</b>${th(`empty.${k}.sub`, v)}`;
     if (searching && st.servers.some(inView)) return say('nomatch');
@@ -351,6 +408,7 @@
     drawList();
   };
 
+  const bannersAsked = new Set();
   // The game Connect started, as the host follows it (window.vimp.session): starting (no second Connect until it
   // is in or gone), ingame, running (it runs, and the server does not say whether the player got there).
   const starting = () => !!st.session && st.session.stage === 'starting';
@@ -376,6 +434,13 @@
     return true;
   };
 
+  // A server's name over its banner: long names get a smaller size (and at most two lines, see .photo h2),
+  // so they never cover the whole picture. The full name stays on hover.
+  function titleFit(name) {
+    const n = String(name || '').length;
+    return n > 44 ? 'fit-3' : n > 30 ? 'fit-2' : n > 18 ? 'fit-1' : '';
+  }
+
   function drawDetail() {
     const s = st.servers.find((x) => x.id === st.sel);
     const d = $('#detail');
@@ -387,34 +452,39 @@
     // Up to 10 names (two columns of five); the ping only when the server gives one.
     const shown = who.slice(0, 10);
     const more = Math.max(s.players || 0, who.length) - shown.length;
+    // Its banner (load_server_banner): `s.banner` is the one it says it has, `s.photo` the picture once the host
+    // has it. Asked for here, once for each, when the server is first looked at: the list does not carry banners.
+    if (s.banner && !s.photo && !bannersAsked.has(`${s.addr}|${s.banner}`)) {
+      bannersAsked.add(`${s.addr}|${s.banner}`);
+      send({ cmd: 'banner', addr: s.addr });
+    }
     d.innerHTML = `
-      <div class="photo" style="${s.photo ? `background-image:url('${esc(s.photo)}')` : ''}"><div class="over"><div class="mode">${esc([m[0], s.language].filter(Boolean).join(' · '))}${s.official ? `<span class="tag official">${esc(t('tag.official'))}</span>` : ''}</div><h2>${esc(s.name)}</h2></div></div>
+      <div class="photo" style="${s.photo ? `background-image:url('${esc(s.photo)}')` : ''}"><div class="over"><div class="mode dmode"><i class="mdot ${m[1]}"></i>${esc([m[0], s.language].filter(Boolean).join(' · '))}${s.official ? `<span class="tag official">${esc(t('tag.official'))}</span>` : ''}</div><div class="title">${s.icon ? icon(s) : ''}<h2 class="${titleFit(s.name)}" title="${esc(s.name)}">${esc(s.name)}</h2></div></div></div>
       <div class="stripe"><i></i><i></i><i></i></div>
       <div class="body-pane">
         <div class="stats">
           <div><small>${esc(t('stat.players'))}</small><b>${alive(s) ? `${s.players}<em>/${s.slots}</em>` : '–'}</b></div>
           <div><small>${esc(t('stat.ping'))}</small><b class="${pingClass(s.ping)}">${alive(s) ? `${s.ping}<em> ${esc(t('unit.ms'))}</em>` : '–'}</b></div>
-          <div><small>${esc(t('stat.resources'))}</small><b>${res.length}</b></div>
           <div><small>${esc(t('stat.version'))}</small><b class="${s.otherVersion ? 'warn' : ''}" style="font-size:20px">${s.version ? esc(s.version) : '–'}</b></div>
         </div>
         <p>${esc(s.description || t(alive(s) ? 'detail.nodesc' : 'detail.noanswer'))}</p>
         ${s.otherVersion && s.version ? serverVersion(s) : ''}
-        ${res.length ? `<div><h3>${esc(t('detail.resources'))}</h3><div class="resources">${res.slice(0, 5).map((r) => `<span>${esc(r)}</span>`).join('')}${res.length > 5 ? `<span>+${res.length - 5}</span>` : ''}</div></div>` : ''}
-        ${shown.length ? `<div><h3>${esc(t('detail.playing'))}</h3><div class="who">${shown.map((p) => `<div>${esc(p.name)}${p.ping > 0 ? ` <span>${p.ping} ${esc(t('unit.ms'))}</span>` : ''}</div>`).join('')}${more > 0 ? `<div>${esc(tn('detail.more', more))}</div>` : ''}</div></div>` : ''}
+        ${res.length ? `<div><h3 class="${res.length > 5 ? 'res-h' : ''}" ${res.length > 5 ? 'data-resall' : ''}>${esc(t('detail.resources'))} <em>${res.length}</em></h3>${fiveResources(res)}</div>` : ''}
+        ${shown.length ? `<div><h3>${esc(t('detail.playing'))}</h3><div class="who">${shown.map((p) => `<div><b title="${esc(p.name)}">${esc(p.name)}</b>${p.ping > 0 ? ` <span>${p.ping} ${esc(t('unit.ms'))}</span>` : ''}</div>`).join('')}${more > 0 ? `<div>${esc(tn('detail.more', more))}</div>` : ''}</div></div>` : ''}
       </div>
       <div class="enter">
         ${s.locked && can ? `<label class="field pw"><input id="join-pw" type="password" placeholder="${esc(t('detail.password'))}" spellcheck="false"></label>` : ''}
         ${connectButton(s, can)}
         <div class="btn2" id="copy">${esc(t('detail.copy'))}</div>
-        ${inRecent() && s.recent ? `<div class="btn2 rm" id="rm-one" title="${esc(t('list.rm.recent'))}">${esc(t('detail.forget'))}</div>`
-          : s.manual ? `<div class="btn2 rm" id="rm-one" title="${esc(t('detail.remove.title'))}">${esc(t('common.remove'))}</div>` : ''}
+        ${inRecent() && s.recent ? `<div class="btn2 rm" id="rm-one" title="${esc(t('detail.forget'))}: ${esc(t('list.rm.recent'))}">${TRASH}</div>`
+          : s.manual ? `<div class="btn2 rm" id="rm-one" title="${esc(t('common.remove'))}: ${esc(t('detail.remove.title'))}">${TRASH}</div>` : ''}
       </div>`;
   }
 
   // ---- settings ----
   // Functions, not lists: their labels follow the language.
   const OPTS = () => ({
-    runtime: [['', t('opt.runtime.auto')], ['larp', t('opt.runtime.larp')], ['victory', t('opt.runtime.victory')], ['darner', 'Darner'], ['custom', t('opt.runtime.custom')]],
+    runtime: [['', t('opt.runtime.auto')], ['larp', t('opt.runtime.larp')], ['victory', t('opt.runtime.victory')], ['bogdy', t('opt.runtime.bogdy')], ['darner', 'Darner'], ['custom', t('opt.runtime.custom')]],
     base_save: [['off', t('opt.base_save.off')], ['on', t('opt.base_save.on')]],
     auto_update: [['auto', t('opt.update.auto')], ['notify', t('opt.update.notify')], ['off', t('opt.update.off')]],
     update_channel: [['stable', t('opt.channel.stable')], ['beta', t('opt.channel.beta')]],
@@ -668,6 +738,8 @@
     m.classList.toggle('only-settings', set); m.classList.toggle('only-host', host); m.classList.toggle('only-res', res || news);
     $('#settings').hidden = !set; $('#hostpage').hidden = !host; $('#resources').hidden = !res; $('#news').hidden = !news;
     if (!set && st.micOn) micTest(false);
+    if (st.hubOpen) closeHub();
+    if (st.resList) closeServerResources();
     drawNewsBadge(); drawNewsBar();
     // The News tab: what was not read yet shows as new while it is open, and counts as read from now on.
     if (news) { st.newsFresh = new Set(unread().map((i) => i.id)); markRead([...st.newsFresh]); drawNews(); send({ cmd: 'news', force: false }); return; }
@@ -774,6 +846,128 @@
     if (r.installed) return `<div class="btn2 install${busy}" data-hubin="${esc(r.name)}">${th('hub.update', { version: r.version })}</div><div class="btn2 sm ghost${busy}" data-hubrm="${esc(r.name)}">${esc(t('common.remove'))}</div>`;
     return `<div class="btn2 install${busy}" data-hubin="${esc(r.name)}">${esc(t('hub.install'))}</div>`;
   }
+  // A picture on the hub: `path` is one the host checked (hub::picture_path), `base` the hub it came from.
+  const hubPic = (path) => (path && st.hub && st.hub.base ? st.hub.base + path : '');
+  // The resource's initials, under its cover (and in its place when it has none or it does not load).
+  const initials = (r) => (r.title || r.name).replace(/^VI:?MP\s+/i, '').split(/[\s_-]+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+  const hubCover = (r) => `<div class="hub-cover ${r.official ? 'official' : r.personal ? 'personal' : 'server'}"><span>${esc(initials(r))}</span>${r.cover
+    ? `<img src="${esc(hubPic(r.cover))}" alt="" loading="lazy" onerror="this.remove()">` : ''}</div>`;
+
+  // A resource's window: its pictures, what it is, its README (in the launcher's language when it has one) and
+  // the same Install button as its card. st.hubOpen is its name; st.hubInfo[name] what the hub said of it.
+  function openHub(name) {
+    st.hubOpen = name; st.hubShot = 0;
+    st.hubInfo = st.hubInfo || {};
+    if (!st.hubInfo[name] || st.hubInfo[name].error) { st.hubInfo[name] = { loading: true }; send({ cmd: 'hub_info', name }); }
+    $('#hubbox').hidden = false;
+    drawHubBox();
+  }
+  function closeHub() { st.hubOpen = null; $('#hubbox').hidden = true; $('#hubbox').innerHTML = ''; }
+  function drawHubBox() {
+    const box = $('#hubbox');
+    const r = st.hubOpen && st.hub && st.hub.resources.find((x) => x.name === st.hubOpen);
+    if (!r) { if (st.hubOpen) closeHub(); return; }
+    const info = (st.hubInfo || {})[r.name] || {};
+    const pics = [r.cover || info.cover, ...(info.screenshots || [])].filter(Boolean).map(hubPic);
+    const at = Math.min(st.hubShot || 0, Math.max(0, pics.length - 1));
+    const readme = info.loading ? `<div class="hub-readme muted">${esc(t('hub.info.loading'))}</div>`
+      : info.error ? `<div class="hub-readme muted">${th('hub.info.err', { error: info.error })}</div>`
+      : info.readme ? `<div class="hub-readme">${mdLite(pickLanguage(info.readme))}</div>` : '';
+    box.innerHTML = `<div class="modal-card hub-modal" role="dialog" aria-label="${esc(r.title)}">
+      <div class="hub-x" data-hubclose title="${esc(t('common.close'))}">✕</div>
+      ${pics.length ? `<div class="hub-gallery"><div class="hub-shot"><img src="${esc(pics[at])}" alt="${esc(r.title)}"></div>
+        ${pics.length > 1 ? `<div class="hub-thumbs">${pics.map((p, i) => `<div class="${i === at ? 'on' : ''}" data-hubshot="${i}"><img src="${esc(p)}" alt="" loading="lazy"></div>`).join('')}</div>` : ''}</div>`
+        : hubCover(r)}
+      <div class="hub-tags"><span class="tag ${r.personal ? 'personal' : 'server'}">${esc(t(r.personal ? 'tag.personal' : 'tag.server'))}</span>${r.official ? `<span class="tag official">${esc(t('tag.official'))}</span>` : ''}${r.ensured ? `<span class="tag" title="${esc(t('tag.ensured.title'))}">${esc(t('tag.ensured'))}</span>` : ''}</div>
+      <h3>${esc(r.title)}</h3>
+      <p>${esc(r.summary)}</p>
+      <div class="hub-meta"><span>v${esc(r.version)}</span><span>${kb(r.size)}</span><span>${esc(tn('hub.downloads', r.downloads))}</span>${r.dependencies.length ? `<span title="${esc(t('hub.deps.title'))}">${th('hub.deps', { list: r.dependencies.join(', ') })}</span>` : ''}</div>
+      <div class="hub-act">${hubButton(r)}<a class="hub-page" data-hubpage="${esc(r.name)}" title="${esc(t('hub.page.title'))}">${esc(t('hub.page'))} ↗</a></div>
+      ${readme}
+    </div>`;
+  }
+  // A README written in several languages ("## English", "## Español"...): the launcher's own, else English, else all.
+  const LANG_HEADINGS = { en: 'english', es: 'español', 'pt-BR': 'português', fr: 'français', de: 'deutsch' };
+  function pickLanguage(md) {
+    const parts = md.split(/\n(?=## )/);
+    const head = (p) => (p.match(/^## (.+)/) || [])[1]?.trim().toLowerCase() || '';
+    const known = Object.values(LANG_HEADINGS);
+    if (parts.filter((p) => known.includes(head(p))).length < 2) return md;
+    const want = LANG_HEADINGS[document.documentElement.lang] || 'english';
+    const pick = parts.find((p) => head(p) === want) || parts.find((p) => head(p) === 'english');
+    // The title and what comes after the languages (License...) stay; the line of language links goes.
+    const rest = parts.filter((p) => !known.includes(head(p)) && /^## /.test(p));
+    return [pick.replace(/^## .+\n/, ''), ...rest].join('\n');
+  }
+  // Markdown, the little a README needs: headings, lists, code, quotes, tables, **bold**, *italics*, `code`, links
+  // (their text: the launcher opens no address from a README). Everything is escaped first; pictures are left out.
+  function mdLite(md) {
+    const inline = (x) => esc(x)
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+      .replace(/(^|[^*\w])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>')
+      .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<u title="$2">$1</u>');
+    const out = []; let list = null, para = [], code = null, table = null;
+    const flush = () => {
+      if (para.length) { out.push(`<p>${inline(para.join(' '))}</p>`); para = []; }
+      if (list) { out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`); list = null; }
+      if (table) { out.push(`<table>${table.map((row, i) => `<tr>${row.map((c) => `<${i ? 'td' : 'th'}>${inline(c)}</${i ? 'td' : 'th'}>`).join('')}</tr>`).join('')}</table>`); table = null; }
+    };
+    for (const line of md.replace(/\r/g, '').split('\n')) {
+      if (code !== null) { if (/^```/.test(line)) { out.push(`<pre>${esc(code.join('\n'))}</pre>`); code = null; } else code.push(line); continue; }
+      if (/^```/.test(line)) { flush(); code = []; continue; }
+      let m;
+      if ((m = line.match(/^(#{1,6})\s+(.*)/))) { flush(); out.push(`<h${Math.min(6, m[1].length + 3)}>${inline(m[2])}</h${Math.min(6, m[1].length + 3)}>`); continue; }
+      if ((m = line.match(/^\s*([-*]|\d+\.)\s+(.*)/))) {
+        const tag = /\d/.test(m[1]) ? 'ol' : 'ul';
+        if (para.length || (list && list.tag !== tag) || table) flush();
+        list = list || { tag, items: [] }; list.items.push(m[2]); continue;
+      }
+      if (/^\s*\|.*\|\s*$/.test(line)) {
+        if (para.length || list) flush();
+        const cells = line.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+        if (cells.every((c) => /^:?-{2,}:?$/.test(c))) continue;
+        (table = table || []).push(cells); continue;
+      }
+      if ((m = line.match(/^>\s?(.*)/))) { flush(); out.push(`<blockquote>${inline(m[1])}</blockquote>`); continue; }
+      if (!line.trim()) { flush(); continue; }
+      if (list && /^\s{2,}\S/.test(line)) { list.items[list.items.length - 1] += ` ${line.trim()}`; continue; }
+      if (list || table) flush();
+      para.push(line.trim());
+    }
+    if (code !== null) out.push(`<pre>${esc(code.join('\n'))}</pre>`);
+    flush();
+    return out.join('');
+  }
+
+  // Every resource a server has, in a window of its own: the side panel shows five.
+  function openServerResources(list, name) {
+    st.resList = { list, name, q: '' };
+    $('#resbox').hidden = false;
+    drawServerResources();
+    setTimeout(() => { const i = $('#res-q'); if (i) i.focus(); }, 0);
+  }
+  function drawServerResources(keepInput) {
+    const box = $('#resbox'); const d = st.resList; if (!d) return;
+    const q = d.q.trim().toLowerCase();
+    const shown = d.list.filter((r) => !q || r.toLowerCase().includes(q));
+    const body = shown.length ? shown.map((r) => `<span>${esc(r)}</span>`).join('') : `<em>${esc(t('empty.nomatch'))}</em>`;
+    if (keepInput && $('#res-list')) { $('#res-list').innerHTML = body; $('#res-count').textContent = d.q ? `${shown.length} / ${d.list.length}` : String(d.list.length); return; }
+    box.innerHTML = `<div class="modal-card res-modal" role="dialog">
+      <div class="hub-x" data-resclose title="${esc(t('common.close'))}">✕</div>
+      <h3>${esc(t('detail.resources'))} <em id="res-count">${d.list.length}</em></h3>
+      <p>${esc(d.name)}</p>
+      ${d.list.length > 12 ? `<label class="field"><input id="res-q" placeholder="${esc(t('res.search'))}" spellcheck="false"></label>` : ''}
+      <div class="resources res-all" id="res-list">${body}</div>
+    </div>`;
+    const i = $('#res-q'); if (i) i.addEventListener('input', (e) => { d.q = e.target.value; drawServerResources(true); });
+  }
+  function closeServerResources() { st.resList = null; $('#resbox').hidden = true; $('#resbox').innerHTML = ''; }
+  // The first five of a server's resources, and "+N" that opens them all.
+  const fiveResources = (res) => `<div class="resources">${res.slice(0, 5).map((r) => `<span>${esc(r)}</span>`).join('')}${res.length > 5
+    ? `<span class="more" data-resall title="${esc(t('res.all'))}">+${res.length - 5}</span>` : ''}</div>`;
+
   function drawHubGrid() {
     const grid = $('#hub-grid'); if (!grid) return;
     const d = st.hub;
@@ -783,12 +977,15 @@
     const keep = { all: () => true, official: (r) => r.official, server: (r) => !r.personal, personal: (r) => r.personal, installed: (r) => !!r.installed }[k];
     const rows = d.resources.filter(keep).filter((r) => !q || [r.name, r.title, r.summary, ...r.tags].join(' ').toLowerCase().includes(q));
     const err = d.error ? `<div class="hub-err">${th('hub.err', { error: d.error })}${d.resources.length ? ` ${esc(t('hub.err.last'))}` : ''}</div>` : '';
-    grid.innerHTML = err + (rows.length ? rows.map((r) => `<div class="hub-card">
+    grid.innerHTML = err + (rows.length ? rows.map((r) => `<div class="hub-card" data-hubopen="${esc(r.name)}" title="${esc(t('hub.more'))}">
+        ${hubCover(r)}
+        <div class="hub-body">
         <div class="hub-tags"><span class="tag ${r.personal ? 'personal' : 'server'}">${esc(t(r.personal ? 'tag.personal' : 'tag.server'))}</span>${r.official ? `<span class="tag official">${esc(t('tag.official'))}</span>` : ''}${r.ensured ? `<span class="tag" title="${esc(t('tag.ensured.title'))}">${esc(t('tag.ensured'))}</span>` : ''}</div>
         <h3>${esc(r.title)}</h3>
         <p>${esc(r.summary)}</p>
         <div class="hub-meta"><span>v${esc(r.version)}</span><span>${kb(r.size)}</span><span>${esc(tn('hub.downloads', r.downloads))}</span>${r.dependencies.length ? `<span title="${esc(t('hub.deps.title'))}">${th('hub.deps', { list: r.dependencies.join(', ') })}</span>` : ''}</div>
         <div class="hub-act">${hubButton(r)}<a class="hub-page" data-hubpage="${esc(r.name)}" title="${esc(t('hub.page.title'))}">${esc(t('hub.page'))} ↗</a></div>
+        </div>
       </div>`).join('') : `<div class="empty"><b>${esc(t(d.resources.length ? 'empty.nomatch' : 'hub.none'))}</b>${d.resources.length ? esc(t('hub.nomatch.sub')) : ''}</div>`);
     where.innerHTML = th('hub.where', { server: d.resdir, personal: d.personal });
   }
@@ -810,6 +1007,7 @@
   const BUILDS = () => [
     ['larp', 'larp', t('su.build.larp'), 'bin\\larp.exe · vodka.exe · minixs.exe · ' + t('su.build.anyfork')],
     ['victory', 'VIctory', t('su.build.victory'), 'victory.exe'],
+    ['bogdy', 'VIctory Bogdy', t('su.build.bogdy'), 'victory-amd.exe · bogdy.exe'],
     ['darner', 'Darner', t('su.build.darner'), 'bin\\darner.exe'],
     ['', t('su.build.unsure.name'), t('su.build.unsure'), t('su.build.any')],
   ];
@@ -888,7 +1086,7 @@
         <div class="su-found">${f == null ? `<h3>${esc(t('su.scan'))}</h3>`
           : f.length ? `<h3>${esc(t('su.scan.found'))}</h3>${f.map((x, i) => `<div class="su-hit"><div><b>${esc(x.label)}</b><small>${esc(x.root)}</small></div><div class="btn2" data-su-use="${i}">${esc(t('su.scan.use'))}</div></div>`).join('')}` : ''}</div>`;
     }
-    if (s.step === 1) return `${head(s.runtime ? th('su.q2', { build: buildName(s.runtime) }) : esc(t('su.q2.any')), t(`su.folder.${['larp', 'victory', 'darner'].includes(s.runtime) ? s.runtime : 'unsure'}`))}
+    if (s.step === 1) return `${head(s.runtime ? th('su.q2', { build: buildName(s.runtime) }) : esc(t('su.q2.any')), t(`su.folder.${['larp', 'victory', 'bogdy', 'darner'].includes(s.runtime) ? s.runtime : 'unsure'}`))}
       ${suField('larp', 'C:\\Games\\larp', true)}<div id="su-live">${suLive()}</div>`;
     if (s.step === 2) return `${head(esc(t('su.q3')), t('su.q3.lead'))}
       ${suField('game', (c.game || {}).auto ? t('su.game.auto') : 'D:\\GTA VI\\game_scarlett_master.exe', true)}<div id="su-live">${suLive()}</div>`;
@@ -1144,7 +1342,7 @@
     const photo = st.join.photo ? `background-image:url('${esc(st.join.photo)}')` : '';
     el.innerHTML = `<div class="join-backdrop" aria-hidden="true"></div>
       <aside class="detail join-panel">
-      <div class="photo" style="${photo}"><div class="over"><div class="mode">${esc(modeLine)}</div><h2>${esc(name)}</h2></div></div>
+      <div class="photo" style="${photo}"><div class="over"><div class="mode">${esc(modeLine)}</div><h2 class="${titleFit(name)}" title="${esc(name)}">${esc(name)}</h2></div></div>
       <div class="stripe"><i></i><i></i><i></i></div>
       <div class="body-pane">
         <div class="stats">
@@ -1153,7 +1351,7 @@
           <div><small>${esc(t('join.phase'))}</small><b style="font-size:22px">${esc(joinMode())}</b></div>
         </div>
         <p>${esc(st.join.sub || step)}</p>
-        ${res.length ? `<div><h3>${esc(t('detail.resources'))}</h3><div class="resources">${res.slice(0, 5).map((r) => `<span>${esc(r)}</span>`).join('')}${res.length > 5 ? `<span>+${res.length - 5}</span>` : ''}</div></div>` : ''}
+        ${res.length ? `<div><h3>${esc(t('detail.resources'))}</h3>${fiveResources(res)}</div>` : ''}
         <div><h3>${esc(t('join.log'))}</h3><div class="join-log">${log.length ? log.map((l, i) => `<div class="${i === log.length - 1 ? 'cur' : ''}">${esc(l)}</div>`).join('') : `<div class="cur">${esc(t('join.waiting'))}</div>`}</div></div>
         <div class="join-bar"><div class="slots"><i style="width:${pct}%"></i></div></div>
       </div>
@@ -1229,12 +1427,12 @@
   const refresh = () => {
     if (st.refreshing) return;
     st.refreshing = setTimeout(doneRefresh, 5000);
-    $('#btn-refresh').classList.add('busy'); $('#btn-refresh span').textContent = t('list.refreshing');
+    $('#btn-refresh').classList.add('busy');
     send({ cmd: 'refresh' });
   };
   const doneRefresh = () => {
     clearTimeout(st.refreshing); st.refreshing = null;
-    $('#btn-refresh').classList.remove('busy'); $('#btn-refresh span').textContent = t('common.refresh');
+    $('#btn-refresh').classList.remove('busy');
   };
   const toggleAdd = (on) => {
     const el = $('#addsrv'); el.hidden = on === undefined ? !el.hidden : !on;
@@ -1261,7 +1459,7 @@
     const a = l.addr.toLowerCase();
     const s = st.servers.find((x) => [x.addr, x.id, x.manual].some((v) => (v || '').toLowerCase() === a));
     if (s) {
-      st.q = ''; $('#search').value = ''; st.filter = 'all';
+      st.q = ''; $('#search').value = ''; st.filter = 'all'; st.room = false; st.open = false;
       if (st.view !== 'all') showView('all');
       st.sel = s.id;
       setSource(s.public ? 'public' : s.manual ? 'added' : (s.local || s.lan) && s.from !== 'recent' ? 'local' : s.fav ? 'favorites' : 'recent');
@@ -1278,12 +1476,13 @@
     if ((st.src || 'public') !== 'public') setSource('public');
     if (Date.now() - l.at < 10000) return;
     st.link = null;
-    $('#direct').value = l.addr; $('#direct').focus();
+    $('#direct').value = l.addr; toggleDirect(true);
     window.vimp.notice({ kind: 'info', text: t('toast.link.direct', { addr: l.addr }) });
   };
   const direct = () => {
     const a = $('#direct').value.trim();
     if (!a || waitForGame(null)) return;
+    toggleDirect(false);
     startJoin({ name: a, addr: a, resources: [] });
     send({ cmd: 'direct', addr: a, serverName: a });
   };
@@ -1297,13 +1496,37 @@
       return;
     }
     if (tg.closest('#s-setup') || tg.closest('#f-setup')) return openSetup(true);
+    // A server's resources window: ✕ or a click outside it closes it.
+    if (!$('#resbox').hidden) { if (tg.closest('[data-resclose]') || !tg.closest('.modal-card')) closeServerResources(); return; }
+    // "+N" (or the heading) under a server's resources: all of them.
+    if (tg.closest('[data-resall]')) {
+      const s = tg.closest('#joinflow') ? st.join : st.servers.find((x) => x.id === st.sel);
+      if (s) return openServerResources((s.resources || []).filter(Boolean), s.server || s.name || '');
+    }
+    // A resource's window: ✕ or a click outside closes it, a thumbnail shows its picture; its buttons go on below.
+    if (!$('#hubbox').hidden) {
+      if (tg.closest('[data-hubclose]') || !tg.closest('.modal-card')) return closeHub();
+      const sh = tg.closest('[data-hubshot]'); if (sh) { st.hubShot = Number(sh.dataset.hubshot); return drawHubBox(); }
+    }
+    // Direct connect's window: its two buttons, or a click outside the card closes it.
+    if (!$('#directbox').hidden) {
+      if (tg.closest('#direct-go')) return direct();
+      if (tg.closest('#direct-cancel') || !tg.closest('.modal-card')) toggleDirect(false);
+      return;
+    }
+    // The Mode column's menu: a mode picks it and closes the menu, a switch stays open; anywhere else closes it.
+    if (tg.closest('[data-mode]')) { st.filter = tg.closest('[data-mode]').dataset.mode; toggleModes(false); drawList(); return; }
+    if (tg.closest('[data-tog]')) { const k = tg.closest('[data-tog]').dataset.tog; st[k] = !st[k]; drawList(); return; }
+    if (tg.closest('#modepick')) return toggleModes();
+    if (!tg.closest('#modemenu')) toggleModes(false);
     const tr = tg.closest('tr[data-id]');
     if (tg.closest('[data-fav]') && tr) {
       const s = st.servers.find((x) => x.id === tr.dataset.id); s.fav = !s.fav; send({ cmd: 'fav', id: s.id, on: s.fav, name: s.name }); drawList(); return;
     }
+    if (tg.closest('[data-play]') && tr) { st.sel = tr.dataset.id; drawList(); return connect(); }
+    if (tg.closest('th[data-sort]')) return cycleSort(tg.closest('th[data-sort]').dataset.sort);
     if (tg.closest('[data-rm]') && tr) return removeOne(st.servers.find((x) => x.id === tr.dataset.id));
     if (tr) { st.sel = tr.dataset.id; drawList(); return; }
-    if (tg.closest('[data-f]')) { st.filter = tg.closest('[data-f]').dataset.f; drawList(); return; }
     if (tg.closest('[data-src]')) return setSource(tg.closest('[data-src]').dataset.src);
     if (tg.closest('[data-open]')) return send({ cmd: 'open', link: tg.closest('[data-open]').dataset.open });
     if (tg.closest('#btn-clear')) { st.confirm = st.confirm ? null : inRecent() ? 'recent' : 'added'; drawConfirm(); return; }
@@ -1325,6 +1548,8 @@
       const inst = tg.closest('[data-hubin]:not(.busy)');
       if (inst) { st.hubJob = { name: inst.dataset.hubin, text: t('hub.downloading') }; drawHubGrid(); return send({ cmd: 'hub_install', name: inst.dataset.hubin }); }
       const rm = tg.closest('[data-hubrm]:not(.busy)'); if (rm) return send({ cmd: 'hub_remove', name: rm.dataset.hubrm });
+      if (tg.closest('.hub-act')) return;
+      const op = tg.closest('[data-hubopen]'); if (op) return openHub(op.dataset.hubopen);
     }
     if (st.view === 'host') {
       const f = st.hf;
@@ -1379,7 +1604,7 @@
     $('#profiles').hidden = true;
     if (tg.closest('#connect')) return connect();
     if (tg.closest('#copy')) { const s = st.servers.find((x) => x.id === st.sel); if (s) send({ cmd: 'copy', text: s.addr }); return; }
-    if (tg.closest('#btn-direct')) return direct();
+    if (tg.closest('#btn-direct')) return toggleDirect(true);
     if (tg.closest('#btn-refresh')) return refresh();
     if (tg.closest('#btn-add')) return toggleAdd();
     if (tg.closest('#add-ok')) return addServer();
@@ -1411,7 +1636,16 @@
   document.addEventListener('keydown', (e) => {
     if (st.setup) { if (e.key === 'Enter') { e.preventDefault(); suNext(); } return; }
     if (e.ctrlKey && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); return; }
-    if (e.target.id === 'direct') { if (e.key === 'Enter') direct(); return; }
+    if (!$('#directbox').hidden) { if (e.key === 'Enter') direct(); if (e.key === 'Escape') toggleDirect(false); return; }
+    if (!$('#resbox').hidden) { if (e.key === 'Escape') closeServerResources(); return; }
+    if (!$('#hubbox').hidden) {
+      const info = (st.hubInfo || {})[st.hubOpen] || {}, r = st.hub && st.hub.resources.find((x) => x.name === st.hubOpen);
+      const n = [r && r.cover, ...(info.screenshots || [])].filter(Boolean).length;
+      if (e.key === 'Escape') closeHub();
+      else if (n > 1 && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) { st.hubShot = ((st.hubShot || 0) + (e.key === 'ArrowRight' ? 1 : -1) + n) % n; drawHubBox(); }
+      return;
+    }
+    if (e.key === 'Escape' && !$('#modemenu').hidden) { toggleModes(false); return; }
     if (e.target.id === 'new-profile') {
       if (e.key === 'Enter' && e.target.value.trim()) { send({ cmd: 'profile', name: e.target.value.trim() }); $('#profiles').hidden = true; }
       if (e.key === 'Escape') $('#profiles').hidden = true;
@@ -1564,8 +1798,14 @@
       if (!d.busy) st.hubJob = null;
       const r = $('#hub-refresh'); if (r) r.classList.remove('busy');
       if (st.view === 'resources') drawHubGrid();
+      if (st.hubOpen) drawHubBox();
     },
-    hubJob(j) { st.hubJob = j.busy ? j : null; if (st.view === 'resources') drawHubGrid(); },
+    hubJob(j) { st.hubJob = j.busy ? j : null; if (st.view === 'resources') drawHubGrid(); if (st.hubOpen) drawHubBox(); },
+    hubInfo(i) {
+      st.hubInfo = st.hubInfo || {};
+      st.hubInfo[i.name] = i;
+      if (st.hubOpen === i.name) drawHubBox();
+    },
     news(d) {
       st.news = d;
       const r = $('#news-refresh'); if (r) r.classList.remove('busy');
@@ -1610,18 +1850,19 @@
     const kind = new URLSearchParams(location.search).get('sample') || '';
     const pub = (x) => ({ public: true, from: 'public', ...x });
     const servers = kind === 'empty' ? [] : [
+      // (the sample's icons: drawn here; a real one is the server's PNG)
       { id: 'home', name: 'Home', addr: '192.168.1.10:7788', sub: '192.168.1.10:7788 · local network', mode: 'free', players: 3, slots: 32, ping: 2, fav: true, recent: true, lan: true, from: 'fav' },
-      pub({ id: 'stable', official: true, version: '0.2.8-beta.5', name: 'VI:MP Public Server #1 (Stable)', addr: '201.188.198.177:7788', sub: '201.188.198.177:7788 · internet', mode: 'free', players: 4, slots: 32, ping: 62 }),
-      pub({ id: 'leonida', version: '0.2.8-beta.5', name: 'Leonida Roleplay', addr: '203.0.113.7:7788', sub: '203.0.113.7:7788 · internet', mode: 'rp', language: 'English', players: 48, slots: 64, ping: 38, fav: true, recent: true, from: 'fav',
+      pub({ id: 'stable', official: true, region: 'US', icon: sampleIcon('#ff4fa3', 'VI'), version: '0.2.8-beta.5', name: 'VI:MP Public Server #1 (Stable)', addr: '201.188.198.177:7788', sub: '201.188.198.177:7788 · internet', mode: 'free', players: 4, slots: 32, ping: 62 }),
+      pub({ id: 'leonida', region: 'GB', icon: sampleIcon('#27d3c3', 'LR'), banner: 'sample', photo: sampleBanner('#1b2a6b', '#ff4fa3'), version: '0.2.8-beta.5', name: 'Leonida Roleplay', addr: '203.0.113.7:7788', sub: '203.0.113.7:7788 · internet', mode: 'rp', language: 'English', players: 48, slots: 64, ping: 38, fav: true, recent: true, from: 'fav',
         description: 'Roleplay across all of Leonida. Proximity voice, radio and phone. Bring your character or make one when you arrive.',
         resources: ['pma-voice', 'chat', 'spawnmanager', 'economy', 'jobs', ...Array(18).fill('x')],
         who: [{ name: 'Lucia', ping: 12 }, { name: 'Mateo', ping: 44 }, { name: 'Sofia', ping: 31 }, { name: 'Tomas R.', ping: 58 }, { name: 'Vale', ping: 27 }] }),
       { id: 'friend', name: "Lucia's server", addr: 'play.example.com:7788', sub: 'play.example.com:7788 · internet', mode: 'free', players: 2, slots: 32, ping: 74, manual: 'play.example.com:7788', from: 'manual' },
       { id: 'm2', name: '198.51.100.40:7788', addr: '198.51.100.40:7788', sub: '198.51.100.40:7788 · internet', mode: 'free', players: 0, slots: 0, ping: null, manual: '198.51.100.40:7788', from: 'manual' },
       { id: 'm3', name: 'Garage (Nico)', addr: '198.51.100.77:7790', sub: '198.51.100.77:7790 · internet', mode: 'free', players: 0, slots: 0, ping: null, manual: '198.51.100.77:7790', from: 'manual', fav: true },
-      pub({ id: 'ocean', version: '0.2.7', name: 'Ocean Beach Freeroam', addr: '203.0.113.9:7788', sub: 'no police · free cars · events every hour', mode: 'free', players: 31, slots: 48, ping: 61, manual: '203.0.113.9:7788' }),
-      pub({ id: 'drag', name: 'Port Gellhorn Drag Club', addr: '203.0.113.3:7788', sub: 'quarter-mile races · leaderboard', mode: 'races', players: 16, slots: 16, ping: 112, locked: true }),
-      pub({ id: 'grass', version: '0.2.8-beta.7', name: 'Grassrivers Survival', addr: '198.51.100.2:7788', sub: 'swamp · survival', mode: 'Survival', players: 22, slots: 40, ping: 148 }),
+      pub({ id: 'ocean', region: 'BR', version: '0.2.7', name: 'Ocean Beach Freeroam', addr: '203.0.113.9:7788', sub: 'no police · free cars · events every hour', mode: 'free', players: 31, slots: 48, ping: 61, manual: '203.0.113.9:7788' }),
+      pub({ id: 'drag', region: 'DE', icon: sampleIcon('#ff9a4d', 'DC'), name: 'Port Gellhorn Drag Club', addr: '203.0.113.3:7788', sub: 'quarter-mile races · leaderboard', mode: 'races', players: 16, slots: 16, ping: 112, locked: true }),
+      pub({ id: 'grass', icon: sampleIcon('#7a5cff', 'GS'), version: '0.2.8-beta.7', name: 'Grassrivers Survival', addr: '198.51.100.2:7788', sub: 'swamp · survival', mode: 'Survival', players: 22, slots: 40, ping: 148 }),
       pub({ id: 'nights', name: 'Vice City Nights', addr: '198.51.100.1:7788', sub: 'serious roleplay · waiting list', mode: 'rp', players: 20, slots: 64, ping: 203 }),
       { id: 'local', name: 'Test server', addr: '127.0.0.1:7799', sub: '127.0.0.1:7799 · this PC', mode: 'free', players: 3, slots: 8, ping: 0, recent: true, local: true, from: 'scan' },
       pub({ id: 'keys', name: 'Keys Cruisers', addr: '198.51.100.22:7788', sub: 'no answer since yesterday', mode: 'free', players: 0, slots: 32, ping: null, fav: true, from: 'fav' }),
@@ -1717,7 +1958,7 @@
     if (!st.sampleHub) {
       const r = (x) => ({ personal: false, official: false, downloads: 0, tags: [], dependencies: [], minVimp: '', installed: null, own: false, ensured: false, size: 120000, ...x });
       st.sampleHub = { base: 'https://resources.vimp.app', tried: true, error: null, busy: false, current: '0.2.9-beta.6', resdir: 'C:\\Users\\you\\AppData\\Roaming\\ViMP\\server\\resources', personal: 'C:\\Users\\you\\AppData\\Roaming\\ViMP\\personal', resources: [
-        r({ name: 'vimp-speedometer', title: 'Speedometer', kind: 'server', summary: 'A sports car speedometer: speed, revs, gear and the car\'s health, bottom right.', official: true, downloads: 412, tags: ['hud'], version: '1.0.3', installed: '1.0.2', ensured: true }),
+        r({ name: 'vimp-speedometer', title: 'Speedometer', kind: 'server', summary: 'A sports car speedometer: speed, revs, gear and the car\'s health, bottom right.', official: true, downloads: 412, tags: ['hud'], version: '1.0.5', installed: '1.0.2', ensured: true, cover: '/media/vimp-speedometer/1.0.5/cover.webp' }),
         r({ name: 'oxmysql', title: 'oxmysql', kind: 'server', summary: 'oxmysql\'s API over VI:MP\'s built-in database: ESX and QBCore resources save without a MySQL server.', official: true, downloads: 380, tags: ['database'], version: '2.0.0-vimp', installed: '2.0.0-vimp', ensured: true }),
         r({ name: 'vimp-trainer', title: 'Trainer', kind: 'server', summary: 'Spawn cars, change the weather and the time, teleport: for your own test server.', official: true, downloads: 290, version: '1.1.0' }),
         r({ name: 'car-dealer', title: 'Car Dealer', kind: 'server', summary: 'Buy and sell cars at Vice City\'s dealerships, saved in the database.', downloads: 57, tags: ['economy'], version: '0.4.1', dependencies: ['oxmysql'] }),
@@ -1729,6 +1970,12 @@
     const h = st.sampleHub;
     const find = (n) => h.resources.find((x) => x.name === n);
     if (m.cmd === 'hub') setTimeout(() => window.vimp.hub(h), 300);
+    else if (m.cmd === 'hub_info') {
+      const x = find(m.name) || {};
+      setTimeout(() => window.vimp.hubInfo({ name: m.name, error: null, cover: x.cover || '', homepage: '',
+        screenshots: m.name === 'vimp-speedometer' ? ['/media/vimp-speedometer/1.0.5/shot-1.webp'] : [],
+        readme: `# ${x.title}\n\n[English](#english) · [Español](#español)\n\n## English\n\n${x.summary}\n\n**Install**\n\n\`\`\`cfg\nensure ${m.name}\n\`\`\`\n\n- Works with \`oxmysql\`\n- Set it in *server.cfg*\n\n## Español\n\nEn español: ${x.summary}\n\n- Funciona con \`oxmysql\`\n\n## License\n\nMIT` }), 400);
+    }
     else if (m.cmd === 'hub_install') {
       const x = find(m.name); if (!x) return true;
       h.busy = true; window.vimp.hubJob({ name: m.name, text: `Installing ${x.title} ${x.version}…`, busy: true });

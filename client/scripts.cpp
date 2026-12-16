@@ -17,6 +17,8 @@
 #include "native_prompts.h"
 #include "voice.h"
 #include "filecache.h"
+#include "cs.h"
+#include "js.h"
 
 #include <algorithm>
 #include <cmath>
@@ -39,6 +41,7 @@ extern "C" {
 #include "main.h"
 #include "prelude_lua.h"  // kPreludeLua: server/src/prelude.lua, made by CMake
 #include "prelude_compat_lua.h"  // kPreludeCompatLua: server/src/prelude_compat.lua
+#include "prelude_runtimes_lua.h"
 #include "latent.h"
 
 namespace scripts {
@@ -67,9 +70,14 @@ struct Vm {
     lua_State* L = nullptr;
     std::map<std::string, std::string> kvp;
     bool kvpDirty = false;
+    bool js = false;
+    bool cs = false;
     // resmon (the F8 console): the time its Lua took in the second being counted, and in the last whole one.
     int64_t busyTicks = 0, peakTicks = 0;
     float lastMsPerFrame = 0, lastPeakMs = 0;
+    // SetGameKeyboardBlocked(true): the game reads no keyboard (nor the pad's d-pad, A and B) while this is set,
+    // from the next frame until false or the resource stops. Keys bound by scripts still work.
+    bool blockKeys = false;
 };
 
 // resmon: QueryPerformanceCounter ticks, and the frames in the second being counted.
@@ -101,6 +109,7 @@ bool g_latent = false;
 latent::Outbox g_latentOut;
 latent::Inbox g_latentIn;
 std::vector<std::unique_ptr<Vm>> g_vms;
+resource_draw::Frame g_drawFrame;
 // Files that came for each resource, until (and after) it starts: resource -> path -> bytes.
 std::map<std::string, std::map<std::string, std::string>> g_files;
 script_guard::FileBudget g_fileBudget;  // what g_files holds (script_guard.h)
@@ -912,8 +921,17 @@ bool setsWorld(const char* name) {
     return false;
 }
 
+// TASK_START_SCENARIO_IN_PLACE_HASH and TASK_START_SCENARIO_AT_POSITION: both take the ped, then the scenario's hash.
+constexpr uint64_t kScenarioInPlaceHash = 0xEDD6EAB0ADB4ABC9ull, kScenarioAtPosition = 0xCB50C32EB2E09E03ull;
+ScenarioAsk g_scenarioAsk;
+
 int callTyped(lua_State* L, const NativeDef* d, int first) {
     if (setsWorld(d->name)) g_worldTouchedAt.store(GetTickCount64(), std::memory_order_relaxed);
+    if ((d->id == kScenarioInPlaceHash || d->id == kScenarioAtPosition) && lua_isinteger(L, first)) {
+        g_scenarioAsk.ped = entityOf(lua_tointeger(L, first));
+        g_scenarioAsk.hash = static_cast<uint32_t>(argHash(L, first + 1));
+        ++g_scenarioAsk.seq;
+    }
     // Nothing here raises a Lua error before the results: it would jump over `strs`.
     struct Slot {
         alignas(16) uint8_t bytes[32];
@@ -1231,6 +1249,81 @@ int h_is_server(lua_State* L) { lua_pushboolean(L, 0); return 1; }
 int h_now(lua_State* L) { lua_pushinteger(L, static_cast<lua_Integer>(GetTickCount64() - g_start)); return 1; }
 int h_print(lua_State* L) { logLine("[" + vmOf(L)->name + "] " + luaL_checkstring(L, 1)); return 0; }
 int h_error(lua_State* L) { reportError(vmOf(L)->name, luaL_checkstring(L, 1)); return 0; }
+
+double drawNumber(lua_State* L, int index, double min, double max) {
+    const double n = luaL_checknumber(L, index);
+    if (!resource_draw::inRange(n, min, max)) luaL_argerror(L, index, "number out of range or not finite");
+    return n;
+}
+
+const char* drawTextArg(lua_State* L, size_t& n) {
+    const char* text = luaL_checklstring(L, 1, &n);
+    if (n > resource_draw::kMaxTextBytes || std::memchr(text, '\0', n))
+        luaL_argerror(L, 1, "text must be at most 256 bytes without NUL");
+    return text;
+}
+
+void drawFont(lua_State* L, int index) {
+    size_t n;
+    const char* font = luaL_checklstring(L, index, &n);
+    if (n != 5 || std::memcmp(font, "plain", 5) != 0)
+        luaL_argerror(L, index, "only the plain font is supported");
+}
+
+void drawReserve(lua_State* L) {
+    if (!g_env.resourceDrawing) luaL_error(L, "resource drawing is disabled (resource_drawing=0)");
+    if (!g_drawFrame.reserve()) luaL_error(L, "resource drawing frame limit reached");
+}
+
+int l_draw_text(lua_State* L) {
+    size_t n;
+    const char* text = drawTextArg(L, n);
+    const double x = drawNumber(L, 2, -8192, 8192), y = drawNumber(L, 3, -8192, 8192);
+    const double size = drawNumber(L, 4, 6, 200);
+    drawFont(L, 5);
+    const lua_Integer colour = luaL_checkinteger(L, 6);
+    if (colour < 0 || colour > 0xFFFFFF) return luaL_argerror(L, 6, "colour must be 0x000000..0xFFFFFF");
+    const double alpha = drawNumber(L, 7, 0, 1);
+    const lua_Integer align = luaL_checkinteger(L, 8);
+    if (align < 0 || align > 2) return luaL_argerror(L, 8, "alignment must be 0, 1 or 2");
+    drawReserve(L);
+    resource_draw::Command c;
+    c.kind = resource_draw::Command::Text;
+    c.resource = vmOf(L)->name;
+    c.text.assign(text, n);
+    c.x = static_cast<float>(x); c.y = static_cast<float>(y); c.size = static_cast<float>(size);
+    c.colour = static_cast<uint32_t>(colour); c.alpha = static_cast<float>(alpha); c.align = static_cast<int>(align);
+    g_drawFrame.add(std::move(c));
+    return 0;
+}
+
+int l_measure_text(lua_State* L) {
+    size_t n;
+    const char* text = drawTextArg(L, n);
+    const double size = drawNumber(L, 2, 6, 200);
+    drawFont(L, 3);
+    if (!g_env.measureResourceText) return luaL_error(L, "resource text measurement is unavailable");
+    drawReserve(L);
+    lua_pushnumber(L, g_env.measureResourceText(std::string(text, n), static_cast<float>(size)));
+    return 1;
+}
+
+int l_draw_rect(lua_State* L) {
+    const double x = drawNumber(L, 1, -8192, 8192), y = drawNumber(L, 2, -8192, 8192);
+    const double w = drawNumber(L, 3, 0, 8192), h = drawNumber(L, 4, 0, 8192);
+    const lua_Integer colour = luaL_checkinteger(L, 5);
+    if (colour < 0 || colour > 0xFFFFFF) return luaL_argerror(L, 5, "colour must be 0x000000..0xFFFFFF");
+    const double alpha = drawNumber(L, 6, 0, 1);
+    drawReserve(L);
+    resource_draw::Command c;
+    c.kind = resource_draw::Command::Rect;
+    c.resource = vmOf(L)->name;
+    c.x = static_cast<float>(x); c.y = static_cast<float>(y);
+    c.width = static_cast<float>(w); c.height = static_cast<float>(h);
+    c.colour = static_cast<uint32_t>(colour); c.alpha = static_cast<float>(alpha);
+    g_drawFrame.add(std::move(c));
+    return 0;
+}
 
 int h_trigger_local(lua_State* L) {
     size_t n;
@@ -1634,6 +1727,33 @@ int h_player_model_state(lua_State* L) {
     lua_pushinteger(L, g_env.playerModelState ? g_env.playerModelState() : 0);
     return 1;
 }
+int h_set_outfit_piece(lua_State* L) {
+    const lua_Integer hash = luaL_checkinteger(L, 1);
+    const lua_Integer variant = luaL_optinteger(L, 2, 0);
+    luaL_argcheck(L, hash > 0 && hash <= UINT32_MAX, 1, "expected nonzero uint32");
+    luaL_argcheck(L, variant >= 0 && variant <= UINT32_MAX, 2, "expected uint32");
+    luaL_checktype(L, 3, LUA_TBOOLEAN);
+    const char* reason = g_env.setOutfitPiece
+        ? g_env.setOutfitPiece(static_cast<uint32_t>(hash), static_cast<uint32_t>(variant), lua_toboolean(L, 3) != 0)
+        : "not available";
+    lua_pushboolean(L, !reason);
+    if (!reason) return 1;
+    lua_pushstring(L, reason);
+    return 2;
+}
+int h_replace_outfit_item(lua_State* L) {
+    const lua_Integer hash = luaL_checkinteger(L, 1);
+    const lua_Integer variant = luaL_optinteger(L, 2, 0);
+    luaL_argcheck(L, hash > 0 && hash <= UINT32_MAX, 1, "expected nonzero uint32");
+    luaL_argcheck(L, variant >= 0 && variant <= UINT32_MAX, 2, "expected uint32");
+    const char* reason = g_env.replaceOutfitItem
+        ? g_env.replaceOutfitItem(static_cast<uint32_t>(hash), static_cast<uint32_t>(variant))
+        : "not available";
+    lua_pushboolean(L, !reason);
+    if (!reason) return 1;
+    lua_pushstring(L, reason);
+    return 2;
+}
 // SetPlayerOutfit({item, ...}): each an item hash, a number or "0x..." text; at most 64 (outfit.h's kMax).
 int h_set_player_outfit(lua_State* L) {
     luaL_checktype(L, 1, LUA_TTABLE);
@@ -1697,6 +1817,31 @@ int h_entity_model(lua_State* L) {
     lua_pushinteger(L, r ? static_cast<lua_Integer>(r[0]) : 0);
     return 1;
 }
+// The joaat of the name of an entity's model (e.g. joaat("dinghy")), or nil if it cannot be read.
+int h_entity_model_name_hash(lua_State* L) {
+    Entity e = entityOf(luaL_checkinteger(L, 1));
+    uint32_t h = (e.valid() && g_env.modelNameHash) ? g_env.modelNameHash(e) : 0;
+    if (h) lua_pushinteger(L, static_cast<int32_t>(h));  // signed, as GetHashKey gives it
+    else lua_pushnil(L);
+    return 1;
+}
+// The vehicle models loaded now: an array of { key = <64-bit key>, nameHash = <joaat>, count = <vehicles> }.
+int h_loaded_vehicle_models(lua_State* L) {
+    lua_newtable(L);
+    if (!g_env.loadedVehicleModels) return 1;
+    lua_Integer i = 0;
+    for (auto& m : g_env.loadedVehicleModels()) {
+        lua_createtable(L, 0, 3);
+        lua_pushinteger(L, static_cast<lua_Integer>(m.key));
+        lua_setfield(L, -2, "key");
+        lua_pushinteger(L, static_cast<int32_t>(m.nameHash));  // signed, as GetHashKey gives it
+        lua_setfield(L, -2, "nameHash");
+        lua_pushinteger(L, m.count);
+        lua_setfield(L, -2, "count");
+        lua_rawseti(L, -2, ++i);
+    }
+    return 1;
+}
 // GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD from (x, y, z): the ground's height under it, or nil.
 int h_ground_z(lua_State* L) {
     float z = 0;
@@ -1736,6 +1881,11 @@ int h_key_mapping(lua_State* L) {
     return 0;
 }
 
+int h_block_keys(lua_State* L) {
+    vmOf(L)->blockKeys = lua_toboolean(L, 1) != 0;
+    return 0;
+}
+
 int h_raw_keymap(lua_State* L) {
     int vk = static_cast<int>(luaL_checkinteger(L, 2));
     if (vk) g_keys.push_back(KeyMap{luaL_checkstring(L, 1), vmOf(L)->name, vk, true, false});
@@ -1756,6 +1906,61 @@ int h_kvp_set(lua_State* L) {
     else vm->kvp[luaL_checkstring(L, 1)] = luaL_checkstring(L, 2);
     vm->kvpDirty = true;
     return 0;
+}
+
+int h_rt_ref(lua_State* L) {
+    const std::string kind = luaL_checkstring(L, 1), res = luaL_checkstring(L, 2), id = luaL_checkstring(L, 3);
+    if (kind != "js" && kind != "cs") return luaL_error(L, "no %s scripts run in the game", kind.c_str());
+    const std::string src = lua_isnoneornil(L, 4) ? std::string() : std::string(luaL_tolstring(L, 4, nullptr));
+    size_t n = 0;
+    const char* p = luaL_optlstring(L, 5, "", &n);
+    std::string out;
+    const bool ok = kind == "js" ? js::ref(res, id, src, std::string(p, n), out) : cs::ref(res, id, src, std::string(p, n), out);
+    if (!ok) return luaL_error(L, "%s", out.c_str());
+    lua_pushlstring(L, out.data(), out.size());
+    return 1;
+}
+
+bool runtimeLua(const std::string& res, const std::string& op, const std::string& a, const std::string& b, const std::string& payload,
+                std::string& out) {
+    Vm* vm = findVm(res);
+    if (!vm || (!vm->js && !vm->cs)) {
+        out = "no JavaScript or C# resource " + res;
+        return false;
+    }
+    lua_State* L = vm->L;
+    const int top = lua_gettop(L);
+    lua_getglobal(L, "__vimp_rt_in");
+    lua_pushlstring(L, op.data(), op.size());
+    lua_pushlstring(L, a.data(), a.size());
+    lua_pushlstring(L, b.data(), b.size());
+    lua_pushlstring(L, payload.data(), payload.size());
+    const bool ok = lua_pcall(L, 4, 1, 0) == LUA_OK;
+    size_t n = 0;
+    const char* r = lua_tolstring(L, -1, &n);
+    out.assign(r ? r : (ok ? "" : "?"), r ? n : (ok ? 0 : 1));
+    lua_settop(L, top);
+    return ok;
+}
+
+bool isJsFile(const std::string& path) { return path.size() > 3 && _stricmp(path.c_str() + path.size() - 3, ".js") == 0; }
+bool isCsFile(const std::string& path) { return path.size() > 8 && _stricmp(path.c_str() + path.size() - 8, ".net.dll") == 0; }
+
+bool csFile(const std::string& res, const std::string& name, std::string& out) {
+    auto r = g_files.find(res);
+    if (r == g_files.end()) return false;
+    auto f = r->second.find(name);
+    if (f == r->second.end()) {
+        const size_t slash = name.find_last_of("/\\");
+        const std::string base = slash == std::string::npos ? name : name.substr(slash + 1);
+        f = std::find_if(r->second.begin(), r->second.end(), [&](const auto& kv) {
+            const size_t s = kv.first.find_last_of("/\\");
+            return _stricmp((s == std::string::npos ? kv.first : kv.first.substr(s + 1)).c_str(), base.c_str()) == 0;
+        });
+        if (f == r->second.end()) return false;
+    }
+    out = f->second;
+    return true;
 }
 
 void stopResource(const std::string& name);
@@ -1805,13 +2010,16 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"load_file", h_load_file}, {"resource_state", h_resource_state}, {"resource_path", h_resource_path},
         {"resources", h_resources}, {"joaat", h_joaat}, {"my_server_id", h_my_server_id},
         {"voice", h_voice}, {"voice_ptt", h_voice_ptt}, {"voice_talking", h_voice_talking},
-        {"key_mapping", h_key_mapping}, {"raw_keymap", h_raw_keymap}, {"kvp_get", h_kvp_get}, {"kvp_set", h_kvp_set},
+        {"key_mapping", h_key_mapping}, {"raw_keymap", h_raw_keymap}, {"block_keys", h_block_keys}, {"kvp_get", h_kvp_get}, {"kvp_set", h_kvp_set},
         {"nui_message", h_nui_message}, {"nui_focus", h_nui_focus}, {"nui_keep_input", h_nui_keep_input},
         {"nui_is_focused", h_nui_is_focused}, {"nui_is_keeping_input", h_nui_is_keeping_input},
         {"nui_cursor_pos", h_nui_cursor_pos}, {"nui_set_cursor", h_nui_set_cursor}, {"nui_reply", h_nui_reply},
+        {"set_outfit_piece", h_set_outfit_piece},
+        {"replace_outfit_item", h_replace_outfit_item},
         {"nui_has_page", h_nui_has_page}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"set_player_outfit", h_set_player_outfit}, {"get_player_outfit", h_get_player_outfit}, {"spawn_result", h_spawn_result},
-        {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model},
-        {"set_player_model", h_set_player_model}, {"player_model_state", h_player_model_state},
+        {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model}, {"entity_model_name_hash", h_entity_model_name_hash},
+        {"loaded_vehicle_models", h_loaded_vehicle_models},
+        {"set_player_model", h_set_player_model}, {"player_model_state", h_player_model_state}, {"rt_ref", h_rt_ref},
     };
     lua_newtable(L);
     for (auto& f : fns) {
@@ -1829,11 +2037,41 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
     }
     lua_rawgeti(L, LUA_REGISTRYINDEX, hostRef);
     lua_setglobal(L, "__host");
-    luaL_unref(L, LUA_REGISTRYINDEX, hostRef);
     if (luaL_loadbuffer(L, kPreludeCompatLua, strlen(kPreludeCompatLua), "@vimp/prelude_compat.lua") != LUA_OK || lua_pcall(L, 0, 0, 0) != LUA_OK) {
         reportError(name, std::string("prelude_compat: ") + (lua_tostring(L, -1) ? lua_tostring(L, -1) : "?"));
         lua_close(L);
         return false;
+    }
+    const bool hasJs = std::any_of(scriptsList.begin(), scriptsList.end(), isJsFile);
+    const bool hasCs = std::any_of(scriptsList.begin(), scriptsList.end(), isCsFile);
+    if (hasJs && !js::ready()) logLine("scripts: " + name + ": its JavaScript files are left out (JavaScript is off here)");
+    // Client C# has no sandbox: it runs only for a server the player named in `cs`, checked here on the client,
+    // not trusted from the server (which could send .net.dll files to a game that never said HELLO_CS).
+    const bool csHere = hasCs && cs::ready() && g_env.csAllowed && g_env.csAllowed();
+    if (hasCs && !cs::ready()) logLine("scripts: " + name + ": its C# assemblies are left out (C# is off here)");
+    else if (hasCs && !csHere) logLine("scripts: " + name + ": its C# assemblies are left out (this server is not in cs= of vimp.ini)");
+    if ((hasJs && js::ready()) || csHere) {
+        lua_rawgeti(L, LUA_REGISTRYINDEX, hostRef);
+        lua_setglobal(L, "__host");
+        if (luaL_loadbuffer(L, kPreludeRuntimesLua, strlen(kPreludeRuntimesLua), "@vimp/prelude_runtimes.lua") != LUA_OK ||
+            lua_pcall(L, 0, 0, 0) != LUA_OK) {
+            reportError(name, std::string("prelude_runtimes: ") + (lua_tostring(L, -1) ? lua_tostring(L, -1) : "?"));
+            lua_pop(L, 1);
+            lua_pushnil(L);
+            lua_setglobal(L, "__host");
+        } else {
+            raw->js = hasJs && js::ready();
+            raw->cs = csHere;
+        }
+    }
+    luaL_unref(L, LUA_REGISTRYINDEX, hostRef);
+    const std::pair<const char*, lua_CFunction> drawFns[] = {
+        {"DrawVimpText", l_draw_text}, {"MeasureVimpText", l_measure_text}, {"DrawVimpRect", l_draw_rect},
+    };
+    for (const auto& f : drawFns) {
+        lua_pushlightuserdata(L, raw);
+        lua_pushcclosure(L, f.second, 1);
+        lua_setglobal(L, f.first);
     }
     // Citizen.InvokeNative and its result markers.
     lua_getglobal(L, "Citizen");
@@ -1868,11 +2106,41 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
     lua_pop(L, 1);
     kvpLoad(raw);
     g_vms.push_back(std::move(vm));
+    if (raw->js) {
+        const std::string e = js::start(name);
+        if (!e.empty()) {
+            raw->js = false;
+            reportError(name, "its JavaScript did not start: " + e);
+        }
+    }
+    if (raw->cs) {
+        const std::string e = cs::start(name);
+        if (!e.empty()) {
+            raw->cs = false;
+            reportError(name, "its C# did not start: " + e);
+        }
+    }
     const auto& files = g_files[name];
     for (const auto& path : scriptsList) {
         auto f = files.find(path);
         if (f == files.end()) {
             reportError(name, path + ": not received");
+            continue;
+        }
+        if (isJsFile(path)) {
+            if (!raw->js) continue;
+            const int64_t t0 = qpcNow();
+            const std::string e = js::run(name, path, f->second);
+            charge(raw, t0);
+            if (!e.empty()) reportError(name, e);
+            continue;
+        }
+        if (isCsFile(path)) {
+            if (!raw->cs) continue;
+            const int64_t t0 = qpcNow();
+            const std::string e = cs::load(name, path, f->second);
+            charge(raw, t0);
+            if (!e.empty()) reportError(name, path + ": " + e);
             continue;
         }
         std::string chunkName = "@" + name + "/" + path;
@@ -1904,7 +2172,11 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
     return true;
 }
 
-void stopResource(const std::string& name) {
+void stopResource(const std::string& nameIn) {
+    // A copy: reset() passes the VM's own name, which goes with the VM below (2026-12-15: every key mapping and
+    // command of a resource stayed after a rejoin, "scripts: stopped " with no name, so each press ran once more for
+    // every rejoin: "aa" for one a, the phone's UP four times).
+    const std::string name = nameIn;
     auto it = std::find_if(g_vms.begin(), g_vms.end(), [&](auto& v) { return v->name == name; });
     if (it == g_vms.end()) return;
     std::string arg = packOneString(name);
@@ -1912,9 +2184,12 @@ void stopResource(const std::string& name) {
     dispatch("onResourceStop", arg, 0, false, name.c_str());
     it = std::find_if(g_vms.begin(), g_vms.end(), [&](auto& v) { return v->name == name; });
     if (it == g_vms.end()) return;
+    g_drawFrame.remove(name);
     if ((*it)->kvpDirty) kvpSave(it->get());
     nui::drop(name);
     deletePrompts(name);
+    if ((*it)->js) js::stop(name);
+    if ((*it)->cs) cs::stop(name);
     lua_close((*it)->L);
     g_vms.erase(it);
     for (auto c = g_commands.begin(); c != g_commands.end();) c = c->second == name ? g_commands.erase(c) : std::next(c);
@@ -2010,12 +2285,36 @@ void init(const Env& env, const std::string& dataDir) {
     g_dataDir = dataDir;
     g_enabled = env.enabled;
     nui::init(env.nuiHost, env.log);
+    if (g_enabled && env.js) {
+        js::Env je;
+        je.lua = runtimeLua;
+        je.print = [](const std::string& res, const std::string& line) { logLine("[" + res + "] " + line); };
+        je.log = [](const std::string& line) { logLine(line); };
+        std::string why;
+        if (js::init(env.jsDir, je, why)) logLine("scripts: JavaScript ready (V8 " + js::version() + ")");
+        else logLine("scripts: no JavaScript: " + why);
+    }
+    if (g_enabled && env.cs) {
+        cs::Env ce;
+        ce.lua = runtimeLua;
+        ce.file = csFile;
+        ce.print = [](const std::string& res, const std::string& line) { logLine("[" + res + "] " + line); };
+        ce.log = [](const std::string& line) { logLine(line); };
+        ce.dotnet = env.dotnetDir;
+        std::string why;
+        if (cs::init(env.csDir, ce, why)) logLine("scripts: C# ready (.NET " + cs::version() + ")");
+        else logLine("scripts: no C#: " + why);
+    }
     wchar_t buf[1024];
     DWORD got = GetEnvironmentVariableW(L"VIMP_CACHE_DIR", buf, sizeof buf / sizeof buf[0]);
     g_cacheDir = got > 0 && got < sizeof buf / sizeof buf[0] ? std::filesystem::path(std::wstring(buf, got)) : std::filesystem::path();
 }
 
 bool caching() { return g_enabled && !g_cacheDir.empty(); }
+
+bool javascript() { return g_enabled && js::ready(); }
+
+bool csharp() { return g_enabled && cs::ready(); }
 
 void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {
     if (!script_guard::acceptBlob(kind, g_enabled)) return;
@@ -2193,6 +2492,28 @@ void tick() {
     std::vector<Vm*> vms;
     for (auto& v : g_vms) vms.push_back(v.get());
     for (Vm* vm : vms) callIn(vm, "__vimp_tick", [](lua_State*) { return 0; });
+    std::vector<std::string> rtRes;
+    for (auto& v : g_vms)
+        if (v->js || v->cs) rtRes.push_back(v->name);
+    for (const auto& name : rtRes) {
+        Vm* vm = findVm(name);
+        if (vm && vm->js) {
+            const int64_t t0 = qpcNow();
+            js::tick(name);
+            if ((vm = findVm(name)) != nullptr) charge(vm, t0);
+        }
+        if (vm && vm->cs) {
+            const int64_t t0 = qpcNow();
+            cs::tick(name);
+            if ((vm = findVm(name)) != nullptr) charge(vm, t0);
+        }
+    }
+    // SetGameKeyboardBlocked: ViceHook's block lapses each frame, so it is asked for every frame while one is set.
+    for (auto& v : g_vms)
+        if (v->blockKeys) {
+            blockGameInput(VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV);
+            break;
+        }
     rollUsage(GetTickCount64());
     static uint64_t lastSave = 0;
     if (GetTickCount64() - lastSave > 5000) {
@@ -2202,8 +2523,14 @@ void tick() {
     }
 }
 
+void beginDrawFrame() { g_drawFrame.begin(); }
+const std::vector<resource_draw::Command>& drawCommands() { return g_drawFrame.commands(); }
+
 void reset() {
-    while (!g_vms.empty()) stopResource(g_vms.back()->name);
+    while (!g_vms.empty()) stopResource(std::string(g_vms.back()->name));
+    g_drawFrame.clear();
+    g_keys.clear();  // none of them belongs to a resource that runs now
+    g_commands.clear();
     nui::reset();
     g_files.clear();
     g_fileBudget = {};
@@ -2271,6 +2598,8 @@ uint64_t worldTouchedAgoMs() {
     uint64_t at = g_worldTouchedAt.load(std::memory_order_relaxed);
     return at ? GetTickCount64() - at : UINT64_MAX;
 }
+
+ScenarioAsk lastScenarioAsk() { return g_scenarioAsk; }
 
 bool joinBusy() {
     if (!g_enabled) return false;

@@ -78,6 +78,17 @@ in `server.cfg`); versions without it never contact the masterlist.
   tab, those requests stop.
 - `masterlist` in `config.ini` changes the address: another `https://` list, or a `file://` one, which keeps the
   window off the Internet for this.
+
+#### Resources (resources.vimp.app)
+
+- The Resources tab asks `https://resources.vimp.app/api/catalog` (through `curl.exe`, as above) when you open it,
+  on Refresh, and when the last list is 5 minutes old; opening a resource's window asks
+  `/api/resources/<name>` for its README and screenshots (`cli/src/hub.rs`). Nothing is sent but the request.
+- The page shows the resources' pictures straight from the hub. The launcher takes a picture only as
+  `/media/<name>/<version>/<cover or shot-N>.<png, jpg or webp>` for that resource (`picture_path`), so it loads
+  pictures from the hub and from no other address. A README is shown as text with simple formatting: its links are
+  not opened and its pictures are left out.
+- `resources_hub` in `config.ini` changes the address (another `https://` hub, or one on this PC).
 - **A server you host** contacts the masterlist only with `sv_master 1` in `server.cfg`, which is off by default
   (`server/src/master.rs`). It then posts, at start and about once a minute (sooner, but no more than every
   15 seconds, if the masterlist asks for it), `https://masterlist.vimp.app/heartbeat` with exactly six fields:
@@ -119,7 +130,9 @@ Nothing else is contacted: no analytics, no telemetry, no crash reporting, no ac
   text into its SQL (`'; DROP TABLE users; --`) is open to injection, as on FiveM. Parameters (`?`, `@name`) are
   never read as SQL. Which resources to trust is the server owner's call.
 - **A resource is code with the server's rights**, as in FiveM: its Lua can read and write files and start
-  programs on the machine. Install resources from people you trust, and read what a new one does.
+  programs on the machine, and so can its JavaScript when `vimp_js` is on (it runs in Node.js, with all of Node) and
+  its C# when `vimp_csharp` is on (it runs in .NET, with all of .NET).
+  Install resources from people you trust, and read what a new one does.
 - **Admin rights by name or address**: `identifier.vimp:<name>` is whatever name a player types, and
   `identifier.ip:<address>` is shared by everyone behind one router. The console warns when either is given a right.
   Use `identifier.license:<license>`.
@@ -162,6 +175,17 @@ Server resources can send Lua scripts and HTML pages to the players' games, as i
   game's `mods` folder, and the client checks that the final path is inside that folder.
 - Natives called from scripts get copies of the strings they are given and only their own result buffers, and a
   native that returns text is read only from readable memory.
+- Client JavaScript (`js=1`) runs in V8, which has no files, network or programs:
+  only what the Lua sandbox gives it ([JAVASCRIPT.md](JAVASCRIPT.md)).
+- **Client C# is not sandboxed.** A server's `.net.dll` runs in .NET with the game's rights: it can read and write
+  your files, reach the network and start programs. So it runs only for the servers `cs` in `vimp.ini` names (`0`,
+  none, by default; `1`, every server). The client says
+  `HELLO_CS` only to those servers, and the others are never sent it ([CSHARP.md](CSHARP.md)). The game
+  does not rely on that: before it loads a resource's C# it checks the server it is playing on against `cs` itself,
+  so a server that sends `.net.dll` files anyway gets nothing run (the log says they were left out).
+- Node.js, the .NET runtime and V8 are in the release's runtimes zip as their makers publish them: `tools\fetch-node.ps1`,
+  `tools\fetch-dotnet.ps1` and `tools\fetch-v8.ps1` download them when VI:MP is built, and check each against the
+  SHA-256 or SHA-512 that nodejs.org, Microsoft and nuget.org publish for it.
 
 Pages run in WebView2 (`cli/src/nui.rs`), which also checks resource names and page paths. Even so, only join
 servers you trust, as with any game that runs server-provided scripts. Server-side resources are code the server's
@@ -223,7 +247,8 @@ This is not anti-cheat: someone with full control of the PC can edit or replace 
 - **No writes to `Program Files` or Windows' folders** (unless your game layer itself is installed there).
 - **No telemetry**: the only Internet addresses it contacts by itself are GitHub, for updates (turn them off with
   `auto_update off`), and, in versions with the public server list, `masterlist.vimp.app` and the servers it lists
-  (see [Public server list](#public-server-list-masterlist)).
+  (see [Public server list](#public-server-list-masterlist)), and `resources.vimp.app` while the Resources tab is open
+  (see [Resources](#resources-resourcesvimpapp)).
 - **No packers.** The programs are plain Rust and C++ builds (no UPX or other compression or obfuscation), with a
   version resource you can see in Properties > Details.
 

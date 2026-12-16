@@ -173,3 +173,52 @@ name tags and keeps the calibrated camera reading as the fallback.
 `GET_HUD_SCREEN_POSITION_FROM_WORLD_POSITION` (`0x710EF4BD4C637E9D`, game+`0x44BE7A0`) has the same arguments and
 returns an int: 0 on screen, 1 off screen, and off screen it gives the position held to the edge of the picture
 (for arrows to players out of view). Not used yet.
+
+## The full map and its fog (`client/mapreveal.h`, #120)
+
+Off by default (`big_map_key=none`, `map_reveal=0` in `vimp.ini`). The method was shared in the community
+(2026-12-15); status *source*, not seen in a game by VI:MP yet. `mapreveal::load` checks the build and the first
+bytes of each function below before any of them is used; a mismatch keeps both parts off with one `map:` line in
+`vimp.log`. Every call and read is also inside an SEH guard that turns its part off on a fault.
+
+| Name | RVA | Signature and notes | First bytes |
+|---|---|---|---|
+| `UI_APP_INIT` | `0x04EC8B40` | `void ()`; makes sure the UI app system is up (a jump stub) | `E9 1B 00 00 00 CC CC CC CC CC CC CC CC CC CC CC` |
+| `IS_MAP_ACTIVE` | `0x04EC8A80` | `bool ()`; whether the "map" UI app is open | `48 83 EC 28 E8 B7 00 00 00 E8 C2 00 00 00 0F B7 50 28 48 8B 48 20 41 B8` |
+| `UI_APP_PARAMS_INIT` | `0x02309DB0` | `void (params[32], u32)`; fills the launch parameters | `48 89 C8 C5 F8 57 C0 48 C7 41 10 00 00 00 00 C5 F8 11 01 89 51 18 C3` |
+| `LAUNCH_UI_APP` | `0x023098C0` | `int (mgr, u32 app, u32 subApp, params*, bool closeExisting, bool direct)`; app `map` = `0x8646B488` | `56 57 53 48 83 EC 70 89 D0 8A 94 24 B0 00 00 00 8A 9C 24 B8 00 00 00 4D` |
+| `CLOSE_UI_APP` | `0x02308A30` | `void (mgr, u32 app, bool, bool)` | `56 57 48 83 EC 38 44 89 C8 4C 8D 4C 24 34 48 89 CF 48 8D 4C 24 20 41 89` |
+| `UI_APP_MANAGER` | `0x0999ABD8` | global (`.data`): the UIAppManager pointer; apps at `+0x20` (16-byte entries, hash first), count `u16` at `+0x28`. Checked non-null | — |
+| `FOW_VOLUMES_CAP` | `0x0AB5D228` | global (`.data`): capacity of the loaded map-volume table, a power of two | — |
+| `FOW_VOLUMES` | `0x0AB5D230` | global (`.data`): the table, 16-byte entries, the volume id at `+0` (0: empty); each id goes to native `0xD914996C71387FF6(id, 0x36548962)` after `_SET_MINIMAP_FOW_SHOULD_UPDATE` (`0x0815AC2C9CD55EF4`) | — |
+
+## The player's Interface settings (`client/gamehud.h`)
+
+Used by the `vimp_game_*` convars (`docs/RESOURCES.md`, "A server with a HUD of its own"). No script native hides
+these displays. The player's own Interface options (Settings > UI) do, so VI:MP sets them while the server asks
+and gives the player's own back afterwards. It only changes them in memory, every frame while held, and writes a
+byte only when it differs.
+
+Source: the public decompilation [q8j-dev/gta-6-decompile](https://github.com/q8j-dev/gta-6-decompile) of the
+1.0.2.1 executable, `frontend_140b83ec0.cpp`: the minimap reads its display mode from `+0x330` and is not drawn
+when it is 2. The other offsets were found in the game: VI:MP logged every byte of the settings block that changed
+while each Interface option was switched in the game's menu, one at a time, top to bottom. Status: *seen*
+(2026-12-15, in the game on 1.0.2.1: every listed option but `+0x3F1` held Off together read Off in the menu
+and the displays were gone; a written value applies at once).
+
+| Name | RVA | What |
+|---|---|---|
+| profile holder | `0x0AAD3CE0` | Global pointer; `+8` is the object that owns the player's settings. |
+| settings getter | `0x05073A10` | Slot 9 of that object's vtable; returns `this + 0x848`, the settings block. Checked, never called. |
+
+**Settings:** `gamehud::kSettings` lists each option's offset in the block, its Off value and its pack. The
+toggles are bytes, 1 On and 0 Off. Minimap `+0x330`, compass `+0x334`, GPS directions `+0x340`, in-world markers
+`+0x348` and doors `+0x3F4` are u32 values from 0 to 2, 0 On; VI:MP writes their low byte. `+0x37C` is the master
+switch of the progression notifications: off, the game greys out the options under it.
+
+**Check:** the PE timestamp; the holder and the object not null; slot 9 of the object's vtable equal to
+game+`0x05073A10`; every listed byte at most 3. A failed check or a fault turns the feature off for the session,
+with one `gamehud:` line in `vimp.log`.
+
+**Not known yet:** whether the game writes the held values into the player's saved profile (for example if they
+save their settings while on such a server).

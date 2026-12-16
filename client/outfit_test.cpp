@@ -36,7 +36,29 @@ bool roundTrip(const outfit::List& l, size_t parts, const char* what) {
 }  // namespace
 
 int main() {
+    check(outfit::piecePack(0x44E21C90u) == 0 && outfit::piecePack(0) == 0, "piece default pack");
+    check(outfit::piecePack(0xCF0F312Fu) == 0xCF0F312Fu, "piece preserves explicit pack");
+    check(!outfit::pieceExpired(100, 99) && !outfit::pieceExpired(100, 8099) &&
+          outfit::pieceExpired(100, 8100), "piece timeout and earlier frame timestamp");
     using namespace outfit;
+    {
+        const List body{{1, 11, 101}, {2, 22, 102}};
+        const List before{{2, 22, 102}, {3, 0xC6AAD2B1u, 103}, {4, 0xFF123456u, 104}};
+        const Item shirt{5, 0xFEDCBA98u, 103};
+        List worn = before;
+        check(!replaceWornItem(body, worn, shirt) &&
+              worn == List{body[0], body[1], shirt, before[2]}, "replace just the shirt and restore missing body layer");
+        worn = before;
+        check(replaceWornItem(body, worn, {6, 0, 102}) && worn == before, "refuse to edit a body layer");
+        check(replaceWornItem(body, worn, {6, 0, 105}) && worn == before, "refuse an absent slot");
+        check(replaceWornItem({}, worn, shirt) && worn == before, "refuse a missing body capture");
+        check(replaceWornItem({{2, 23, 102}}, worn, shirt) && worn == before, "refuse conflicting variants");
+        worn.push_back({7, 1, 103});
+        check(replaceWornItem(body, worn, shirt) != nullptr, "refuse ambiguous shirt slot");
+        worn = before;
+        worn.resize(kMax, {9, 1, 109});
+        check(replaceWornItem(body, worn, shirt) && worn.size() == kMax, "never truncate the combined outfit");
+    }
     check(isNode(9) && isNode(11) && !isNode(8) && !isNode(12), "nodes 9, 10 and 11 are the outfit's");
     check(fold(list(3)) != fold(list(3, 1)) && fold(list(3)) == fold(list(3)) && fold({}) != 0, "the fold tells lists apart");
     {
@@ -219,6 +241,25 @@ int main() {
         for (int i = 0; i < 9; ++i) many.refs.push_back({{static_cast<uint32_t>(i + 1), 0, 0xFF070404u}});
         check(keepPlausible(many).refs.size() == static_cast<size_t>(kMaxRefs) && packRefs(many).size() == 8 + 12 * kMaxRefs,
               "at most 6 references");
+    }
+    // A later pass with nothing to add is not applied: the copy stays as the pass before left it.
+    {
+        outfit::List want = list(31), worn = list(20), put = list(20);
+        check(outfit::nothingToAdd(put, worn), "a pass of only worn items has nothing to add");
+        check(!outfit::nothingToAdd(want, worn), "a pass with items the copy lacks has something to add");
+        check(!outfit::nothingToAdd(outfit::List{}, worn), "an empty pass is not kept by this rule");
+        outfit::Dress d(0);
+        check(d.next(0) == outfit::BUILD, "pass 1 builds");
+        d.built(true, 0);
+        d.polled(true);
+        d.applied(true, 100);
+        d.verified(11);
+        check(d.again, "11 missing after pass 1: another pass is due");
+        d.released(100 + outfit::Dress::kKeep);
+        check(d.next(100 + outfit::Dress::kKeep) == outfit::BUILD, "pass 2 would build");
+        d.keep();
+        check(d.next(100 + outfit::Dress::kKeep) == outfit::DONE && d.pass == 1 && d.last == 11 && !d.ok(),
+              "kept: done after 1 pass, 11 missing, not counted as whole");
     }
     printf("%s\n", fails ? "outfit_test: FAILED" : "outfit_test: all passed");
     return fails ? 1 : 0;

@@ -26,7 +26,8 @@ Every resource runs in its own isolated **CfxLua (Lua 5.4 + LuaGLM)** state:
 - **Extra FiveM syntax:** compound assignments (`+=`, `-=`, `..=`), safe navigation (`a?.b`), `/* */` block comments, backtick compile-time JOAAT hashes (`` `INPUT_ENTER` ``), and `in` table unpacking.
 - **Native vectors:** `vector2(x, y)`, `vector3(x, y, z)`, `vector4(x, y, z, w)`, and `quat(w, x, y, z)` are first-class Lua types (`type(v) == 'vector3'`, `#v` magnitude in meters, `v.xy` swizzling) serialized natively across `msgpack`, `json`, events, exports, and state bags.
 - **Serialization:** global `msgpack` (`pack`, `unpack`, `pack_args`, `unpack_args`) and `json` (`encode`, `decode`).
-- **JavaScript / C#:** not supported; `.js` scripts are skipped with a warning.
+- **JavaScript:** server scripts run in Node.js with FiveM's server JS API when `set vimp_js 1` is in `server.cfg` (off by default; [JAVASCRIPT.md](JAVASCRIPT.md)). Otherwise `.js` scripts are skipped with a warning.
+- **C#:** server assemblies (`.net.dll`) run in .NET 10 with FiveM's server C# API when `set vimp_csharp 1` is in `server.cfg` (off by default; [CSHARP.md](CSHARP.md)). Otherwise they are skipped with a warning.
 
 ### Resource layout (`fxmanifest.lua`)
 
@@ -154,9 +155,12 @@ export 'openMenu'
 | `SetEntityRoutingBucket(netId, bucket)` | `netId: integer`, `bucket: integer` | — | Isolates synced entity into `bucket`. |
 | `GetEntityRoutingBucket(netId)` | `netId: integer` | `integer` | Entity's current routing bucket. |
 | `DropPlayer(id, reason)` | `id`, `reason: string` | — | Kicks player immediately. |
+| `SetPlayerDisplayName(id, name)` | `id`, `name: string` (at most 32 bytes; `''` resets) | — | The name the others see on that player: name tag, player list, `players.json` (a roleplay character's name). `GetPlayerName`, identifiers, the log and bans keep the name the player connected with. |
 | `TempBanPlayer(id, reason)` | `id`, `reason: string` | — | Bans player for **10 minutes** (saved to `bans.json`). |
 | `MumbleSetPlayerMuted(id, muted)` | `id`, `muted: boolean` | — | Server-mutes player's Opus voice routing. |
 | `MumbleIsPlayerMuted(id)` | `id` | `boolean` | True if server-muted. |
+| `SetPlayerChatMuted(id, muted)` | `id: integer`, `muted: boolean` | `boolean, error?` | VI:MP: queues a mute of ordinary chat until unmuted or disconnect. Returns false and an error for an invalid or disconnected player or invalid boolean. A queued request may later fail if the player leaves; the server logs that failure. Does not affect voice or custom resource communication. |
+| `VimpModeratePlayerChat(actor, id, muted)` | `actor: integer`, `id: integer`, `muted: boolean` | `boolean, error?` | VI:MP: queues the same operation with admin feedback and logging when it is applied; actor 0 is the console. The bundled admin resource uses this. |
 
 ### Commands, ACE & convars
 
@@ -193,7 +197,7 @@ All server KVP and SQL calls share one local SQLite file (`vimp.db` beside `serv
 
 For FiveM resources expecting `oxmysql` / `mysql-async`, ensure the bundled `oxmysql` resource before dependent resources and include `'@oxmysql/lib/MySQL.lua'` in `server_scripts`.
 
-**One database for every resource.** All resources share `vimp.db`, as they would share one MySQL database: a resource can read and change another resource's tables. A query may hold several statements, so a resource's install `.sql` runs whole (`DROP TABLE IF EXISTS ...; CREATE TABLE ...; INSERT ...`, comments included); several statements take no parameters, and the answer is the last one's. MySQL lines with no meaning here are skipped (`SET NAMES`, `SET SQL_MODE`, `USE`, `CREATE DATABASE`, `LOCK TABLES`), `SET FOREIGN_KEY_CHECKS` becomes `PRAGMA foreign_keys`, and `START TRANSACTION` becomes `BEGIN`. PRAGMAs work.
+**One database for every resource.** All resources share `vimp.db`, as they would share one MySQL database: a resource can read and change another resource's tables. A query may hold several statements, so a resource's install `.sql` runs whole (`DROP TABLE IF EXISTS ...; CREATE TABLE ...; INSERT ...`, comments included); several statements take no parameters, and the answer is the last one's. MySQL lines with no meaning here are skipped (`SET NAMES`, `SET SQL_MODE`, `USE`, `CREATE DATABASE`, `LOCK TABLES`), `SET FOREIGN_KEY_CHECKS` becomes `PRAGMA foreign_keys`, and `START TRANSACTION` becomes `BEGIN`. PRAGMAs work. A trigger in SQLite's form (`CREATE TRIGGER ... BEGIN ...; END`) is one statement, `;` inside included; MySQL's `DELIMITER` is not supported.
 
 Which resources run, and what their SQL does, is the server owner's call. A resource that pastes a player's text into its SQL is open to SQL injection, as on FiveM: pass a player's text as a parameter (`?` or `@name`), never pasted into the SQL.
 
@@ -201,7 +205,7 @@ Which resources run, and what their SQL does, is the server owner's call. A reso
 
 - **No `ATTACH`, `DETACH` or `VACUUM`**: they open or write other files on the machine (`VACUUM INTO` writes a copy anywhere).
 - **No `load_extension`**: it runs code from a file.
-- **No `vimp_kvp`**: that table holds every resource's KVP. Each resource reads its own through the KVP natives. A view or trigger that reaches it fails when it runs. `PRAGMA writable_schema`, which would get around this, is refused too.
+- **No `vimp_kvp`**: that table holds every resource's KVP. Each resource reads its own through the KVP natives. A trigger on it (TEMP included) is refused; a view or trigger that reaches it fails when it runs. `PRAGMA writable_schema`, which would get around this, is refused too.
 
 A refused query raises an error that names `vimp_db_strict`. `set vimp_db_strict 0` in `server.cfg` allows all of it again, for a resource that needs it.
 
@@ -319,6 +323,11 @@ Directives: `ensure <res>`, `start <res>`, `stop <res>`, `set <k> <v>` (server o
 | `vimp_server_keys` | `1` | `1` \| `0` | Per-server keys ([SERVER-KEYS.md](SERVER-KEYS.md)): `0` ignores the key at the end of HELLO, as an older server does. Read at start. |
 | `vimp_db_strict` | `1` | `1` \| `0` | `0` lets a resource's SQL ATTACH, DETACH and VACUUM files, call `load_extension`, set `PRAGMA writable_schema` and reach `vimp_kvp` ([Storage](#storage-kvp-files--sqlite-vimpdbquery--oxmysql)). Read at start. |
 | `vimp_autoreload` | `0` | `0` \| `1` | Watches started resources and hot-restarts 300 ms after file edits. |
+| `vimp_js` | `0` | `0` \| `1` | `1` runs the resources' server JavaScript in Node.js ([JAVASCRIPT.md](JAVASCRIPT.md)). Read when each resource starts. |
+| `vimp_js_node` | `node\node.exe` beside `vimp-server`, else `node` | path | Another Node.js program (18 or newer). |
+| `vimp_csharp` | `0` | `0` \| `1` | `1` runs the resources' server C# in .NET ([CSHARP.md](CSHARP.md)). Read when each resource starts. |
+| `vimp_dotnet` | `dotnet\dotnet.exe` beside `vimp-server`, else `dotnet` | path | Another .NET program (10 or newer). |
+| `vimp_csharp_host` | `cs\CitizenFX.Core.Server.dll` | path | The C# host, when it is not in a `cs` folder beside `vimp-server`. |
 | `vimp_min_client_version` | `server` | `server` \| `off` \| `x.y.z` | Minimum allowed client version (`server` = require this server's version). |
 
 ### Scope, world, clock & weather
@@ -330,12 +339,23 @@ Directives: `ensure <res>`, `start <res>`, `stop <res>`, `set <k> <v>` (server o
 | `vimp_world_mode` | `empty` | `empty` \| `local` | Replicated (`players_only`): `empty` clears ambient game NPCs/traffic; `local` keeps each client's local world. |
 | `vimp_world` | `on` | `on` \| `off` | Enables server-synced clock, weather, and explosion broadcast. |
 | `vimp_time` | `12:00` | `HH:MM` \| `real` \| `off` | Initial clock time, real UTC+offset clock, or per-client clock. |
-| `vimp_time_scale` | `2000` | **ms** per game minute (`0` = frozen) | Clock speed (`2000` matches GTA VI's normal pace). |
+| `vimp_time_scale` | `2000` | Integer **ms** per game minute (`0..65535`; `0` = frozen) | Fixed clock speed; see day-length examples below. |
 | `vimp_time_utc_offset` | `0` | **hours** | UTC offset when `vimp_time` is `real`. |
 | `vimp_weather` | `am_sunny` | weather ID, weighted list (`id:weight,...`), or `none` | Synced weather or weather cycle (e.g. `am_sunny:30, am_clouds:10, am_rain:2`). |
 | `vimp_weather_cycle` | `30` | **minutes** | Interval between weather changes in a list. |
 | `vimp_weather_random` | `on` | `on` \| `off` | Weighted random vs sequential cycle order. |
 | `vimp_weather_blend` | `30` | **seconds** (`0` = instant) | Weather transition blend duration on clients. |
+
+For a fixed `vimp_time`, one game day lasts `vimp_time_scale * 24 / 1000` real minutes:
+`2000` gives 48 minutes (the default), `4000` gives 96, and `6000` gives 144. To choose another
+length, multiply the desired real minutes by 125/3 and round to an integer from 1 to 65535; `0`
+instead freezes the clock. For example, `set vimp_time_scale 4000` in `server.cfg` selects a
+96-minute day. Changes through `SetConvar` or `worldscale 4000` take effect while running; a
+scale change keeps the current hour and minute but resets the seconds. `vimp_time real` uses
+real time regardless of this scale; `off` leaves each game to its own clock. Changing the scale
+in either mode preserves that mode and saves the scale for the next fixed clock. Participating
+clients receive the server's clock and scale via WORLD, though actual in-game convergence also
+depends on the client and any resource controlling time.
 
 ### Gameplay rules & disabling built-in UI (platform neutrality)
 
@@ -355,6 +375,11 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 | `vimp_ui_voice` | `setr` | `on` | `on` \| `off` | Built-in voice HUD chip. |
 | `vimp_ui_badge` | `setr` | `on` | `on` \| `off` | Built-in connection badge. |
 | `vimp_ui_drops` | `setr` | `on` | `on` \| `off` | Built-in ground weapon drop labels. |
+| `vimp_game_hud` | `setr` | `on` | `on` \| `off` | `off`: GTA's own player vitals, wanted stars, alerts, money, vehicle, weapon, ammo, threat and damage displays are hidden. The player's Interface settings read Off on this server and come back when they leave. Game build 1.0.2.1 only. |
+| `vimp_game_navigation` | `setr` | `on` | `on` \| `off` | `off`: GTA's minimap, compass, GPS directions, in-world markers, door and interaction indicators are hidden (same way). |
+| `vimp_game_notifications` | `setr` | `on` | `on` \| `off` | `off`: GTA's HUD notifications are hidden: area and street names, news feed, criminal profile, relationship, help, tips, objective, missions, phone (same way). |
+| `vimp_game_progress` | `setr` | `on` | `on` \| `off` | `off`: GTA's progression notifications and the activities' scoreboard, center messages and timer are hidden (same way). |
+| `vimp_game_controls` | `setr` | `on` | `on` \| `off` | `off`: GTA's on-screen control prompts are hidden: in-game, mini-game, bottom-right and persistent (same way). |
 | `vimp_personal` | `setr` | `1` | `1` \| `0` | Allow or disallow players' personal HUD pages (`resources.vimp.app`). |
 
 ### Entity synchronization
@@ -389,6 +414,17 @@ A kind's own convar wins over `vimp_sync_hz`.
 | `vimp_aim_hz` | `5` | `1..60` | The aim point while aiming |
 | `vimp_controls_hz` | `10` | `1..60` | The steering, throttle and brake of the car the player drives |
 | `vimp_motion_hz` | `10` | `1..60` | At most this many changes of motion (jump, climb, getting in) |
+| `vimp_pose_hz_near` | `30` | `0..128` | The player's pose while another player is within `vimp_pose_near_m` and it is on foot (0, or not above `vimp_pose_hz`: no change); not part of `vimp_sync_hz` |
+| `vimp_pose_near_m` | `50` | `10..300` | How near that other player is |
+| `vimp_error_blend_ms` | `200` | `0..1000` | A late pose's step eased out over this (0: followed at once); not part of `vimp_sync_hz` |
+| `vimp_ped_run_on_ms` | `150` | `0..250` | How long a person's copy keeps moving past its newest pose (250 before); not part of `vimp_sync_hz` |
+
+Distance rates (after 0.3.3-beta.3, `vimp_distance_rates`, on by default; not replicated, the server's own): a player is sent
+every pose of what is within 50 m of it, and fewer of what is farther: 20 a second to 150 m, 10 to 300 m, 5 past
+it, but every pose of what it aims at (within 12 m of its aim point). So a game near someone sends 30 a second and
+only the players near it get them all. Vehicles are left out (every pose goes) unless
+`vimp_distance_rates_vehicles on`. Once a minute the console says how many poses were held back (`rates:`).
+`vimp_distance_rates off`: every pose to everyone who sees the entity, as before.
 
 `vimp_jump_style <0..20>` (replicated, for tests): how each player's game plays the others' jumps, one of the
 client's jump ways (`jump test:` lines in `vimp.log` name them; 19 and 20 also change how a standing copy is held). Empty (the default) leaves each player's own setting.
@@ -397,7 +433,8 @@ The `jumptest` resource (`server-data/resources/jumptest`) goes through several 
 - Never more than one of each a frame: a game at 60 fps sends 60 even when the server asks 128.
 - Poses are sent once (a lost one is not sent again); aim, controls and motion are nodes, sent reliably, so they stop
   at 60.
-- Clients before 0.3.1 read only `vimp_pose_hz`, up to 60; the rest stay at their defaults there.
+- Clients before 0.3.1 read only `vimp_pose_hz`, up to 60; the rest stay at their defaults there. Clients up to
+  0.3.3-beta.3 do not read `vimp_pose_hz_near`: they send `vimp_pose_hz` near or far.
 - What it costs, per player (with its IP and UDP headers, ~80 bytes a pose): 128 poses a second are ~80 kbit/s up;
   each player near you adds as much down, so 32 players at 128 Hz are ~1.4 Mbit/s down each and ~44 Mbit/s out of
   the server. 24 shared people at 60 Hz are ~900 kbit/s up per player. `tools/netbench` (`--pose-hz`) measures it.

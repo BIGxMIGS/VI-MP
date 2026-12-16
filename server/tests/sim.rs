@@ -290,6 +290,39 @@ fn a_late_joiner_gets_the_name_and_model_with_30_percent_loss() {
 }
 
 #[test]
+fn a_display_name_reaches_who_sees_the_player_and_who_joins_later() {
+    let mut w = World::new(Conditions::bad(0.10), 3);
+    let a = w.add("Ana");
+    let b = w.add("Beto");
+    w.run(3000, |w| { w.walk(a, at(1.0)); w.walk(b, at(2.0)); });
+    let ida = w.id(a);
+    assert_eq!(w.cl[b].remotes[&ida].nodes[&NODE_IDENTITY].1, b"Ana".to_vec());
+    // A script names her: control characters go, the name is cut to 32 bytes.
+    assert!(w.core.set_shown_name(ida, "  Maria\u{7} Delgado  "));
+    assert!(!w.core.set_shown_name(9999, "Nobody"));
+    w.run(3000, |w| { w.walk(a, at(1.0)); w.walk(b, at(2.0)); });
+    assert_eq!(w.cl[b].remotes[&ida].nodes[&NODE_IDENTITY].1, b"Maria Delgado".to_vec());
+    assert_eq!(w.core.player_shown_name(ida), Some("Maria Delgado"));
+    // Her own name is what the server still goes by.
+    assert_eq!(w.core.player_name(ida), Some("Ana"));
+    // Who joins later gets the shown name with the rest.
+    let c = w.add("Caro");
+    w.run(4000, |w| { w.walk(a, at(1.0)); w.walk(c, at(3.0)); });
+    assert_eq!(w.cl[c].remotes[&ida].nodes[&NODE_IDENTITY].1, b"Maria Delgado".to_vec());
+    // The player cannot change it itself: the name is the server's.
+    w.cl[a].set_node(ida, NODE_IDENTITY, b"Hacker".to_vec());
+    w.run(2000, |w| { w.walk(a, at(1.0)); w.walk(b, at(2.0)); });
+    assert_eq!(w.cl[b].remotes[&ida].nodes[&NODE_IDENTITY].1, b"Maria Delgado".to_vec());
+    // An empty name gives her own back; a long one is cut.
+    assert!(w.core.set_shown_name(ida, ""));
+    assert_eq!(w.core.player_shown_name(ida), Some("Ana"));
+    assert!(w.core.set_shown_name(ida, &"x".repeat(80)));
+    assert_eq!(w.core.player_shown_name(ida).map(str::len), Some(32));
+    w.run(3000, |w| { w.walk(a, at(1.0)); w.walk(b, at(2.0)); });
+    assert_eq!(w.cl[b].remotes[&ida].nodes[&NODE_IDENTITY].1.len(), 32);
+}
+
+#[test]
 fn a_vehicles_state_node_reaches_whoever_joins_later() {
     let mut w = World::new(Conditions::bad(0.10), 7);
     let a = w.add("A");
@@ -514,6 +547,75 @@ fn the_player_list_has_everyone_far_or_near_and_follows_joins_and_leaves() {
     w.dead[b] = true;
     w.run(3000, |w| w.walk(a, at(0.0)));
     assert_eq!(last(&w.cl[a]), Some(vec![(ida, "Ana".into()), (idc, "Carla".into())]));
+}
+
+/// Global map blips are an opt-in stream: the server switch, playerblips resource and client capability all matter.
+#[test]
+fn global_blips_are_gated_and_follow_far_players_life_and_disconnects() {
+    use vimp_proto::blob;
+    let cfg = Config { global_blips: true, ..Config::default() };
+    let mut w = World::with(cfg, Conditions::PERFECT, 47);
+    let (a, b) = (w.add("Ana"), w.add("Beto"));
+    w.cl[a].send_blob(blob::KIND_HELLO_GLOBAL_BLIPS, &[]);
+    let walk = |w: &mut World| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(4000.0));
+    };
+    w.run(3000, walk);
+    let (ida, idb) = (w.id(a), w.id(b));
+    assert!(w.cl[a].global_blips, "the capable peer negotiated the feature");
+    assert!(w.cl[b].global_blip_packets.is_empty(), "a peer that did not ask receives no position messages");
+    assert!(!w.cl[a].remotes.contains_key(&idb), "Beto is outside proximity replication");
+    let latest = |c: &Client| {
+        c.global_blip_packets.iter().rev().find_map(|m| match m {
+            Msg::GlobalBlips { players, .. } => Some(players.clone()),
+            _ => None,
+        })
+    };
+    assert!(latest(&w.cl[a]).is_some_and(|players| players.iter().any(|(id, _)| *id == idb)),
+        "the far player's position is present");
+
+    w.cl[b].set_node(idb, NODE_HEALTH, health(0, true));
+    w.run(1100, walk);
+    assert!(latest(&w.cl[a]).is_some_and(|players| players.iter().all(|(id, _)| *id != idb)),
+        "death removes the player's position from the complete snapshot");
+
+    w.cl[b].set_node(idb, NODE_HEALTH, health(100, false));
+    w.run(1100, walk);
+    assert!(latest(&w.cl[a]).is_some_and(|players| players.iter().any(|(id, _)| *id == idb)),
+        "respawn returns the fresh position");
+
+    let bye = w.cl[b].bye();
+    w.net.send(w.now, b + 1, SERVER, bye);
+    w.dead[b] = true;
+    w.run(1100, |w| w.walk(a, at(0.0)));
+    assert!(latest(&w.cl[a]).is_some_and(|players| players.iter().all(|(id, _)| *id != idb)),
+        "disconnect removes the player from the next full snapshot");
+    assert_ne!(ida, idb);
+}
+
+#[test]
+fn global_blips_send_no_positions_when_disabled_or_resource_is_absent() {
+    use vimp_proto::blob;
+
+    let mut disabled = World::new(Conditions::PERFECT, 49);
+    let a = disabled.add("Ana");
+    disabled.cl[a].send_blob(blob::KIND_HELLO_GLOBAL_BLIPS, &[]);
+    disabled.run(1500, |_| {});
+    assert!(!disabled.cl[a].global_blips, "the default server switch is off");
+    assert!(disabled.cl[a].global_blip_packets.is_empty());
+
+    let cfg = Config { global_blips: true, ..Config::default() };
+    let mut no_resource = World::with(cfg, Conditions::PERFECT, 51);
+    no_resource.core.set_features(vimp_server::features::Features::NONE);
+    let (a, b) = (no_resource.add("Ana"), no_resource.add("Beto"));
+    no_resource.cl[a].send_blob(blob::KIND_HELLO_GLOBAL_BLIPS, &[]);
+    no_resource.run(2000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(4000.0));
+    });
+    assert!(no_resource.cl[a].global_blips, "the protocol capability may be acknowledged");
+    assert!(no_resource.cl[a].global_blip_packets.is_empty(), "without playerblips, positions are never sent");
 }
 
 /// How old, on average, the newest pose of A that B holds is, and how long A's events take to reach B (sender's
@@ -945,6 +1047,42 @@ fn resources_and_script_events_over_a_lossy_network() {
     assert!(w.cl[old].blobs.is_empty());
 }
 
+#[test]
+fn javascript_and_csharp_client_scripts_are_listed_only_to_clients_that_run_them() {
+    use vimp_proto::blob;
+    let mut w = World::new(Conditions::bad(0.20), 9);
+    w.core.set_client_resources(vec![vimp_server::ClientResource {
+        name: "hud".into(),
+        files: vec![
+            ("hud".into(), "a.lua".into(), b"x".to_vec().into()),
+            ("hud".into(), "b.js".into(), b"y".to_vec().into()),
+            ("hud".into(), "Hud.Client.net.dll".into(), b"z".to_vec().into()),
+        ],
+        scripts: vec!["a.lua".into(), "b.js".into(), "Hud.Client.net.dll".into()],
+        ..Default::default()
+    }]);
+    let js = w.add("Js");
+    let cs = w.add("Cs");
+    let lua = w.add("Lua");
+    w.cl[js].send_blob(blob::KIND_HELLO_JS, &[]);
+    w.cl[cs].send_blob(blob::KIND_HELLO_CS, &[]);
+    for c in [js, cs, lua] {
+        w.cl[c].send_blob(blob::KIND_HELLO_SCRIPTS, &[]);
+    }
+    w.run(3_000, |_| {});
+    w.core.take_script_in();
+    for c in [js, cs, lua] {
+        let id = w.id(c);
+        w.core.send_resources(id);
+    }
+    w.run(10_000, |_| {});
+    let start = |c: usize| w.cl[c].blobs.iter().find(|b| b.0 == blob::KIND_START).and_then(|b| blob::read_start(&b.1));
+    assert_eq!(start(js), Some(("hud".into(), vec!["a.lua".into(), "b.js".into()])));
+    assert_eq!(start(cs), Some(("hud".into(), vec!["a.lua".into(), "Hud.Client.net.dll".into()])));
+    assert_eq!(start(lua), Some(("hud".into(), vec!["a.lua".into()])));
+    assert_eq!(w.cl[lua].blobs.iter().filter(|b| b.0 == blob::KIND_FILE).count(), 3);
+}
+
 /// A resource restarted while players are in: those who run scripts get STOP, the new files and
 /// START, in that order; a player who joins later gets only the new version; a stopped resource
 /// is not sent to later players.
@@ -1037,6 +1175,46 @@ fn chat_goes_to_the_scripts_first_and_pvp_commands_are_a_resources() {
     for i in [a, b] {
         assert!(lines(&w.cl[i]).contains(&(ida, "Lucía".into(), "hola".into())), "{:?}", lines(&w.cl[i]));
     }
+}
+
+#[test]
+fn chat_mute_preserves_commands_and_does_not_survive_disconnect() {
+    use vimp_proto::blob;
+    use vimp_server::ScriptIn;
+    let mut w = World::new(Conditions::PERFECT, 33);
+    let a = w.add("Ana");
+    let b = w.add("Bo");
+    let old = w.add("Old");
+    for i in [a, b] {
+        w.cl[i].send_blob(blob::KIND_HELLO_CHAT, &[]);
+    }
+    w.run(1_000, |_| {});
+    let id = w.id(a);
+    w.core.set_script_commands(["players".to_string()]);
+    w.core.script_chat = true;
+    w.core.take_script_in();
+    assert!(w.core.set_chat_muted(id, true));
+    assert!(!w.core.set_chat_muted(u16::MAX, true));
+    w.cl[a].send_blob(blob::KIND_CHAT, b"blocked");
+    w.cl[a].send_blob(blob::KIND_CHAT, b"/players");
+    w.run(1_000, |_| {});
+    let inbound = w.core.take_script_in();
+    assert!(inbound.iter().any(|i| matches!(i, ScriptIn::Command { from, line } if *from == id && line == "/players")));
+    assert!(!inbound.iter().any(|i| matches!(i, ScriptIn::Chat { from, line, .. } if *from == id && line == "blocked")));
+    assert!(!w.cl[b].blobs.iter().filter_map(|(k, body)| (*k == blob::KIND_CHAT).then(|| blob::read_chat(body)).flatten()).any(|(_, _, line)| line == "blocked"));
+    assert!(w.cl[old].blobs.is_empty());
+    let voice = Msg::Voice { seq: 1, flags: 0, range: 15.0, channels: vec![], players: vec![w.id(b)], data: vec![0xFC; 20] };
+    w.core.on_datagram(addr(a + 1), &voice.encode(), w.now);
+    assert!(w.core.take_out().iter().any(|(to, bytes)| *to == addr(b + 1) && matches!(Msg::decode(bytes), Some(Msg::VoiceFrom { from, .. }) if from == id)));
+    assert!(w.core.set_chat_muted(id, false));
+    w.cl[a].send_blob(blob::KIND_CHAT, b"allowed");
+    w.run(1_000, |_| {});
+    assert!(w.core.take_script_in().iter().any(|i| matches!(i, ScriptIn::Chat { from, line, .. } if *from == id && line == "allowed")));
+    assert!(w.core.set_chat_muted(id, true));
+    w.core.drop_player(id, "left");
+    w.dead[a] = true;
+    let again = w.add("Ana");
+    assert!(!w.core.reject_muted_chat(w.id(again)));
 }
 
 #[test]
@@ -2088,7 +2266,14 @@ fn deferrals_keep_players_waiting_until_the_scripts_decide() {
     };
 
     let (ana, eve, rude, slow) = (knock(&mut w, "Ana"), knock(&mut w, "Eve"), knock(&mut w, "Rude"), knock(&mut w, "Slow"));
-    run(&mut w, &mut rt, &mut log, 200);
+    // Look as soon as Ana's screen shows the text, inside the script's Wait(60): that Wait is by the real clock, and on
+    // a slow machine (a CI runner) 20 frames of `run` can take longer than it.
+    for _ in 0..20 {
+        run(&mut w, &mut rt, &mut log, 10);
+        if w.cl[ana].connecting.as_deref().is_some_and(|t| t.contains("Hello")) && w.cl[rude].refused.is_some() {
+            break;
+        }
+    }
     assert_eq!(w.cl[ana].connecting.as_deref(), Some("allow: Hello Ana, vimp:Ana, 0 in"));
     assert!(w.cl[ana].id.is_none() && w.cl[ana].refused.is_none());
     assert_eq!(w.cl[rude].refused.as_deref(), Some("rude name"));
@@ -3062,6 +3247,54 @@ fn games_are_told_the_servers_clock_and_weather() {
     assert!(!w2.cl[b].blobs.iter().any(|(k, _)| *k == blob::KIND_WORLD));
 }
 
+#[test]
+fn clock_scale_changes_reach_both_capable_clients() {
+    use vimp_proto::blob;
+    let mut w = World::new(Conditions::PERFECT, 34);
+    let a = w.add("Ana");
+    let b = w.add("Bea");
+    w.run(500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    w.cl[a].send_blob(blob::KIND_HELLO_WORLD, &[]);
+    w.cl[b].send_blob(blob::KIND_HELLO_WORLD, &[]);
+    w.run(500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    for (scale, frozen) in [(4000, false), (6000, false), (0, true), (2000, false)] {
+        assert!(w.core.world_convar("vimp_time_scale", &scale.to_string()));
+        w.run(500, |w| {
+            w.walk(a, at(0.0));
+            w.walk(b, at(5.0));
+        });
+        let last_world = |client: usize| {
+            w.cl[client].blobs.iter().rev()
+                .find_map(|(kind, data)| (*kind == blob::KIND_WORLD).then(|| blob::read_world(data)).flatten())
+                .unwrap()
+        };
+        let first = last_world(a);
+        assert_eq!(first, last_world(b));
+        assert_eq!((first.ms_per_minute, first.frozen), (scale, frozen));
+    }
+    assert!(w.core.world_convar("vimp_time", "off"));
+    assert!(w.core.world_convar("vimp_time_scale", "4000"));
+    let response = vimp_server::admin::run(&mut w.core, &["worldscale".into(), "6000".into()], "console");
+    assert!(response[0].contains("clock is off"));
+    w.run(500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    for client in [a, b] {
+        let world = w.cl[client].blobs.iter().rev()
+            .find_map(|(kind, data)| (*kind == blob::KIND_WORLD).then(|| blob::read_world(data)).flatten())
+            .unwrap();
+        assert!(world.no_clock, "scale change must not take control of an off clock");
+        assert_eq!(world.ms_per_minute, 6000);
+    }
+}
+
 /// Phase 0 (N1/N2/N3/N12): HELLO_NET negotiation, REL_BATCH, SNAPSHOT_QUANT and TOKEN_WRAP spoof drop.
 #[test]
 fn phase0_hello_net_batch_quant_and_session_token_spoof_protection() {
@@ -3326,4 +3559,64 @@ fn spawn_resources_load_and_compile() {
             mlua::Lua::new().load(&src).set_name(*f).into_function().unwrap_or_else(|e| panic!("{name}/{f}: {e}"));
         }
     }
+}
+
+/// Distance rates: how many of A's poses reach B (30 m away) and C (`far` m away) in 10 s, with C aiming at A or not.
+fn poses_by_distance(rates: bool, far: f32, c_aims: bool) -> (usize, usize) {
+    let mut cfg = Config::default();
+    cfg.distance_rates = rates;
+    let mut w = World::with(cfg, Conditions { loss: 0.0, duplicate: 0.0, delay_ms: 20, jitter_ms: 0 }, 31);
+    let (a, b, c) = (w.add("Ana"), w.add("Beto"), w.add("Caro"));
+    let ida = w.id(a);
+    // C comes into range (300 m) first: past it, up to 350 m, it keeps seeing A.
+    w.run(3000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(30.0));
+        w.walk(c, at(far.min(290.0)));
+    });
+    let place = |w: &mut World| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(30.0));
+        w.walk(c, at(far));
+    };
+    w.run(1000, place);
+    if c_aims {
+        let idc = w.id(c);
+        let mut d = 0xA2719263u64.to_le_bytes().to_vec();
+        d.push(1);
+        for v in [1.0f32, 0.0, 0.0] {
+            d.extend(v.to_le_bytes());
+        }
+        w.cl[c].set_node(idc, vimp_proto::NODE_WEAPON, d);
+        w.run(1000, place);
+    }
+    let (mut nb, mut nc, mut lb, mut lc) = (0, 0, None, None);
+    w.run(10_000, |w| {
+        place(w);
+        let tb = w.cl[b].remotes.get(&ida).and_then(|r| r.timeline.last_t());
+        let tc = w.cl[c].remotes.get(&ida).and_then(|r| r.timeline.last_t());
+        if tb.is_some() && tb != lb {
+            nb += 1;
+            lb = tb;
+        }
+        if tc.is_some() && tc != lc {
+            nc += 1;
+            lc = tc;
+        }
+    });
+    (nb, nc)
+}
+
+#[test]
+fn far_players_get_fewer_poses_and_near_ones_all() {
+    let (near, far) = poses_by_distance(true, 200.0, false);
+    let (_, edge) = poses_by_distance(true, 320.0, false);
+    let (_, aimed) = poses_by_distance(true, 200.0, true);
+    let (_, off) = poses_by_distance(false, 200.0, false);
+    eprintln!("A's poses in 10 s (20 a second sent): 30 m {near}, 200 m {far}, 320 m {edge}, 200 m aiming at A {aimed}, rates off {off}");
+    assert!(near >= 190, "near: {near}");
+    assert!((90..=110).contains(&far), "200 m: {far}");
+    assert!((40..=60).contains(&edge), "320 m: {edge}");
+    assert!(aimed >= 190, "aiming at A: {aimed}");
+    assert!(off >= 190, "rates off: {off}");
 }

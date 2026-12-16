@@ -42,8 +42,10 @@ All three programs start the game the same way: `<program> run <game> --console 
   at its own files, as its own launcher does: `<prefix>DLSS_PATH` (its `bin\dlss`) and, for larp, `LARP_CONTROLS_INI`
   (its `controls.ini`). `vimp play --set KEY=VALUE` still passes any of the layer's variables for one start.
 - **Saves**: freeroam without a save game copies the layer's data folder (without the saves) to a folder of VI:MP's
-  own: `<larp>\vimp\<name>\data` for larp, `%LOCALAPPDATA%\ViMP\<layer>\<name>\data` for VIctory and Darner (VIctory
-  refuses data inside its source folder). A custom layer plays from your save.
+  own: `<larp>\vimp\<name>\data` for larp, `%LOCALAPPDATA%\ViMP\<layer>\<name>\data` for VIctory and Darner, and
+  for a larp or VODKA built from its source (a folder with `Cargo.toml` or `.git`, as AmericasLauncher installs
+  VODKA): VIctory and newer larp builds refuse game data inside their source tree. A custom layer plays from your
+  save.
 - **The game exe**: `--game`, `vimp config game`, else the one the layer knows (larp's `game-dir.txt`, Raptor's
   `game-path.txt`).
 - **ViceHook's loader** (`xinput1_4.dll`): for a layer that loads no mods by itself. The layer's program imports

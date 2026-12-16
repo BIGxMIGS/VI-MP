@@ -1,5 +1,5 @@
 // What a player carries and does with their hands, between games, with no game (gear_test.exe checks it); the game
-// side is gearsync.h. Three parts, each behind its own switch in vimp.ini, off by default until tested in game:
+// side is gearsync.h. Three parts, each behind its own switch in vimp.ini, on by default (=0 turns it off):
 //
 // - loadout_sync: every weapon a player carries, not only the one in hand. Their game reads the weapons in their
 //   inventory every 2 s and sends them in a LOADOUT node when the set changes; a copy is given the ones it lacks
