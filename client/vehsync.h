@@ -75,6 +75,8 @@ struct Copy {
     bool seatsRead = false, weIn = false;
     bool wrecked = false;  // blown up here because its driver's blew up (veh_wreck)
     bool horn = false, engineOn = false, sirenAudio = false, locked = false;
+    uint64_t sirenAt = 0;     // when the copy's siren was last set (at most every 1.5 s)
+    bool sirenParts = false;  // the police parts fitted (once: they were fitted every frame before)
     uint8_t indicators = 0;
     uint32_t radio = 0;
 };
@@ -408,7 +410,37 @@ bool readPolish(Vehicle v, Ped me, vehstate::State& st) {
     }
 }
 
-void applyPolish(Copy& c, const vehstate::State& st, uint64_t now) {
+// The copy's siren. Until now it only got the police parts and SET_SIREN_WITH_NO_DRIVER, which lets a
+// siren sound with no driver but turns none on: the others never saw or heard it. Read from the exe (VI's names for
+// these are not known, so each is said by what it does):
+// - IS_VEHICLE_SIREN_ON is the siren mode in bits 3-5 of the vehicle's byte +0x60 being non-zero (game+0x4AA6E70).
+// - _0x23E82748BCEE97B8 (vehicle, mode 0..5, transition 0..2, time) is the one native that sets that mode
+//   (game+0x4AA26A0 -> game+0x19B8100, which writes those bits): 0 off, 1 the default siren (the one the game falls back
+//   to when a vehicle has not the asked one). Transition 0 and time 0: at once.
+// - SET_VEHICLE_HAS_MUTED_SIRENS sets the vehicle's flag 0x23 (game+0x213B6B0), which is what IS_VEHICLE_SIREN_AUDIO_ON
+//   reads as no sound (game+0x9ACD90): lights alone.
+// Set when the copy's own siren differs from its driver's, at most every 1.5 s (so the game or the copy's driver
+// turning it back is mended). Guarded with the rest of applyPolish.
+constexpr uint64_t kSetSirenMode = 0x23E82748BCEE97B8ull;
+void applySirenState(Copy& c, uint16_t net, const vehstate::State& st, uint64_t now) {
+    bool lights = (st.flags & vehstate::kSiren) != 0;
+    bool sound = lights && (st.flags2 & vehstate::kSirenAudio) != 0;
+    bool on = vh::invoke<BOOL>(0x2BD8340A7E0612F6ull, c.v) != 0;                    // IS_VEHICLE_SIREN_ON
+    bool heard = on && vh::invoke<BOOL>(0xC32047AEEAF9E21Bull, c.v) != 0;           // IS_VEHICLE_SIREN_AUDIO_ON
+    if ((on == lights && heard == sound) || now - c.sirenAt < 1500) return;
+    c.sirenAt = now;
+    vh::invoke<void>(0xA8F21F3C1960BF50ull, c.v, lights && !sound ? TRUE : FALSE);  // SET_VEHICLE_HAS_MUTED_SIRENS
+    if (on != lights) vh::invoke<void>(kSetSirenMode, c.v, lights ? 1 : 0, 0, 0);
+    ++g_polishApplied;
+    static int lines = 0;
+    if (lines < 40) {
+        ++lines;
+        logf("veh polish: copy of vehicle %u: siren %s (it had it %s)%s", net, !lights ? "off" : sound ? "on with sound" : "on, lights alone",
+             !on ? "off" : heard ? "on with sound" : "on, lights alone", lines == 40 ? " (last siren line)" : "");
+    }
+}
+
+void applyPolish(Copy& c, uint16_t net, const vehstate::State& st, uint64_t now) {
     if (g_polishBroken || now - c.since < 1500) return;
     __try {
         bool wantHorn = (st.flags2 & vehstate::kHorn) != 0;
@@ -436,6 +468,7 @@ void applyPolish(Copy& c, const vehstate::State& st, uint64_t now) {
             c.sirenAudio = wantAud;
             ++g_polishApplied;
         }
+        applySirenState(c, net, st, now);
         bool wantLock = (st.flags2 & vehstate::kDoorsLocked) != 0;
         if (wantLock != c.locked) {
             vh::invoke<void>(0xF8A2AA2669087595ull, c.v, wantLock ? 2 : 1);  // SET_VEHICLE_DOORS_LOCKED
@@ -716,7 +749,10 @@ void copies(Ped me, uint64_t now) {
             uint32_t pri = 0, sec = 0;
             if (!readPaint(c.v, pri, sec) || pri != st.paintPri || sec != st.paintSec) applyPaint(c.v, st.paintPri, st.paintSec);
         }
-        if ((st.flags & vehstate::kSiren) && now - c.since >= 1500) applySiren(c.v);
+        if ((st.flags & vehstate::kSiren) && now - c.since >= 1500 && !c.sirenParts) {
+            applySiren(c.v);
+            c.sirenParts = true;
+        }
         bool wreck = (st.flags2 & vehstate::kWrecked) && g_cfg.vehWreck && !g_wreckBroken;
         if (wreck && !c.wrecked && now - c.since >= 1500) {
             c.wrecked = true;
@@ -734,7 +770,7 @@ void copies(Ped me, uint64_t now) {
         if (c.wrecked) continue;  // a wreck is left as it is
         repairAndBreak(net, c, k->second.st, now);
         lightUp(net, c, k->second.st.flags, now);
-        applyPolish(c, k->second.st, now);
+        applyPolish(c, net, k->second.st, now);
     }
     if (now - g_polishLogAt >= 60000) {
         if (g_polishLogAt && (g_polishApplied || g_polishErrors))
