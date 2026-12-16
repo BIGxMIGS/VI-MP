@@ -34,8 +34,8 @@ constexpr uint8_t kBurnout = 1, kLights = 2, kHighBeams = 4, kSiren = 8, kIndica
 //   bit 5: kRadioKnown (S7: 4-byte u32 radio station index/hash follows flags2)
 //   bit 6: kBodyKnown (D15, D17: two more bytes follow, after the radio if it is there: u8 dirt 0..15, u8 flags3)
 constexpr uint8_t kWrecked = 1, kHorn = 2, kEngineOn = 4, kSirenAudio = 8, kDoorsLocked = 16, kRadioKnown = 32, kBodyKnown = 64;
-// flags3 (with kBodyKnown). bit 0: the convertible roof is down or going down.
-constexpr uint8_t kRoofDown = 1;
+// flags3 (with kBodyKnown). bit 0: the convertible roof is down or going down. bit 1: the vehicle is on fire (D14).
+constexpr uint8_t kRoofDown = 1, kOnFire = 2;
 constexpr uint8_t kDirtSteps = 15;  // dirt is sent in 16 steps: a car gets dirty slowly, so a step is minutes of driving
 
 struct State {
