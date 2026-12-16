@@ -140,7 +140,7 @@ pub fn valid_url(url: &str) -> bool {
     (u.starts_with("https://") || u.starts_with("http://")) && !u.contains(char::is_whitespace) && u.len() > 8
 }
 
-fn curl() -> Command {
+pub(crate) fn curl() -> Command {
     // System32's own, not one that happens to be first in PATH.
     let path = std::env::var_os("SystemRoot")
         .map(|r| std::path::PathBuf::from(r).join("System32").join("curl.exe"))

@@ -37,7 +37,7 @@ fn usage() -> ! {
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
-         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_client_logs, vimp_server_log, vimp_vehicle_keep, vimp_world, vimp_global_blips, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys, vimp_js, vimp_js_node, vimp_csharp, vimp_dotnet, vimp_csharp_host and vimp_resources); resources come from
+         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_allowed_files, vimp_blocked_files, vimp_client_logs, vimp_server_log, vimp_vehicle_keep, vimp_world, vimp_global_blips, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys, vimp_js, vimp_js_node, vimp_csharp, vimp_dotnet, vimp_csharp_host and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to).
@@ -269,6 +269,16 @@ fn config() -> (String, Config, Opts) {
                             Ok(n) if n >= 1 => *slot = n,
                             _ => log(&format!("server.cfg: {key} {v} is not a number of MB: keeping {slot}")),
                         }
+                    }
+                }
+                // vimp_allowed_files / vimp_blocked_files: game files by SHA-256 or name (integrity.rs).
+                for (key, slot) in [("vimp_allowed_files", &mut c.integrity.allowed), ("vimp_blocked_files", &mut c.integrity.blocked)] {
+                    if let Some(v) = cfg.var(key) {
+                        let (rules, bad) = vimp_server::integrity::parse_rules(&v);
+                        if !bad.is_empty() {
+                            log(&format!("server.cfg: {key}: not a SHA-256 or a file name, ignored: {}", bad.join(" ")));
+                        }
+                        *slot = rules;
                     }
                 }
                 // vimp_min_client_version: "server" (default, this server's own version), "off", or a version.
@@ -989,6 +999,16 @@ fn main() {
             log(&m);
         }
     }
+    // Game files (integrity.rs): the releases clients say they are, looked up beside server.cfg or on GitHub.
+    let mut lookups = {
+        let base = opts.cfg_path.as_ref().and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf())).unwrap_or_default();
+        vimp_server::integrity::Lookups::new(&base)
+    };
+    log(&format!(
+        "integrity: players' games report their program files; only VI:MP's own in mods, nothing unsigned from outside the game's folder ({} allowed, {} blocked by server.cfg)",
+        cfg.integrity.allowed.len(),
+        cfg.integrity.blocked.len()
+    ));
     // vimp_client_logs: the players' log files, beside server.cfg unless the path is absolute.
     let mut client_logs = cfg.client_logs.then(|| {
         let base = opts.cfg_path.as_ref().and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf())).unwrap_or_default();
@@ -1243,6 +1263,9 @@ fn main() {
                 pkts_out += 1;
                 bytes_out += b.len() as u64;
             }
+        }
+        for (version, official) in lookups.poll(core.take_integrity_wants()) {
+            core.set_official(&version, official);
         }
         let logs = core.take_client_logs();
         if let Some(w) = client_logs.as_mut() {

@@ -196,6 +196,33 @@ who changed PC: see [SERVER-KEYS.md](SERVER-KEYS.md).
 `rateLimiter_netEventFlood_*`, `rateLimiter_netEventSize_*`). Raise them only if one of your resources really sends
 that much: see [SERVER-API.md](SERVER-API.md#networking-transport-rate-limits--logging).
 
+**Modified games.** The server checks the program files of every player's game: VI:MP's own files must be the
+ones of the release the player has, no other `.asi`, `.dll` or `.exe` may be in the game's mods folder, and no
+unsigned DLL may be loaded into the game from outside its folder. A player who fails is put out with a text that
+names the files, and the server's log has an `integrity:` line for every player. There is nothing to turn on. Two
+lists tune it:
+
+```
+# Files this server takes besides VI:MP's own: SHA-256 hashes (64 hex digits) or file names.
+set vimp_allowed_files "mymenu.asi 3f5a...e1"
+# Files this server never takes, wherever they are loaded from.
+set vimp_blocked_files "trainer.asi"
+```
+
+A name is easy to fake by renaming a file; a hash is not. To let in a build of VI:MP of your own (not a published
+release), allow its three files: `set vimp_allowed_files "vimp.asi ViceHook.dll xinput1_4.dll"`, or better their
+hashes. The server asks GitHub once for each release's `SHA256SUMS.txt`; a server without a way out can have
+that file as `client-hashes/<version>.txt` beside server.cfg. Players on the server's own machine are never put
+out (the log says what would have been refused).
+
+Keep `vimp_min_client_version` at its default (`server`): a game older than this check cannot report its files and
+is let in without it, so a server that lowers the minimum lets players skip the check by joining with an old
+version.
+
+This catches players who drop a trainer into the game or run a changed client without more effort. It cannot
+catch someone who changes the client to lie about its files, so keep the rules that matter on the server: ACE for
+commands, and checks in your resources' server events ([SECURITY.md](SECURITY.md), "Modified clients").
+
 ## 5. Show it in the Public tab
 
 Listing is **off by default**, so a private server never shows up by accident. To turn it on, add to `server.cfg`
