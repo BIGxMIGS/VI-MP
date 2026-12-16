@@ -3048,6 +3048,15 @@ impl Core {
             self.log.push(format!("vehicle {vnet}: {who} says it sits in seat {seat}, held by {holder}: ignored"));
             vnet = 0;
         }
+        // A seat it was not given by a request (which checks the distance) is believed only if the player is within
+        // SEAT_REACH of the vehicle's last pose: a node cannot name a car across the map.
+        if vnet != 0 && !self.entities.get(&vnet).and_then(|e| e.seats.get(&seat)).is_some_and(|h| h.0 == id) {
+            if let Some(false) = self.within_seat_reach(id, vnet) {
+                let who = self.who(id);
+                self.log.push(format!("vehicle {vnet}: {who} says it sits in seat {seat}, but is more than {SEAT_REACH} m away: ignored"));
+                vnet = 0;
+            }
+        }
         let mut news = Vec::new();
         let mut left_driving = Vec::new();
         for (&net, e) in self.entities.iter_mut() {
@@ -3079,6 +3088,13 @@ impl Core {
         }
     }
 
+    /// Whether player `id`'s last pose is within SEAT_REACH of vehicle `net`'s last pose (None: either is unknown).
+    fn within_seat_reach(&self, id: u16, net: u16) -> Option<bool> {
+        let me = self.player_pos(id)?;
+        let vp = self.entities.get(&net).and_then(|e| e.pose).map(|p| p.1.pos)?;
+        Some((me[0] - vp[0]).powi(2) + (me[1] - vp[1]).powi(2) + (me[2] - vp[2]).powi(2) <= SEAT_REACH * SEAT_REACH)
+    }
+
     /// `id` sits at the wheel of `net`: it drives it now, if it takes vehicles and the owner is not an older
     /// client (which keeps its own).
     fn driver_takes(&mut self, net: u16, id: u16) {
@@ -3087,6 +3103,12 @@ impl Core {
             return;
         }
         if self.players.contains_key(&e.owner) && !self.capable(e.owner) {
+            return;
+        }
+        // Never from afar (a seat request or a jack checked it already; a VEHICLE node did not need to).
+        if self.within_seat_reach(id, net) != Some(true) {
+            let who = self.who(id);
+            self.log.push(format!("vehicle {net}: {who} is not within {SEAT_REACH} m of it: it does not take the wheel"));
             return;
         }
         self.hand_over(net, id, blob::OWNER_DRIVER);
