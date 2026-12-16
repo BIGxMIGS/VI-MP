@@ -91,6 +91,7 @@ struct Settings {
     int delayMaxMs = 400;                    // delay_max_ms: the most adaptive_delay goes to
     int delayStallMs = 150;                  // delay_stall_ms: poses read after a pause of ours this long are not lateness
     float teleportM = 8.0f;
+    bool blockSlowmo = true;                 // block_slowmo: no special ability, no slow motion (slowmo.h)
     bool teleportMark = true;                // teleport_mark: our teleports are said (EVENT_TELEPORT), theirs never drawn as a slide
     int errorBlendMs = 200;                  // error_blend_ms: a late pose's step eased out over this (0: followed at once, as before)
     int pedRunOnMs = 150;                    // ped_run_on_ms: a person past its newest pose is carried on this long (250 before)
@@ -1139,6 +1140,7 @@ void loadSettings() {
     g_cfg.delayStallMs = std::max(0, std::atoi(iniString("delay_stall_ms", "150").c_str()));
     g_cfg.teleportM = static_cast<float>(std::atof(iniString("teleport_m", "8").c_str()));
     g_cfg.teleportMark = iniString("teleport_mark", "1") != "0";
+    g_cfg.blockSlowmo = iniString("block_slowmo", "1") != "0";
     g_cfg.errorBlendMs = std::clamp(std::atoi(iniString("error_blend_ms", "200").c_str()), 0, 1000);
     g_cfg.pedRunOnMs = std::clamp(std::atoi(iniString("ped_run_on_ms", "150").c_str()), 0, 250);
     // The test bench (the mirror, the probe, the autotest...) only with dev=1 (or VIMP_DEV=1): an old vimp.ini
@@ -1805,7 +1807,7 @@ struct ServerSyncIni {
     int wantedSync = -1, npcCombatSync = -1, robberySync = -1, alarmSync = -1;
     int reloadSync = -1, drivebySync = -1, vehBikes = -1, vehBoats = -1, vehAircraft = -1;
     int errorBlendMs = -1, pedRunOnMs = -1;
-    int loadoutSync = -1, gadgetSync = -1, pointSync = -1, teleportMark = -1;
+    int loadoutSync = -1, gadgetSync = -1, pointSync = -1, teleportMark = -1, blockSlowmo = -1;
     int vehDamageSync = -1, pedPropsSync = -1, injuredWalkSync = -1, projectileSync = -1, parachuteSync = -1;
     int syncScoreboard = -1;
     int jumpStyle = -1;
@@ -1985,6 +1987,7 @@ void applyServerSync(uint64_t now) {
     serverBool("vimp_gadget_sync", g_cfg.gadgetSync, g_srvIni.gadgetSync);
     serverBool("vimp_point_sync", g_cfg.pointSync, g_srvIni.pointSync);
     serverBool("vimp_teleport_mark", g_cfg.teleportMark, g_srvIni.teleportMark);
+    serverBool("vimp_block_slowmo", g_cfg.blockSlowmo, g_srvIni.blockSlowmo);
     serverBool("vimp_driveby_sync", g_cfg.drivebySync, g_srvIni.drivebySync);
     serverBool("vimp_veh_bikes", g_cfg.vehBikes, g_srvIni.vehBikes);
     serverBool("vimp_veh_boats", g_cfg.vehBoats, g_srvIni.vehBoats);
@@ -7968,6 +7971,7 @@ uint16_t sharedVehicleNet(Vehicle v, bool& shared) {
 #include "paxtest.h"
 #include "carry.h"
 #include "gearsync.h"
+#include "slowmo.h"
 #include "actionprobe.h"
 #include "phone.h"
 #include "console.h"
@@ -8145,6 +8149,7 @@ void tickBody() {
     npcsync::step(me, now);
     carry::step(me, now);
     gearsync::step(me, g_heldItem, now);
+    slowmo::step(me, now);
     actionprobe::step(me, now);
     gamescripts::step(me, now);
     g_carMe = me;  // spawnWorker makes the car
