@@ -416,6 +416,8 @@ A kind's own convar wins over `vimp_sync_hz`.
 | `vimp_motion_hz` | `10` | `1..60` | At most this many changes of motion (jump, climb, getting in) |
 | `vimp_pose_hz_near` | `30` | `0..128` | The player's pose while another player is within `vimp_pose_near_m` and it is on foot (0, or not above `vimp_pose_hz`: no change); not part of `vimp_sync_hz` |
 | `vimp_pose_near_m` | `50` | `10..300` | How near that other player is |
+| `vimp_error_blend_ms` | `200` | `0..1000` | A late pose's step eased out over this (0: followed at once); not part of `vimp_sync_hz` |
+| `vimp_ped_run_on_ms` | `150` | `0..250` | How long a person's copy keeps moving past its newest pose (250 before); not part of `vimp_sync_hz` |
 
 Distance rates (after 0.3.3-beta.3, `vimp_distance_rates`, on by default; not replicated, the server's own): a player is sent
 every pose of what is within 50 m of it, and fewer of what is farther: 20 a second to 150 m, 10 to 300 m, 5 past
@@ -424,8 +426,8 @@ only the players near it get them all. Vehicles are left out (every pose goes) u
 `vimp_distance_rates_vehicles on`. Once a minute the console says how many poses were held back (`rates:`).
 `vimp_distance_rates off`: every pose to everyone who sees the entity, as before.
 
-`vimp_jump_style <0..18>` (replicated, for tests): how each player's game plays the others' jumps, one of the
-client's jump ways (`jump test:` lines in `vimp.log` name them). Empty (the default) leaves each player's own setting.
+`vimp_jump_style <0..20>` (replicated, for tests): how each player's game plays the others' jumps, one of the
+client's jump ways (`jump test:` lines in `vimp.log` name them; 19 and 20 also change how a standing copy is held). Empty (the default) leaves each player's own setting.
 The `jumptest` resource (`server-data/resources/jumptest`) goes through several and measures each.
 
 - Never more than one of each a frame: a game at 60 fps sends 60 even when the server asks 128.

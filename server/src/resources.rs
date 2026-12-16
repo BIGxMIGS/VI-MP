@@ -501,6 +501,9 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     // Near rate: poses a second while another player is near, and how near (client/vimp.cpp g_nearEvery)
     "vimp_pose_hz_near",
     "vimp_pose_near_m",
+    // A late pose's step eased out over this, and how long a person is carried past its newest pose (client/blend.h)
+    "vimp_error_blend_ms",
+    "vimp_ped_run_on_ms",
     // How many times a second each kind of sync data goes (client/syncrates.h)
     "vimp_sync_hz",
     "vimp_npc_rate",
@@ -548,6 +551,10 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     "vimp_alarm_sync",
     // Phase 5 (player & vehicle polish)
     "vimp_reload_sync",
+    "vimp_loadout_sync",
+    "vimp_gadget_sync",
+    "vimp_point_sync",
+    "vimp_teleport_mark",
     "vimp_driveby_sync",
     "vimp_veh_bikes",
     "vimp_veh_boats",

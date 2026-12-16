@@ -1,5 +1,9 @@
 // S5: Pedestrian activity sync (scenarios, phone use, conversations) via NODE_ACTIVITY (14).
-// Behind ped_activity_sync=0 in vimp.ini (off by default).
+// ped_activity_sync (on by default; 0 in vimp.ini or vimp_ped_activity_sync off turns it off).
+// Ours: while our ped is in a scenario a resource started on it (scripts::lastScenarioAsk: this build has no native
+// that names the scenario a ped is in), its hash goes in the node; a scenario the game started itself (a bench it
+// offered) goes as kind 1 with hash 0, which a receiver leaves alone. Theirs: the copy plays it as a stance
+// (animsync.h stanceRemote, stance 5), held while its player stays in it.
 // Included by vimp.cpp inside its anonymous namespace.
 // Log: "activity:" every 60 s with sent/applied/errors counters.
 #pragma once
@@ -28,6 +32,9 @@ struct State {
     std::map<uint16_t, Rec> want;
     std::map<uint16_t, Rec> applied;
     uint64_t stepAt = 0, sumAt = 0;
+    uint32_t askSeen = 0;       // scripts::lastScenarioAsk().seq last looked at
+    uint32_t askedHash = 0;     // the scenario a resource asked of our ped
+    uint64_t askedAt = 0;
     uint32_t txCount = 0, rxCount = 0, applyCount = 0, errCount = 0;
 } g;
 
@@ -84,6 +91,25 @@ inline bool startScenario(Ped ped, uint32_t hash) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
+// The scenario a copy should play: the one its player's last ACTIVITY node names (0: none, or one we cannot play).
+inline uint32_t scenarioFor(uint16_t net) {
+    if (g.broken) return 0;
+    auto it = g.want.find(net);
+    return it != g.want.end() && it->second.kind == ACT_SCENARIO ? it->second.scenario : 0;
+}
+
+// Plays it on a copy (the stance's start). A fault turns this off for the session.
+inline bool start(Ped copy, uint32_t hash) {
+    if (startScenario(copy, hash)) {
+        ++g.applyCount;
+        return true;
+    }
+    g.broken = true;
+    ++g.errCount;
+    logf("activity: off: TASK_START_SCENARIO_IN_PLACE_HASH failed (guarded)");
+    return false;
+}
+
 inline void step(Ped me, uint64_t now) {
     if (!g_cfg.pedActivitySync || g.broken || g_myId < 0) return;
     if (now - g.sumAt >= 60000) {
@@ -101,30 +127,27 @@ inline void step(Ped me, uint64_t now) {
         logf("activity: off: IS_PED_USING_ANY_SCENARIO failed (guarded)");
         return;
     }
+    // A resource asking our ped for a scenario: kept while we are in one (or for 3 s, until the game starts it).
+    scripts::ScenarioAsk ask = scripts::lastScenarioAsk();
+    if (ask.seq != g.askSeen) {
+        g.askSeen = ask.seq;
+        if (ask.ped == me) {
+            g.askedHash = ask.hash;
+            g.askedAt = now;
+        }
+    }
+    if (!usingScen && g.askedHash && now - g.askedAt > 3000) g.askedHash = 0;
     Rec mine;
-    if (usingScen) mine.kind = ACT_SCENARIO;
+    if (usingScen) {
+        mine.kind = ACT_SCENARIO;
+        mine.scenario = g.askedHash;
+    }
     uint16_t myNet = static_cast<uint16_t>(g_myId);
     if (g.sent[myNet] != mine) {
         g.sent[myNet] = mine;
         pushNode(myNet, NODE_ACTIVITY, encode(mine));
         ++g.txCount;
-    }
-    // Apply received activities on remote ped copies.
-    for (auto& [net, rm] : g_remotes) {
-        if (!rm.spawned || !rm.ped.valid() || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) continue;
-        auto it = g.want.find(net);
-        if (it == g.want.end()) continue;
-        if (g.applied[net] == it->second) continue;
-        g.applied[net] = it->second;
-        if (it->second.kind == ACT_SCENARIO && it->second.scenario != 0) {
-            if (!startScenario(rm.ped, it->second.scenario)) {
-                g.broken = true;
-                ++g.errCount;
-                logf("activity: off: TASK_START_SCENARIO_IN_PLACE_HASH failed (guarded)");
-                return;
-            }
-            ++g.applyCount;
-        }
+        if (mine.scenario) logf("activity: ours: scenario 0x%08X", mine.scenario);
     }
 }
 

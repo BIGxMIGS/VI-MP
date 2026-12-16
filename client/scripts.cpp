@@ -921,8 +921,17 @@ bool setsWorld(const char* name) {
     return false;
 }
 
+// TASK_START_SCENARIO_IN_PLACE_HASH and TASK_START_SCENARIO_AT_POSITION: both take the ped, then the scenario's hash.
+constexpr uint64_t kScenarioInPlaceHash = 0xEDD6EAB0ADB4ABC9ull, kScenarioAtPosition = 0xCB50C32EB2E09E03ull;
+ScenarioAsk g_scenarioAsk;
+
 int callTyped(lua_State* L, const NativeDef* d, int first) {
     if (setsWorld(d->name)) g_worldTouchedAt.store(GetTickCount64(), std::memory_order_relaxed);
+    if ((d->id == kScenarioInPlaceHash || d->id == kScenarioAtPosition) && lua_isinteger(L, first)) {
+        g_scenarioAsk.ped = entityOf(lua_tointeger(L, first));
+        g_scenarioAsk.hash = static_cast<uint32_t>(argHash(L, first + 1));
+        ++g_scenarioAsk.seq;
+    }
     // Nothing here raises a Lua error before the results: it would jump over `strs`.
     struct Slot {
         alignas(16) uint8_t bytes[32];
@@ -1808,6 +1817,31 @@ int h_entity_model(lua_State* L) {
     lua_pushinteger(L, r ? static_cast<lua_Integer>(r[0]) : 0);
     return 1;
 }
+// The joaat of the name of an entity's model (e.g. joaat("dinghy")), or nil if it cannot be read.
+int h_entity_model_name_hash(lua_State* L) {
+    Entity e = entityOf(luaL_checkinteger(L, 1));
+    uint32_t h = (e.valid() && g_env.modelNameHash) ? g_env.modelNameHash(e) : 0;
+    if (h) lua_pushinteger(L, static_cast<int32_t>(h));  // signed, as GetHashKey gives it
+    else lua_pushnil(L);
+    return 1;
+}
+// The vehicle models loaded now: an array of { key = <64-bit key>, nameHash = <joaat>, count = <vehicles> }.
+int h_loaded_vehicle_models(lua_State* L) {
+    lua_newtable(L);
+    if (!g_env.loadedVehicleModels) return 1;
+    lua_Integer i = 0;
+    for (auto& m : g_env.loadedVehicleModels()) {
+        lua_createtable(L, 0, 3);
+        lua_pushinteger(L, static_cast<lua_Integer>(m.key));
+        lua_setfield(L, -2, "key");
+        lua_pushinteger(L, static_cast<int32_t>(m.nameHash));  // signed, as GetHashKey gives it
+        lua_setfield(L, -2, "nameHash");
+        lua_pushinteger(L, m.count);
+        lua_setfield(L, -2, "count");
+        lua_rawseti(L, -2, ++i);
+    }
+    return 1;
+}
 // GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD from (x, y, z): the ground's height under it, or nil.
 int h_ground_z(lua_State* L) {
     float z = 0;
@@ -1983,7 +2017,8 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"set_outfit_piece", h_set_outfit_piece},
         {"replace_outfit_item", h_replace_outfit_item},
         {"nui_has_page", h_nui_has_page}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"set_player_outfit", h_set_player_outfit}, {"get_player_outfit", h_get_player_outfit}, {"spawn_result", h_spawn_result},
-        {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model},
+        {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model}, {"entity_model_name_hash", h_entity_model_name_hash},
+        {"loaded_vehicle_models", h_loaded_vehicle_models},
         {"set_player_model", h_set_player_model}, {"player_model_state", h_player_model_state}, {"rt_ref", h_rt_ref},
     };
     lua_newtable(L);
@@ -2563,6 +2598,8 @@ uint64_t worldTouchedAgoMs() {
     uint64_t at = g_worldTouchedAt.load(std::memory_order_relaxed);
     return at ? GetTickCount64() - at : UINT64_MAX;
 }
+
+ScenarioAsk lastScenarioAsk() { return g_scenarioAsk; }
 
 bool joinBusy() {
     if (!g_enabled) return false;

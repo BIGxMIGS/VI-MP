@@ -214,6 +214,8 @@ pub const EVENT_EXPLOSION: u8 = 7;
 pub const EVENT_RELOAD: u8 = 8;
 /// S30: Thrown grenade / projectile event: u32 weapon_hash, f32 x, y, z, f32 vx, vy, vz.
 pub const EVENT_PROJECTILE: u8 = 9;
+/// A player was put somewhere else (a script, a respawn, a loading screen): f32 x, y, z, where (client/blend.h).
+pub const EVENT_TELEPORT: u8 = 10;
 
 // MOTION node: one exclusive state (the pose flags stay as they were).
 pub const MOTION_IDLE: u8 = 0;
@@ -234,6 +236,8 @@ pub const MOTION_PARACHUTE: u8 = 12;
 pub const MB_DUCK: u8 = 1;
 pub const MB_ENTERING: u8 = 2;
 pub const MB_INJURED: u8 = 4;
+/// MOTION bit, with MOTION_PARACHUTE: the chute is open (without it, free fall).
+pub const MB_CHUTE_OPEN: u8 = 8;
 
 // Pose flags: bits 0-1 the gait (0 still, 1 walk, 2 run, 3 sprint), then states.
 pub const GAIT_MASK: u8 = 3;

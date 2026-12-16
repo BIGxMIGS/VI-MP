@@ -434,6 +434,13 @@
     return true;
   };
 
+  // A server's name over its banner: long names get a smaller size (and at most two lines, see .photo h2),
+  // so they never cover the whole picture. The full name stays on hover.
+  function titleFit(name) {
+    const n = String(name || '').length;
+    return n > 44 ? 'fit-3' : n > 30 ? 'fit-2' : n > 18 ? 'fit-1' : '';
+  }
+
   function drawDetail() {
     const s = st.servers.find((x) => x.id === st.sel);
     const d = $('#detail');
@@ -452,7 +459,7 @@
       send({ cmd: 'banner', addr: s.addr });
     }
     d.innerHTML = `
-      <div class="photo" style="${s.photo ? `background-image:url('${esc(s.photo)}')` : ''}"><div class="over"><div class="mode dmode"><i class="mdot ${m[1]}"></i>${esc([m[0], s.language].filter(Boolean).join(' · '))}${s.official ? `<span class="tag official">${esc(t('tag.official'))}</span>` : ''}</div><div class="title">${s.icon ? icon(s) : ''}<h2>${esc(s.name)}</h2></div></div></div>
+      <div class="photo" style="${s.photo ? `background-image:url('${esc(s.photo)}')` : ''}"><div class="over"><div class="mode dmode"><i class="mdot ${m[1]}"></i>${esc([m[0], s.language].filter(Boolean).join(' · '))}${s.official ? `<span class="tag official">${esc(t('tag.official'))}</span>` : ''}</div><div class="title">${s.icon ? icon(s) : ''}<h2 class="${titleFit(s.name)}" title="${esc(s.name)}">${esc(s.name)}</h2></div></div></div>
       <div class="stripe"><i></i><i></i><i></i></div>
       <div class="body-pane">
         <div class="stats">
@@ -463,7 +470,7 @@
         <p>${esc(s.description || t(alive(s) ? 'detail.nodesc' : 'detail.noanswer'))}</p>
         ${s.otherVersion && s.version ? serverVersion(s) : ''}
         ${res.length ? `<div><h3 class="${res.length > 5 ? 'res-h' : ''}" ${res.length > 5 ? 'data-resall' : ''}>${esc(t('detail.resources'))} <em>${res.length}</em></h3>${fiveResources(res)}</div>` : ''}
-        ${shown.length ? `<div><h3>${esc(t('detail.playing'))}</h3><div class="who">${shown.map((p) => `<div>${esc(p.name)}${p.ping > 0 ? ` <span>${p.ping} ${esc(t('unit.ms'))}</span>` : ''}</div>`).join('')}${more > 0 ? `<div>${esc(tn('detail.more', more))}</div>` : ''}</div></div>` : ''}
+        ${shown.length ? `<div><h3>${esc(t('detail.playing'))}</h3><div class="who">${shown.map((p) => `<div><b title="${esc(p.name)}">${esc(p.name)}</b>${p.ping > 0 ? ` <span>${p.ping} ${esc(t('unit.ms'))}</span>` : ''}</div>`).join('')}${more > 0 ? `<div>${esc(tn('detail.more', more))}</div>` : ''}</div></div>` : ''}
       </div>
       <div class="enter">
         ${s.locked && can ? `<label class="field pw"><input id="join-pw" type="password" placeholder="${esc(t('detail.password'))}" spellcheck="false"></label>` : ''}
@@ -477,7 +484,7 @@
   // ---- settings ----
   // Functions, not lists: their labels follow the language.
   const OPTS = () => ({
-    runtime: [['', t('opt.runtime.auto')], ['larp', t('opt.runtime.larp')], ['victory', t('opt.runtime.victory')], ['darner', 'Darner'], ['custom', t('opt.runtime.custom')]],
+    runtime: [['', t('opt.runtime.auto')], ['larp', t('opt.runtime.larp')], ['victory', t('opt.runtime.victory')], ['bogdy', t('opt.runtime.bogdy')], ['darner', 'Darner'], ['custom', t('opt.runtime.custom')]],
     base_save: [['off', t('opt.base_save.off')], ['on', t('opt.base_save.on')]],
     auto_update: [['auto', t('opt.update.auto')], ['notify', t('opt.update.notify')], ['off', t('opt.update.off')]],
     update_channel: [['stable', t('opt.channel.stable')], ['beta', t('opt.channel.beta')]],
@@ -1000,6 +1007,7 @@
   const BUILDS = () => [
     ['larp', 'larp', t('su.build.larp'), 'bin\\larp.exe · vodka.exe · minixs.exe · ' + t('su.build.anyfork')],
     ['victory', 'VIctory', t('su.build.victory'), 'victory.exe'],
+    ['bogdy', 'VIctory Bogdy', t('su.build.bogdy'), 'victory-amd.exe · bogdy.exe'],
     ['darner', 'Darner', t('su.build.darner'), 'bin\\darner.exe'],
     ['', t('su.build.unsure.name'), t('su.build.unsure'), t('su.build.any')],
   ];
@@ -1078,7 +1086,7 @@
         <div class="su-found">${f == null ? `<h3>${esc(t('su.scan'))}</h3>`
           : f.length ? `<h3>${esc(t('su.scan.found'))}</h3>${f.map((x, i) => `<div class="su-hit"><div><b>${esc(x.label)}</b><small>${esc(x.root)}</small></div><div class="btn2" data-su-use="${i}">${esc(t('su.scan.use'))}</div></div>`).join('')}` : ''}</div>`;
     }
-    if (s.step === 1) return `${head(s.runtime ? th('su.q2', { build: buildName(s.runtime) }) : esc(t('su.q2.any')), t(`su.folder.${['larp', 'victory', 'darner'].includes(s.runtime) ? s.runtime : 'unsure'}`))}
+    if (s.step === 1) return `${head(s.runtime ? th('su.q2', { build: buildName(s.runtime) }) : esc(t('su.q2.any')), t(`su.folder.${['larp', 'victory', 'bogdy', 'darner'].includes(s.runtime) ? s.runtime : 'unsure'}`))}
       ${suField('larp', 'C:\\Games\\larp', true)}<div id="su-live">${suLive()}</div>`;
     if (s.step === 2) return `${head(esc(t('su.q3')), t('su.q3.lead'))}
       ${suField('game', (c.game || {}).auto ? t('su.game.auto') : 'D:\\GTA VI\\game_scarlett_master.exe', true)}<div id="su-live">${suLive()}</div>`;
@@ -1334,7 +1342,7 @@
     const photo = st.join.photo ? `background-image:url('${esc(st.join.photo)}')` : '';
     el.innerHTML = `<div class="join-backdrop" aria-hidden="true"></div>
       <aside class="detail join-panel">
-      <div class="photo" style="${photo}"><div class="over"><div class="mode">${esc(modeLine)}</div><h2>${esc(name)}</h2></div></div>
+      <div class="photo" style="${photo}"><div class="over"><div class="mode">${esc(modeLine)}</div><h2 class="${titleFit(name)}" title="${esc(name)}">${esc(name)}</h2></div></div>
       <div class="stripe"><i></i><i></i><i></i></div>
       <div class="body-pane">
         <div class="stats">

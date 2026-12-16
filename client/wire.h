@@ -32,6 +32,8 @@ enum : uint8_t { ITEM_ENTITY = 1, ITEM_GONE = 2, ITEM_NODE = 3, ITEM_EVENT = 4, 
 enum : uint8_t { ENTITY_PLAYER = 1, ENTITY_VEHICLE = 2, ENTITY_PED = 3 };
 enum : uint8_t { NODE_IDENTITY = 1, NODE_APPEARANCE = 2, NODE_WEAPON = 3, NODE_VEHICLE = 4, NODE_HEALTH = 5 };
 enum : uint8_t { EVENT_JUMP = 1, EVENT_ENTER_VEHICLE = 2, EVENT_LEAVE_VEHICLE = 3, EVENT_SHOOT = 4 };
+// EVENT_TELEPORT (10): f32 x, y, z, where its player was put (blend.h; teleport_mark).
+constexpr uint8_t EVENT_TELEPORT = 10;
 constexpr size_t kMaxData = 200;
 constexpr float kSpinMax = 32.767f;
 

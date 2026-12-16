@@ -35,6 +35,17 @@ struct Env {
     // refused. Its result: 0 still being made, 1 made (in `out`), -1 the game would not make it.
     int (*askVehicle)(uint64_t model, float x, float y, float z, float heading) = nullptr;
     int (*vehicleResult)(int ticket, Entity* out) = nullptr;
+    // GetEntityModelNameHash: the joaat of the name of an entity's model (the game keeps it beside the 64-bit key,
+    // model info +0x68), e.g. joaat("dinghy"); 0 if the entity does not resolve. Read-only, every read guarded.
+    uint32_t (*modelNameHash)(Entity e) = nullptr;
+    // GetLoadedVehicleModels: the vehicle models in the game's vehicle pool now, each once: 64-bit key, name joaat
+    // and how many vehicles use it. Read-only, every read guarded.
+    struct LoadedModel {
+        uint64_t key;
+        uint32_t nameHash;
+        int count;
+    };
+    std::vector<LoadedModel> (*loadedVehicleModels)() = nullptr;
     // GiveWeaponToPed: puts a weapon item with `ammo` rounds into the inventory of the player's own ped. 1 asked of
     // the game, 0 the game refused, -1 no such weapon in this game, -2 not our ped or weapon_give is off.
     int (*giveWeapon)(Entity ped, uint32_t item, uint32_t ammo) = nullptr;
@@ -125,5 +136,13 @@ bool joinBusy();
 // How long ago (ms) a resource script last set the game's clock or weather (SetClockTime, PauseClock,
 // SetWeatherType, ...); UINT64_MAX if none did. The server's clock (worldsync.h) waits while one does.
 uint64_t worldTouchedAgoMs();
+// The last scenario a resource asked a ped for (TaskStartScenarioInPlaceHash, TaskStartScenarioAtPosition): the ped,
+// the scenario's hash and a count that grows with every ask (0: none yet). ped_activity_sync sends it for ours.
+struct ScenarioAsk {
+    Entity ped;
+    uint32_t hash = 0;
+    uint32_t seq = 0;
+};
+ScenarioAsk lastScenarioAsk();
 
 }  // namespace scripts
