@@ -63,7 +63,7 @@ and `ui_scale`.
 | `chat` | The text chat; the server relays chat lines. Without it only commands get through (the F8 console sends them) | Says who joins, who leaves and who dies ("Ana killed Beto", "Ana ran over Beto", "Beto died") |
 | `playerlist` | The player list (`players_key`, F3) | nothing: a manifest only |
 | `playernames` | Name tags over the other players | nothing: a manifest only |
-| `playerblips` | A blip on every other player in range (`vimp_range`, 300 m by default), minimap and map; when `vimp_global_blips` is on, coordinate blips for all live players | nothing: a manifest only |
+| `playerblips` | A blip on every other player in range (`vimp_range`, 300 m by default), minimap and map; with `Config.Global = true`, blips for all live players on the whole map | `config.lua` (`Config.Global`), `server.lua` hands it to VI:MP (`VimpSetGlobalBlips`) |
 | `voice` | Voice chat ([VOICE.md](VOICE.md)): proximity voice and its HUD. VI:MP only carries voice; without a voice resource (this one, pma-voice...) no microphone opens | Sets the distance (`voice_range`) through the Mumble natives and draws the HUD |
 | `pvp` | The commands `/passive`, `/pvp` and `/team` (the rule itself is `vimp_pvp`) | Registers them and hands them to the server (`VimpPvpCommand`) |
 
@@ -74,7 +74,8 @@ default one by being named `chat` or saying `provide 'chat'` (the native chat wi
 `setr vimp_ui_chat off` to hide the native one and draw yours). A resource with another name that draws its own
 tags or blips needs nothing: leave `playernames` or `playerblips` out.
 
-`vimp_global_blips` is off by default. When enabled in `server.cfg`, clients that support the feature receive fresh
+`Config.Global` in `resources/playerblips/config.lua` is `false` by default (it was the `vimp_global_blips` convar
+before `VimpSetGlobalBlips`; the server now ignores that convar and says so). When `true`, clients that support the feature receive fresh
 positions for every live player once a second, even outside `vimp_range`; nearby copies keep their ordinary attached
 blips instead of getting a duplicate coordinate marker. This discloses every player's position to every participating
 client, so enable it only when that is appropriate for the server.

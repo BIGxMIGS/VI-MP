@@ -92,7 +92,7 @@ communication is not covered.
 ## Phase 7 — Global Player Map Blips (S35)
 
 Keep the feature off unless the server intentionally shares every live player's position with every participating
-client. With two players and `ensure playerblips`, set `vimp_global_blips on`; put the players farther apart than
+client. With two players and `ensure playerblips`, set `Config.Global = true` in `resources/playerblips/config.lua` and `restart playerblips`; put the players farther apart than
 `vimp_range` and verify each sees a coordinate blip for the other. Walk into and back out of range and verify the
 marker changes between the coordinate blip and the nearby-copy blip without duplication. Kill/respawn, disconnect,
 and stop/restart `playerblips`; verify dead, stale, departed, and disabled-resource markers disappear. Check
