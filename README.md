@@ -32,7 +32,8 @@ events, exports, state bags), so moving a FiveM server over takes as little work
 
 ```text
   [x] Other players walk, drive, aim and shoot in your game; shared NPCs near each player
-  [x] Name tags, player list (F3), text chat (Enter), voice chat (hold N, or an open microphone)
+  [x] Name tags, player list (F3), text chat (Enter), voice chat (hold N, or an open microphone): each on
+      while the server runs its resource (chat, playerlist, playernames, voice...)
   [x] Cars: drive, get in as a passenger (G), cars made by resources; PvP rules, dropped weapons
   [x] Lua, JavaScript and C# resources, FiveM-style server.cfg, ACE permissions, kick and ban
   [x] A launcher with public, saved and local servers, Host server, and self-update (Stable / Beta)

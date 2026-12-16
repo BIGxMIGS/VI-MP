@@ -186,8 +186,6 @@ native_tags=0
 players_key=F3
 ; Everything bigger or smaller (0.5 to 3).
 ui_scale=1
-; Experimental client resource drawing API (DrawVimpText / MeasureVimpText / DrawVimpRect); restart to apply.
-resource_drawing=0
 ; The settings menu (a letter or F1-F24). It and the launcher's Settings write the keys above and below here,
 ; and a running game applies a change to this file within a second. Tab (or Page Up/Down, or the pad's shoulder
 ; buttons) in the menu shows its DEBUG · TESTS page: the sync, combat, weapon, vehicle, outfit and connection keys
@@ -619,25 +617,19 @@ copy_health_floor=100
 personal_pages=1
 theme=
 
-; Voice chat (docs/VOICE.md). voice=0 turns it off. voice_key: push to talk (a letter, F1..F12,
+; Voice (docs/VOICE.md): the microphone opens only on a server whose resources use voice (voice, pma-voice...). voice=0 turns it off for you, on every server. voice_key: push to talk (a letter, F1..F12,
 ; CAPSLOCK, LALT or a virtual-key number). voice_mode=open talks whenever the microphone is louder
-; than voice_vad (0..1). voice_range: metres you are heard at, until a resource (pma-voice) says.
+; than voice_vad (0..1).
 voice=1
 voice_key=N
 voice_mode=ptt
 voice_vad=0.02
-voice_range=15
 voice_volume=1
 mic_gain=1
 ; The microphone and the speakers: Windows endpoint ids, empty for Windows' default. Pick them in the F2 menu
-; or the launcher's Settings rather than by hand. voice_hud=0 hides the voice chip (bottom right).
+; or the launcher's Settings rather than by hand.
 voice_input_device=
 voice_output_device=
-voice_hud=1
-; voice_hud_style: icon (default): a loudspeaker in the bottom right corner, lit while you talk, with the others
-; talking beside it; chip: the old chip with the push-to-talk key and the talkers above it (it sat under a
-; speedometer). [voice: the corner]
-voice_hud_style=icon
 
 ; ---- Developer tools (need dev=1, or VIMP_DEV=1) ----
 ; Without dev=1 every key below is ignored (vimp.log names what it skipped). Leave dev=0 for a normal game.

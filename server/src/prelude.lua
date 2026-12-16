@@ -634,6 +634,9 @@ if not IS_SERVER then
 		return host.voice_talking and host.voice_talking(GetPlayerServerId(p)) or false
 	end
 	NetworkIsPlayerTalking = MumbleIsPlayerTalking
+	-- VI:MP extension: our own voice for a voice HUD (talking, mode, key, micLevel, heardBy, ackAgo, muted,
+	-- serverMuted, monitor), or nil while voice does not run (no resource uses it, or the player turned it off).
+	function GetVimpVoiceState() return host.voice_state and host.voice_state() or nil end
 
 	-- GTA VI has no IS_PAUSE_MENU_ACTIVE: the client tells it from the game asking to pause (Escape's menu).
 	function IsPauseMenuActive() return host.pause_menu and host.pause_menu() or false end
