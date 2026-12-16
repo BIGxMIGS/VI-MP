@@ -414,6 +414,12 @@ void jumpWay15(uint16_t id, Remote& rm) {
 // climb_sync; stance_sync=1 all three).
 // The state they act on is the one the copy's timeline has reached (motion_timeline, motionStep): the copy goes down,
 // ducks or climbs where its player did, not where it is drawn when the node comes.
+// duck_moving=motion: the crouched motion states (the joaat of V's names) and which pair crouches a copy in this build:
+// 0 MotionState_Crouch_*, 1 MotionState_Stealth_*, 2 neither (TASK_DUCK while still). Learned once a session.
+constexpr uint32_t kCrouchIdle = 0x43FB099Eu, kCrouchWalk = 0x08C31A98u, kStealthIdle = 0x422D7A25u, kStealthWalk = 0x042AB6A2u;
+int g_crouchWay = 0;
+bool g_crouchChecked = false;
+
 bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
     if (!rm.haveMotionShown || id == kMirrorId) return false;
     uint8_t m = rm.motionShown.motion;
@@ -535,10 +541,59 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         return true;
     }
     rm.prevMotion = m;
+    // duck_moving=motion (default): a crouched player's copy is given the game's crouched motion state
+    // (FORCE_PED_MOTION_STATE, the hashes of V's names, as MotionState_Walk already answers for the jump): crouched idle
+    // still, crouched walk moving, so it crouches standing and walking and keeps its walk orders (no TASK_DUCK, no
+    // slide). Given again when it starts or stops moving and every 1.5 s; the normal idle or walk once it stands up.
+    // Which states crouch a copy in this build is told by its head, 700 ms after the first: MotionState_Crouch_* first,
+    // then MotionState_Stealth_*; if neither lowers it, TASK_DUCK while still, as before ("duck:" in the log).
+    if (g_cfg.duckSync && g_cfg.duckMoving == 2 && g_crouchWay < 2) {
+        if (rm.stance == 2) {  // the old way had it (a stance before the check gave up on it)
+            clearTo(0, "stands up (crouched motion from here)");
+        }
+        bool want = ducking && m <= anim::M_WALK && speed < 3.0f;
+        bool moving = speed >= 0.3f;
+        uint32_t st = 0;
+        if (want) st = g_crouchWay == 0 ? (moving ? kCrouchWalk : kCrouchIdle) : (moving ? kStealthWalk : kStealthIdle);
+        if (st != rm.crouchState || (st && now - rm.crouchAt >= 1500)) {
+            if (!pedOrdersOk(rm.ped)) return false;
+            if (st && !rm.crouchState) {
+                rm.crouchHeadBefore = 0;
+                guardedHeadOffset(rm.ped, rm.crouchHeadBefore);
+                rm.crouchCheckAt = g_crouchChecked ? 0 : now + 700;
+                logf("duck: player %u (%s) crouches: %s", id, rm.name.c_str(), g_crouchWay == 0 ? "MotionState_Crouch" : "MotionState_Stealth");
+            }
+            uint32_t give = st ? st : (moving ? 0xD827C3DBu : 0x9072A713u);  // up again: MotionState_Walk / _Idle
+            if (st || rm.crouchState) {
+                bb(id, st ? "crouch-motion" : "crouch-end");
+                vh::invoke<BOOL>(0xB0A8F2350D769A2Full, rm.ped, give, FALSE, 0, FALSE);  // FORCE_PED_MOTION_STATE
+            }
+            if (!st && rm.crouchState) logf("duck: player %u (%s) stands up", id, rm.name.c_str());
+            rm.crouchState = st;
+            rm.crouchAt = now;
+        }
+        if (rm.crouchCheckAt && now >= rm.crouchCheckAt) {
+            rm.crouchCheckAt = 0;
+            float after = 0;
+            if (rm.crouchHeadBefore > 0 && guardedHeadOffset(rm.ped, after)) {
+                bool low = rm.crouchHeadBefore - after >= 0.2f;
+                logf("duck: player %u (%s): %s %s its copy's head (%.2f m over it before, %.2f after)%s", id, rm.name.c_str(),
+                     g_crouchWay == 0 ? "MotionState_Crouch" : "MotionState_Stealth", low ? "lowered" : "did NOT lower",
+                     rm.crouchHeadBefore, after,
+                     low ? "" : g_crouchWay == 0 ? ": MotionState_Stealth next" : ": TASK_DUCK while still from here");
+                if (low) g_crouchChecked = true;
+                else {
+                    ++g_crouchWay;
+                    rm.crouchState = 0;  // given again at once with the next way
+                }
+            }
+        }
+        return false;
+    }
     // Ducking while still: TASK_DUCK 2.6 s, renewed every 2 s; cleared when it stands up or moves.
     // duck_moving=slide: crouched and moving too, the copy stays ducked and is slid along its pose (this build names no
     // native for a crouched walk). Default: only while still, as before.
-    bool duckStill = ducking && m <= anim::M_WALK && (speed < 0.3f || (g_cfg.duckMoving && speed < 3.0f));
+    bool duckStill = ducking && m <= anim::M_WALK && (speed < 0.3f || (g_cfg.duckMoving == 1 && speed < 3.0f));
     if (rm.stance == 2) {
         if (!duckStill) {
             if (pedOrdersOk(rm.ped)) {
@@ -563,7 +618,7 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
                          rm.name.c_str(), rm.duckHeadBefore - after >= 0.2f ? "lowered" : "did NOT lower", rm.duckHeadBefore, after);
             }
         }
-        if (g_cfg.duckMoving && speed >= 0.3f) {
+        if (g_cfg.duckMoving == 1 && speed >= 0.3f) {
             ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
             ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
         }

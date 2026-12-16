@@ -246,7 +246,7 @@ struct Settings {
     bool crouchProbe = true;                 // crouch_probe: config flags that change on foot go to the log (nothing changed)
     float duckHeight = 0.70f;                // duck_height: duck_detect=height, crouched below this height above the ground
     bool meleeSync = true;                   // melee_sync: a remote's punches are played (TASK_COMBAT_PED: real AI); 0 off
-    bool duckMoving = false;                 // duck_moving=slide: a crouched copy stays ducked moving too, slid along
+    int duckMoving = 2;                      // duck_moving: 2 motion (default: crouched motion states, animsync.h), 1 slide, 0 off
     bool copyHitGuard = true;
     bool meleeAtUs = false;
     bool meleeNpc = true;                    // melee_npc=0: a fight with a shared person is sent with no target, as before
@@ -983,7 +983,12 @@ void loadSettings() {
         bool all = iniString("stance_sync", "0") == "1";
         g_cfg.downSync = iniString("down_sync", all ? "1" : "0") == "1";
         g_cfg.duckSync = iniString("duck_sync", "1") == "1";
-        g_cfg.duckMoving = iniString("duck_moving", "0") == "slide";  // on by default now (a crouched sender's copy ducks)
+        {
+            // "0" was what vimp.ini.example wrote before 0.3.3-beta.11 (off then meant only no slide): it now means the
+            // default too. duck_moving=off turns the crouched walk off.
+            std::string dm = iniString("duck_moving", "motion");
+            g_cfg.duckMoving = dm == "slide" || dm == "1" ? 1 : dm == "off" ? 0 : 2;
+        }
         (void)all;
         g_cfg.climbSync = iniString("climb_sync", "1") == "1";  // on by default after 0.3.3-beta.7
     }
@@ -1525,6 +1530,10 @@ struct Remote {
     uint8_t chute = 0;                 // stance 4: 1 free fall, 2 chute open
     uint32_t scenario = 0;             // stance 5: the scenario it plays
     uint64_t stanceAt = 0, fallSince = 0, duckRenew = 0;
+    // duck_moving=motion: the crouched motion state given to the copy (0 none, else its hash), when, and the head check
+    uint32_t crouchState = 0;
+    uint64_t crouchAt = 0, crouchCheckAt = 0;
+    float crouchHeadBefore = 0;
     float duckHeadBefore = 0;  // the copy's head over it just before TASK_DUCK (0: not measured)
     uint64_t duckCheckAt = 0;  // when to see whether TASK_DUCK lowered it (0: done)
     uint8_t prevMotion = 0;
