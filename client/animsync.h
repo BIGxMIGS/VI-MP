@@ -380,6 +380,18 @@ bool guardedLadderTask(Ped p, const float at[3]) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
+// Under water: IS_PED_SWIMMING_UNDER_WATER is the ped's submerged level being 1.0 (read from the exe: game+0x2144910
+// compares the level at +0x44 with 1.0), so wholly under, not wading or swimming at the surface.
+bool guardedUnderWater(Ped p, bool& out) {
+    __try {
+        out = PED::IS_PED_SWIMMING_UNDER_WATER(p) != 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// The diving motion states, the joaat of V's names. The game's motion code compares them beside MotionState_Crouch_*
+// and MotionState_Walk (game+0x9C4330, +0x9C4AA0), which FORCE_PED_MOTION_STATE already gives copies.
+constexpr uint32_t kDiveIdle = 0x4848CDEDu, kDiveSwim = 0x916E828Cu, kTreadWater = 0xD1BF11C7u;
+
 uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
     g_jump.vz = g_cfg.jumpVz;
     bool inVeh = (flags & F_VEHICLE) != 0;
@@ -431,6 +443,17 @@ uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
         static bool was = false;
         if (on != was) logf("motion: ours %s", on ? "on a ladder" : "off the ladder");
         was = on;
+    }
+    {
+        static bool broken = false, was = false;
+        bool under = false;
+        if (!inVeh && (flags & F_SWIM) && !broken && !guardedUnderWater(me, under)) {
+            broken = true;
+            logf("dive: IS_PED_SWIMMING_UNDER_WATER failed (guarded): dives not sent");
+        }
+        if (under) m.bits |= anim::MB_UNDER;
+        if (under != was) logf("motion: ours %s", under ? "under water" : "out from under water");
+        was = under;
     }
     if (polishsync::isInjured()) m.bits |= anim::MB_INJURED;
     if (!inVeh) {
@@ -628,6 +651,64 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         }
         rm.ladderTook = -1;
         clearTo(6, "gets on a ladder: placed there, TASK_CLIMB_LADDER");
+        return true;
+    }
+    // Diving (after 0.3.4): its player is wholly under water (MB_UNDER with the swim motion). Left to its
+    // swim orders the copy stays at the surface. Instead its tasks are cleared and it is given the game's diving motion
+    // state (FORCE_PED_MOTION_STATE: MotionState_Diving_Swim moving, _Idle still), again when it starts or stops moving
+    // and every 1.5 s, and it is put at its pose, depth and all, every frame with its player's velocity. 700 ms on, the
+    // log says whether the copy is under water itself. Back at the surface: MotionState_Swimming_TreadWater and its
+    // swim orders again. "dive:" lines.
+    bool diving = m == anim::M_SWIM && (rm.motionShown.bits & anim::MB_UNDER) != 0;
+    if (rm.stance == 7) {
+        if (diving) {
+            bool moving = speed >= 0.3f || std::fabs(p.vel[2]) >= 0.3f;
+            uint32_t st = moving ? kDiveSwim : kDiveIdle;
+            if ((st != rm.diveState || now - rm.diveAt >= 1500) && pedOrdersOk(rm.ped)) {
+                vh::invoke<BOOL>(0xB0A8F2350D769A2Full, rm.ped, st, FALSE, 0, FALSE);  // FORCE_PED_MOTION_STATE
+                rm.diveState = st;
+                rm.diveAt = now;
+            }
+            if (rm.diveCheckAt && now >= rm.diveCheckAt) {
+                rm.diveCheckAt = 0;
+                bool under = false;
+                bool read = guardedUnderWater(rm.ped, under);
+                float z = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE).z;
+                static int lines = 0;
+                if (lines < 30) {
+                    ++lines;
+                    logf("dive: player %u (%s): its copy %s (copy at z %.2f, its pose %.2f)%s", id, rm.name.c_str(),
+                         !read ? "could not be read (guarded)" : under ? "is under water, diving" : "is NOT under water 700 ms on",
+                         z, p.pos[2], lines == 30 ? " (last dive line)" : "");
+                }
+            }
+            ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+            ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
+            ENTITY::SET_ENTITY_VELOCITY(rm.ped, vec(p.vel[0], p.vel[1], p.vel[2]));
+            return true;
+        }
+        bool swimming = m == anim::M_SWIM;
+        if (swimming && pedOrdersOk(rm.ped)) {
+            bb(id, "dive-end");
+            vh::invoke<BOOL>(0xB0A8F2350D769A2Full, rm.ped, kTreadWater, FALSE, 0, FALSE);  // FORCE_PED_MOTION_STATE
+        }
+        rm.diveState = 0;
+        rm.diveCheckAt = 0;
+        clearTo(0, swimming ? "surfaces: MotionState_Swimming_TreadWater" : "out of the water");
+        return false;
+    }
+    if (diving && rm.stance == 0) {
+        if (!pedOrdersOk(rm.ped)) return false;
+        bb(id, "dive");
+        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+        ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
+        TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+        bool moving = speed >= 0.3f || std::fabs(p.vel[2]) >= 0.3f;
+        rm.diveState = moving ? kDiveSwim : kDiveIdle;
+        vh::invoke<BOOL>(0xB0A8F2350D769A2Full, rm.ped, rm.diveState, FALSE, 0, FALSE);  // FORCE_PED_MOTION_STATE
+        rm.diveAt = now;
+        rm.diveCheckAt = now + 700;
+        clearTo(7, moving ? "dives: MotionState_Diving_Swim" : "dives: MotionState_Diving_Idle");
         return true;
     }
     // Down.
