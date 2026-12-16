@@ -297,6 +297,9 @@ target_compile_options(gear_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(outfit_test outfit_test.cpp)
 target_compile_options(outfit_test PRIVATE /W4 /EHsc /utf-8)
 
+add_executable(keyheld_test keyheld_test.cpp)
+target_compile_options(keyheld_test PRIVATE /W4 /EHsc /utf-8)
+
 # aim_test: a copy that aims and fires like its player (aim.h: the weapon task's block, when it is given), no game.
 add_executable(aim_test aim_test.cpp)
 target_compile_options(aim_test PRIVATE /W4 /EHsc /utf-8)

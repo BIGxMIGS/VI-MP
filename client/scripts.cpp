@@ -43,6 +43,7 @@ extern "C" {
 #include "prelude_compat_lua.h"  // kPreludeCompatLua: server/src/prelude_compat.lua
 #include "prelude_runtimes_lua.h"
 #include "latent.h"
+#include "keyheld.h"
 
 namespace scripts {
 namespace {
@@ -123,6 +124,7 @@ struct KeyMap {
     int vk = 0;
     bool raw = false;
     bool down = false;
+    bool stale = false;
 };
 std::vector<KeyMap> g_keys;
 std::string g_lastError;
@@ -2497,11 +2499,12 @@ void tick() {
             if (g_env.sendBlob) g_env.sendBlob(KIND_LATENT, piece);
     if (g_vms.empty()) return;
     // In-game mode the game stays in front: keys count unless a page holds the keyboard (without keepInput).
-    bool focused = nui::ingame() ? gameFocused() && !nui::keyboardTaken()
-                                 : gameFocused() || (nui::focused() && nui::keepingInput() && nui::helperFocused());
+    bool focused = (nui::ingame() ? gameFocused() && !nui::keyboardTaken()
+                                  : gameFocused() || (nui::focused() && nui::keepingInput() && nui::helperFocused())) &&
+                   !(g_env.keysTaken && g_env.keysTaken());
     for (size_t i = 0; i < g_keys.size(); ++i) {
         KeyMap k = g_keys[i];
-        bool down = focused && (GetAsyncKeyState(k.vk) & 0x8000) != 0;
+        bool down = keyheld::down((GetAsyncKeyState(k.vk) & 0x8000) != 0, focused, g_keys[i].stale);
         if (down == k.down) continue;
         g_keys[i].down = down;
         if (k.raw) {
