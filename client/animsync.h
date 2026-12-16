@@ -676,6 +676,80 @@ void meleeEvent(uint16_t id, Remote& rm, const std::vector<uint8_t>& d, uint64_t
     if (!rm.meleeOn) rm.meleeTasked = 0;
 }
 
+// melee_guarded (off by default; a server turns it on with vimp_melee_guarded on): a copy fighting us gets the game's
+// fighting AI, as melee_at_us=1, so we see its blows, with two guards for what went wrong on 12-12 (a copy's AI grabbed
+// a player and killed him for real):
+// - while one fights us, our ped cannot be damaged by the civilians' group (SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_
+//   GROUP), the group copies are put in; its player's real blows still come as HURT, which this does not touch. It is
+//   lifted 2.5 s after the last such fight (civilians can hurt us again).
+// - if we are grabbed meanwhile (GET_PED_IS_BEING_GRAPPLED), every copy fighting us is stopped at once and gets no
+//   fighting AI for 5 s (it faces us, as melee_at_us=0).
+// copy_hit_guard still gives back what a copy's blow takes. "melee: guard" lines say when it is on and what it did.
+constexpr uint32_t kCivGroup = 0xE884F9B9u;  // joaat "CIV", the group copies are put in (combatsync.h kCivilians)
+struct MeleeGuard { bool on = false; Ped who{}; uint64_t until = 0; bool broken = false; int grabs = 0, lines = 0; } g_meleeGuard;
+
+bool guardedImmune(Ped me, bool immune) {
+    __try {
+        ENTITY::SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP(me, immune ? FALSE : TRUE, kCivGroup);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool guardedGrabbed(Ped me, bool& out) {
+    __try {
+        out = PED::GET_PED_IS_BEING_GRAPPLED(me) != 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+void meleeGuard(Ped me, uint64_t now);
+
+// Whether a copy fighting us may get the fighting AI now, guarded. Renews the guard (on at once).
+bool meleeGuardFor(Remote& rm, uint64_t now) {
+    if (!g_cfg.meleeGuarded || g_meleeGuard.broken || now < rm.meleeHoldUntil) return false;
+    g_meleeGuard.until = now + 2500;
+    meleeGuard(PLAYER::PLAYER_PED_ID(), now);
+    return g_meleeGuard.on;
+}
+
+void meleeGuard(Ped me, uint64_t now) {
+    MeleeGuard& g = g_meleeGuard;
+    if (g.on && me != g.who) g.on = false;  // a new ped of ours (respawned): set again
+    bool want = !g.broken && now < g.until && me.valid() && !ENTITY::IS_ENTITY_DEAD(me);
+    if (want != g.on && me.valid()) {
+        if (!guardedImmune(me, want)) {
+            g.broken = true;
+            g.until = 0;
+            logf("melee: guard: SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP failed (guarded): copies fighting us only face us");
+            return;
+        }
+        g.on = want;
+        g.who = me;
+        if (g.lines < 20) {
+            ++g.lines;
+            logf("melee: guard %s", want ? "on: a copy fights us with the game's AI; its blows cannot hurt us here" : "off: civilians can hurt us again");
+        }
+    }
+    if (!g.on) return;
+    bool grabbed = false;
+    if (!guardedGrabbed(me, grabbed)) {
+        g.broken = true;
+        logf("melee: guard: GET_PED_IS_BEING_GRAPPLED failed (guarded): copies fighting us only face us");
+        grabbed = true;  // stop them now
+    }
+    if (!grabbed) return;
+    for (auto& [id, rm] : g_remotes) {
+        if (!rm.meleeTasked || rm.melee.target != g_myId || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) continue;
+        TASK::CLEAR_PED_TASKS_IMMEDIATELY(rm.ped, FALSE, FALSE);
+        rm.meleeTasked = 0;
+        rm.meleeHoldUntil = now + 5000;
+        rm.follow.lastIssued = 0;
+        rm.follow.lastTask = 0;
+        rm.follow.standing = false;
+        logf("melee: guard: we are grabbed while player %u (%s)'s copy fights us: it is stopped, no fighting AI for 5 s (%d so far)",
+             id, rm.name.c_str(), ++g.grabs);
+    }
+}
+
 // While a remote fights a player we know: TASK_COMBAT_PED at that player, renewed every 2 s at most; no walk order
 // meanwhile. Off by default (melee_sync=1): it is the game's own fighting, which may hurt for real.
 bool meleeRemote(uint16_t id, Remote& rm, uint64_t now) {
@@ -709,7 +783,7 @@ bool meleeRemote(uint16_t id, Remote& rm, uint64_t now) {
     // such an AI grabbed a player and killed him for real, while its player was only holding him; copy_hit_guard
     // gives health back but cannot undo a death. Their real blows still come as HURT. The copy faces us and goes on
     // following its pose. A fight between two copies is still played (it hurts no one real). 1: the AI, as before.
-    if (rm.melee.target == g_myId && !g_cfg.meleeAtUs) {
+    if (rm.melee.target == g_myId && !g_cfg.meleeAtUs && !meleeGuardFor(rm, now)) {
         if (rm.meleeTasked && pedOrdersOk(rm.ped)) TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
         rm.meleeTasked = 0;
         Vector3 a = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE), b = ENTITY::GET_ENTITY_COORDS(target, FALSE);
@@ -725,6 +799,7 @@ bool meleeRemote(uint16_t id, Remote& rm, uint64_t now) {
     if (rm.meleeTasked && now - rm.meleeTasked < 2000) return true;
     if (!pedOrdersOk(rm.ped)) return false;
     bb(id, "combat", nullptr, static_cast<float>(rm.melee.target));
+    if (rm.melee.target == g_myId && !g_cfg.meleeAtUs) PED::SET_PED_RELATIONSHIP_GROUP_HASH(rm.ped, static_cast<Hash>(kCivGroup));
     TASK::TASK_COMBAT_PED(rm.ped, target, 0, 0, 0, 0);
     logf("melee: player %u (%s) TASK_COMBAT_PED at #%u%s (%s)", id, rm.name.c_str(), rm.melee.target,
          rm.melee.target == g_myId ? " (us)" : "", rm.meleeTasked ? "renewed" : "first");
