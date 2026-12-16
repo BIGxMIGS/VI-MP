@@ -25,6 +25,7 @@ pub mod manager;
 pub mod master;
 pub mod pvp;
 pub mod ratelimit;
+pub mod spatial;
 pub mod resources;
 pub mod script;
 pub mod sync;
@@ -317,6 +318,7 @@ impl Config {
 #[derive(Default)]
 struct TickScratch {
     ids: Vec<u16>,
+    cand: Vec<u16>,
     moved: Vec<Moved>,
     scope_in: Vec<u16>,
     scope_out: Vec<u16>,
@@ -688,6 +690,12 @@ pub struct Core {
     pub flood: ratelimit::Flood,
     /// Buffers the tick reuses.
     scratch: TickScratch,
+    /// Entities by place (rebuilt each tick that has enough of them); `grid_min`: how many entities make it worth it.
+    grid: spatial::Grid,
+    pub grid_min: usize,
+    /// Inverse of `Player::sees`: the players that see each entity, as of the last tick (a player that stopped seeing
+    /// one since may still be listed: check `sees`). Ascending.
+    seers: HashMap<u16, Vec<u16>>,
     kicked: HashMap<SocketAddr, Kicked>,
     /// New players are asked about before they join (see `deferral`).
     ask: bool,
@@ -799,6 +807,9 @@ impl Core {
             limits: ratelimit::EventLimits::default(),
             flood: ratelimit::Flood::new(cfg_flood),
             scratch: TickScratch::default(),
+            grid: spatial::Grid::default(),
+            grid_min: spatial::GRID_MIN_ENTITIES,
+            seers: HashMap::new(),
             kicked: HashMap::new(),
             ask: false,
             pending: BTreeMap::new(),
@@ -1535,8 +1546,8 @@ impl Core {
                 if instant {
                     // On to everyone who sees it (a player who does not yet gets it, with the entity, at the tick):
                     // at once with relay_batch_ms 0, else with the other poses of the next few ms.
-                    let to: Vec<u16> =
-                        self.players.iter().filter(|(&i, p)| i != id && p.sees.contains(&net)).map(|(&i, _)| i).collect();
+                    let mut to = self.seers_of(net);
+                    to.retain(|&i| i != id);
                     let batch = self.cfg.relay_batch_ms;
                     for i in to {
                         // Distance rates: fewer of a far one's poses (a pose held back goes at no tick either: the
@@ -2047,10 +2058,33 @@ impl Core {
 
     /// Something to every player who sees entity `net`, but its owner.
     fn to_seers(&mut self, net: u16, item: Item) {
-        for p in self.players.values_mut() {
-            if p.sees.contains(&net) {
-                p.tx.push(item.clone());
+        let Some(list) = self.seers.get(&net) else { return };
+        for i in list {
+            if let Some(p) = self.players.get_mut(i) {
+                if p.sees.contains(&net) {
+                    p.tx.push(item.clone());
+                }
             }
+        }
+    }
+
+    /// The players that see `net` now, ascending (not its owner: it never sees its own).
+    fn seers_of(&self, net: u16) -> Vec<u16> {
+        self.seers.get(&net).map_or_else(Vec::new, |l| l.iter().copied().filter(|i| self.players.get(i).is_some_and(|p| p.sees.contains(&net))).collect())
+    }
+
+    /// `seers` from the players' `sees`: once a tick, after they are built.
+    fn rebuild_seers(&mut self) {
+        for l in self.seers.values_mut() {
+            l.clear();
+        }
+        for (&id, p) in &self.players {
+            for &net in &p.sees {
+                self.seers.entry(net).or_default().push(id);
+            }
+        }
+        if self.tick % 256 == 0 {
+            self.seers.retain(|_, l| !l.is_empty());
         }
     }
 
@@ -2115,7 +2149,7 @@ impl Core {
                     if event == EVENT_SHOOT && net == id {
                         let taken = self.shot_passes(id, &data);
                         let seers: Vec<u16> =
-                            if taken { self.players.iter().filter(|(_, p)| p.sees.contains(&net)).map(|(k, _)| *k).collect() } else { Vec::new() };
+                            if taken { self.seers_of(net) } else { Vec::new() };
                         self.sync.shot(id, taken, seers.into_iter());
                         if !taken {
                             return;
@@ -3388,12 +3422,17 @@ impl Core {
         let mut sc = std::mem::take(&mut self.scratch);
         sc.ids.clear();
         sc.ids.extend(self.players.keys().copied());
+        // Entities by place, for who is in range of whom (a world of few entities is scanned as it was).
+        let grid_on = self.entities.len() >= self.grid_min;
+        if grid_on {
+            self.grid.rebuild(self.entities.iter().filter_map(|(&net, e)| e.pose.map(|(_, p)| (net, p.pos))));
+        }
         for k in 0..sc.ids.len() {
             let id = sc.ids[k];
             let me = self.entities.get(&id).and_then(|e| e.pose).map(|p| p.1);
             let my_bucket = self.players.get(&id).map(|p| p.bucket).unwrap_or(entities::DEFAULT_BUCKET);
             let p = self.players.get_mut(&id).unwrap();
-            let TickScratch { moved, scope_in, scope_out, prio_cands, prio_flat, prio_range, .. } = &mut sc;
+            let TickScratch { moved, scope_in, scope_out, prio_cands, prio_flat, prio_range, cand, .. } = &mut sc;
             moved.clear();
             scope_in.clear();
             scope_out.clear();
@@ -3403,7 +3442,15 @@ impl Core {
             let mut sees = std::mem::take(&mut p.sees_spare);
             sees.clear();
             let use_prio = self.cfg.priority_sync || self.cfg.congestion_control || self.cfg.net_budget_kbps > 0;
-            for (&net, e) in &self.entities {
+            // Who could be in range: from the grid cells around it (the same ones, in the same order, as all of them
+            // would give), or all of them (no pose yet: it sees everyone; or too few for a grid to pay).
+            cand.clear();
+            match (me, grid_on) {
+                (Some(m), true) => self.grid.near(m.pos, rout, cand),
+                _ => cand.extend(self.entities.keys().copied()),
+            }
+            for &net in cand.iter() {
+                let Some(e) = self.entities.get(&net) else { continue };
                 let Some((t, pose)) = e.pose else { continue };
                 if e.owner == id {
                     continue;
@@ -3570,6 +3617,7 @@ impl Core {
             }
         }
         self.scratch = sc;
+        self.rebuild_seers();
         // Every player had this tick's poses: the next snapshot starts from the newest again.
         for e in self.entities.values_mut() {
             e.fresh.clear();

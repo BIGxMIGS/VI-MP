@@ -3480,6 +3480,53 @@ fn unknown_peers_get_a_bounded_number_of_replies() {
     assert_eq!(w.core.take_out().len(), 1);
 }
 
+/// Who sees whom is the same with the spatial grid and with a scan of every entity: 14 players on foot, spread over
+/// ~1.5 km so some sit at the edge of each other's 300 m range (and its 350 m hysteresis), walking back and forth.
+#[test]
+fn the_grid_and_a_scan_give_the_same_world() {
+    fn run(grid_min: usize) -> (Vec<Vec<u16>>, u64, Vec<u64>) {
+        let mut w = World::new(Conditions::PERFECT, 45);
+        w.core.grid_min = grid_min;
+        let n = 14usize;
+        let mut ids = Vec::new();
+        for i in 0..n {
+            ids.push(w.add(&format!("P{i}")));
+        }
+        let place = |i: usize, t: u64| -> Pose {
+            let a = i as f32 * 0.9;
+            let x = (i as f32 * 113.0) % 1500.0 - 750.0 + (t as f32 / 1000.0 * 6.0 * a.sin());
+            let y = (i as f32 * 211.0) % 1100.0 - 550.0 + (t as f32 / 1000.0 * 6.0 * a.cos());
+            Pose { pos: [x, y, 0.0], ..Pose::default() }
+        };
+        let mut seen_counts = vec![0u64; n];
+        w.run(60_000, |w| {
+            for i in 0..n {
+                let p = place(i, w.now);
+                w.walk(i, p);
+            }
+            if w.now % 1000 == 0 {
+                for i in 0..n {
+                    seen_counts[i] += w.cl[i].remotes.len() as u64;
+                }
+            }
+        });
+        let remotes = (0..n)
+            .map(|i| {
+                let mut v: Vec<u16> = w.cl[i].remotes.keys().copied().collect();
+                v.sort_unstable();
+                v
+            })
+            .collect();
+        (remotes, w.to_clients, seen_counts)
+    }
+    let scan = run(usize::MAX);
+    let grid = run(0);
+    assert!(scan.0.iter().any(|v| !v.is_empty() && v.len() < 13), "the world is neither empty nor everyone: {:?}", scan.0);
+    assert_eq!(scan.0, grid.0, "the same ones seen");
+    assert_eq!(scan.2, grid.2, "the same number seen second by second");
+    assert_eq!(scan.1, grid.1, "the same datagrams sent");
+}
+
 /// S4: broken and looted world objects are relayed and persisted for late joiners.
 #[test]
 fn broken_world_objects_persist_for_late_joiners() {
