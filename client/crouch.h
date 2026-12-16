@@ -21,12 +21,17 @@ constexpr uint64_t kHoldMs = 150;   // held this long before it counts (a stumbl
 constexpr float kMinOff = 0.15f;    // an offset outside these is a bad read (no head bone, a ragdoll)
 constexpr float kMaxOff = 1.6f;
 constexpr float kSettle = 0.002f;   // how fast the standing height comes down a frame while standing
+constexpr float kRiseCap = 0.10f;
+constexpr uint64_t kRiseMs = 3000;
 
 struct Head {
     float stand = 0;      // the head's height over the ped's position, standing
     bool have = false;    // stand is known
     bool on = false;      // crouched
     uint64_t lowSince = 0;
+    float base = 0;
+    float highLow = 0;
+    uint64_t highSince = 0;
 
     void reset() { *this = Head{}; }
 
@@ -36,14 +41,26 @@ struct Head {
         if (!onFoot || offset < kMinOff || offset > kMaxOff) {
             on = false;
             lowSince = 0;
+            highSince = 0;
             return false;
         }
         if (!have) {
-            stand = offset;
+            stand = base = offset;
             have = true;
             return on = false;
         }
-        if (offset > stand) stand = offset;
+        if (offset > base + kRiseCap) {
+            if (!highSince || offset < highLow) highLow = offset;
+            if (!highSince) highSince = now ? now : 1;
+            if (now - highSince >= kRiseMs) {
+                base = highLow;
+                highSince = 0;
+            }
+        } else {
+            highSince = 0;
+        }
+        float top = base + kRiseCap, up = offset < top ? offset : top;
+        if (up > stand) stand = up;
         float drop = stand - offset;
         if (on) {
             if (drop < kDropOff) {
@@ -57,7 +74,8 @@ struct Head {
             if (now - lowSince >= kHoldMs) on = true;
         } else {
             lowSince = 0;
-            stand += (offset - stand) * kSettle;  // standing: follows a lower stance (an outfit, a slope) slowly
+            if (offset < stand) stand += (offset - stand) * kSettle;  // standing: follows a lower stance (an outfit, a slope) slowly
+            if (stand < base) base = stand;
         }
         return on;
     }
