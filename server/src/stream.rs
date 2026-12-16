@@ -4,7 +4,7 @@
 //! archetypes, `.zmap` placements...) in a `stream/` folder. The game cannot take them once it runs (a new model's
 //! archetype must be there before the game reads its archetype files), so the launcher downloads them before it
 //! starts the game: `/vimp/stream.json` lists them with their SHA-256 and `/vimp/stream/<sha256>` sends each, read
-//! from disk (http.rs). The game loads them from the folder the launcher made (client/streamfs.h).
+//! from disk (http.rs). The game loads them from the folder the launcher made (client/vimp_stream.cpp).
 //!
 //! The list has a revision (a SHA-256 of what it holds). A game that loaded streamed files says which revision in
 //! KIND_HELLO_STREAM; one with another revision, or none, is put out with a message to join from the launcher.
@@ -17,10 +17,8 @@ use std::time::SystemTime;
 
 use vimp_proto::sha256;
 
-/// The streaming file types taken, by extension (lower case). Anything else in `stream/` is left out.
-pub const EXTENSIONS: &[&str] = &["zdr", "zft", "ztd", "ztyp", "zmap", "zbn", "zcd", "zdd", "zmt", "zpl"];
-/// The longest path of a file under `stream/` (the game's own path buffer is 256 bytes with the cache folder in it).
-pub const MAX_PATH: usize = 120;
+pub use vimp_proto::streamfile::{path_allowed, EXTENSIONS, MAX_PATH};
+use vimp_proto::streamfile::{asset_name, platform_path};
 /// Defaults of `vimp_stream_max_file_mb` and `vimp_stream_max_total_mb`.
 pub const DEFAULT_MAX_FILE_MB: u64 = 64;
 pub const DEFAULT_MAX_TOTAL_MB: u64 = 2048;
@@ -83,28 +81,6 @@ impl HashCache {
     }
 }
 
-/// Whether a path under `stream/` is taken: parts of A-Z a-z 0-9 _ - . (no `..`, no empty part), a known extension.
-pub fn path_allowed(path: &str) -> bool {
-    if path.is_empty() || path.len() > MAX_PATH || path.starts_with('/') {
-        return false;
-    }
-    let ok_part = |s: &str| {
-        !s.is_empty() && s != "." && s != ".." && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
-    };
-    if !path.split('/').all(ok_part) {
-        return false;
-    }
-    match path.rsplit_once('.') {
-        Some((stem, ext)) => !stem.is_empty() && !stem.ends_with('/') && EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()),
-        None => false,
-    }
-}
-
-/// The file's name as the game knows it (stem and extension, lower case): two files with one name would fight.
-fn asset_name(path: &str) -> String {
-    path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase()
-}
-
 fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>, depth: u32) {
     if depth > 8 {
         return;
@@ -148,8 +124,15 @@ impl StreamIndex {
                 if low.ends_with(".md") || low.ends_with(".txt") || low.ends_with(".ini") {
                     continue;
                 }
+                // A file as an extraction tool names it (`bench.#dr`) goes out under the game's name (`bench.zdr`).
+                let path = platform_path(&path);
+                let low = path.to_ascii_lowercase();
+                if low.ends_with(".zscript") || low.ends_with(".zsc") || low.ends_with(".zascript") {
+                    log.push(format!("stream: {res}/stream/{path}: left out (game scripts are not streamed)"));
+                    continue;
+                }
                 if !path_allowed(&path) {
-                    log.push(format!("stream: {res}/stream/{path}: left out (not a streaming file, or a name that is not allowed)"));
+                    log.push(format!("stream: {res}/stream/{path}: left out (not a streaming file type of the game, or a name that is not allowed)"));
                     continue;
                 }
                 let Ok(meta) = std::fs::metadata(&disk) else { continue };
@@ -226,7 +209,9 @@ pub fn check_hello(index: &StreamIndex, body: &[u8]) -> Option<String> {
     if body == want {
         return None;
     }
-    Some(if body.is_empty() {
+    Some(if body == [0] {
+        "Your game could not load this server's custom models and maps (game build other than 1.0.2.1, or a game layer that loads no mods DLL). See vimp_stream.log.".into()
+    } else if body.is_empty() {
         "This server streams custom models and maps. Join it from the VI:MP launcher: it downloads them before the game starts.".into()
     } else {
         "This server's custom models and maps changed since the game started. Join again from the VI:MP launcher to get them.".into()
@@ -260,6 +245,7 @@ mod tests {
         assert!(!path_allowed("a b.zdr"));
         assert!(!path_allowed("a\\b.zdr"));
         assert!(!path_allowed(&format!("{}.zdr", "a".repeat(MAX_PATH))));
+        assert!(EXTENSIONS.contains(&"zmap") && !EXTENSIONS.contains(&"zscript"));
     }
 
     #[test]
@@ -274,6 +260,9 @@ mod tests {
         let b = d.join("other");
         std::fs::create_dir_all(b.join("stream")).unwrap();
         std::fs::write(b.join("stream/BENCH.zdr"), b"RSC8dupe").unwrap();
+        std::fs::write(b.join("stream/wall.#dr"), b"RSC8wall").unwrap();
+        std::fs::write(b.join("stream/logic.zscript"), b"RSC8code").unwrap();
+        std::fs::write(b.join("stream/hud.gfx"), b"GFX*").unwrap();
         let none = d.join("none");
         std::fs::create_dir_all(&none).unwrap();
         let res = vec![("plaza".to_string(), a.clone()), ("other".to_string(), b), ("none".to_string(), none)];
@@ -281,12 +270,13 @@ mod tests {
         let mut cache = HashCache::default();
         let i = StreamIndex::build(&res, Limits::default(), &mut cache, &mut log);
         let paths: Vec<_> = i.files.iter().map(|f| format!("{}/{}", f.resource, f.path)).collect();
-        assert_eq!(paths, vec!["plaza/props/bench.zdr", "plaza/props/bench.ztyp"]);
+        assert_eq!(paths, vec!["plaza/props/bench.zdr", "plaza/props/bench.ztyp", "other/hud.gfx", "other/wall.zdr"]);
+        assert!(log.iter().any(|l| l.contains("logic.zscript") && l.contains("game scripts")));
         assert!(log.iter().any(|l| l.contains("run.exe")));
         assert!(log.iter().any(|l| l.contains("already streamed by plaza")));
         assert!(i.revision.is_some());
         assert!(i.list.contains("\"path\":\"props/bench.zdr\""));
-        assert_eq!(i.bytes(), 16);
+        assert_eq!(i.bytes(), 28);
         assert_eq!(i.by_hash[&sha256::sha256(b"RSC8bench")].1, 9);
         // The same files again: the same revision. A changed file: another.
         let again = StreamIndex::build(&res, Limits::default(), &mut cache, &mut Vec::new());
@@ -316,5 +306,7 @@ mod tests {
         assert!(check_hello(&i, &rev).is_none());
         assert!(check_hello(&i, &[]).unwrap().contains("launcher"));
         assert!(check_hello(&i, &[1; 32]).unwrap().contains("changed"));
+        assert!(check_hello(&i, &[0]).unwrap().contains("could not load"));
+        assert!(check_hello(&empty, &[0]).is_none());
     }
 }

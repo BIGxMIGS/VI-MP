@@ -57,7 +57,27 @@ return its handle (`0` if the game would not make it). `model` is a 64-bit key, 
 ## Streamed files
 
 Put the files in the resource's `stream/` folder (subfolders are fine; each file's name is what the game sees, so
-two resources cannot stream a file of the same name). Then turn streaming on in `server.cfg`:
+two resources cannot stream a file of the same name). A file named as extraction tools name it for no platform
+(`bench.#dr`, `props.#typ`) goes out under the game's name (`bench.zdr`, `props.ztyp`).
+
+What is taken is every file type GTA VI has a store for, by the extension its own tables give (`proto/src/streamfile.rs`):
+
+| | Extensions |
+|---|---|
+| Models and their parts | `zdr` drawable, `zft` fragment, `zdd` drawable dictionary, `ztd` texture dictionary, `zbn` collision, `zbdr` `zbdd` `zbft` `zvert` `zcd` `zfid` `ztsl` |
+| Archetypes, placements, map data | `ztyp` archetypes, `zmap` placements, `znv` `zcov` `zsp` `zsm` `zhdat` `zmsk` `zpt` `zkit` `zcg` `zcgc` `zcps` |
+| Metadata | `zmt` `zdatb` `zldbmt` `zfc` `zlfc` |
+| Animation and movement | `zad` `zas` `zasd` `zascd` `zpm` `zpmd` `zmmd` `zrd` `zjd` `zfd` `zsmam` `mrf` |
+| Interface movies | `gfx` |
+
+Left out, and said in the server's log: game scripts (`zscript`; a server's scripts are its resources), nested
+archives (`.rpf`), the extensions the game names but cannot load (`zpl`, `znd`, `zsc`...), and anything else. Tested in
+game so far: a `ztd` (taken as a texture dictionary). The other types go the same way through the game's own
+registration, but each still needs a real file tried in game; a streamed `zmap` in particular may need more than
+being registered before the game shows it. Loose data files the game reads by path (`handling.meta`, `dlclist.xml`:
+FiveM's `data_file`) are not streamed yet.
+
+Then turn streaming on in `server.cfg`:
 
 ```
 set vimp_stream true
@@ -71,12 +91,16 @@ New models are only read while the game starts, so the files go before it opens:
 1. The server lists the files of its started resources at `/vimp/stream.json` (TCP, the game's port) and serves
    each by its SHA-256 at `/vimp/stream/<sha256>`. Files that are not models (`.md`, `.txt`, `.ini`) are left out.
 2. The launcher downloads what it does not have into `%LOCALAPPDATA%\ViMP\cache\stream`, checks every hash, lays out
-   the server's set, and starts the game with `VIMP_STREAM_DIR` (that set) and `VIMP_STREAM_REV` (its revision).
+   the server's set flat (one folder, each file under its own name), and starts the game with `VIMP_STREAM_DIR` (that set) and `VIMP_STREAM_REV` (its revision).
 3. `vimp_stream.dll`, which the launcher puts in the game layer's `mods` folder, hooks the game's streaming file
    registration (game build 1.0.2.1 only; it checks the code before it changes it) and adds the files. Its log is
    `vimp_stream.log` in the cache folder.
 4. The game tells the server which revision it has (`HELLO_STREAM`). A game without the server's revision is
-   refused with a message to join again from the launcher: its world would be missing the server's models.
+   refused with a message to join again from the launcher: its world would be missing the server's models. So is a
+   game whose `vimp_stream.dll` could not hook (another game build, or a game layer that loads no DLL from `mods`).
+
+The launcher refuses to join, saying why, when the list holds a file it will not take (a type it does not know, a
+name that is not allowed, two files of one name): it never starts a game with part of a server's files.
 
 Restarting a resource after changing its streamed files changes the revision; players who join after that get the new
 files, players already in keep theirs until they join again. Players can turn streamed files off in the launcher

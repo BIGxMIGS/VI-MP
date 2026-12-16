@@ -1,11 +1,11 @@
 //! Streamed files (a server's `stream/` folders, server/src/stream.rs): downloaded by `vimp play` before the game
-//! starts, because the game takes new models only as it starts (client/streamfs.h).
+//! starts, because the game takes new models only as it starts (client/vimp_stream.cpp).
 //!
 //! The server lists them at `/vimp/stream.json` (a revision and, per file, resource, path, SHA-256 and size) and
 //! sends each at `/vimp/stream/<sha256>`. Files are kept once by their hash in
 //! `%LOCALAPPDATA%\ViMP\cache\stream\blobs\<two hex digits>\<sha256>`, and each server gets a folder of its own,
-//! `...\stream\servers\<server key>\<path>`, laid out with the files' real names (the game knows an asset by its
-//! file name), with a `.revision` file. `vimp play` hands that folder and the revision to the game
+//! `...\stream\servers\<server key>\<file name>`, laid out flat with the files' real names (the game knows an
+//! asset by its file name, and its path buffer is short), with a `.revision` file. `vimp play` hands that folder and the revision to the game
 //! (VIMP_STREAM_DIR, VIMP_STREAM_REV); the game says the revision to the server (HELLO_STREAM).
 //!
 //! A server that streams nothing (or an older one) answers 404: its folder is removed and the game starts without.
@@ -25,9 +25,8 @@ const MAX_FILES: usize = 8192;
 /// Past this the blob store drops the files used longest ago.
 const KEEP_BYTES: u64 = 8 << 30;
 const TRIES: u32 = 4;
-/// The extensions the game's streaming takes (server/src/stream.rs EXTENSIONS).
-const EXTENSIONS: &[&str] = &["zdr", "zft", "ztd", "ztyp", "zmap", "zbn", "zcd", "zdd", "zmt", "zpl"];
-const MAX_PATH: usize = 120;
+/// The game's own limit on a streamed file's whole path (vise-vfs leaves longer ones out), with room to spare.
+const MAX_FULL_PATH: usize = 240;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Listed {
@@ -68,39 +67,39 @@ pub fn dir_for(base: &Path, server: &str) -> PathBuf {
     base.join("servers").join(&sha256::hex(&h)[..16])
 }
 
-/// Whether a listed path is taken (the server's own rule, checked again: it decides where a file is written).
-pub fn path_allowed(path: &str) -> bool {
-    if path.is_empty() || path.len() > MAX_PATH || path.starts_with('/') {
-        return false;
-    }
-    let ok = |s: &str| !s.is_empty() && s != "." && s != ".." && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.');
-    if !path.split('/').all(ok) {
-        return false;
-    }
-    match path.rsplit_once('.') {
-        Some((stem, ext)) => !stem.is_empty() && !stem.ends_with('/') && EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()),
-        None => false,
-    }
-}
+pub use vimp_proto::streamfile::path_allowed;
+use vimp_proto::streamfile::asset_name;
 
-/// `/vimp/stream.json` into its list; None when it is not one.
-pub fn parse_list(body: &str) -> Option<List> {
-    let j = Json::parse(body.trim())?;
-    let revision = j.str("revision").and_then(sha256::from_hex)?;
-    let Some(Json::Arr(a)) = j.get("files") else { return None };
-    let mut files = Vec::new();
-    for f in a.iter().take(MAX_FILES) {
+/// `/vimp/stream.json` into its list. Err when it is not one, or lists a file this launcher will not take: the game
+/// would say the server's revision without having all of its files.
+pub fn parse_list(body: &str) -> Result<List, String> {
+    let j = Json::parse(body.trim()).ok_or("the streamed file list is not readable")?;
+    let revision = j.str("revision").and_then(sha256::from_hex).ok_or("the streamed file list has no revision")?;
+    let Some(Json::Arr(a)) = j.get("files") else { return Err("the streamed file list has no files".into()) };
+    if a.len() > MAX_FILES {
+        return Err(format!("it streams more than {MAX_FILES} files"));
+    }
+    let mut files: Vec<Listed> = Vec::new();
+    let mut names = std::collections::HashSet::new();
+    for f in a.iter() {
         let (Some(resource), Some(path), Some(sha), Some(size)) =
             (f.str("resource"), f.str("path"), f.str("sha256").and_then(sha256::from_hex), f.num("size"))
         else {
-            continue;
+            return Err("an entry of the streamed file list is not readable".into());
         };
-        if !(1.0..=MAX_FILE as f64).contains(&size) || !path_allowed(path) {
-            continue;
+        let shown: String = path.chars().take(80).filter(|c| !c.is_control()).collect();
+        if !path_allowed(path) {
+            return Err(format!("it streams a file this version of VI:MP does not take ({shown}): update VI:MP, or tell the server's owner"));
+        }
+        if !(1.0..=MAX_FILE as f64).contains(&size) {
+            return Err(format!("it streams a file of a size VI:MP does not take ({shown}: {size} bytes)"));
+        }
+        if !names.insert(asset_name(path)) {
+            return Err(format!("it streams two files named {}", asset_name(path)));
         }
         files.push(Listed { resource: resource.to_string(), path: path.to_string(), sha, size: size as u64 });
     }
-    Some(List { revision, files })
+    Ok(List { revision, files })
 }
 
 fn blob_path(base: &Path, sha: &[u8; 32]) -> PathBuf {
@@ -126,8 +125,8 @@ fn have(base: &Path, f: &Listed) -> bool {
     }
 }
 
-/// Lays out the server's folder from the blobs: each file under its path, then `.revision` last (a folder without
-/// it is half made and is made again).
+/// Lays out the server's folder from the blobs: each file under its own name, flat (names are unique in a list),
+/// then `.revision` last (a folder without it is half made and is made again).
 fn lay_out(base: &Path, dir: &Path, list: &List) -> std::io::Result<()> {
     if std::fs::read_to_string(dir.join(".revision")).ok().as_deref() == Some(sha256::hex(&list.revision).as_str()) {
         return Ok(());
@@ -137,11 +136,12 @@ fn lay_out(base: &Path, dir: &Path, list: &List) -> std::io::Result<()> {
     }
     std::fs::create_dir_all(dir)?;
     for f in &list.files {
-        let to = f.path.split('/').fold(dir.to_path_buf(), |p, part| p.join(part));
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent)?;
+        let to = dir.join(asset_name(&f.path));
+        if to.as_os_str().len() > MAX_FULL_PATH {
+            return Err(std::io::Error::other(format!("{} is too long a path for the game", to.display())));
         }
         let from = blob_path(base, &f.sha);
+        // A link where the disk has them (no second copy of gigabytes); the folder was just made, so `to` is new.
         if std::fs::hard_link(&from, &to).is_err() {
             std::fs::copy(&from, &to)?;
         }
@@ -164,7 +164,7 @@ pub fn fetch(a: &SocketAddr, server: &str, password: Option<&str>, base: &Path, 
     if status != 200 {
         return Err(format!("{a}: the streamed file list answered {status}"));
     }
-    let list = parse_list(&String::from_utf8_lossy(&body)).ok_or_else(|| format!("{a}: the streamed file list is not readable"))?;
+    let list = parse_list(&String::from_utf8_lossy(&body)).map_err(|e| format!("{a}: {e}"))?;
     if list.files.is_empty() {
         let _ = std::fs::remove_dir_all(&dir);
         return Ok(Done::default());
@@ -177,7 +177,7 @@ pub fn fetch(a: &SocketAddr, server: &str, password: Option<&str>, base: &Path, 
         }
     }
     let total: u64 = todo.iter().map(|f| f.size).sum();
-    if total > MAX_TOTAL {
+    if list.files.iter().map(|f| f.size).sum::<u64>() > MAX_TOTAL {
         return Err(format!("{a}: its streamed files are over {} GB", MAX_TOTAL >> 30));
     }
     for f in todo {
@@ -243,12 +243,17 @@ mod tests {
     }
 
     #[test]
-    fn paths() {
-        assert!(path_allowed("props/bench.zdr"));
-        assert!(!path_allowed("../bench.zdr"));
-        assert!(!path_allowed("C:/x.zdr"));
-        assert!(!path_allowed("x.dll"));
-        assert!(!path_allowed("a\\b.zdr"));
+    fn lists() {
+        let h = sha256::hex(&[3; 32]);
+        let one = |path: &str, size: u64| format!(r#"{{"resource":"r","path":"{path}","sha256":"{h}","size":{size}}}"#);
+        let list = |files: &[String]| format!(r#"{{"revision":"{h}","files":[{}]}}"#, files.join(","));
+        assert_eq!(parse_list(&list(&[one("props/bench.zdr", 9), one("bench.ztyp", 9)])).unwrap().files.len(), 2);
+        // Anything it will not write stops the whole list: the game must not say a revision it does not have.
+        assert!(parse_list(&list(&[one("a.zdr", 9), one("../evil.zdr", 9)])).unwrap_err().contains("does not take"));
+        assert!(parse_list(&list(&[one("x.dll", 9)])).is_err());
+        assert!(parse_list(&list(&[one("a.zdr", 0)])).unwrap_err().contains("size"));
+        assert!(parse_list(&list(&[one("a/x.zdr", 9), one("b/X.zdr", 9)])).unwrap_err().contains("two files"));
+        assert!(parse_list("{}").is_err());
     }
 
     #[test]
@@ -257,11 +262,10 @@ mod tests {
         let (zdr, typ) = (b"RSC8model".to_vec(), b"RSC8types".to_vec());
         let rev = [5u8; 32];
         let list = format!(
-            r#"{{"revision":"{}","files":[{{"resource":"plaza","path":"props/bench.zdr","sha256":"{}","size":9}},{{"resource":"plaza","path":"bench.ztyp","sha256":"{}","size":9}},{{"resource":"plaza","path":"../evil.zdr","sha256":"{}","size":9}}]}}"#,
+            r#"{{"revision":"{}","files":[{{"resource":"plaza","path":"props/bench.zdr","sha256":"{}","size":9}},{{"resource":"plaza","path":"bench.ztyp","sha256":"{}","size":9}}]}}"#,
             sha256::hex(&rev),
             sha256::hex(&sha256::sha256(&zdr)),
             sha256::hex(&sha256::sha256(&typ)),
-            sha256::hex(&sha256::sha256(&zdr)),
         );
         let (z2, t2) = (zdr.clone(), typ.clone());
         let answer = move |p: &str| {
@@ -280,9 +284,8 @@ mod tests {
         assert_eq!((d.files, d.fetched, d.bytes), (2, 2, 18));
         let (dir, r) = d.ready.clone().unwrap();
         assert_eq!(r, rev);
-        assert_eq!(std::fs::read(dir.join("props").join("bench.zdr")).unwrap(), zdr);
+        assert_eq!(std::fs::read(dir.join("bench.zdr")).unwrap(), zdr);
         assert_eq!(std::fs::read(dir.join("bench.ztyp")).unwrap(), typ);
-        assert!(!base.join("servers").join("evil.zdr").exists());
         assert_eq!(std::fs::read_to_string(dir.join(".revision")).unwrap(), sha256::hex(&rev));
         // Again: only the list.
         let a = serve(1, answer);

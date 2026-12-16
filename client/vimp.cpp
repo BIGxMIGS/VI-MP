@@ -524,12 +524,18 @@ bool logServerTime(uint32_t& ms);
 concore::Log g_conLog;
 
 // The revision of the server's streamed files that the launcher put in place before the game started
-// (VIMP_STREAM_REV, 64 hex digits; cli/src/streamcache.rs), as KIND_HELLO_STREAM sends it: 32 bytes, or none.
+// (VIMP_STREAM_REV, 64 hex digits; cli/src/streamcache.rs), as KIND_HELLO_STREAM sends it: 32 bytes, none, or one 0.
 std::vector<uint8_t> streamRevision() {
     char hex[80] = {};
     DWORD n = GetEnvironmentVariableA("VIMP_STREAM_REV", hex, sizeof hex);
     std::vector<uint8_t> out;
     if (n != 64) return out;
+    // Only a game that took them says so: without vimp_stream.dll, or with its hook off (another game build), the
+    // one byte 0 tells the server why this game does not have its files.
+    using SyncFn = int (*)();
+    HMODULE m = GetModuleHandleA("vimp_stream.dll");
+    SyncFn sync = m ? reinterpret_cast<SyncFn>(GetProcAddress(m, "vimp_stream_sync")) : nullptr;
+    if (!sync || sync() != 2) return {0};
     auto nib = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
     for (int i = 0; i < 64; i += 2) {
         int h = nib(hex[i]), l = nib(hex[i + 1]);
