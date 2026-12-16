@@ -75,9 +75,11 @@ Runbooks in `.agents/skills/`: `vimp-build-test`, `vimp-add-sync-feature`, `vimp
    `cargo test --release`. On Linux only `proto`, `server` and `bot` build
    (`cargo test --release -p vimp-proto -p vimp-server -p vimp-bot`); the client and the launcher need Windows.
    Pull requests have no CI: the tests you run are the only ones.
-3. Anything new, large or risky in the game goes behind a switch, off by default until it has been tested in the
-   game: a `vimp_*` convar for the server (documented in `packaging/server.cfg.example`), a launcher setting for
-   the client (below). Say in the pull request which switch it is and how to turn it on.
+3. Anything new is **on by default**, even while it is still being tried: no switch to turn it on or off. It is
+   tested in the game on `develop`; if it works it stays, if it does not it is removed (or fixed), not hidden
+   behind a switch. The only options allowed are real settings that tune something (a range, a rate, a key, a
+   volume), never a plain on/off for a feature. Old clients and servers are protected by the `HELLO_<feature>`
+   handshake (section 4), not by switches.
 4. Update the docs the change touches, in the same change.
 5. Open a pull request into `develop`, without changing any `version`. Fill in the template.
 
@@ -95,9 +97,10 @@ four:
 4. Its label `game.<key>`, and `game.<key>.hint` when it needs one, in `launcher/locales/en.json`. Other languages
    fall back to English (`docs/TRANSLATING.md`).
 
-Add as few as possible. Prefer a good default to an option, and prefer a server convar (`setr`, which the server
-sends to its players) when the server should decide. When an experiment is settled, remove its switch: do not
-leave dead options behind.
+Add as few as possible, and never one that only turns a feature on or off (see step 3 of section 2). Prefer a
+good default to an option, and prefer a server convar (`setr`, which the server sends to its players) when the
+server should decide a real setting. An existing on/off switch is debt: when you touch its feature, make the
+feature always on and remove the switch, its launcher row and its docs in the same change.
 
 ### Commits and pull requests
 
