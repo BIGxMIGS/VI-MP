@@ -34,6 +34,8 @@ mod update;
 #[cfg(windows)]
 mod nui;
 #[cfg(windows)]
+mod nui_surface;
+#[cfg(windows)]
 mod window;
 
 use std::collections::BTreeMap;
@@ -111,10 +113,10 @@ play options:
   -- ARGS              more arguments for the layer's `run` (e.g. --stream-budget 4096); a second `--`
                        starts the game's own
 Graphics and controls are the layer's own: set them in its menu (larp's F10) or its settings.ini, as when
-it starts by itself. VI:MP passes none of its own; what VODKA's launcher hands the game at each start
-(output resolution, console, vsync, tearing) is passed as it would. --set passes a layer variable. Intro movies are always
-skipped: larp and its forks get the game's own -skipToIIS as its first argument (a game that ignores it
-plays them).
+it starts by itself. VI:MP passes none of its own; what VODKA's launcher or AmericasLauncher / options.ini hands
+the game at each start (output resolution, console, frame rate, stream budget, FSR FG version, vsync, tearing) is
+passed as it would. --set passes a layer variable. Intro movies are always skipped: larp and its forks get the
+game's own -skipToIIS as its first argument (a game that ignores it plays them).
 ";
 
 fn fail(msg: impl AsRef<str>) -> ExitCode {
@@ -429,7 +431,8 @@ fn mods_guard() -> modguard::Guard {
 /// The files `vimp play` puts in for this layer, each with whether what is there now under its name is ours.
 /// vimp.asi is always ours; ViceHook's loader is ours when it is ViceHook's (a foreign one is refused before
 /// anything); ViceHook.dll is ours when it came with a vimp.asi of an install the manifest does not list (an
-/// older VI:MP, or `vimp install`), else it is another mod's and is kept aside until the game ends.
+/// older VI:MP, or `vimp install`), else it is another mod's and is kept aside until the game ends. Another
+/// multiplayer client in the same mods (`modguard::OTHER_CLIENTS`) is kept aside too.
 fn client_wants(ctx: &Ctx, rt: &Runtime, guard: &modguard::Guard) -> Vec<modguard::Want> {
     let asi = rt.mods.join("vimp.asi");
     let old_install = asi.is_file() && !guard.records(&asi);
@@ -443,6 +446,8 @@ fn client_wants(ctx: &Ctx, rt: &Runtime, guard: &modguard::Guard) -> Vec<modguar
             };
             modguard::Want { dst, existing_is_ours }
         })
+        // Another multiplayer client in the same mods (AmericasM's americasm.asi): aside until the game ends.
+        .chain(modguard::aside_wants(&rt.mods))
         .collect()
 }
 
@@ -885,13 +890,15 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     let name = a.opt("--name").or_else(|| ctx.get("name")).or_else(|| std::env::var("COMPUTERNAME").ok());
     let story = a.flag("--story");
     let freeroam = a.flag("--freeroam") || !story;
-    // What the layer's own launcher would pass (VODKA: its resolution and console profile, see
-    // Runtime::launcher_choices): the game must start as when the player opens it from there.
+    // What the layer's own launcher would pass (VODKA: its resolution and console profile; AmericasLauncher:
+    // LarpCity's OneClickCnfConsole and <root>\options.ini, see Runtime::launcher_choices): the game must start
+    // as when the player opens it from there unless VI:MP's own `--console` or config `console` overrides it.
     let chosen = rt.launcher_choices();
     let console = a
         .opt("--console")
+        .or_else(|| ctx.get("console").filter(|c| !c.eq_ignore_ascii_case("auto")))
         .or_else(|| chosen.console.clone())
-        .unwrap_or_else(|| ctx.get("console").unwrap_or_else(|| "x".into()));
+        .unwrap_or_else(|| "x".into());
     // One log per player: a second game on this PC must not fight the first one for it.
     let log = a.opt("--log").map(PathBuf::from).unwrap_or_else(|| rt.root.join(format!("vimp-play-{}.log", file_word(name.as_deref()))));
     let wait = a.flag("--wait");
@@ -937,6 +944,14 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     // intro movies. larp and its forks (VODKA too) hand what follows `--` to the game; a game build that does not
     // know the switch just plays them. No option turns it off (--no-skip-intro is an old flag, taken and left out).
     let mut extra = a.rest_after_dashes();
+    if rt.family == Family::Larp {
+        if let Some(budget) = &chosen.stream_budget {
+            let split = extra.iter().position(|x| x == "--").unwrap_or(extra.len());
+            if !extra[..split].iter().any(|x| x == "--stream-budget" || x.starts_with("--stream-budget=")) {
+                extra.splice(split..split, ["--stream-budget".into(), budget.clone()]);
+            }
+        }
+    }
     if matches!(rt.family, Family::Larp | Family::Bogdy) {
         extra = runtime::with_skip_intro(extra);
     }
@@ -1054,8 +1069,16 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
             }
         }
     }
-    if rt.family == Family::Larp && get("LARP_CONTROLS_INI", &env).is_empty() && rt.root.join("controls.ini").is_file() {
-        env.insert("LARP_CONTROLS_INI".into(), rt.root.join("controls.ini").display().to_string());
+    if rt.family == Family::Larp {
+        if get("LARP_CONTROLS_INI", &env).is_empty() && rt.root.join("controls.ini").is_file() {
+            env.insert("LARP_CONTROLS_INI".into(), rt.root.join("controls.ini").display().to_string());
+        }
+        if get("LARP_FSR_PATH", &env).is_empty() {
+            let fsr = rt.exe.parent().map(|b| b.join("fsr")).unwrap_or_default();
+            if fsr.is_dir() {
+                env.insert("LARP_FSR_PATH".into(), fsr.display().to_string());
+            }
+        }
     }
     env.insert("VIMP_SERVER".into(), server.clone());
     // Per-server keys (docs/SERVER-KEYS.md): whether this server already has the install's key.
@@ -1891,11 +1914,42 @@ fn open_window(_: bool) -> ExitCode {
     ExitCode::from(2)
 }
 
+/// Once per part that moved from the core into a resource (hostcfg::MOVED_TO_RESOURCES): the server\server.cfg
+/// that the installer or an older release put there gets its `ensure` line, so hosting keeps that part after the
+/// update. config.ini's `server_cfg_moved` lists the ones done; a part whose resource folder is not there yet is
+/// tried again next time. The user's own edits stay: a cfg that names it (even `#ensure voice`) is left alone.
+fn migrate_server_cfg() {
+    let mut ctx = Ctx::load();
+    let done: Vec<String> = ctx.get("server_cfg_moved").unwrap_or_default().split(',').map(|s| s.trim().to_string()).collect();
+    let path = host_cfg_path();
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    let res = hostcfg::HostCfg::parse(&text, hostcfg::HostCfg::new("x")).resources_dir(&path);
+    let present = hostcfg::available(&res);
+    let todo: Vec<_> = hostcfg::MOVED_TO_RESOURCES
+        .iter()
+        .filter(|(name, _, _)| !done.iter().any(|d| d == name) && present.iter().any(|p| p == name))
+        .copied()
+        .collect();
+    if todo.is_empty() {
+        return;
+    }
+    if let Some(new) = hostcfg::add_moved(&text, &todo) {
+        if std::fs::write(&path, new).is_err() {
+            return;
+        }
+    }
+    let mut all: Vec<String> = done.into_iter().filter(|d| !d.is_empty()).collect();
+    all.extend(todo.iter().map(|(n, _, _)| n.to_string()));
+    ctx.cfg.set("vimp", "server_cfg_moved", &all.join(","));
+    let _ = ctx.save();
+}
+
 fn main() -> ExitCode {
     // What a past update moved aside (vimp.exe.old...) can go now that it is not running.
     if !update::dev_build(&exe_dir()) {
         update::clean_old(&exe_dir());
     }
+    migrate_server_cfg();
     let mut a = Args(std::env::args().skip(1).collect());
     let Some(cmd) = (!a.0.is_empty()).then(|| a.0.remove(0)) else {
         // No command: the window (a double click in Explorer lands here).

@@ -21,6 +21,7 @@
 namespace voice {
 
 bool (*talkingFn)(int) = nullptr;
+void (*stateFn)(State&) = nullptr;
 
 Scripted& scripted() {
     static Scripted s;

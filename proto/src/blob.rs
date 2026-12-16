@@ -82,7 +82,7 @@ pub const LOG_CHUNK: usize = 1024;
 pub const KIND_HELLO_NPCS: u8 = 27;
 /// HELLO_NPCS answer flag (its second byte):
 /// bit 0: hits on shared people go to their owner (vimp_npc_damage on).
-/// bit 1: server hands over NPCs when owner leaves or releases them (vimp_npc_handover on, S10).
+/// bit 1: server hands over NPCs when owner leaves or releases them (S10; always set by newer servers).
 pub const NPCS_DAMAGE: u8 = 1;
 pub const NPCS_HANDOVER: u8 = 1 << 1;
 /// Client to server: our shot, blow or car took that much health from the copy of a shared person here. Body as
@@ -156,7 +156,7 @@ pub fn read_hello_net(b: &[u8]) -> Option<(u8, u32)> {
     Some((flags, token))
 }
 
-/// S4: Broken / looted world objects persisted for late joiners (`vimp_object_sync`).
+/// S4: Broken / looted world objects persisted for late joiners.
 pub const KIND_HELLO_OBJECTS: u8 = 42;
 pub const KIND_OBJ_STATE: u8 = 43;
 /// S10: Client -> server: release an owned NPC so the server can hand it over to a nearby player instead of deleting it.
@@ -204,6 +204,100 @@ pub const KIND_HELLO_CS: u8 = 51;
 /// Client to server, after WELCOME (empty): I can show server-wide player map blips. The server answers only when
 /// `vimp_global_blips` is on; only then does it send `GLOBAL_BLIPS` datagrams.
 pub const KIND_HELLO_GLOBAL_BLIPS: u8 = 52;
+
+/// Client to server, after WELCOME: "I can say which program files my game has loaded". The server answers the same
+/// (empty); only then does the client send KIND_INTEGRITY, at once and again whenever the list changes. A server
+/// that never answers is sent nothing (docs/PROTOCOL.md, "Game files"). The client's body: nothing (0.3.3), or
+/// `u8 caps` (`INTEGRITY_*`), what its report knows; bytes after it are for later versions.
+pub const KIND_HELLO_INTEGRITY: u8 = 53;
+/// In a client's KIND_HELLO_INTEGRITY: its PLACE_GAME is every folder of the game layer (the layer's folder with
+/// all under it, and its cache, where larp and its forks keep the game images they load as DLLs), so what it
+/// reports as PLACE_OTHER really comes from elsewhere. A client that does not say so (0.3.3) only knew the folder
+/// of the layer's program, and reports the layer's other files as PLACE_OTHER.
+pub const INTEGRITY_LAYER: u8 = 1 << 0;
+
+/// What a client's KIND_HELLO_INTEGRITY says its report knows (`INTEGRITY_*`); 0 for an empty one.
+pub fn read_hello_integrity(body: &[u8]) -> u8 {
+    body.first().copied().unwrap_or(0)
+}
+/// Client to server, after the server's KIND_HELLO_INTEGRITY: the files of the game process (see `integrity`).
+pub const KIND_INTEGRITY: u8 = 54;
+
+/// Where a file of a KIND_INTEGRITY report is.
+pub const PLACE_MODS: u8 = 1; // the mods folder (where vimp.asi is), loaded or not
+pub const PLACE_GAME: u8 = 2; // loaded, from the game layer's own folders (INTEGRITY_LAYER; 0.3.3: only the folder of its exe)
+pub const PLACE_OTHER: u8 = 3; // loaded, from anywhere else but Windows' own folder
+/// Flags of a file of a KIND_INTEGRITY report.
+pub const FILE_SIGNED: u8 = 1 << 0; // Windows says its Authenticode signature is valid
+pub const FILE_UNREAD: u8 = 1 << 1; // it could not be read: the hash is all zeros
+pub const FILE_LOADED: u8 = 1 << 2; // it is a module of the game process now
+/// The most files a report carries, and the longest name (bytes).
+pub const MAX_INTEGRITY_FILES: usize = 512;
+pub const MAX_INTEGRITY_NAME: usize = 64;
+const INTEGRITY_FORMAT: u8 = 1;
+
+/// One file of a KIND_INTEGRITY report: its name without the folder, lower case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntegrityFile {
+    pub place: u8,
+    pub flags: u8,
+    pub sha256: [u8; 32],
+    pub name: String,
+}
+
+/// Encodes KIND_INTEGRITY: `u8 format (1)`, `u16 count`, count x (`u8 place`, `u8 flags`, 32 bytes SHA-256,
+/// `u8 name length`, name). Files past `MAX_INTEGRITY_FILES` are left out; names are cut to `MAX_INTEGRITY_NAME`.
+pub fn integrity(files: &[IntegrityFile]) -> Vec<u8> {
+    let files = &files[..files.len().min(MAX_INTEGRITY_FILES)];
+    let mut v = Vec::with_capacity(3 + files.len() * 48);
+    v.push(INTEGRITY_FORMAT);
+    v.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    for f in files {
+        let mut n = f.name.len().min(MAX_INTEGRITY_NAME);
+        while !f.name.is_char_boundary(n) {
+            n -= 1;
+        }
+        v.push(f.place);
+        v.push(f.flags);
+        v.extend_from_slice(&f.sha256);
+        v.push(n as u8);
+        v.extend_from_slice(&f.name.as_bytes()[..n]);
+    }
+    v
+}
+
+/// Decodes KIND_INTEGRITY. None: not this format, cut short, too many files, or a name that is not a plain file
+/// name (empty, too long, not UTF-8, a path, a control character).
+pub fn read_integrity(b: &[u8]) -> Option<Vec<IntegrityFile>> {
+    if b.len() < 3 || b[0] != INTEGRITY_FORMAT {
+        return None;
+    }
+    let count = u16::from_le_bytes([b[1], b[2]]) as usize;
+    if count > MAX_INTEGRITY_FILES {
+        return None;
+    }
+    let mut at = 3;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let head = b.get(at..at + 35)?;
+        let (place, flags) = (head[0], head[1]);
+        if !(PLACE_MODS..=PLACE_OTHER).contains(&place) {
+            return None;
+        }
+        let sha256: [u8; 32] = head[2..34].try_into().ok()?;
+        let n = head[34] as usize;
+        if n == 0 || n > MAX_INTEGRITY_NAME {
+            return None;
+        }
+        let name = std::str::from_utf8(b.get(at + 35..at + 35 + n)?).ok()?;
+        if name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':')) {
+            return None;
+        }
+        out.push(IntegrityFile { place, flags, sha256, name: name.to_lowercase() });
+        at += 35 + n;
+    }
+    (at == b.len()).then_some(out)
+}
 
 pub const CRIME_ROBBERY_START: u8 = 1;
 pub const CRIME_ROBBERY_PROGRESS: u8 = 2;
@@ -414,6 +508,8 @@ pub const OWNER_LEFT: u8 = 3;
 pub const OWNER_SILENT: u8 = 4;
 /// Its owner left it behind (KIND_PARK) and no one near could take it: the server keeps it where it stands.
 pub const OWNER_PARKED: u8 = 5;
+/// A player stayed near it while its owner was far (or the server held it), owner proximity.
+pub const OWNER_AREA: u8 = 6;
 
 /// KIND_SEAT results: the seat's state (to everyone who sees the vehicle), or a refusal (to the asker).
 pub const SEAT_OK: u8 = 0;
@@ -911,6 +1007,33 @@ pub fn clean_chat(body: &[u8]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn integrity_round_trip() {
+        use super::*;
+        let files = vec![
+            IntegrityFile { place: PLACE_MODS, flags: FILE_LOADED, sha256: [7; 32], name: "vimp.asi".into() },
+            IntegrityFile { place: PLACE_OTHER, flags: FILE_LOADED | FILE_SIGNED, sha256: [9; 32], name: "overlay64.dll".into() },
+        ];
+        let b = integrity(&files);
+        assert_eq!(read_integrity(&b), Some(files.clone()));
+        assert_eq!(read_integrity(&b[..b.len() - 1]), None, "cut short");
+        let mut more = b.clone();
+        more.push(0);
+        assert_eq!(read_integrity(&more), None, "bytes after the last file");
+        let mut path = files.clone();
+        path[0].name = "..\\vimp.asi".into();
+        assert_eq!(read_integrity(&integrity(&path)), None, "a path is not a file name");
+        let mut place = b.clone();
+        place[3] = 9;
+        assert_eq!(read_integrity(&place), None, "no such place");
+        assert_eq!(read_integrity(&[2, 0, 0]), None, "another format");
+        assert_eq!(read_integrity(&integrity(&[])), Some(vec![]));
+        assert_eq!(read_hello_integrity(&[]), 0, "0.3.3 says nothing");
+        assert_eq!(read_hello_integrity(&[INTEGRITY_LAYER, 0xFF]) & INTEGRITY_LAYER, INTEGRITY_LAYER, "later bytes are not read");
+        let upper = vec![IntegrityFile { place: PLACE_MODS, flags: 0, sha256: [0; 32], name: "Trainer.ASI".into() }];
+        assert_eq!(read_integrity(&integrity(&upper)).unwrap()[0].name, "trainer.asi");
+    }
 
     #[test]
     fn drops_round_trip() {

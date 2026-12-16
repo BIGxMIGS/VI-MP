@@ -169,8 +169,20 @@ int g_guardMode = kGuardBack | kGuardClear | kGuardTask161;
 // What the guard does to the driver's copy while we sit (the dev bench tries others): 1 the copy's flag 26
 // (DontDragMeOutCar in GTA V) each frame; 2 its being-pulled-out task cleared softly (CLEAR_PED_TASKS) when it starts;
 // 4 the copy, pulled or off the wheel, cleared at once and put back at the wheel in the same frame as we sit back.
-constexpr int kCopyFlag = 1, kCopySoft = 2, kCopyHard = 4;
-int g_copyMode = 0;
+// 8: the copy the car's only driver (SET_VEHICLE_EXCLUSIVE_DRIVER, index 0) from G on, so the game leaves the wheel to
+// it; cleared (CLEAR_VEHICLE_EXCLUSIVE_DRIVERS) when we no longer hold the seat. 12-16 bench in VODKA (20 s seated,
+// parked and moving bot car, 2 tries each): with 8 our ped never starts pulling the driver (0 pulls, the guard never
+// fires; without it the guard stops a pull about 20 times a second) and 8 alone, guard 0, holds too (4/4). On by
+// default; the guard stays as a backstop.
+constexpr int kCopyFlag = 1, kCopySoft = 2, kCopyHard = 4, kCopyExclusive = 8;
+int g_copyMode = kCopyExclusive;
+Vehicle g_exclusiveCar;  // the car whose exclusive driver we set
+Ped g_exclusiveCopy;     // ... and the copy we set (its ped can change: the player gets out and in, or its copy is made again)
+uint64_t g_exclusiveAt = 0;  // when it was last set; asked for again every kExclusiveEveryMs, undone after kExclusiveStaleMs
+// The game drops an exclusive driver on its own now and then (its driver's ped is replaced, the car is streamed out
+// and in), so it is set again every 2 s while we hold the seat (sixm's ride.rs does the same), and when the driver's
+// copy is another ped; with no refresh for 5 s (no copy to name, we are out) it is cleared.
+constexpr uint64_t kExclusiveEveryMs = 2000, kExclusiveStaleMs = 5000;
 int g_copyFixes = 0;
 
 // The driver's copy in the car we ride (a player the server says holds the wheel), or none.
@@ -182,10 +194,36 @@ Ped driverCopy(Vehicle v) {
     return r->second.ped;
 }
 
-void guardCopy(Ped me) {
+void setExclusive(Vehicle v, Ped copy, uint64_t now) {
+    bool same = g_exclusiveCar == v && g_exclusiveCopy == copy;
+    __try {
+        vh::invoke<void>(0xC46B9C49394640EDull, v, copy, 0);  // SET_VEHICLE_EXCLUSIVE_DRIVER
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return;
+    }
+    g_exclusiveCar = v;
+    g_exclusiveCopy = copy;
+    g_exclusiveAt = now;
+    if (!same) logf("passenger: vehicle %u: the driver's copy is its only driver", netOfVehicle(v));
+}
+
+void clearExclusive() {
+    if (!g_exclusiveCar.valid()) return;
+    __try {
+        if (ENTITY::DOES_ENTITY_EXIST(g_exclusiveCar)) vh::invoke<void>(0xD7D7C7A6864E6652ull, g_exclusiveCar);  // CLEAR_VEHICLE_EXCLUSIVE_DRIVERS
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    g_exclusiveCar = Vehicle{};
+    g_exclusiveCopy = Ped{};
+}
+
+void guardCopy(Ped me, uint64_t now) {
     if (!g_copyMode) return;
     Ped copy = driverCopy(g.car);
     if (!copy.valid() || copy == me) return;
+    if ((g_copyMode & kCopyExclusive) &&
+        (g_exclusiveCar != g.car || g_exclusiveCopy != copy || now - g_exclusiveAt >= kExclusiveEveryMs))
+        setExclusive(g.car, copy, now);
     if (g_copyMode & kCopyFlag) PED::SET_PED_CONFIG_FLAG(copy, 26, TRUE);
     bool pulled = vh::invoke<BOOL>(0x20E676EC65B6801Dull, copy);  // IS_PED_BEING_JACKED
     bool atWheel = pedInSeat(g.car, -1) == copy;
@@ -220,7 +258,7 @@ void guard(Ped me, uint64_t now) {
     // that threw us out 0.7 s later. Bench (VODKA, 20 s seated with the copy at the wheel): without it 0/4 in a moving
     // car; with it 2/2 moving and 2/2 parked.
     if (!jacking && (g_guardMode & kGuardTask161) && TASK::GET_IS_TASK_ACTIVE(me, 161)) jacking = true;
-    if (!jacking || !(g_guardMode & (kGuardBack | kGuardClear))) return guardCopy(me);
+    if (!jacking || !(g_guardMode & (kGuardBack | kGuardClear))) return guardCopy(me, now);
     Entity at = pedInSeat(g.car, g.seat);
     if (at.valid() && at != me) return;  // our seat is someone else's now: stay() decides
     if (g_guardMode & kGuardClear) TASK::CLEAR_PED_TASKS_IMMEDIATELY(me, FALSE, FALSE);
@@ -230,8 +268,7 @@ void guard(Ped me, uint64_t now) {
         logf("passenger: %s in vehicle %u from seat %d: stopped, back in our seat (%d so far, guard %d)",
              driverOther(g.car) ? "we started pulling the driver" : "the game tried to move us to the wheel",
              netOfVehicle(g.car), g.seat, g.jackStops, g_guardMode);
-    guardCopy(me);
-    (void)now;
+    guardCopy(me, now);
 }
 
 // The seat is let go and we get out (leaveStep, each frame until we are). ordered: whoever calls gives the first order.
@@ -251,6 +288,7 @@ void noteLeaving(Ped me, uint64_t now, const char* why) {
 
 // The car and seat we got in by G are no longer ours to hold.
 void forget(Ped me) {
+    clearExclusive();
     setFlag(me, false);
     g.jackStops = 0;
     g.leavingUntil = 0;
@@ -284,6 +322,7 @@ void cancelEnter(Ped me, const char* why) {
     if (!g.car.valid() && !g.pendCar.valid()) return;
     uint16_t net = g.car.valid() ? netOfVehicle(g.car) : netOfVehicle(g.pendCar);
     TASK::CLEAR_PED_TASKS(me, FALSE, FALSE);
+    clearExclusive();
     setFlag(me, false);
     g.pendCar = Vehicle{};
     g.car = Vehicle{};
@@ -416,6 +455,10 @@ void issue(Ped me, Vehicle v, int seat, const EnterOpts& o, uint64_t now) {
     if (warp && !o.warp) logf("passenger: vehicle %u moves at %.1f m/s: put in seat %d at once, no walk", netOfVehicle(v), carSpeed, seat);
     if (warp) vh::invoke<void>(0x61E3F9C208A4F29Dull, me, v, seat);  // SET_PED_INTO_VEHICLE
     else TASK::TASK_ENTER_VEHICLE(me, v, o.timeoutMs, seat, o.speed, o.flags);
+    if ((g_copyMode & kCopyExclusive) && seat >= 0) {
+        Ped copy = driverCopy(v);
+        if (copy.valid() && copy != me) setExclusive(v, copy, now);
+    }
     g.car = v;
     g.seat = seat;
     g.since = now;
@@ -504,6 +547,7 @@ bool enterNearest(Ped me, uint64_t now, const EnterOpts& o) {
 
 void step(Ped me, uint64_t now) {
     if (!me.valid()) return;
+    if (g_exclusiveCar.valid() && now - g_exclusiveAt > kExclusiveStaleMs) clearExclusive();  // nothing refreshed it
     seatDriver(now);
     pendingStep(me, now);
     stay(me, now);

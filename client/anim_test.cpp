@@ -53,6 +53,17 @@ static void motionTests() {
     MotionNode openBack;
     CHECK(readMotion(motionData(open), openBack) && openBack == open && (openBack.bits & MB_CHUTE_OPEN) && (openBack.bits & MB_INJURED));
     CHECK(open != chute && !(chuteBack.bits & MB_CHUTE_OPEN));
+    // Under water: its own bit with the swim, apart from the ladder's and the duck's, and a swim without it stays one.
+    MotionNode dive;
+    dive.motion = M_SWIM;
+    dive.bits = MB_UNDER;
+    MotionNode diveBack;
+    CHECK(readMotion(motionData(dive), diveBack) && diveBack == dive && (diveBack.bits & MB_UNDER));
+    CHECK(!(diveBack.bits & (MB_LADDER | MB_DUCK)) && MB_UNDER != MB_LADDER && MB_UNDER != MB_CHUTE_OPEN);
+    MotionNode surface;
+    surface.motion = M_SWIM;
+    MotionNode surfaceBack;
+    CHECK(readMotion(motionData(surface), surfaceBack) && !(surfaceBack.bits & MB_UNDER) && surfaceBack != dive);
 }
 
 static void jumpTests() {
@@ -80,6 +91,16 @@ static void jumpTests() {
     n.vz = 0;
     CHECK(!n.step(1000, false, 9.f, true, false));
     CHECK(n.step(1100, true, 0.f, true, false));
+    // jump_vz_air=1.2: a standing jump (IS_PED_JUMPING false, rising 1.8 m/s) counts only in the air; stairs do not.
+    JumpDetector a;
+    a.vzAir = 1.2f;
+    CHECK(a.needsAirCheck(1.8f) && !a.needsAirCheck(1.0f) && !a.needsAirCheck(3.0f));  // 3.0 is a jump by jump_vz anyway
+    CHECK(!a.step(1000, false, 1.8f, true, false, false, false));  // climbing stairs: grounded
+    CHECK(!a.step(1100, false, 1.8f, true, false, true, true));    // thrown up ragdolling
+    CHECK(!a.step(1200, false, 1.0f, true, false, true, false));   // in the air but slow
+    CHECK(a.step(1300, false, 1.8f, true, false, true, false) && a.bySpeed == 1);
+    JumpDetector off;  // default: off, as before
+    CHECK(!off.step(1000, false, 1.8f, true, false, true, false));
 }
 
 static BoardIn entering(uint16_t net, int8_t seat, float dist) {

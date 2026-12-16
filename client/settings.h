@@ -212,8 +212,6 @@ void debugRows(std::vector<Opt>& o) {
     o.push_back(dtoggle("explosion_sync", P, "Explosions", "Explosions in your game are shown in the others' games, and theirs in yours.",
                         &g_cfg.explosionSync));
     o.push_back(dtoggle("adaptive_delay", P, "Adaptive delay", "Each player shown as far behind as their poses need.", &g_cfg.adaptiveDelay));
-    o.push_back(dtoggle("pose_near", P, "More poses when near", "Your pose goes 30 times a second while another player is within 50 m and you are on foot.",
-                        &g_cfg.poseNear));
 
     const char* C = "Combat";
     o.push_back(modes("damage_by_me", C, "Damage by me", "Which drops of a copy's health are ours.",
@@ -243,18 +241,15 @@ void debugRows(std::vector<Opt>& o) {
     o.push_back(dtoggle("weapon_drop_on_death", W, "Drop on death", "When you die, the weapon you held is dropped.", &g_cfg.weaponDropOnDeath));
     o.push_back(keyRow("weapon_drop_key", W, "Drop key", "Lets the weapon in hand go.", &g_cfg.weaponDropKey));
     o.push_back(keyRow("weapon_pickup_key", W, "Pick up key", "Picks up a weapon on the ground near you.", &g_cfg.weaponPickupKey));
-    o.push_back(dtoggle("reload_sync", W, "Reloads", "When a player reloads, their copy reloads too (a server can turn it off).", &g_cfg.reloadSync));
-    o.push_back(dtoggle("loadout_sync", W, "Carried weapons", "Every weapon a player carries is on their copy.", &g_cfg.loadoutSync));
     o.push_back(dtoggle("body_weapons", W, "Weapons on the body", "Carried weapons show on the copy's back and hips.", &g_cfg.bodyWeapons));
-    o.push_back(dtoggle("gadget_sync", W, "Gadget use", "Binoculars raised, a lit flashlight, the rod's stage.", &g_cfg.gadgetSync));
-    o.push_back(dtoggle("point_sync", W, "Pointing", "Hold the point key on foot to point; others see it.", &g_cfg.pointSync));
     o.push_back(keyRow("point_key", W, "Point key", "Held to point where the camera looks.", &g_cfg.pointKey));
 
     const char* V = "Vehicles";
     o.push_back(keyRow("passenger_key", V, "Passenger key", "Gets you into the nearest car's free passenger seat.", &g_cfg.passengerKey));
     o.push_back(dtoggle("veh_wreck", V, "Wrecks", "A car that blows up in its driver's game blows up in yours.", &g_cfg.vehWreck));
     o.push_back(dtoggle("car_park", V, "Parked cars stay", "A car you leave behind stays in everyone's game.", &g_cfg.carPark));
-    o.push_back(dtoggle("veh_siren", V, "Sirens", "Send the siren and fit police parts on copies.", &g_cfg.vehSiren));
+    o.push_back(modes("car_copies_max", V, "Car copies at most", "The most cars of other players made at once; the farthest wait.", &g_cfg.carCopiesMax,
+                      {{"16", "16"}, {"32", "32"}, {"64", "64"}, {"96", "96"}, {"128", "128"}}));
     o.push_back(dtoggle("veh_parts", V, "Vehicle damage", "Doors, tyres, windows, body and engine health.", &g_cfg.vehParts));
     o.push_back(dtoggle("veh_burnout", V, "Burnouts", "Burnouts shown on copies.", &g_cfg.vehBurnout));
 
@@ -313,9 +308,16 @@ std::vector<Opt>& opts() {
                        &g_phoneOff));
     o.push_back(number("ui_scale", "Interface", "Interface size", "Everything VI:MP draws, bigger or smaller.", &ui::s.scale,
                        numbers({0.75f, 0.9f, 1, 1.1f, 1.25f, 1.5f}, percent)));
-    o.push_back(toggle("voice", "Voice", "Voice chat", "Off: you neither hear nor are heard.", &g_cfg.voice, [](bool on) {
-        if (on && !g_voiceOn) voiceStart();
-    }));
+    {
+        // The player's own switch; voiceFollowResources opens the microphone within a second, if a resource uses voice.
+        Opt v = toggle("voice", "Voice", "Voice chat", "Off: you neither hear nor are heard.", &g_cfg.voice);
+        v.refresh = [](Opt& self) {
+            bool here = g_myId < 0 || voice::scripted().active;
+            self.hint = here ? "Off: you neither hear nor are heard."
+                             : "No resource on this server uses voice chat (voice, pma-voice...). Your settings stay for the next.";
+        };
+        o.push_back(v);
+    }
     {
         Opt m{"voice_mode", "Voice", "Talk", "", {{"ptt", "Push to talk"}, {"open", "Open microphone"}}, false, false};
         static std::string hint = "Push to talk: hold " + keyName(g_cfg.voiceKey) + ". Open: whenever the microphone hears you.";
@@ -541,6 +543,9 @@ void change(int dir) {
 }
 
 void onKey(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
+    // In-game pages: a page holding the keyboard gets the keys, not us (the page window in front
+    // used to keep them from the game's window).
+    if (!isUp && nui::keyboardTaken()) return;
     if (isUp) {
         if (g_closingKey && key == g_closingKey) { g_closingKey = 0; g_holdFrames = 10; }
         return;

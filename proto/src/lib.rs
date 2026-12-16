@@ -25,13 +25,13 @@ pub mod sim;
 mod timeline;
 pub use timeline::Timeline;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 pub const MAGIC: [u8; 2] = *b"VM";
 pub const VERSION: u16 = 2;
 pub const DEFAULT_PORT: u16 = 7788;
 /// The server's tick rate: snapshots of poses per second. WELCOME tells the client; the client sends its
-/// own pose vimp_pose_hz times a second (20 by default) whatever this is, so above that a snapshot often repeats the
+/// own pose 30 times a second (fixed since 0.3.3; older clients: vimp_pose_hz, 20 by default) whatever this is, so above that a snapshot often repeats the
 /// last one.
 pub const DEFAULT_TICK_HZ: u16 = 20;
 /// Below 10 Hz the gap between snapshots (100 ms) nears the client's interpolation delay (delay_ms, 120).
@@ -100,7 +100,7 @@ pub const ACK: u8 = 21;
 pub const REL_BATCH: u8 = 22;
 /// Session-token wrapper against IP spoofing: `VM`, `TOKEN_WRAP`, `u32 token`, then inner type + body (`NET_TOKEN`).
 pub const TOKEN_WRAP: u8 = 23;
-/// Compact quantized / delta snapshot (`NET_QUANT` / `NET_DELTA`, N3/N4).
+/// Compact quantized snapshot (`NET_QUANT`, N3). The delta form (`NET_DELTA`, N4) is no longer sent.
 pub const SNAPSHOT_QUANT: u8 = 24;
 /// Unreliable, server-controlled global player positions for the optional map blips feature.
 pub const GLOBAL_BLIPS: u8 = 25;
@@ -197,6 +197,9 @@ pub const NODE_GADGET: u8 = 22;
 /// On a player, from its owner: pointing (client/gear.h): u8 1 / 0, then while pointing f32 x, y, z. The server passes
 /// it on as any node.
 pub const NODE_POINT: u8 = 23;
+/// On a player, from its owner: where it looks (client/look.h): u8 1 / 0, then while 1 f32 x, y, z. The server passes it
+/// on as any node; an older client ignores it.
+pub const NODE_LOOK: u8 = 24;
 
 // Event kinds (things that happen at a moment).
 pub const EVENT_JUMP: u8 = 1;
@@ -205,7 +208,7 @@ pub const EVENT_LEAVE_VEHICLE: u8 = 3;
 pub const EVENT_SHOOT: u8 = 4;
 /// u8 phase (1 fights, 0 stops), u16 target net id (0: no one), u64 weapon, f32 x y z.
 pub const EVENT_MELEE: u8 = 5;
-/// Reserved: scenario / emote hash replay on copies (design: docs/EMOTES-SYNC.md). Not sent by clients yet.
+/// Reserved: scenario / emote hash replay on copies (design: docs/notes/EMOTES-SYNC.md). Not sent by clients yet.
 pub const EVENT_SCENARIO: u8 = 6;
 /// On a player, from its owner: an explosion its game had near it (see `explosion`). The others' games show it (fire,
 /// sound, shake) where it was. An older client ignores the kind; an older server passes it on as any event.
@@ -880,12 +883,11 @@ impl Msg {
         Some((token, inner))
     }
 
-    /// Encodes a `SNAPSHOT_QUANT` datagram (N3 quantized pose ~18 bytes, or N4 delta against `baselines` at `base_tick`),
-    /// with optional piggybacked ACK (`upto`, `mask`). Returns encoded datagrams.
+    /// Encodes a `SNAPSHOT_QUANT` datagram (N3 quantized poses, ~18 bytes each; the server never sends the delta form,
+    /// see docs/PROTOCOL.md), with optional piggybacked ACK (`upto`, `mask`). Returns encoded datagrams.
     pub fn encode_snapshot_quant(
         tick: u32,
         moved: &[Moved],
-        baselines: Option<(u32, &std::collections::HashMap<u16, Pose>)>,
         ack: Option<(u32, u32)>,
         max_bytes: usize,
     ) -> Vec<Vec<u8>> {
@@ -912,81 +914,28 @@ impl Msg {
                 0
             }
         }
-        fn encode_entry(m: &Moved, base: Option<&Pose>) -> Vec<u8> {
+        fn encode_entry(m: &Moved) -> Vec<u8> {
             let p = &m.pose;
             let mut mask = 0u8;
             let mut body = Vec::with_capacity(28);
-            match base {
-                Some(b) => {
-                    let dx = p.pos[0] - b.pos[0];
-                    let dy = p.pos[1] - b.pos[1];
-                    let dz = p.pos[2] - b.pos[2];
-                    if dx.abs() >= 0.002 || dy.abs() >= 0.002 || dz.abs() >= 0.002 {
-                        if dx.abs() < 30.0 && dy.abs() < 30.0 && dz.abs() < 30.0 {
-                            mask |= Q_POS_DELTA;
-                            for d in [dx, dy, dz] {
-                                body.extend_from_slice(&((d * 1000.0).round() as i16).to_le_bytes());
-                            }
-                        } else {
-                            mask |= Q_POS;
-                            for v in p.pos {
-                                put_i24(&mut body, (v * 1000.0).round() as i32);
-                            }
-                        }
-                    }
-                    let dh = ((p.heading - b.heading + 540.0).rem_euclid(360.0) - 180.0).abs();
-                    if dh >= 0.05 {
-                        mask |= Q_HEADING;
-                        body.extend_from_slice(&q_ang(p.heading).to_le_bytes());
-                    }
-                    if (p.vel[0] - b.vel[0]).abs() >= 0.02
-                        || (p.vel[1] - b.vel[1]).abs() >= 0.02
-                        || (p.vel[2] - b.vel[2]).abs() >= 0.02
-                    {
-                        mask |= Q_VEL;
-                        for v in p.vel {
-                            body.extend_from_slice(&q_vel(v).to_le_bytes());
-                        }
-                    }
-                    if p.flags != b.flags {
-                        mask |= Q_FLAGS;
-                        body.push(p.flags);
-                    }
-                    if (p.rot[0] - b.rot[0]).abs() >= 0.05 || (p.rot[1] - b.rot[1]).abs() >= 0.05 {
-                        mask |= Q_ROT;
-                        body.extend_from_slice(&q_rot(p.rot[0]).to_le_bytes());
-                        body.extend_from_slice(&q_rot(p.rot[1]).to_le_bytes());
-                    }
-                    if p.spin != b.spin {
-                        if let Some(s) = &p.spin {
-                            mask |= Q_SPIN;
-                            for &v in s {
-                                body.extend_from_slice(&spin_q(v).to_le_bytes());
-                            }
-                        }
-                    }
-                }
-                None => {
-                    mask |= Q_POS | Q_HEADING | Q_VEL | Q_FLAGS;
-                    for v in p.pos {
-                        put_i24(&mut body, (v * 1000.0).round() as i32);
-                    }
-                    body.extend_from_slice(&q_ang(p.heading).to_le_bytes());
-                    for v in p.vel {
-                        body.extend_from_slice(&q_vel(v).to_le_bytes());
-                    }
-                    body.push(p.flags);
-                    if p.rot[0].abs() >= 0.05 || p.rot[1].abs() >= 0.05 {
-                        mask |= Q_ROT;
-                        body.extend_from_slice(&q_rot(p.rot[0]).to_le_bytes());
-                        body.extend_from_slice(&q_rot(p.rot[1]).to_le_bytes());
-                    }
-                    if let Some(s) = &p.spin {
-                        mask |= Q_SPIN;
-                        for &v in s {
-                            body.extend_from_slice(&spin_q(v).to_le_bytes());
-                        }
-                    }
+            mask |= Q_POS | Q_HEADING | Q_VEL | Q_FLAGS;
+            for v in p.pos {
+                put_i24(&mut body, (v * 1000.0).round() as i32);
+            }
+            body.extend_from_slice(&q_ang(p.heading).to_le_bytes());
+            for v in p.vel {
+                body.extend_from_slice(&q_vel(v).to_le_bytes());
+            }
+            body.push(p.flags);
+            if p.rot[0].abs() >= 0.05 || p.rot[1].abs() >= 0.05 {
+                mask |= Q_ROT;
+                body.extend_from_slice(&q_rot(p.rot[0]).to_le_bytes());
+                body.extend_from_slice(&q_rot(p.rot[1]).to_le_bytes());
+            }
+            if let Some(s) = &p.spin {
+                mask |= Q_SPIN;
+                for &v in s {
+                    body.extend_from_slice(&spin_q(v).to_le_bytes());
                 }
             }
             let mut out = Vec::with_capacity(7 + body.len());
@@ -1000,8 +949,6 @@ impl Msg {
         let max_bytes = max_bytes.max(128);
         let mut out = Vec::new();
         let mut ack_rem = ack;
-        let base_tick = baselines.map(|(bt, _)| bt).unwrap_or(0);
-        let base_map = baselines.map(|(_, m)| m);
         if moved.is_empty() {
             let mut d = vec![MAGIC[0], MAGIC[1], SNAPSHOT_QUANT];
             d.extend_from_slice(&tick.to_le_bytes());
@@ -1010,16 +957,10 @@ impl Msg {
             if ack_rem.is_some() {
                 flags |= 1;
             }
-            if base_tick != 0 {
-                flags |= 2;
-            }
             d.push(flags);
             if let Some((u, m)) = ack_rem.take() {
                 d.extend_from_slice(&u.to_le_bytes());
                 d.extend_from_slice(&m.to_le_bytes());
-            }
-            if base_tick != 0 {
-                d.extend_from_slice(&base_tick.to_le_bytes());
             }
             out.push(d);
             return out;
@@ -1035,21 +976,15 @@ impl Msg {
             if a.is_some() {
                 flags |= 1;
             }
-            if base_tick != 0 {
-                flags |= 2;
-            }
             d.push(flags);
             if let Some((u, m)) = a {
                 d.extend_from_slice(&u.to_le_bytes());
                 d.extend_from_slice(&m.to_le_bytes());
             }
-            if base_tick != 0 {
-                d.extend_from_slice(&base_tick.to_le_bytes());
-            }
             let mut count = 0u8;
             while idx < moved.len() && count < 255 {
                 let m = &moved[idx];
-                let entry = encode_entry(m, base_map.and_then(|b| b.get(&m.net)));
+                let entry = encode_entry(m);
                 if count > 0 && d.len() + entry.len() > max_bytes {
                     break;
                 }
@@ -1670,10 +1605,45 @@ impl Item {
 /// after `resend_ms`, or with `adaptive` (the default) after twice the measured round trip plus 30 ms, between
 /// `min_resend_ms` and `resend_ms`. With `rto_mode` (N2), uses Jacobson/Karels SRTT + 4*RTTVAR (RFC 6298),
 /// and with `fast_retransmit` (N2) resends immediately when an ACK mask reports a hole.
+///
+/// Items wait in two places: `unsent` (queued, never on the wire) and `flight` (sent, not acked). Only what is in
+/// flight is looked at for a resend, and only when something there is due (`next_check`), so a flush of a channel
+/// with nothing to do costs a comparison. A NODE still unsent is replaced in place by a newer version of the same
+/// (entity, node): the receiver would drop the older one anyway, and a lost old version is no longer resent
+/// when a newer one exists (newest wins). Ported from the idea of `Waiting::put` in sixm's
+/// `crates/larp-net/src/outbox.rs` (commit 5f40c54, (c) the sixm contributors, GPL-3.0-or-later; see THIRD_PARTY.md).
 #[derive(Debug)]
 pub struct RelSend {
+    /// The sequence number the next item sent gets: given when an item first goes out, not when it is queued, so
+    /// what is urgent can go ahead of a bulk blob that is waiting its turn.
     next: u32,
-    pending: BTreeMap<u32, (Item, Option<u64>)>,
+    /// Queued and never sent, in the order of their tickets (contiguous: the first is `unsent_first`).
+    unsent: VecDeque<Item>,
+    unsent_first: u32,
+    /// The ticket of the next item queued: what `push` returns (the sequence number it goes by, when no bulk blob
+    /// is sent ahead of it).
+    next_ticket: u32,
+    /// The ticket of the newest unsent NODE of each (entity, node).
+    unsent_node: HashMap<(u16, u8), u32>,
+    /// The ticket of the newest unsent ENTITY or GONE of each entity: a NODE is not moved across one.
+    unsent_barrier: HashMap<u16, u32>,
+    /// Pieces of big blobs (a resource's files, a long event) waiting for their pace, and every blob queued behind
+    /// them: they go after everything in `unsent`, at `bulk_bps` and with at most `bulk_window` in flight.
+    bulk: VecDeque<Item>,
+    /// The last bulk piece sent said more follow: no other blob may start until the last does (they would be
+    /// taken for the pieces of one).
+    bulk_open: bool,
+    bulk_in_flight: usize,
+    bulk_credit: f64,
+    bulk_at: u64,
+    /// Bytes a second the bulk pieces may take (0: no pacing: `push_bulk` queues them like any other item).
+    pub bulk_bps: u64,
+    /// How many bulk pieces may be on the wire unacked.
+    pub bulk_window: usize,
+    /// Sent and not acked.
+    flight: BTreeMap<u32, Flight>,
+    /// Nothing in flight is due before this (0: look now).
+    next_check: u64,
     pub resend_ms: u64,
     pub min_resend_ms: u64,
     pub adaptive: bool,
@@ -1685,14 +1655,12 @@ pub struct RelSend {
     pub resent: u64,
     /// How many resends were triggered by ACK-gap fast retransmit.
     pub fast_resents: u64,
-    /// Total reliable transmissions (initial + resends), used with `loss_ema` for N10 congestion control.
+    /// Total reliable transmissions (initial + resends), used with `loss_ema`.
     pub sent_total: u64,
     /// Smoothed loss ratio (0.0..1.0) estimated from retransmissions vs sends.
     pub loss_ema: f64,
-    /// When each item still pending went out, if only once (an ack of a resent item says nothing of the round trip).
-    first_sent: BTreeMap<u32, u64>,
-    /// Items flagged for fast retransmit because a higher seq was acked while they remain pending.
-    fast_due: BTreeMap<u32, u64>,
+    /// How many NODE versions replaced an older one still waiting (newest wins).
+    pub coalesced: u64,
     /// The smoothed round trip (ms) measured from acks, once there is one.
     pub srtt: Option<f64>,
     /// Round-trip variance (ms) for RFC 6298 RTO.
@@ -1700,11 +1668,37 @@ pub struct RelSend {
     last_now: u64,
 }
 
+#[derive(Debug)]
+struct Flight {
+    item: Item,
+    /// A piece of a bulk blob (counted against the window).
+    bulk: bool,
+    /// When it last went out.
+    sent: u64,
+    /// When it first went out, while it went out only once (an ack of a resent item says nothing of the round trip).
+    first: Option<u64>,
+    /// Flagged for fast retransmit (a higher sequence was acked while this one was not): since when.
+    fast: Option<u64>,
+}
+
 impl Default for RelSend {
     fn default() -> Self {
         RelSend {
             next: 1,
-            pending: BTreeMap::new(),
+            unsent: VecDeque::new(),
+            unsent_first: 1,
+            next_ticket: 1,
+            bulk: VecDeque::new(),
+            bulk_open: false,
+            bulk_in_flight: 0,
+            bulk_credit: 0.0,
+            bulk_at: 0,
+            bulk_bps: 0,
+            bulk_window: 256,
+            unsent_node: HashMap::new(),
+            unsent_barrier: HashMap::new(),
+            flight: BTreeMap::new(),
+            next_check: u64::MAX,
             resend_ms: 200,
             min_resend_ms: 60,
             adaptive: true,
@@ -1714,8 +1708,7 @@ impl Default for RelSend {
             fast_resents: 0,
             sent_total: 0,
             loss_ema: 0.0,
-            first_sent: BTreeMap::new(),
-            fast_due: BTreeMap::new(),
+            coalesced: 0,
             srtt: None,
             rttvar: None,
             last_now: 0,
@@ -1724,11 +1717,69 @@ impl Default for RelSend {
 }
 
 impl RelSend {
+    /// Queues an item; returns the sequence number it goes by. A NODE newer than one of the same (entity, node)
+    /// still waiting takes that one's place (and number).
     pub fn push(&mut self, item: Item) -> u32 {
-        let seq = self.next;
-        self.next = self.next.wrapping_add(1);
-        self.pending.insert(seq, (item, None));
-        seq
+        // Blobs keep their order (and their pieces stay together): one queued while a bulk blob waits or is half sent
+        // goes behind it, at the bulk pace. Everything else goes past it.
+        if matches!(item, Item::Blob { .. }) && (self.bulk_open || !self.bulk.is_empty()) {
+            self.bulk.push_back(item);
+            return 0;
+        }
+        match &item {
+            Item::Node { net, node, version, .. } => {
+                let key = (*net, *node);
+                if let Some(&seq) = self.unsent_node.get(&key) {
+                    let across = self.unsent_barrier.get(net).is_some_and(|&b| b.wrapping_sub(seq) as i32 > 0);
+                    let at = seq.wrapping_sub(self.unsent_first) as usize;
+                    if !across {
+                        if let Some(Item::Node { version: old, .. }) = self.unsent.get(at) {
+                            if newer16(*version, *old) {
+                                self.unsent[at] = item;
+                                self.coalesced += 1;
+                                return seq;
+                            }
+                        }
+                    }
+                }
+                let ticket = self.next_ticket;
+                self.unsent_node.insert(key, ticket);
+                self.queue(item)
+            }
+            Item::Entity { net, .. } | Item::Gone { net } => {
+                self.unsent_barrier.insert(*net, self.next_ticket);
+                self.queue(item)
+            }
+            _ => self.queue(item),
+        }
+    }
+
+    fn queue(&mut self, item: Item) -> u32 {
+        let ticket = self.next_ticket;
+        self.next_ticket = ticket.wrapping_add(1);
+        if self.unsent.is_empty() {
+            self.unsent_first = ticket;
+        }
+        self.unsent.push_back(item);
+        ticket
+    }
+
+    /// Queues the pieces of one big blob (all of its items, in order) to go at `bulk_bps` after everything else
+    /// queued, a window at a time: the entities and nodes pushed meanwhile are not stuck behind it. With no pace set,
+    /// or a blob that is not in pieces, they are queued as any other.
+    pub fn push_bulk(&mut self, items: Vec<Item>) {
+        if self.bulk_bps == 0 || items.len() < 2 || !items.iter().all(|i| matches!(i, Item::Blob { .. })) {
+            for it in items {
+                self.push(it);
+            }
+            return;
+        }
+        self.bulk.extend(items);
+    }
+
+    /// How many bulk pieces wait to go (not counting those on the wire).
+    pub fn bulk_waiting(&self) -> usize {
+        self.bulk.len()
     }
 
     /// How long an item waits for its ack before it goes again.
@@ -1746,53 +1797,125 @@ impl RelSend {
         }
     }
 
-    /// Collects due `(seq, Item)` pairs (initial sends, fast retransmits, and RTO timeouts), up to `max`.
+    /// Whether a flush at `now` could send anything: something never sent, or something in flight that may be due.
+    /// A comparison, so a server may ask it of every player after every datagram.
+    pub fn has_work(&self, now_ms: u64) -> bool {
+        !self.unsent.is_empty() || !self.bulk.is_empty() || now_ms >= self.next_check
+    }
+
+    fn fast_cool(&self) -> u64 {
+        self.srtt.map_or(40, |s| (s * 0.6).round().clamp(25.0, 150.0) as u64)
+    }
+
+    /// Collects due `(seq, Item)` pairs (resends first, then items never sent), up to `max`.
     fn collect_due(&mut self, now_ms: u64, max: usize) -> Vec<(u32, Item)> {
         self.last_now = self.last_now.max(now_ms);
-        let wait = self.resend_after();
-        let fast_cool = self.srtt.map_or(40, |s| (s * 0.6).round().clamp(25.0, 150.0) as u64);
         let mut out = Vec::new();
-        for (&seq, (item, sent)) in self.pending.iter_mut() {
-            if out.len() >= max {
-                break;
-            }
-            match sent {
-                Some(t) => {
-                    let is_fast = self.fast_retransmit
-                        && self.fast_due.get(&seq).is_some_and(|&marked| now_ms >= marked)
-                        && now_ms.saturating_sub(*t) >= fast_cool;
-                    if !is_fast && now_ms.saturating_sub(*t) < wait {
-                        continue;
-                    }
-                    self.resent += 1;
-                    if is_fast {
-                        self.fast_resents += 1;
-                        self.fast_due.remove(&seq);
-                    }
-                    self.first_sent.remove(&seq);
-                    self.loss_ema = self.loss_ema * 0.9 + 0.1;
+        if now_ms >= self.next_check {
+            let wait = self.resend_after();
+            let fast_cool = self.fast_cool();
+            let mut next = u64::MAX;
+            let mut full = false;
+            for (&seq, f) in self.flight.iter_mut() {
+                if out.len() >= max {
+                    full = true;
+                    break;
                 }
-                None => {
-                    self.first_sent.insert(seq, now_ms);
-                    self.loss_ema *= 0.95;
+                let is_fast = self.fast_retransmit && f.fast.is_some_and(|m| now_ms >= m) && now_ms.saturating_sub(f.sent) >= fast_cool;
+                if !is_fast && now_ms.saturating_sub(f.sent) < wait {
+                    // Not due: when it will be (sooner if flagged for a fast resend).
+                    let mut at = f.sent + wait;
+                    if self.fast_retransmit {
+                        if let Some(m) = f.fast {
+                            at = at.min(m.max(f.sent + fast_cool));
+                        }
+                    }
+                    next = next.min(at);
+                    continue;
+                }
+                self.resent += 1;
+                if is_fast {
+                    self.fast_resents += 1;
+                    f.fast = None;
+                }
+                f.first = None;
+                self.loss_ema = self.loss_ema * 0.9 + 0.1;
+                self.sent_total += 1;
+                f.sent = now_ms;
+                // A NODE that has a newer version waiting goes as that one (the newest is in the queue as well,
+                // so it is delivered either way, and what the receiver holds is never older than it was).
+                if let Item::Node { net, node, .. } = &f.item {
+                    if let Some(&q) = self.unsent_node.get(&(*net, *node)) {
+                        if let Some(newer @ Item::Node { .. }) = self.unsent.get(q.wrapping_sub(self.unsent_first) as usize) {
+                            f.item = newer.clone();
+                        }
+                    }
+                }
+                next = next.min(now_ms + wait);
+                out.push((seq, f.item.clone()));
+            }
+            self.next_check = if full { now_ms } else { next };
+        }
+        while out.len() < max {
+            let Some(item) = self.unsent.pop_front() else { break };
+            let ticket = self.unsent_first;
+            self.unsent_first = ticket.wrapping_add(1);
+            if let Item::Node { net, node, .. } = &item {
+                if self.unsent_node.get(&(*net, *node)) == Some(&ticket) {
+                    self.unsent_node.remove(&(*net, *node));
                 }
             }
-            self.sent_total += 1;
-            *sent = Some(now_ms);
-            out.push((seq, item.clone()));
+            if self.unsent.is_empty() {
+                self.unsent_barrier.clear();
+                self.unsent_node.clear();
+            }
+            self.send_new(item, false, now_ms, &mut out);
+        }
+        if !self.bulk.is_empty() {
+            let credit_cap = (self.bulk_bps as f64 / 10.0).max(2400.0);
+            self.bulk_credit = (self.bulk_credit + now_ms.saturating_sub(self.bulk_at) as f64 / 1000.0 * self.bulk_bps as f64).min(credit_cap);
+            self.bulk_at = now_ms;
+            // Only when nothing else is waiting to go ahead of it (what is queued is sent first), or to go on with a
+            // blob already begun.
+            while out.len() < max && (self.unsent.is_empty() || self.bulk_open) && self.bulk_in_flight < self.bulk_window && self.bulk_credit > 0.0 {
+                let Some(item) = self.bulk.pop_front() else { break };
+                self.bulk_credit -= (item.wire_size() + 4) as f64;
+                self.bulk_open = matches!(item, Item::Blob { more: true, .. });
+                self.bulk_in_flight += 1;
+                self.send_new(item, true, now_ms, &mut out);
+            }
+        } else {
+            self.bulk_at = now_ms;
         }
         out
+    }
+
+    /// An item going out for the first time: numbered, and in flight.
+    fn send_new(&mut self, item: Item, bulk: bool, now_ms: u64, out: &mut Vec<(u32, Item)>) {
+        let seq = self.next;
+        self.next = seq.wrapping_add(1);
+        self.loss_ema *= 0.95;
+        self.sent_total += 1;
+        self.next_check = self.next_check.min(now_ms + self.resend_after());
+        self.flight.insert(seq, Flight { item: item.clone(), bulk, sent: now_ms, first: Some(now_ms), fast: None });
+        out.push((seq, item));
     }
 
     /// The messages to send now: new items, and old ones not acked within `resend_after`.
     /// At most `max` (a burst limit), oldest first.
     pub fn due(&mut self, now_ms: u64, max: usize) -> Vec<Msg> {
+        if !self.has_work(now_ms) {
+            return Vec::new();
+        }
         self.collect_due(now_ms, max).into_iter().map(|(seq, item)| Msg::Rel { seq, item }).collect()
     }
 
     /// N1: Packs due reliable items into `Msg::RelBatch` datagrams up to `max_bytes` each, piggybacking
     /// `(ack_upto, ack_mask)` on every batch.
     pub fn due_batches(&mut self, now_ms: u64, max_items: usize, max_bytes: usize, ack_upto: u32, ack_mask: u32) -> Vec<Msg> {
+        if !self.has_work(now_ms) {
+            return Vec::new();
+        }
         let items = self.collect_due(now_ms, max_items);
         if items.is_empty() {
             return Vec::new();
@@ -1823,57 +1946,82 @@ impl RelSend {
         self.on_ack_at(upto, mask, now);
     }
 
-    /// An ACK that came at `now`: the items it covers are done, and those sent only once measure the round trip.
-    pub fn on_ack_at(&mut self, upto: u32, mask: u32, now: u64) {
-        self.last_now = self.last_now.max(now);
-        let mut acked: Vec<u32> = self.pending.range(..=upto).map(|(&s, _)| s).collect();
-        let mut highest_acked = upto;
-        for i in 0..32 {
-            if mask & (1 << i) != 0 {
-                let s = upto.wrapping_add(2 + i);
-                acked.push(s);
-                highest_acked = s;
+    fn acked(&mut self, s: u32, now: u64) {
+        if let Some(f) = self.flight.remove(&s) {
+            if f.bulk {
+                self.bulk_in_flight = self.bulk_in_flight.saturating_sub(1);
             }
-        }
-        for s in acked {
-            self.fast_due.remove(&s);
-            if self.pending.remove(&s).is_some() {
-                if let Some(t) = self.first_sent.remove(&s) {
-                    let rtt = now.saturating_sub(t) as f64;
-                    match (self.srtt, self.rttvar) {
-                        (Some(sr), Some(rv)) => {
-                            let err = (sr - rtt).abs();
-                            self.rttvar = Some(rv * 0.75 + err * 0.25);
-                            self.srtt = Some(sr * 0.875 + rtt * 0.125);
-                        }
-                        (Some(sr), None) => {
-                            self.rttvar = Some((sr - rtt).abs());
-                            self.srtt = Some(sr * 0.875 + rtt * 0.125);
-                        }
-                        _ => {
-                            self.srtt = Some(rtt);
-                            self.rttvar = Some(rtt * 0.5);
-                        }
+            if let Some(t) = f.first {
+                let rtt = now.saturating_sub(t) as f64;
+                match (self.srtt, self.rttvar) {
+                    (Some(sr), Some(rv)) => {
+                        let err = (sr - rtt).abs();
+                        self.rttvar = Some(rv * 0.75 + err * 0.25);
+                        self.srtt = Some(sr * 0.875 + rtt * 0.125);
+                    }
+                    (Some(sr), None) => {
+                        self.rttvar = Some((sr - rtt).abs());
+                        self.srtt = Some(sr * 0.875 + rtt * 0.125);
+                    }
+                    _ => {
+                        self.srtt = Some(rtt);
+                        self.rttvar = Some(rtt * 0.5);
                     }
                 }
-            }
-        }
-        // Wrapped sequence numbers below `upto` (the range above misses them): as before, everything up to it.
-        self.pending.retain(|&s, _| s.wrapping_sub(upto) as i32 > 0);
-        self.first_sent.retain(|s, _| self.pending.contains_key(s));
-        self.fast_due.retain(|s, _| self.pending.contains_key(s));
-        // N2: if a higher sequence number was acked while earlier items remain pending, mark the holes for fast resend.
-        if self.fast_retransmit && mask != 0 {
-            for (&s, (_, sent)) in &self.pending {
-                if sent.is_some() && highest_acked.wrapping_sub(s) as i32 > 0 {
-                    self.fast_due.entry(s).or_insert(now);
-                }
+                // The wait changed with the round trip: look at what is in flight again.
+                self.next_check = 0;
             }
         }
     }
 
+    /// An ACK that came at `now`: the items it covers are done, and those sent only once measure the round trip.
+    pub fn on_ack_at(&mut self, upto: u32, mask: u32, now: u64) {
+        self.last_now = self.last_now.max(now);
+        let covered: Vec<u32> = self.flight.range(..=upto).map(|(&s, _)| s).collect();
+        let mut highest_acked = upto;
+        for s in covered {
+            self.acked(s, now);
+        }
+        for i in 0..32 {
+            if mask & (1 << i) != 0 {
+                let s = upto.wrapping_add(2 + i);
+                self.acked(s, now);
+                highest_acked = s;
+            }
+        }
+        // Wrapped sequence numbers below `upto` (the range above misses them): as before, everything up to it.
+        if let Some((&last, _)) = self.flight.iter().next_back() {
+            if last.wrapping_sub(upto) as i32 <= 0 || self.flight.keys().next().is_some_and(|&f| f.wrapping_sub(upto) as i32 <= 0) {
+                self.flight.retain(|&s, _| s.wrapping_sub(upto) as i32 > 0);
+                self.bulk_in_flight = self.flight.values().filter(|f| f.bulk).count();
+            }
+        }
+        // N2: if a higher sequence number was acked while earlier items remain pending, mark the holes for fast resend.
+        if self.fast_retransmit && mask != 0 {
+            let mut marked = false;
+            for (&s, f) in self.flight.iter_mut() {
+                if highest_acked.wrapping_sub(s) as i32 > 0 && f.fast.is_none() {
+                    f.fast = Some(now);
+                    marked = true;
+                }
+            }
+            if marked {
+                self.next_check = 0;
+            }
+        }
+        if self.flight.is_empty() {
+            self.next_check = if self.unsent.is_empty() && self.bulk.is_empty() { u64::MAX } else { 0 };
+        }
+    }
+
+    /// Items queued or on the wire (not the bulk pieces waiting for their pace: see `pending`).
     pub fn unacked(&self) -> usize {
-        self.pending.len()
+        self.unsent.len() + self.flight.len()
+    }
+
+    /// Everything not yet acked, the bulk pieces waiting included.
+    pub fn pending(&self) -> usize {
+        self.unacked() + self.bulk.len()
     }
 }
 
@@ -1914,6 +2062,9 @@ impl RelRecv {
 
     pub fn ack_pair(&self) -> (u32, u32) {
         let upto = self.next.wrapping_sub(1);
+        if self.early.is_empty() {
+            return (upto, 0);
+        }
         let mut mask = 0u32;
         for i in 0..32 {
             if self.early.contains_key(&upto.wrapping_add(2 + i)) {
@@ -2271,6 +2422,223 @@ mod tests {
         assert_eq!(s.unacked(), 0);
     }
 
+    fn node(net: u16, n: u8, version: u16) -> Item {
+        Item::Node { net, node: n, version, data: vec![version as u8; 4] }
+    }
+
+    #[test]
+    fn a_waiting_node_is_replaced_by_a_newer_version_in_its_place() {
+        let mut s = RelSend::default();
+        assert_eq!(s.push(node(1, 3, 1)), 1);
+        assert_eq!(s.push(Item::Event { net: 1, t: 5, event: 1, data: vec![] }), 2);
+        assert_eq!(s.push(node(2, 3, 1)), 3);
+        assert_eq!(s.push(node(1, 3, 2)), 1, "same entity and node: the waiting one is replaced");
+        assert_eq!(s.push(node(1, 4, 1)), 4, "another node is another item");
+        assert_eq!(s.push(node(1, 3, 2)), 5, "not newer than the one waiting: queued as it was");
+        assert_eq!(s.unacked(), 5);
+        assert_eq!(s.coalesced, 1);
+        let due = s.due(0, 64);
+        assert_eq!(due.len(), 5);
+        assert_eq!(due[0], Msg::Rel { seq: 1, item: node(1, 3, 2) });
+    }
+
+    #[test]
+    fn a_node_is_not_moved_across_the_entity_it_belongs_to_coming_or_going() {
+        let mut s = RelSend::default();
+        s.push(node(7, 1, 1));
+        s.push(Item::Gone { net: 7 });
+        s.push(Item::Entity { net: 7, owner: 1, kind: 1, local: 0 });
+        assert_eq!(s.push(node(7, 1, 2)), 4, "queued after the new entity, not into the old one's place");
+        assert_eq!(s.push(node(7, 1, 3)), 4, "and replaced there");
+        assert_eq!(s.unacked(), 4);
+    }
+
+    #[test]
+    fn a_node_in_flight_keeps_its_number_and_resends_as_the_newest_version() {
+        let mut s = RelSend::default();
+        s.push(node(1, 3, 5));
+        assert_eq!(s.due(0, 64).len(), 1);
+        assert_eq!(s.push(node(1, 3, 6)), 2, "5 is on the wire: 6 is a new item, not 5 rewritten");
+        s.on_ack_at(0, 0b0, 10); // nothing arrived
+        let again = s.due(300, 64);
+        assert_eq!(again[0], Msg::Rel { seq: 1, item: node(1, 3, 6) }, "the resend is the newest version");
+        assert_eq!(again[1], Msg::Rel { seq: 2, item: node(1, 3, 6) });
+        s.on_ack(2, 0);
+        assert_eq!(s.unacked(), 0);
+    }
+
+    #[test]
+    fn newest_wins_over_a_lossy_link_and_every_event_arrives_once_in_order() {
+        for loss in [0u64, 20, 50] {
+            let (mut tx, mut rx) = (RelSend { rto_mode: true, fast_retransmit: true, ..RelSend::default() }, RelRecv::default());
+            let mut rng = 0x9E37_79B9_7F4A_7C15u64 ^ loss;
+            let mut lose = move || {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                rng % 100 < loss
+            };
+            let mut held: HashMap<(u16, u8), u16> = HashMap::new();
+            let mut events = Vec::new();
+            let mut sent_events = 0u32;
+            let mut version = [0u16; 3];
+            let mut applied = 0u64;
+            let mut now = 0u64;
+            let mut flight: Vec<(u64, Msg)> = Vec::new();
+            let mut acks: Vec<(u64, Msg)> = Vec::new();
+            while now < 20_000 {
+                if now < 5_000 && now % 20 == 0 {
+                    for k in 0..3 {
+                        version[k] += 1;
+                        tx.push(node(1, k as u8, version[k]));
+                    }
+                    if now % 100 == 0 {
+                        tx.push(Item::Event { net: 1, t: sent_events, event: 1, data: vec![] });
+                        sent_events += 1;
+                    }
+                }
+                for m in tx.due(now, 64) {
+                    if !lose() {
+                        flight.push((now + 40, m));
+                    }
+                }
+                let (arrived, rest): (Vec<_>, Vec<_>) = flight.drain(..).partition(|(t, _)| *t <= now);
+                flight = rest;
+                for (_, m) in arrived {
+                    if let Msg::Rel { seq, item } = m {
+                        for it in rx.on_rel(seq, item) {
+                            match it {
+                                Item::Node { net, node, version, .. } => {
+                                    let h = held.entry((net, node)).or_insert(0);
+                                    if *h == 0 || newer16(version, *h) {
+                                        *h = version;
+                                        applied += 1;
+                                    }
+                                }
+                                Item::Event { t, .. } => events.push(t),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                if let Some(a) = rx.take_ack() {
+                    if !lose() {
+                        acks.push((now + 40, a));
+                    }
+                }
+                let (arrived, rest): (Vec<_>, Vec<_>) = acks.drain(..).partition(|(t, _)| *t <= now);
+                acks = rest;
+                for (_, a) in arrived {
+                    if let Msg::Ack { upto, mask } = a {
+                        tx.on_ack_at(upto, mask, now);
+                    }
+                }
+                now += 10;
+            }
+            assert_eq!(tx.unacked(), 0, "loss {loss}%");
+            for k in 0..3u8 {
+                assert_eq!(held[&(1, k)], version[k as usize], "loss {loss}%: the newest version is held");
+            }
+            assert_eq!(events, (0..sent_events).collect::<Vec<_>>(), "loss {loss}%: events once, in order");
+            assert!(applied <= 750, "loss {loss}%: {applied} node versions applied of 750 made");
+        }
+    }
+
+    /// A 100 kB file goes at 50 kB/s behind, and not in front of, what is queued after it; another blob queued while
+    /// it is half sent waits for its last piece (the pieces of two kinds must not meet); all of it arrives, on a link
+    /// that loses a fifth.
+    #[test]
+    fn a_bulk_blob_is_paced_and_does_not_hold_back_nodes_or_mix_with_another_blob() {
+        use crate::blob::{self, Asm};
+        let file: Vec<u8> = (0..100_000u32).map(|i| (i * 7) as u8).collect();
+        let small: Vec<u8> = (0..900u32).map(|i| (i * 3) as u8).collect();
+        let (mut tx, mut rx) = (RelSend { bulk_bps: 50_000, bulk_window: 64, rto_mode: true, fast_retransmit: true, ..RelSend::default() }, RelRecv::default());
+        let mut asm = Asm::default();
+        let mut rng = 0x1234_5678_9ABC_DEF1u64;
+        let mut lose = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng % 100 < 20
+        };
+        let mut link: Vec<(u64, Msg)> = Vec::new();
+        let mut acks: Vec<(u64, Msg)> = Vec::new();
+        let mut blobs: Vec<(u64, u8, Vec<u8>)> = Vec::new();
+        let mut node_at: Vec<(u16, u64)> = Vec::new();
+        let mut now = 0u64;
+        tx.push_bulk(blob::split(blob::KIND_FILE, &file));
+        assert!(tx.bulk_waiting() > 490);
+        let mut v = 0u16;
+        while now < 30_000 && (tx.pending() > 0 || blobs.len() < 2 || now < 3_200) {
+            if now % 100 == 0 && now < 3_000 {
+                v += 1;
+                tx.push(Item::Entity { net: v, owner: 1, kind: 1, local: 0 });
+                tx.push(node(v, 1, 1));
+            }
+            if now == 1000 {
+                for it in blob::split(blob::KIND_START, &small) {
+                    tx.push(it);
+                }
+            }
+            for m in tx.due(now, 64) {
+                if !lose() {
+                    link.push((now + 30, m));
+                }
+            }
+            let (arrived, rest): (Vec<_>, Vec<_>) = link.drain(..).partition(|(t, _)| *t <= now);
+            link = rest;
+            for (_, m) in arrived {
+                if let Msg::Rel { seq, item } = m {
+                    for it in rx.on_rel(seq, item) {
+                        match it {
+                            Item::Blob { kind, more, data } => {
+                                if let Some((k, body)) = asm.push(kind, more, &data) {
+                                    blobs.push((now, k, body));
+                                }
+                            }
+                            Item::Node { net, .. } => node_at.push((net, now)),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            if let Some(a) = rx.take_ack() {
+                if !lose() {
+                    acks.push((now + 30, a));
+                }
+            }
+            let (arrived, rest): (Vec<_>, Vec<_>) = acks.drain(..).partition(|(t, _)| *t <= now);
+            acks = rest;
+            for (_, a) in arrived {
+                if let Msg::Ack { upto, mask } = a {
+                    tx.on_ack_at(upto, mask, now);
+                }
+            }
+            now += 5;
+        }
+        assert_eq!(tx.pending(), 0);
+        assert_eq!(blobs.len(), 2, "both blobs arrived");
+        assert_eq!((blobs[0].1, &blobs[0].2), (blob::KIND_FILE, &file), "the file first, whole");
+        assert_eq!((blobs[1].1, &blobs[1].2), (blob::KIND_START, &small), "the one queued mid-way after it, whole");
+        // 100 kB at 50 kB/s: 2 s and more, but not several times that.
+        assert!(blobs[0].0 >= 1900 && blobs[0].0 < 6000, "the file took {} ms", blobs[0].0);
+        // The 30 nodes queued during it were delivered while it was still going, not after.
+        assert_eq!(node_at.len(), 30);
+        assert!(node_at.iter().filter(|(_, t)| *t < blobs[0].0).count() >= 18, "{:?}", node_at);
+        // And promptly: a node made at k * 100 ms came within a second (loss and the resends of a fifth of it).
+        for (net, t) in &node_at {
+            assert!(*t < (*net as u64 - 1) * 100 + 1500, "node {net} came at {t}");
+        }
+    }
+
+    #[test]
+    fn with_no_pace_set_a_bulk_blob_is_queued_like_any_other() {
+        let mut s = RelSend::default();
+        s.push_bulk(crate::blob::split(crate::blob::KIND_FILE, &[7u8; 1000]));
+        assert_eq!(s.bulk_waiting(), 0);
+        assert_eq!(s.unacked(), 5);
+    }
+
     #[test]
     fn the_clock_uses_the_quickest_answer() {
         let mut c = ClockSync::default();
@@ -2361,6 +2729,17 @@ mod tests {
         assert!((80..=250).contains(&rto), "rto={rto}");
     }
 
+    /// An absolute quantized position is exact to 2 mm out to 8,388 m and clamped beyond (docs/PROTOCOL.md).
+    #[test]
+    fn quantized_positions_are_exact_to_the_edge_of_their_range_and_clamped_past_it() {
+        let at = |x: f32, y: f32| Moved { net: 1, t: 1, pose: Pose { pos: [x, y, 20.0], ..Pose::default() } };
+        for (x, y, ex, ey) in [(-2160.0, -5700.0, -2160.0, -5700.0), (8388.0, -8388.0, 8388.0, -8388.0), (9000.0, -12_000.0, 8388.607, -8388.607)] {
+            let chunks = Msg::encode_snapshot_quant(1, &[at(x, y)], None, SNAPSHOT_MAX_BYTES);
+            let (_, _, dec) = Msg::decode_snapshot_quant(&chunks[0], |_, _| None).unwrap();
+            assert!((dec[0].pose.pos[0] - ex).abs() <= 0.002 && (dec[0].pose.pos[1] - ey).abs() <= 0.002, "{x},{y} -> {:?}", dec[0].pose.pos);
+        }
+    }
+
     #[test]
     fn n12_session_token_wrap_round_trip() {
         let raw = Msg::Ping { t: 999 }.encode();
@@ -2371,11 +2750,11 @@ mod tests {
     }
 
     #[test]
-    fn n3_n4_quantized_and_delta_snapshot_round_trip() {
+    fn n3_quantized_snapshot_round_trip() {
         let p0 = Pose { pos: [1234.567, -4321.123, 18.25], heading: 123.45, vel: [12.34, -5.67, 0.25], flags: 5, rot: [0.0, 0.0], spin: None };
         let m0 = Moved { net: 7, t: 1000, pose: p0 };
         // N3: full quantized pose (~25 bytes entry = 18-byte pose + 7-byte header, vs 43 bytes full).
-        let chunks = Msg::encode_snapshot_quant(1, &[m0], None, Some((9, 0b10)), SNAPSHOT_MAX_BYTES);
+        let chunks = Msg::encode_snapshot_quant(1, &[m0], Some((9, 0b10)), SNAPSHOT_MAX_BYTES);
         assert_eq!(chunks.len(), 1);
         assert!(chunks[0].len() < 45, "quantized snapshot should be compact, got {}", chunks[0].len());
         let (tick, ack, dec) = Msg::decode_snapshot_quant(&chunks[0], |_, _| None).unwrap();
@@ -2388,23 +2767,5 @@ mod tests {
         }
         assert!((dec[0].pose.heading - p0.heading).abs() <= 0.02);
         assert_eq!(dec[0].pose.flags, p0.flags);
-
-        // N4: stationary delta (0 field bytes -> 7-byte entry!).
-        let mut tx_base = std::collections::HashMap::new();
-        tx_base.insert(7, dec[0].pose);
-        let d_still = Msg::encode_snapshot_quant(2, &[Moved { net: 7, t: 1050, pose: p0 }], Some((1, &tx_base)), None, SNAPSHOT_MAX_BYTES);
-        assert_eq!(d_still[0].len(), 13 + 7, "stationary delta entry is 7 bytes (+4 base_tick)");
-        let (_, _, dec_still) = Msg::decode_snapshot_quant(&d_still[0], |bt, net| (bt == 1).then(|| tx_base.get(&net).copied()).flatten()).unwrap();
-        for k in 0..3 {
-            assert!((dec_still[0].pose.pos[k] - p0.pos[k]).abs() <= 0.002);
-        }
-
-        // N4: small move delta (6-byte pos delta instead of 9-byte abs).
-        let mut p1 = p0;
-        p1.pos[0] += 1.5;
-        let d_move = Msg::encode_snapshot_quant(3, &[Moved { net: 7, t: 1100, pose: p1 }], Some((1, &tx_base)), None, SNAPSHOT_MAX_BYTES);
-        assert!(d_move[0].len() < chunks[0].len());
-        let (_, _, dec_move) = Msg::decode_snapshot_quant(&d_move[0], |bt, net| (bt == 1).then(|| tx_base.get(&net).copied()).flatten()).unwrap();
-        assert!((dec_move[0].pose.pos[0] - p1.pos[0]).abs() <= 0.003);
     }
 }

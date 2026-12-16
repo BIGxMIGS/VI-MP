@@ -1271,7 +1271,6 @@ void drawFont(lua_State* L, int index) {
 }
 
 void drawReserve(lua_State* L) {
-    if (!g_env.resourceDrawing) luaL_error(L, "resource drawing is disabled (resource_drawing=0)");
     if (!g_drawFrame.reserve()) luaL_error(L, "resource drawing frame limit reached");
 }
 
@@ -1579,10 +1578,14 @@ template <typename T> std::vector<T> keysOf(lua_State* L, int t, const char* fie
     return v;
 }
 
+// The resource that drives voice (the last to hand its Mumble state over): when it stops, voice stops with it.
+std::string g_voiceOwner;
+
 int h_voice(lua_State* L) {
     luaL_checktype(L, 1, LUA_TTABLE);
     voice::Scripted& s = voice::scripted();
     s.active = true;
+    g_voiceOwner = vmOf(L)->name;
     lua_getfield(L, 1, "channel");
     s.channel = static_cast<int32_t>(lua_tointeger(L, -1));
     lua_getfield(L, 1, "proximity");
@@ -1631,6 +1634,25 @@ int h_voice_ptt(lua_State*) {
 }
 int h_voice_talking(lua_State* L) {
     lua_pushboolean(L, voice::talkingFn && voice::talkingFn(static_cast<int>(luaL_checkinteger(L, 1))));
+    return 1;
+}
+// GetVimpVoiceState(): our own voice, for a resource's voice HUD; nil while voice does not run.
+int h_voice_state(lua_State* L) {
+    voice::State s;
+    if (!voice::stateFn) { lua_pushnil(L); return 1; }
+    voice::stateFn(s);
+    if (!s.on) { lua_pushnil(L); return 1; }
+    lua_createtable(L, 0, 10);
+    lua_pushboolean(L, s.talking); lua_setfield(L, -2, "talking");
+    lua_pushstring(L, s.open ? "open" : "ptt"); lua_setfield(L, -2, "mode");
+    lua_pushstring(L, s.key.c_str()); lua_setfield(L, -2, "key");
+    lua_pushnumber(L, s.level); lua_setfield(L, -2, "micLevel");
+    lua_pushboolean(L, s.monitor); lua_setfield(L, -2, "monitor");
+    lua_pushboolean(L, s.muted); lua_setfield(L, -2, "muted");
+    // What the server last said about our voice, and how long ago (ms; -1: never, a server too old to say).
+    lua_pushinteger(L, s.ackAt ? static_cast<lua_Integer>(s.now - s.ackAt) : -1); lua_setfield(L, -2, "ackAgo");
+    lua_pushinteger(L, s.heardBy); lua_setfield(L, -2, "heardBy");
+    lua_pushboolean(L, s.serverMuted); lua_setfield(L, -2, "serverMuted");
     return 1;
 }
 
@@ -2009,7 +2031,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"player_name", h_player_name}, {"player_ped", h_player_ped}, {"native", h_native},
         {"load_file", h_load_file}, {"resource_state", h_resource_state}, {"resource_path", h_resource_path},
         {"resources", h_resources}, {"joaat", h_joaat}, {"my_server_id", h_my_server_id},
-        {"voice", h_voice}, {"voice_ptt", h_voice_ptt}, {"voice_talking", h_voice_talking},
+        {"voice", h_voice}, {"voice_ptt", h_voice_ptt}, {"voice_talking", h_voice_talking}, {"voice_state", h_voice_state},
         {"key_mapping", h_key_mapping}, {"raw_keymap", h_raw_keymap}, {"block_keys", h_block_keys}, {"kvp_get", h_kvp_get}, {"kvp_set", h_kvp_set},
         {"nui_message", h_nui_message}, {"nui_focus", h_nui_focus}, {"nui_keep_input", h_nui_keep_input},
         {"nui_is_focused", h_nui_is_focused}, {"nui_is_keeping_input", h_nui_is_keeping_input},
@@ -2192,6 +2214,10 @@ void stopResource(const std::string& nameIn) {
     if ((*it)->cs) cs::stop(name);
     lua_close((*it)->L);
     g_vms.erase(it);
+    if (name == g_voiceOwner) {  // its voice goes with it: no resource drives voice, the microphone closes
+        voice::scripted() = voice::Scripted{};
+        g_voiceOwner.clear();
+    }
     for (auto c = g_commands.begin(); c != g_commands.end();) c = c->second == name ? g_commands.erase(c) : std::next(c);
     g_keys.erase(std::remove_if(g_keys.begin(), g_keys.end(), [&](const KeyMap& k) { return k.res == name; }), g_keys.end());
     logLine("scripts: stopped " + name);
@@ -2284,7 +2310,7 @@ void init(const Env& env, const std::string& dataDir) {
     g_env = env;
     g_dataDir = dataDir;
     g_enabled = env.enabled;
-    nui::init(env.nuiHost, env.log);
+    nui::init(env.nuiHost, env.log, env.nuiIngame, env.nuiCursor, env.nuiFrame);
     if (g_enabled && env.js) {
         js::Env je;
         je.lua = runtimeLua;
@@ -2470,7 +2496,9 @@ void tick() {
         for (const auto& piece : g_latentOut.pump(GetTickCount64(), g_env.pending ? g_env.pending() : 0))
             if (g_env.sendBlob) g_env.sendBlob(KIND_LATENT, piece);
     if (g_vms.empty()) return;
-    bool focused = gameFocused() || (nui::focused() && nui::keepingInput() && nui::helperFocused());
+    // In-game mode the game stays in front: keys count unless a page holds the keyboard (without keepInput).
+    bool focused = nui::ingame() ? gameFocused() && !nui::keyboardTaken()
+                                 : gameFocused() || (nui::focused() && nui::keepingInput() && nui::helperFocused());
     for (size_t i = 0; i < g_keys.size(); ++i) {
         KeyMap k = g_keys[i];
         bool down = focused && (GetAsyncKeyState(k.vk) & 0x8000) != 0;
@@ -2508,6 +2536,9 @@ void tick() {
             if ((vm = findVm(name)) != nullptr) charge(vm, t0);
         }
     }
+    // In-game mode: a page with the keyboard keeps it from the game, as the page window in front did (the game reads
+    // its keys with GetAsyncKeyState, which the message hook cannot hold back).
+    if (nui::keyboardTaken()) blockGameInput(VH_BLOCK_KEYBOARD | VH_BLOCK_PAD_NAV);
     // SetGameKeyboardBlocked: ViceHook's block lapses each frame, so it is asked for every frame while one is set.
     for (auto& v : g_vms)
         if (v->blockKeys) {

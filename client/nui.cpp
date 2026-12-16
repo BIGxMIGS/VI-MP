@@ -9,6 +9,7 @@
 #include "nui.h"
 
 #include "gamewindow.h"
+#include "nui_surface.h"
 
 #include <algorithm>
 #include <cstring>
@@ -30,6 +31,8 @@ enum : uint8_t {
     FROM_HELLO = 11,
     FROM_LOG = 13,
     TO_DEVTOOLS = 14,
+    FROM_SURFACE = 15,  // in-game mode: picture section, width, height, frame event, input section, input event
+    TO_SURFACE_OFF = 16,  // in-game mode failed here: the helper goes back to the window over the game
 };
 // The player's own pages (personal.h), apart from the resources' (an older page window ignores these kinds).
 enum : uint8_t { TO_PFILE = 7, TO_PPAGE = 8, TO_PDROP = 9, TO_PMESSAGE = 12 };
@@ -50,6 +53,8 @@ std::set<std::string> g_personal;  // the player's own pages shown
 std::map<std::string, bool> g_keepInputByRes;
 std::string g_focusRes;    // the resource that holds the focus ("" none)
 bool g_kb = false, g_cursor = false;
+bool g_ingameWanted = false;  // in-game pages: the helper is asked for it (--surface)
+bool g_ingame = false;        // and it said it does it (FROM_SURFACE): pages are drawn in the game
 uint64_t g_logWindowStart = 0;
 int g_logWindowCount = 0;
 
@@ -87,6 +92,12 @@ void compact(std::string& buf, size_t& off) {
 
 HWND findGameHwnd() { return gamewindow::find(); }
 
+bool gameFocusedNow() {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    return pid == GetCurrentProcessId();
+}
+
 bool keepInputOf(const std::string& res) {
     auto it = g_keepInputByRes.find(res);
     return it != g_keepInputByRes.end() && it->second;
@@ -94,7 +105,9 @@ bool keepInputOf(const std::string& res) {
 
 void sendFocus(const std::string& res, bool keyboard, bool cursor, bool keep) {
     // Only allow taking foreground when activation is actually requested (keyboard, or cursor without keepInput).
-    if ((keyboard || (cursor && !keep)) && g_procId) AllowSetForegroundWindow(g_procId);
+    // In-game mode the page window never takes it: the game's own input goes to the page (nui_surface.cpp).
+    if (!g_ingame && (keyboard || (cursor && !keep)) && g_procId) AllowSetForegroundWindow(g_procId);
+    nuisurf::setFocus(nuisurf::Focus{keyboard, cursor, keep});
     std::string kb = keyboard ? "1" : "0", cu = cursor ? "1" : "0", ki = keep ? "1" : "0";
     frame(TO_FOCUS, {&res, &kb, &cu, &ki});
 }
@@ -122,8 +135,9 @@ void start() {
     u_long nb = 1;
     ioctlsocket(g_listen, FIONBIO, &nb);
     char cmd[1024];
-    snprintf(cmd, sizeof cmd, "\"%s\" nui --port %u --hwnd %llu --pid %lu", g_exe.c_str(), ntohs(a.sin_port),
-             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(game)), GetCurrentProcessId());
+    snprintf(cmd, sizeof cmd, "\"%s\" nui --port %u --hwnd %llu --pid %lu%s", g_exe.c_str(), ntohs(a.sin_port),
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(game)), GetCurrentProcessId(),
+             g_ingameWanted ? " --surface" : "");
     STARTUPINFOA si{};
     si.cb = sizeof si;
     PROCESS_INFORMATION pi{};
@@ -154,7 +168,26 @@ void closeAll(const char* why) {
     g_kb = false;
     g_cursor = false;
     g_failed = true;
+    g_ingame = false;
+    nuisurf::setFocus(nuisurf::Focus{});
+    nuisurf::setShown(false);
     log(why);
+}
+
+// In-game mode: whether anything is to be shown.
+void shownChanged() { nuisurf::setShown(!g_pages.empty() || !g_personal.empty()); }
+
+// In-game mode failed on this side (nuisurf::failed: its thread has ended, hook removed): back to the window
+// mode for the session, with one line in the log. The helper is told (it then shows its window over the game) and
+// the focus held is sent again, now allowed to take the foreground the window mode's way.
+void surfaceOff(const std::string& why) {
+    g_ingame = false;
+    g_ingameWanted = false;  // a later FROM_SURFACE (a picture in flight) is ignored
+    nuisurf::setShown(false);
+    nuisurf::setFocus(nuisurf::Focus{});
+    log("in-game pages off: " + why + "; pages are shown in the window over the game");
+    frame(TO_SURFACE_OFF, {});
+    if (!g_focusRes.empty()) sendFocus(g_focusRes, g_kb, g_cursor, keepInputOf(g_focusRes));
 }
 
 bool takeField(const char*& p, size_t& n, std::string& out) {
@@ -182,10 +215,20 @@ std::string sanitizeLog(const std::string& s) {
 
 }  // namespace
 
-void init(const std::string& hostExe, void (*logFn)(const char*)) {
+void init(const std::string& hostExe, void (*logFn)(const char*), bool ingame, int cursorMode, bool inFrame) {
     g_exe = hostExe;
     g_log = logFn;
+    g_ingameWanted = ingame;
+    nuisurf::setCursorMode(cursorMode);
+    nuisurf::setDrawInFrame(inFrame);
+    if (ingame)
+        log(std::string("in-game pages: resource pages are drawn in the game's window once the page window can (") +
+            (inFrame ? "frame: into the game's own frame" : "overlay: in a window over the game") + ")");
 }
+
+bool ingame() { return g_ingame; }
+
+bool keyboardTaken() { return g_ingame && !g_focusRes.empty() && g_kb && !keepInputOf(g_focusRes); }
 
 void page(const std::string& res, const std::string& path, const std::map<std::string, std::string>& files) {
     start();
@@ -197,6 +240,7 @@ void page(const std::string& res, const std::string& path, const std::map<std::s
     }
     frame(TO_PAGE, {&res, &path});
     g_pages.insert(res);
+    shownChanged();
     log("page of " + res + ": " + path);
 }
 
@@ -205,6 +249,7 @@ void drop(const std::string& res) {
     if (!g_pages.erase(res)) return;
     if (g_focusRes == res) focus(res, false, false);
     frame(TO_DROP, {&res});
+    shownChanged();
 }
 
 bool hasPage(const std::string& res) { return g_pages.count(res) != 0; }
@@ -245,6 +290,7 @@ bool helperFocused() {
 bool cursorPosition(int& x, int& y) {
     x = 0;
     y = 0;
+    if (g_ingame) return nuisurf::cursorPos(x, y);
     POINT pt{};
     if (!GetCursorPos(&pt)) return false;
     HWND game = findGameHwnd();
@@ -256,6 +302,7 @@ bool cursorPosition(int& x, int& y) {
 }
 
 bool setCursorLocation(float x, float y) {
+    if (g_ingame) return gameFocusedNow() && nuisurf::placeCursor(x, y);
     HWND fg = GetForegroundWindow();
     DWORD fgPid = 0;
     GetWindowThreadProcessId(fg, &fgPid);
@@ -343,6 +390,20 @@ void poll(const std::function<void(const std::string&, const std::string&, const
             std::string res, name, body, id;
             if (takeField(p, n, res) && takeField(p, n, name) && takeField(p, n, body) && takeField(p, n, id))
                 call(res, name, body, static_cast<uint32_t>(strtoul(id.c_str(), nullptr, 10)));
+        } else if (kind == FROM_SURFACE) {
+            std::string section, w, h, frameEv, input, inputEv;
+            if (g_ingameWanted && takeField(p, n, section) && takeField(p, n, w) && takeField(p, n, h) && takeField(p, n, frameEv) &&
+                takeField(p, n, input) && takeField(p, n, inputEv)) {
+                const unsigned long ww = strtoul(w.c_str(), nullptr, 10), hh = strtoul(h.c_str(), nullptr, 10);
+                if (ww > 0 && hh > 0 && ww <= 16384 && hh <= 16384) {
+                    if (!g_ingame) log("the page window draws off-screen: pages are drawn in the game's window");
+                    g_ingame = true;
+                    nuisurf::open(section.c_str(), static_cast<uint32_t>(ww), static_cast<uint32_t>(hh), frameEv.c_str(),
+                                  input.c_str(), inputEv.c_str());
+                    shownChanged();
+                    if (!g_focusRes.empty()) nuisurf::setFocus(nuisurf::Focus{g_kb, g_cursor, keepInputOf(g_focusRes)});
+                }
+            }
         } else if (kind == FROM_HELLO) {
             log("the page window is ready");
         } else if (kind == FROM_LOG) {
@@ -359,6 +420,9 @@ void poll(const std::function<void(const std::string&, const std::string&, const
         g_inOff += 4 + static_cast<size_t>(len);
     }
     compact(g_in, g_inOff);
+    nuisurf::takeLog(g_log);
+    std::string why;
+    if (g_ingameWanted && nuisurf::failed(why)) surfaceOff(why);
 }
 
 void personalPage(const std::string& name, const std::string& path, const std::map<std::string, std::string>& files) {
@@ -367,12 +431,14 @@ void personalPage(const std::string& name, const std::string& path, const std::m
     for (auto& [p, bytes] : files) frame(TO_PFILE, {&name, &p, &bytes});
     frame(TO_PPAGE, {&name, &path});
     g_personal.insert(name);
+    shownChanged();
     log("personal page " + name + ": " + path);
 }
 
 void personalDrop(const std::string& name) {
     if (!g_personal.erase(name)) return;
     frame(TO_PDROP, {&name});
+    shownChanged();
 }
 
 void personalMessage(const std::string& name, const std::string& json) {
@@ -399,6 +465,7 @@ void reset() {
 }
 
 void shutdown() {
+    nuisurf::stop();  // the hook and the in-game window first: they belong to this module
     if (g_sock != INVALID_SOCKET) closesocket(g_sock);
     if (g_listen != INVALID_SOCKET) closesocket(g_listen);
     g_sock = g_listen = INVALID_SOCKET;

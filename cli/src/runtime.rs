@@ -274,6 +274,50 @@ pub fn detect(path: &Path, want: Option<Family>) -> Result<(Family, PathBuf, Pat
     })
 }
 
+/// The builds on this PC, for the quick setup: `first` (asked for by name) leads, then the newest program. Looked
+/// for in `known` (folders a build installs itself in) and in the folders of `dirs` whose name has a known build's
+/// word ([`BUILDS`]: a new port there is looked for here too). A named folder that is not a build itself is a
+/// wrapper around it (`C:\Vodka\vodka-win64`, or the folder a zip unpacks into): the folders in it are tried too.
+/// Six at most.
+pub fn scan(first: Option<&Path>, known: &[PathBuf], dirs: &[PathBuf]) -> Vec<Runtime> {
+    let words: Vec<&str> = BUILDS.iter().flat_map(|b| b.words.iter().copied()).collect();
+    let mut found: Vec<Runtime> = Vec::new();
+    let mut add = |p: &Path| match Runtime::open(p, None, None, None) {
+        Ok(rt) => {
+            if !found.iter().any(|f| f.root == rt.root) {
+                found.push(rt);
+            }
+            true
+        }
+        Err(_) => false,
+    };
+    for p in known {
+        add(p);
+    }
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for e in entries.flatten() {
+            let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+            let p = e.path();
+            if !words.iter().any(|w| n.contains(w)) || !p.is_dir() || add(&p) {
+                continue;
+            }
+            let Ok(inner) = std::fs::read_dir(&p) else { continue };
+            for sub in inner.flatten().map(|s| s.path()).filter(|s| s.is_dir()).take(32) {
+                add(&sub);
+            }
+        }
+    }
+    let written = |rt: &Runtime| std::fs::metadata(&rt.exe).and_then(|m| m.modified()).ok();
+    found.sort_by_key(|rt| std::cmp::Reverse(written(rt)));
+    if let Some(rt) = first.and_then(|p| Runtime::open(p, None, None, None).ok()) {
+        found.retain(|f| f.root != rt.root);
+        found.insert(0, rt);
+    }
+    found.truncate(6);
+    found
+}
+
 /// Whether `file` holds `needle` (ASCII or UTF-16): how we tell a larp with its own mods loader, and ViceHook's
 /// loader from another xinput1_4.dll.
 pub fn file_has(file: &Path, needle: &str) -> bool {
@@ -368,16 +412,68 @@ impl Runtime {
         Some(PathBuf::from(std::env::var_os("APPDATA")?).join("app.skuza.vodka"))
     }
 
-    /// What the player chose in the layer's own launcher that its launcher hands to the program at each start,
-    /// not through settings.ini: VODKA's launcher keeps the output resolution and the console profile in
+    /// %LOCALAPPDATA%\AmericasLauncher, for LarpCity / CNF builds.
+    fn americas_launcher_home(&self) -> Option<PathBuf> {
+        if self.family != Family::Larp || self.variant() == "vodka" {
+            return None;
+        }
+        Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("AmericasLauncher"))
+    }
+
+    /// Whether `self.root` is a CNF / LarpCity install managed by AmericasLauncher.
+    fn is_americas_cnf(&self, cfg_text: &str) -> bool {
+        let same_dir = |a: &Path, b: &Path| {
+            let norm = |p: &Path| p.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+            norm(a) == norm(b)
+        };
+        for key in ["CnfFolder", "CnfCommunityFolder", "CnfAmdFolder", "CnfGimzzyFolder"] {
+            if let Some(dir) = json_string(cfg_text, key) {
+                if same_dir(&self.root, Path::new(&dir)) {
+                    return true;
+                }
+            }
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let local_p = PathBuf::from(local);
+            if self.root.parent().is_some_and(|p| same_dir(p, &local_p))
+                && self
+                    .root
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("cnf-larp"))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// What the player chose in the layer's own launcher or options.ini that its launcher hands to the program
+    /// at each start, not through settings.ini: VODKA's launcher keeps output resolution and console profile in
     /// launcher-config.json (`launch.resolution`, `launch.console`) and passes them as `LARP_RESOLUTION` and
-    /// `--console`. Started by VI:MP, the program never sees them and falls back to the title's saved output
-    /// size (3840x2160 on Series X), so VI:MP passes them the same way. Empty for every other layer.
+    /// `--console`; AmericasLauncher keeps LarpCity's console profile in `AmericasLauncher\config.json`
+    /// (`OneClickCnfConsole`), and LarpCity's `launch.ps1` reads `<root>\options.ini` (`frame_rate`,
+    /// `stream_budget`, `fsr_fg_version`). Started by VI:MP, the program never sees them and falls back to the
+    /// title's saved output size (3840x2160 on Series X), so VI:MP passes them the same way.
     pub fn launcher_choices(&self) -> LauncherChoices {
-        self.vodka_launcher_home()
-            .and_then(|home| std::fs::read_to_string(home.join("launcher-config.json")).ok())
-            .map(|text| LauncherChoices::from_vodka(&text))
-            .unwrap_or_default()
+        if let Some(home) = self.vodka_launcher_home() {
+            return std::fs::read_to_string(home.join("launcher-config.json"))
+                .ok()
+                .map(|text| LauncherChoices::from_vodka(&text))
+                .unwrap_or_default();
+        }
+        if self.family != Family::Larp {
+            return LauncherChoices::default();
+        }
+        let mut choices = self
+            .americas_launcher_home()
+            .and_then(|home| std::fs::read_to_string(home.join("config.json")).ok())
+            .filter(|text| self.is_americas_cnf(text))
+            .map(|text| LauncherChoices::from_americas_cnf(&text))
+            .unwrap_or_default();
+        if let Ok(ini) = std::fs::read_to_string(self.root.join("options.ini")) {
+            choices.merge_options_ini(&ini);
+        }
+        choices
     }
 
     /// VIctory Bogdy's base folder under `%LOCALAPPDATA%\VIctoryBogdy`.
@@ -543,6 +639,20 @@ pub struct LauncherChoices {
     pub vsync: Option<bool>,
     /// `launch.allowTearing`: off is `<PREFIX>NO_TEARING=1`.
     pub allow_tearing: Option<bool>,
+    /// `options.ini` `frame_rate`, as `<PREFIX>FRAME_RATE`.
+    pub frame_rate: Option<String>,
+    /// `options.ini` `fsr_fg_version`, as `<PREFIX>FSR_FG_VERSION`.
+    pub fsr_fg_version: Option<String>,
+    /// `options.ini` `stream_budget` (MB), passed as `--stream-budget <n>`.
+    pub stream_budget: Option<String>,
+}
+
+fn parse_console_mode(s: &str) -> Option<String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "series-s" | "s" => Some("s".to_string()),
+        "series-x" | "x" => Some("x".to_string()),
+        _ => None,
+    }
 }
 
 impl LauncherChoices {
@@ -555,15 +665,57 @@ impl LauncherChoices {
                 !w.is_empty() && !h.is_empty() && w.bytes().all(|b| b.is_ascii_digit()) && h.bytes().all(|b| b.is_ascii_digit())
             })
         });
-        let console = json_string(launch, "console").and_then(|c| match c.trim().to_ascii_lowercase().as_str() {
-            "series-s" | "s" => Some("s".to_string()),
-            "series-x" | "x" => Some("x".to_string()),
-            _ => None,
-        });
-        LauncherChoices { resolution, console, vsync: json_bool(launch, "vsync"), allow_tearing: json_bool(launch, "allowTearing") }
+        let console = json_string(launch, "console").and_then(|c| parse_console_mode(&c));
+        LauncherChoices {
+            resolution,
+            console,
+            vsync: json_bool(launch, "vsync"),
+            allow_tearing: json_bool(launch, "allowTearing"),
+            ..Default::default()
+        }
     }
 
-    /// The layer variables (by their common names) these choices become, as VODKA's launcher sets them: only the
+    /// Reads LarpCity's console mode (`OneClickCnfConsole`) from AmericasLauncher's `config.json`.
+    fn from_americas_cnf(text: &str) -> Self {
+        let console = json_string(text, "OneClickCnfConsole").and_then(|c| parse_console_mode(&c));
+        LauncherChoices { console, ..Default::default() }
+    }
+
+    /// Merges LarpCity's `options.ini` (`frame_rate`, `stream_budget`, `fsr_fg_version`), matching `bin\launch.ps1`.
+    fn merge_options_ini(&mut self, text: &str) {
+        for raw in text.lines() {
+            let line = raw.split([';', '#']).next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim().to_ascii_lowercase();
+            if val.is_empty() || val == "default" {
+                continue;
+            }
+            match key.as_str() {
+                "frame_rate" if matches!(val.as_str(), "30" | "40" | "60" | "120" | "240") => {
+                    self.frame_rate = Some(val);
+                }
+                "stream_budget"
+                    if (1..=7).contains(&val.len())
+                        && val.bytes().all(|b| b.is_ascii_digit())
+                        && !val.starts_with('0') =>
+                {
+                    self.stream_budget = Some(val);
+                }
+                "fsr_fg_version"
+                    if val.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) =>
+                {
+                    self.fsr_fg_version = Some(val);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The layer variables (by their common names) these choices become, as its launcher sets them: only the
     /// ones it sets, so the layer's default stays for the rest.
     pub fn vars(&self) -> Vec<(&'static str, String)> {
         let mut v = Vec::new();
@@ -575,6 +727,12 @@ impl LauncherChoices {
         }
         if self.allow_tearing == Some(false) {
             v.push(("NO_TEARING", "1".to_string()));
+        }
+        if let Some(fps) = &self.frame_rate {
+            v.push(("FRAME_RATE", fps.clone()));
+        }
+        if let Some(ver) = &self.fsr_fg_version {
+            v.push(("FSR_FG_VERSION", ver.clone()));
         }
         v
     }
@@ -643,6 +801,22 @@ mod tests {
         assert_eq!(LauncherChoices::from_vodka("not json"), LauncherChoices::default());
     }
 
+    #[test]
+    fn reads_americas_cnf_and_options_ini() {
+        let cfg = r#"{ "CnfSelected": "Community", "OneClickCnfConsole": "s", "CnfCommunityFolder": "" }"#;
+        let mut c = LauncherChoices::from_americas_cnf(cfg);
+        assert_eq!(c.console.as_deref(), Some("s"));
+        c.merge_options_ini("; comment\nframe_rate = 60\nstream_budget = 2000\nfsr_fg_version = 3.1\n");
+        assert_eq!(c.stream_budget.as_deref(), Some("2000"));
+        assert_eq!(c.vars(), vec![("FRAME_RATE", "60".to_string()), ("FSR_FG_VERSION", "3.1".to_string())]);
+
+        let mut d = LauncherChoices::from_americas_cnf(r#"{ "OneClickCnfConsole": "x" }"#);
+        d.merge_options_ini("frame_rate = default\nstream_budget = default\nfsr_fg_version = default\n");
+        assert_eq!(d.console.as_deref(), Some("x"));
+        assert_eq!(d.stream_budget, None);
+        assert!(d.vars().is_empty());
+    }
+
     fn tmp(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("vimp-rt-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -694,6 +868,30 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         assert!(BUILDS.iter().flat_map(|b| b.exes.iter()).all(|e| seen.insert(*e)));
         assert_eq!(Family::Larp.exe_names(), ["larp.exe", "vodka.exe", "minixs.exe"]);
+    }
+
+    #[test]
+    fn scans_wrapper_folders_newest_first() {
+        let pc = tmp("scan");
+        // C:\Vodka\vodka-win64\vodka.exe: the named folder only wraps the build.
+        let vodka = pc.join("Vodka").join("vodka-win64");
+        std::fs::create_dir_all(&vodka).unwrap();
+        std::fs::write(vodka.join("vodka.exe"), b"..LARP_NO_MODS..").unwrap();
+        std::fs::create_dir_all(pc.join("Vodka").join("notes")).unwrap();
+        let larp = pc.join("Larp");
+        std::fs::create_dir_all(larp.join("bin")).unwrap();
+        std::fs::write(larp.join("bin").join("larp.exe"), b"old").unwrap();
+        // A folder without a build's word in its name is not opened.
+        std::fs::create_dir_all(pc.join("Other")).unwrap();
+        std::fs::write(pc.join("Other").join("victory.exe"), b"x").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+        std::fs::File::options().write(true).open(larp.join("bin").join("larp.exe")).unwrap().set_modified(old).unwrap();
+
+        let roots = |f: Vec<Runtime>| f.into_iter().map(|rt| rt.root).collect::<Vec<_>>();
+        assert_eq!(roots(scan(None, &[], &[pc.clone()])), [vodka.clone(), larp.clone()]);
+        // The one asked for by name leads, once.
+        assert_eq!(roots(scan(Some(&larp), &[], &[pc.clone()])), [larp.clone(), vodka.clone()]);
+        let _ = std::fs::remove_dir_all(&pc);
     }
 
     #[test]

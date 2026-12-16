@@ -1,4 +1,4 @@
-//! S4: Broken and looted world objects persisted for late joiners (`vimp_object_sync`, off by default).
+//! S4: Broken and looted world objects persisted for late joiners (always on, negotiated with HELLO_OBJECTS).
 //!
 //! Players who announce `KIND_HELLO_OBJECTS` receive all currently tracked broken/looted objects on join,
 //! and any new `KIND_OBJ_STATE` reported by a player (within reach and rate limit) is deduplicated by

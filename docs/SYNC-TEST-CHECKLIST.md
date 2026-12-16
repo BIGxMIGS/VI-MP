@@ -1,6 +1,6 @@
 # Sync Plan In-Game Test Checklist (S35)
 
-Every new feature in Phases 0–6 ships **OFF by default** in `server.cfg` (and `vimp.ini`) until tested in-game and verified via its 60-second `vimp.log` counter line. Editing **`server.cfg` alone is enough** — all client sync/transport convars below replicate automatically (both `set` and `setr` work) and all `HELLO_*` capabilities are negotiated by the server without touching `vimp.ini`. Once a feature passes its two-player test with zero errors, flip its default to `on` in the next beta.
+Every feature in Phases 0–6 is **on by default**, with no switch: it is tested in game on `develop` and verified via its 60-second `vimp.log` counter line. If it fails, it is fixed or removed. Each `HELLO_*` capability is negotiated with the player's game, so older games are served as before. The convars left below only tune a feature (a radius, a limit, a rate).
 
 ## Chat moderation
 
@@ -13,15 +13,15 @@ communication is not covered.
 
 | Id | `server.cfg` convar | Default | How to test | Pass criteria |
 | --- | --- | --- | --- | --- |
-| N1 | `set vimp_net_batch on` | `off` | Join with 2+ players, inspect `net:` / `vimp-netbench` | Multi-item `REL_BATCH` & piggybacked ACKs; zero stalls |
-| N2 | `set vimp_net_rto on` + `set vimp_net_fast_retransmit on` | `off` | Test over lossy internet / `vimp-netbench --profile bad` | Lower event p99 and join time; zero stuck items |
-| N3 | `set vimp_net_quant on` | `off` | 2+ players driving & walking | ~29% lower `down_kbps`, no position jitter |
-| N4 | `set vimp_net_delta on` | `off` | Many stationary entities | Lower `down_kbps` when standing still, zero drift |
-| N5 | `set vimp_priority_sync on` + `set vimp_net_budget_kbps 256` | `off` / `0` | 32–64 bots + NPCs | Bandwidth stays near budget; near players stay smooth |
+| N1 | always on (`NET_BATCH`) | on | Join with 2+ players, inspect `net:` / `vimp-netbench` | Multi-item `REL_BATCH` & piggybacked ACKs; zero stalls |
+| N2 | always on (retransmit timer, fast retransmit) | on | Test over lossy internet / `vimp-netbench --profile bad` | Lower event p99 and join time; zero stuck items |
+| N3 | always on (`NET_QUANT`) | on | 2+ players driving & walking | ~29% lower `down_kbps`, no position jitter |
+| N4 | removed (snapshot delta measured worse, see `docs/NETBENCH-PHASE0.md`) | - | - | - |
+| N5 | always on; `set vimp_net_budget_kbps 256` tunes it | `512` | 32–64 bots + NPCs | Bandwidth stays near budget; near players stay smooth |
 | N9 | `set vimp_delay_max_ms 700` | `400` | High-jitter/loss client | Lower `past_newest_%` and vehicle error |
-| N10 | `set vimp_congestion_control on` | `off` | High-loss client | Far entities throttle cleanly, near entities unaffected |
+| N10 | removed (congestion control measured worse, see `docs/NETBENCH-PHASE0.md`) | - | - | - |
 | N11 | `set vimp_max_dgram_bytes 1200` | `1200` | Default MTU | No fragmentation |
-| N12 | `set vimp_session_token on` | `off` | Normal play + spoofed UDP packet | `spoof_dropped` increments on forged packet; normal play unaffected |
+| N12 | always on (`NET_TOKEN`) | on | Normal play + spoofed UDP packet | `spoof_dropped` increments on forged packet; normal play unaffected |
 
 ## Phase 1 — Cheap & Visible (S1–S8)
 
@@ -30,22 +30,26 @@ communication is not covered.
 | S1 | `set vimp_npc_outfit_ref 1` | `0` | `npcs:` | Already in develop; verify NPC copies match original clothes |
 | S1b | `set vimp_player_outfit_ref 1` (off by default: `0`) | `1` | `outfit:` | Two players on NPC models (`SetPlayerModel`): each sees the other fully dressed, `outfit: player N: dressed from its outfit asset`; change clothes and the copy follows |
 | S2/S3 | `set vimp_world on` | `on` | `world:` | Already in develop; verify `worldtime` and `worldweather` sync |
-| S4 | `set vimp_object_sync on` | `off` | `objects:` | Break a street object; second player joins late and sees it broken |
-| S5 | `set vimp_ped_activity_sync off` to turn it off | `on` (`ped_activity_sync`) | `activity:` | A resource starts a scenario on the player (`TaskStartScenarioInPlaceHash`); the copy plays it where it stands and stops when the player leaves it |
-| S6 | `set vimp_veh_horn on`, `set vimp_veh_indicators on`, `set vimp_veh_engine on`, `set vimp_veh_siren on` | `off` | `veh polish:` | Honk, toggle indicators, engine, siren audio on remote car copy |
-| S7 | `set vimp_veh_radio on` | `off` | `veh polish:` | Switch radio station as driver; verify station synced |
-| S8 | `set vimp_veh_locks on` | `off` | `veh polish:` | Lock/unlock doors, open hood/trunk; verify copy matches |
+| S4 | always on | on | `objects:` | Break a street object; second player joins late and sees it broken |
+| S5 | always on | on | `activity:` | A resource starts a scenario on the player (`TaskStartScenarioInPlaceHash`); the copy plays it where it stands and stops when the player leaves it |
+| S6 | always on | on | `veh polish:` | Honk, toggle indicators, engine on remote car copy |
+| D7 | always on | on | `veh polish:` | In a police car: siren on, then lights alone (sound off), then off. The others see and hear the copy's siren the same (`siren on with sound`, `on, lights alone`, `off`) |
+| S7 | always on | on | `veh polish:` | Switch radio station as driver; verify station synced |
+| S8 | always on | on | `veh polish:` | Lock/unlock doors, open hood/trunk; verify copy matches |
 
 ## Phase 2 — NPC Behavior & Handover (S9–S12)
 
 | Id | `server.cfg` convar | Default | 60 s log prefix | In-game test |
 | --- | --- | --- | --- | --- |
-| S9 | `set vimp_npc_reactions on` | `off` | `npcs:` | Knock down or scare a shared NPC; remote copy reacts |
+| S9 | always on | on | `npcs:` | Knock down or scare a shared NPC; remote copy reacts |
 | S10 | `set vimp_npc_handover on` | `off` | `npcs:` | Owner walks away or disconnects; nearby player takes over NPC without respawn |
-| S11 | `set vimp_npc_dedup on` | `off` | `npcs:` | Two players walk into same crowd; verify no double-spawned identical peds |
-| S12 | `set vimp_npc_in_vehicles on` | `off` | `npcs:` | NPC seated in shared vehicle appears seated in remote copy |
+| S11 | always on | on | `npcs:` | Two players walk into same crowd; verify no double-spawned identical peds |
+| S12 | always on | on | `npcs:` | NPC seated in shared vehicle appears seated in remote copy |
 
 ## Phase 3 — Shared Traffic (S13–S16)
+
+> Not available for now: shared people, traffic and parked cars (S10, S12, S13–S16 and `vimp_npc_sync`) are left out
+> of the build, and their convars are ignored. Two games on the same save showed everything twice.
 
 | Id | `server.cfg` convar | Default | 60 s log prefix | In-game test |
 | --- | --- | --- | --- | --- |
@@ -57,25 +61,34 @@ communication is not covered.
 
 | Id | `server.cfg` convar | Default | 60 s log prefix | In-game test |
 | --- | --- | --- | --- | --- |
-| S17/S20/S21 | `set vimp_crime_sync on` (optional per-item overrides: `vimp_wanted_sync`, `vimp_robbery_sync`, `vimp_alarm_sync`) | `off` | `crime:` | Gain wanted stars (`NODE_WANTED`), trigger car alarm / robbery / register loot; late joiner sees state, double-loot blocked |
-| S18/S19 | `set vimp_npc_combat_sync on` | `off` | `npcs:` | Armed/police NPCs show weapon and shots |
+| S17/S20/S21 | always on | on | `crime:` | Gain wanted stars (`NODE_WANTED`), trigger car alarm / robbery / register loot; late joiner sees state, double-loot blocked |
+| S18/S19 | always on | on | `npcs:` | Armed/police NPCs show weapon and shots |
 
 ## Phase 5 — Player & Vehicle Polish (S22–S31)
 
 | Id | `server.cfg` convar | Default | 60 s log prefix | In-game test |
 | --- | --- | --- | --- | --- |
-| S22 | `set vimp_reload_sync off` to turn it off | `on` (client default, `reload_sync` in `vimp.ini`) | `polish:` | Reload weapon; remote copy plays reload |
-| S23 | `set vimp_driveby_sync off` to turn it off | `on` (`driveby_sync`) | `polish:` | Aim from a car; the copy leans out and aims at the same point (`TASK_DRIVE_BY`), stops when the player does, stays seated |
-| L6–L8 | `set vimp_loadout_sync off`, `set vimp_gadget_sync off`, `set vimp_point_sync off` to turn them off | `on` (`loadout_sync`, `gadget_sync`, `point_sync`) | `gear:` | The copy carries the player's weapons on its body; binoculars raised and a lit flashlight show; holding B on foot points |
-| F15 | `set vimp_teleport_mark off` to turn it off | `on` (`teleport_mark`) | `teleport:` | Teleport (script, respawn): the copy appears there without sliding the way |
-| F16 | `set vimp_block_slowmo off` to allow it | `on` (`block_slowmo`) | `slowmo:` | Shift (or the special ability) never slows the game down in a session |
+| S22 | always on | on | `polish:` | Reload weapon; remote copy plays reload |
+| C5 | always on | on | `react:` | With three players: one shoots or punches another while you watch. The victim's copy cries out and is pushed a little away from the shooter (`react: ... cries, pushed away`). Your own hits are not doubled: the copy you hit shows the game's own reaction, and no `react:` line follows |
+| C7 | `set vimp_melee_guarded on` to try it | `off` (`melee_guarded`) | `melee: guard` | Let another player punch you: you see their copy throw the blows; your health drops only by their real hits; if their copy grabs you it lets go at once (`melee: guard: we are grabbed`) |
+| S23 | always on | on | `polish:` | Aim from a car; the copy leans out and aims at the same point (`TASK_DRIVE_BY`), stops when the player does, stays seated. Its shots are seen and heard from the car (`shot: ... fires from its car`) |
+| L6–L8 | always on | on | `gear:` | The copy carries the player's weapons on its body; binoculars raised and a lit flashlight show; holding B on foot points |
+| L12 | `set vimp_look_sync off` to turn it off | `on` (`look_sync`) | `look:` | Stand still and turn the camera left and right: the copy turns its head that way (not while aiming, in a vehicle, or with the camera behind you) |
+| F15 | always on | on | `teleport:` | Teleport (script, respawn): the copy appears there without sliding the way |
+| F16 | always on | on | `slowmo:` | Caps Lock (the special ability), Shift or the weapon wheel never slow the game down in a session; the log says which button the game read (`Caps Lock down: ...`) and the keys down when the world slowed |
 | #120 | `set vimp_big_map_key M`, `set vimp_map_reveal 1` | not set (`big_map_key`, `map_reveal`) | `map:` | M opens and closes the full map for every player, with nothing in their `vimp.ini`; the fog is lifted. A `big_map_key` of the player's own still wins |
-| S24–S26 | `set vimp_veh_bikes on`, `set vimp_veh_boats on`, `set vimp_veh_aircraft on` | `off` | `polish:` | Ride bike, boat, heli/plane with 2 players |
-| S27 | `set vimp_veh_damage_sync on` | `off` | `polish:` | Crash car; deformation/detached parts synced |
-| S28 | `set vimp_ped_props_sync on` | `off` | `polish:` | Held props / hair / overlays synced |
-| S29 | `set vimp_injured_walk_sync off` to turn it off | `on` (`injured_walk_sync`) | `polish:` | Drop under 30 % health; the copy walks injured (native unchecked: a fault turns it off and logs it) |
-| S30 | `set vimp_projectile_sync on` | `off` | `polish:` / `boom:` | Throw grenade; projectile and explosion seen by both |
-| S31 | `set vimp_parachute_sync off` to turn it off | `on` (`parachute_sync`) | `polish:` / `stance:` | Jump: the copy free falls (`TASK_SKY_DIVE`); open the chute: it opens its own (`TASK_PARACHUTE`); it lands and walks again |
+| V6 | `set vimp_car_predict_ms 300` to tune it (`0`..`500`) | `300` | `car N: drawn` | Two players drive side by side at speed, then one pulls ahead, takes a bend and brakes hard. On each screen the other car is where its driver sees it (side by side is side by side, not a car length behind) and moves smoothly, with no lurch when a pose comes: `car N: drawn ... ms past its newest pose, ... ms behind the present` says about 0 ms behind on a normal line, and its steps eased in stay under a metre or two. Over a bad line (or a lost second) the car brakes to a stop, then is eased to where it is, not thrown there |
+| S24–S26 | always on | on | `polish:` | Ride bike, boat, heli/plane with 2 players |
+| F10 | always on | on | `stance:` | Get knocked down (a car, a blow, a fall that ragdolls you): the copy falls too and gets up when you do, where you are (`goes down (ragdoll)`, `is down`, `gets up`) |
+| F9 | always on | on | `fall:` / `stance:` | Walk or run off a ledge or a roof (one storey, then higher): the copy falls from where you are and lands on its feet or rolls with you, not lying down (`falls: ...`, `its copy falls itself`, `lands (... s falling)`); if you ragdoll, it goes down with you. Your own log says `motion: ours falls` when your game tells the fall |
+| S27 | always on | on | `polish:` | Crash car; deformation/detached parts synced |
+| S28 | always on | on | `polish:` | Held props / hair / overlays synced |
+| S29 | always on | on | `polish:` | Drop under 30 % health; the copy walks injured (native unchecked: a fault turns it off and logs it) |
+| F17 | `set vimp_ladder_sync off` to turn it off | `on` (`ladder_sync`) | `ladder:` | Climb a ladder up and down: the copy climbs it with the ladder animation, not walking in the air or jumping up it |
+| F11 | always on | on | `dive:` / `stance:` | Swim, then dive and swim under water, stop, come up: the copy dives where you are, at your depth, swims or floats still with you (`dives: MotionState_Diving_*`, `its copy is under water, diving`), and treads water when you surface |
+| S30 | always on | on | `polish:` / `boom:` | Throw grenade; projectile and explosion seen by both |
+| S31 | always on | on | `polish:` / `stance:` | Jump: the copy free falls (`TASK_SKY_DIVE`); open the chute: it opens its own (`TASK_PARACHUTE`); it lands and walks again |
+| F13 | always on | on | `cover:` | Take cover behind a wall and a car, move along it, aim and shoot from it, leave it: the copy takes cover where you did. `cover:` says whether your own cover ran task 413 and whether the copy's took |
 
 ## Phase 6 — Stability & Diagnostics (S32–S34)
 
@@ -86,7 +99,7 @@ communication is not covered.
 ## Phase 7 — Global Player Map Blips (S35)
 
 Keep the feature off unless the server intentionally shares every live player's position with every participating
-client. With two players and `ensure playerblips`, set `vimp_global_blips on`; put the players farther apart than
+client. With two players and `ensure playerblips`, set `Config.Global = true` in `resources/playerblips/config.lua` and `restart playerblips`; put the players farther apart than
 `vimp_range` and verify each sees a coordinate blip for the other. Walk into and back out of range and verify the
 marker changes between the coordinate blip and the nearby-copy blip without duplication. Kill/respawn, disconnect,
 and stop/restart `playerblips`; verify dead, stale, departed, and disabled-resource markers disappear. Check

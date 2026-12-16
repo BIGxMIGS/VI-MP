@@ -68,6 +68,8 @@ The frames on the socket are `u32 length`, then `u8 kind` and its fields (each `
 | 11 hello | to the game | (none) |
 | 13 log | to the game | resource, message (JS errors, rate-limited, max 512 chars) |
 | 14 devtools | to the window | (none; opens WebView2 DevTools from the F8 console command `nui_devtools`) |
+| 15 surface | to the game | in-game mode only: picture section, width, height, frame event, input section, input event |
+| 16 surface off | to the window | in-game mode only: vimp.asi cannot show the pictures; back to the window over the game (none) |
 
 ### Links out of a page
 
@@ -88,13 +90,125 @@ window.open('https://discord.gg/your-invite'); // the Discord app, or the browse
 
 Limits, for now:
 
-- It does not work with the game in exclusive fullscreen (a window cannot be drawn over it). Larp's windowed and
-  borderless modes are fine.
+- The window mode does not work with the game in exclusive fullscreen (a window cannot be drawn over it). Larp's
+  windowed and borderless modes are fine. The in-game mode below draws the pages into the game's own frame, which
+  exclusive fullscreen shows.
 - No DUI (pages drawn on textures in the world) and no loading screens (`SendLoadingScreenMessage`).
 - With `SetNuiFocus(true, ...)` + `SetNuiFocusKeepInput(true)`, Windows delivers raw keyboard events to only one
   foreground window at a time; `RegisterKeyMapping` and voice PTT keep working, while full raw movement requires
   cursor-only focus (`SetNuiFocus(false, true)`).
 - A page that holds the focus also covers the game's own cursor; the mouse is the page's until it lets go.
+
+## In-game mode (always on)
+
+The pages are drawn into the game's own frame, FiveM-style, instead of in a
+window over it, and the game keeps the foreground the whole time: no hitch when a page takes or gives back the keyboard, and every
+key reaches the page from the game's own message queue (nothing is polled). There is no switch: the window mode above
+is what it falls back to. Resources change nothing: `SetNuiFocus`, `SetNuiFocusKeepInput`, `GetNuiCursorPosition` and
+`SetCursorLocation` keep their meaning.
+
+WebView2 cannot render off-screen the way CEF's OSR does, so:
+
+1. vimp.asi starts `vimp nui ... --surface`. The helper keeps its WebView2 window off every monitor, never active,
+   with Chromium's occlusion throttling off (an off-screen window would otherwise stop drawing), at the scale of the
+   game's monitor (`cli/src/nui_surface.rs`).
+2. It captures that window with Windows.Graphics.Capture (a D3D11 texture per new picture; nothing when the page
+   does not change), copies it into a shared section of three slots (`Local\vimp-nui-surface-<pid>-<n>`, a new
+   one per size) and announces it with frame 15. The slots are a lock-free triple buffer: the game always takes a
+   whole, newest picture, with the rectangle that changed since the one it holds.
+3. vimp.asi draws it into the game's frame (`client/nui_frame.cpp`). Neither
+   ViceHook (its `drawImage` is a layered Direct2D window of its own) nor GTA VI's natives (no `DRAW_SPRITE`, no
+   runtime texture dictionary) can put a picture inside the game's frame, so vimp.asi hooks the game's Direct3D 12
+   swap chain the way FiveM's and ReShade's overlays do: the vtable slots of `IDXGISwapChain::Present` / `Present1`,
+   `ResizeBuffers` / `ResizeBuffers1` and `SetColorSpace1`, and `ID3D12CommandQueue::ExecuteCommandLists` (to learn
+   the game's queue), read from a swap chain and a queue of its own made on a hidden window and released at once. At
+   each Present of the swap chain on the game's window it records one command list on the game's queue: the
+   rectangle of the picture that changed goes into a texture of its own through an upload buffer (only that
+   rectangle, copied straight from the slot), then a quad draws the texture over the back buffer with premultiplied
+   alpha (`ONE` / `INV_SRC_ALPHA`), and the page's cursor when VI:MP draws it. Shaders are compiled into vimp.asi
+   (`client/nui_frame.hlsl`, `nui_frame_shaders.h`). The render thread never waits for the helper and waits at most
+   100 ms for the GPU (then that frame goes without the page); back buffer sizes, a new swap chain and a resize are
+   followed. 8-bit and 10-bit SDR back buffers are drawn as they are, FP16 (scRGB) gets the page linearised; an HDR10
+   output is not drawn on (the overlay is used).
+   When the frame drawing falls back, `client/nui_surface.cpp` shows the picture with
+   `UpdateLayeredWindowIndirect` in a layered, click-through, never-activated window on the game's client area, kept
+   right above the game in the window order (as ViceHook's overlay keeps itself), straight from the slot (a DIB
+   section on the shared section: no copy) and only the changed rectangle, from a thread of its own woken by the
+   helper's frame event.
+4. Input: a `WH_GETMESSAGE` hook on the game window's thread takes the messages a page with the focus should get
+   out of the game's queue: keys and characters while it has the keyboard (the hook runs `TranslateMessage`, so dead
+   keys and the keyboard layout work), mouse messages while it has the cursor. They go into a second shared section
+   (`Local\vimp-nui-input-<pid>`, a ring) and the helper gives them to the page with the DevTools protocol
+   (`Input.dispatchKeyEvent` / `Input.dispatchMouseEvent`, with `Emulation.setFocusEmulationEnabled` so the page
+   acts focused). While a page has the keyboard without `SetNuiFocusKeepInput`, the game's own keys are blocked
+   every frame (as `SetGameKeyboardBlocked`), key mappings and voice PTT wait, and the chat, console and settings
+   menu ignore keys; raw mouse input (`WM_INPUT`) is held back from the game while a page has the cursor.
+5. The cursor: while the game shows Windows' cursor, it is the page's. While the game hides it (it
+   steers the camera), VI:MP draws an arrow of its own that the raw mouse moves: in the game's frame with the
+   pages, or in a small layered window in the overlay. A game that reads the mouse on a thread of its own (SDL 3, as
+   larp does) leaves its window without `WM_INPUT`: the steps then come from a low-level mouse hook, set only while
+   VI:MP's own cursor is the page's.
+
+Falling back, frame -> overlay -> window, never back up within a session, each step with one line in vimp.log
+saying why. The frame drawing gives way to the overlay window when:
+
+- the game has not loaded Direct3D 12 (`d3d12.dll`, `dxgi.dll`), or the probe swap chain / queue cannot be made or
+  their vtables cannot be written;
+- the game's swap chain is not Direct3D 12 or not flip-model, its queue is not found in 600 frames, a Direct3D call
+  of ours fails, the back buffer has a format we do not draw on or the output is HDR10;
+- a page wants showing and no Present of the game was ready for us for 5 s (a swap chain of a kind the hook does not
+  see);
+- the device is removed, or anything of ours throws (an access violation included) while drawing: caught on the
+  render thread, the hooks then pass everything through;
+- the last session that tried it never confirmed it: before hooking, vimp.asi leaves `vimp-nui-frame-trial.txt`
+  beside itself and deletes it after 600 frames drawn with a page (or when it gives up cleanly). If the game crashed,
+  froze or was killed before that, the file is still there at the next start and the pages go to the overlay
+  window until it is deleted (vimp.log says so).
+
+The vtables are put back when it gives way and when vimp.asi unloads. The in-game mode gives way to the window mode
+for the rest of the session whenever a step of its own fails:
+
+- the capture cannot start, or gives no picture within 10 s of a page being shown: the helper goes back to the
+  window over the game; vimp.asi has not heard frame 15, so it is still in the window mode too;
+- vimp.asi cannot open a section or the frame event's picture, make its window or bitmaps, start its thread or hook
+  the game window's thread: its thread removes the hook and ends, vimp.asi sends frame 16 and the focus held again,
+  and the helper shows its window over the game as in the window mode;
+- an older vimp.exe never sends frame 15, and an older vimp.asi never asks for `--surface`.
+
+If the helper ends, the pages end with it, as in the window mode (the hook stays but routes nothing).
+
+Where it shows:
+
+- Windowed and borderless windowed (the usual "fullscreen" of a modern game): yes, on whichever monitor the game
+  is, following it when it moves or changes size, at that monitor's scale.
+- **Exclusive fullscreen: yes in the frame drawing**: the pages are part of the game's own picture. Larp and
+  VIctory present borderless anyway, so this matters for a layer or a setting that does not.
+- **Recordings, OBS Game Capture, Discord / NVIDIA capture: they see the pages in the frame drawing** (the overlay
+  window is only seen by a display or window capture).
+- In the overlay (the fallback): exclusive fullscreen shows nothing (a layered window over a
+  game in exclusive fullscreen is not drawn), while a page with the focus still takes its input; the window mode
+  has the same limit. Play borderless then.
+- Alt+Tab: in the frame the pages simply stay in the game's picture. In the overlay they stay right above the game
+  in the window order, under the program in front, and VI:MP's own cursor is hidden while another program is in
+  front.
+
+Not tried in a game yet: whether larp lets raw mouse input be held back this way (if the camera still turns under a
+menu, a resource can disable the look controls itself; a game that reads raw input with `GetRawInputBuffer` is not
+held back), whether Windows.Graphics.Capture gives pictures of a window kept off every monitor on every driver
+(the 10 s fallback covers it if not), and how the capture's cost (one GPU-to-CPU copy and compare per change, in
+the helper, and one `UpdateLayeredWindow` of the changed rectangle in the game) feels on a busy HUD. It assumes a
+game that is DPI-aware (its client area in real pixels).
+
+Not checked anywhere, as nobody can run the game here (vimp.asi is not even built without the ViceHook SDK): that
+larp's and VIctory's output is a DXGI flip-model swap chain on Direct3D 12 at all (nothing in ViceHook or VI:MP
+touched the renderer before); that making a probe device and swap chain in the game's process does not upset the
+layer (one that hooks DXGI's factory for its own swap chain sees ours too); that the game's queue is found (the
+three ways are in `nui_frame.h`); how it behaves with frame generation (DLSS FG presents frames of its own, from
+its own thread; such frames may go without the page); HDR (a 10-bit swap chain whose `SetColorSpace1` happened
+before the hook is taken for SDR; the pages would look washed out); and how it lives next
+to other Present hooks (RTSS, Steam, Discord, NVIDIA overlays: hooks by inline patch keep working with a vtable hook
+and the other way round). Every one of these ends, at worst, in the overlay window with a line in vimp.log, except
+a crash or a hang inside the driver, which the trial file turns into the overlay at the next start.
 
 ## Functions added with it
 

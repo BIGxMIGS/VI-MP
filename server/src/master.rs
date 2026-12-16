@@ -140,18 +140,21 @@ pub fn valid_url(url: &str) -> bool {
     (u.starts_with("https://") || u.starts_with("http://")) && !u.contains(char::is_whitespace) && u.len() > 8
 }
 
-fn curl() -> Command {
+pub(crate) fn curl() -> Command {
     // System32's own, not one that happens to be first in PATH.
     let path = std::env::var_os("SystemRoot")
         .map(|r| std::path::PathBuf::from(r).join("System32").join("curl.exe"))
         .filter(|p| p.is_file())
         .unwrap_or_else(|| "curl".into());
-    let mut c = Command::new(path);
+    let c = Command::new(path);
+    // Only Windows has a console to keep closed (and only there does `c` need to be mutable).
     #[cfg(windows)]
-    {
+    let c = {
         use std::os::windows::process::CommandExt;
+        let mut c = c;
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
+        c
+    };
     c
 }
 

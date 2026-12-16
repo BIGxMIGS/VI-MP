@@ -110,6 +110,32 @@ catchup_mode=snap
 ; guesses along the last velocity, and a copy aiming there overshot each stop and turn). 0: as in 0.2.9.
 ; Server: setr vimp_ahead_cap 1|0.
 ahead_cap=1
+; How a walking or running copy moves (jumptest walk plan, 16-12: no snaps, stops within 0.1-0.5 m, no sudden turns).
+; walk_catchup: a walking copy behind its player goes at most this many times its player's speed (it broke into a run
+; to catch up before). Server: setr vimp_walk_catchup.
+walk_catchup=1.25
+; stop_ahead=1: once its player's newest pose has stopped, the copy is sent to that spot and slows down there (it
+; walked 0.5-0.9 m past, or stood 0.6 m short and walked back). stop_slide: metres that order slides at its end (0).
+; Server: setr vimp_stop_ahead / vimp_stop_slide.
+stop_ahead=1
+stop_slide=0
+; stand_turn=1: a standing copy turns to its player's heading at most stand_turn_dps degrees a second instead of being
+; set to it in one frame (TASK_ACHIEVE_HEADING turned ~70 deg/s, too slow). Server: setr vimp_stand_turn,
+; vimp_stand_turn_dps.
+stand_turn=1
+stand_turn_dps=540
+; stand_heading_deg=6 (also in the launcher's settings, under Advanced): a standing copy (the stand order, aim_face,
+; stand_turn) is turned only when more than this many degrees off its target, and then until within 1, not for every
+; small difference (a heading set every frame also kept TASK_JUMP from taking). 0: every difference.
+stand_heading_deg=6
+; jump_turn_pause_ms=300 (also in the launcher, under Advanced): no turning of a standing copy this many ms after its
+; jump began (aim_face, stand, stand_turn), so the heading set does not cut the standing jump short. 0: no pause.
+jump_turn_pause_ms=300
+; path_aim=1: a go-straight order aims at a point of its player's path, not on the way from the copy to its goal (a
+; copy a little off set off on a slant). straight_turn_deg: the order is given again once its way turns this much (20
+; before: a copy 13-17 degrees off kept going 0.9 m off a 6 m walk). Server: setr vimp_path_aim / vimp_straight_turn_deg.
+path_aim=1
+straight_turn_deg=8
 ; place_offset=0: a remote ped placed (far off, or part of the way when it lags 3 m) is put at its pose's height
 ; (SET_ENTITY_COORDS_NO_OFFSET); 1: SET_ENTITY_COORDS, which lifts it ~1 m (it flew, then fell), as before.
 place_offset=0
@@ -117,11 +143,6 @@ place_offset=0
 ; car_snap_lift_moving m when moving (0.3 lifted a moving car off its wheels: a bounce each time).
 car_snap_lift=0.3
 car_snap_lift_moving=0.05
-; car_lead_ms: a remote car aims this far past the time players are shown at (its velocity and physics keep it smooth),
-; never more than car_lead_past_ms past its newest pose. A car simulated through turns and brakes: off where its driver
-; really is, LAN 1.14 -> 0.37 m, near 2.33 -> 0.90 m, internet 3.34 -> 1.90 m. 0: as before 0.2.7-beta.5.
-car_lead_ms=80
-car_lead_past_ms=60
 ; car_air=pose: a remote vehicle off its wheels over 0.5 s (a helicopter, a plane, a car on its roof) or a boat
 ; keeps its driver's height; with our gravity added each frame its copy sank up to a metre and bobbed. gravity: as
 ; before 0.2.7-beta.5. [car N: height as its pose's]
@@ -167,8 +188,6 @@ native_tags=0
 players_key=F3
 ; Everything bigger or smaller (0.5 to 3).
 ui_scale=1
-; Experimental client resource drawing API (DrawVimpText / MeasureVimpText / DrawVimpRect); restart to apply.
-resource_drawing=0
 ; The settings menu (a letter or F1-F24). It and the launcher's Settings write the keys above and below here,
 ; and a running game applies a change to this file within a second. Tab (or Page Up/Down, or the pad's shoulder
 ; buttons) in the menu shows its DEBUG · TESTS page: the sync, combat, weapon, vehicle, outfit and connection keys
@@ -205,8 +224,6 @@ empty_world=1
 ; phone scripts in a multiplayer world). vimp.log lists the running ones ("game scripts:"); /scripts in the chat
 ; (debug=1) lists them too. Empty (default): none are ended.
 kill_scripts=
-; A remote player's car that will not load here is made as this model instead (0: none; its driver is hidden).
-car_fallback=0xAB8A9425D879B1C4
 ; Metres of the game's own cars cleared where a remote player's car appears (0: off).
 car_clear=4
 ; /clearworld in the chat (debug=1) deletes, once, the game's own people and cars within 150 m (also /clearworld peds,
@@ -219,12 +236,9 @@ clear_world_every=0
 ; does not set them, cars only when freeroam_cars does not. vimp.log: "world sweep:" every 60 s. [clearworld:]
 world_sweep=2
 world_sweep_radius=300
-; world_sweep_new=1 (with players_only=1 and empty_world=1): every frame, a person the game has just made is deleted
-; that same frame, wherever it is, so none is seen walking about or far off (world_sweep alone left them for up to
-; 2 s, and beyond its radius). 0 (the default, until it is tried in a game): world_sweep only. A server sets it for
-; everyone with vimp_world_sweep_new.
-; [world sweep new:]
-world_sweep_new=0
+; Always, with players_only=1 and empty_world=1: every frame, a person the game has just made is deleted that same
+; frame, wherever it is, so none is seen walking about or far off (world_sweep alone left them for up to 2 s, and
+; beyond its radius). [world sweep new:]
 ; The game's pause menu (Escape). It stops the game's scripts, ours with them: the other players stood frozen and
 ; jumped when it closed. pause_keep_running=1: the game script our pass runs in is set not to pause, so the other
 ; players keep coming; 0: we stop with the game, as before. pause_world_runs=1: while we are in a game with others,
@@ -326,6 +340,10 @@ phone_action=INPUT_PHONE
 ; ped_guard=1: before any order to a remote player's ped, the game's own lookup says whether the ped has the parts
 ; that order reads (a far ped is simplified and lacks them; the order would close the game). [ped guard:]
 ped_guard=1
+; order_budget=16 (also in the launcher, under Advanced): at most this many walk and stand orders a frame across all
+; the copies; the rest wait for the next frame (as sixm does), so a crowd that all turns at once does not give a hundred
+; task calls in one frame. 0: no cap.
+order_budget=16
 ; enter_anim=1: a remote player getting into a car near you walks in with the animation (TASK_ENTER_VEHICLE),
 ; and gets out with it (TASK_LEAVE_VEHICLE with leave_flags, 1 or 0); 0: put in and out at once. [enter anim:] [leave anim:]
 enter_anim=1
@@ -343,24 +361,36 @@ enter_lock_door=1
 enter_keep=1
 leave_flags=1
 ; Jumps: rising faster than jump_vz m/s on foot counts as a jump too (IS_PED_JUMPING misses some; 0: only it).
-; jump_mode=18 (default): a remote jumps with TASK_JUMP and is left alone jump_hold_ms; with no jump animation after
-; 400 ms it follows its player's height instead (16: after 150 ms; 5: only the height, the old default; 15: only
-; TASK_JUMP). A copy standing still seldom takes TASK_JUMP (1 of 3 in game): it rises without the animation.
+; jump_mode=23 (default): a remote jumps with TASK_JUMP and is left alone jump_hold_ms; with no jump animation after
+; 400 ms it follows its player's height instead. TASK_JUMP on a ped standing still never plays the jump, so a standing
+; copy is put in the walk motion state a frame before; the ~0.5 m that jump carries it forward is slid back once it
+; lands (jumptest 16-12: 10 of 10 with the animation). 18: the same without that (standing: no animation, it only
+; rises); 16: after 150 ms; 5: only the height, the old default; 15: only TASK_JUMP. 24 (0.3.3-beta.13's default): a
+; standing copy is first given the game's own jump task (native 0xD55E176AFBCE32A7); in the 12-16 test it never
+; jumped from it (every standing jump fell back to 23 after 120 ms). 25 (to try): as 23, told to stand right after
+; TASK_JUMP, for the jump up instead of the walking jump. "jump test:" lines say how far the copy moved ("moved").
 ; The server can set it for everyone (vimp_jump_style). [jump:] [jump test:]
 jump_vz=2.5
+; jump_vz_air=1.2 (also in the launcher's settings, under Advanced): our jump is also told by rising faster than this
+; (m/s) while IS_ENTITY_IN_AIR and not ragdolling (sixm's takeoff.rs uses 1.2 m/s). A standing jump has IS_PED_JUMPING
+; false and rises at 1.2-2.5 m/s, below jump_vz, so the others did not see it; the air check keeps stairs and slopes
+; (a grounded ped rises at about that speed) from counting.
+jump_vz_air=1.2
 jump_hold_ms=800
-; Stances of remote players, off by default: stance_sync=1 turns on all three, or each on its own:
-; down_sync (ragdoll or a fall over 1 s: knocked out until it gets up), duck_sync (ducking while still),
-; climb_sync (TASK_CLIMB when it climbs). duck_sync is now on by default (duck_sync=0: off). [stance:]
+; Stances of remote players. Always on: a ragdoll of 250 ms or more puts the copy down with TASK_KNOCKED_OUT until its
+; player gets up (put at its pose when 2.5 m off), and a fall lets the copy fall and land by itself. duck_sync
+; (ducking) and climb_sync (TASK_CLIMB when it climbs) are on by default; =0 turns one off. [stance:] [fall:]
 stance_sync=0
-; duck_detect: how your game tells the others you crouch. ducking (default, as before): IS_PED_DUCKING. crouch:
-; also GET_PED_CROUCH_MOVEMENT. height: on foot and lower than duck_height metres above the ground. Every change
-; of all three goes to the log either way, to see which one works in this build. [crouch:]
-duck_detect=ducking
+; duck_detect: how your game tells the others you crouch. input (default): the crouch button turns it on and off,
+; checked by the head's height when the head bone can be read. headonly: the head's height alone. isped: IS_PED_DUCKING
+; (never answers in this build). "ducking" and "head", old values here, now mean input. height: lower than duck_height
+; metres above the ground. [crouch:]
+duck_detect=input
 duck_height=0.70
-; duck_moving=slide: a crouched player moving (under 3 m/s) is shown ducked too, slid along its way (this build names
-; no native for a crouched walk). 0 (default): ducked only while still, walking upright as before.
-duck_moving=0
+; duck_moving: motion (default): a crouched player's copy crouches standing and walking (the game's crouched motion
+; states; if this build's copies do not crouch with them, TASK_DUCK while still). slide: TASK_DUCK, slid along its
+; way. off: TASK_DUCK only while still. [duck:]
+duck_moving=motion
 ; melee_sync=1 (default since 0.2.7-beta.5): a remote player punching a player is played with the game's own fighting
 ; (TASK_COMBAT_PED, real AI). Your punches are always sent. 0: not played (as before). [melee:]
 melee_sync=1
@@ -368,6 +398,11 @@ melee_sync=1
 ; grabbed a player and killed him for real, 12-12); their real blows reach you from their game. A fight between two
 ; other players is still played. 1: the AI fights you too, as before 0.2.7-beta.8. [melee: ... faces us]
 melee_at_us=0
+; melee_guarded=1 (off by default; a server turns it on for everyone with vimp_melee_guarded on): a player fighting you
+; is shown throwing their blows (the game's fighting AI on their copy), guarded: while it lasts their copy's blows cannot
+; hurt you here (only their real ones, from their game), and if you are grabbed every copy fighting you is stopped at
+; once. [melee: guard]
+melee_guarded=0
 ; melee_npc=1: a fight with a shared person is sent with that person as its target, and played in the other games
 ; (12-12 test: those blows were seen only where they happened, the others only saw the person fall). The person is
 ; kept from the copy's blows there; its real hits come through the server as before. 0: as before (no target).
@@ -441,9 +476,8 @@ veh_look=1
 veh_parts=1
 veh_burnout=1
 veh_lights=1
-; veh_paint=1: sync custom paint mod items (PAINT1/PAINT2; Kerosene vehcustom). veh_siren=1: send siren flag and fit police parts on copies.
+; veh_paint=1: sync custom paint mod items (PAINT1/PAINT2; Kerosene vehcustom). The siren and police parts always go.
 veh_paint=1
-veh_siren=0
 ; veh_wreck=1: a car that blows up in its driver's game blows up in yours too (a copy made of a wreck, quietly). 0: it
 ; stays whole here, as before.
 veh_wreck=1
@@ -451,6 +485,11 @@ veh_wreck=1
 ; the server (vimp_vehicle_keep) or driven by the nearest player, and anyone can take its wheel. 0: it goes from the
 ; others' games, as before. An older server: as before.
 car_park=1
+; car_copies_max=96: the most cars of other players made in your game at once. Copies are made the nearest to you
+; first; once that many exist the farthest cars stay uncreated until one goes (also in the launcher's settings, under
+; Advanced, and in the F2 menu). 1 to 500. A car whose model will not load is asked for again with its own model, the
+; waits growing to 30 s; no other car stands in its place.
+car_copies_max=96
 
 ; weapon_give=1: the weapon another player holds is given to their copy here (into its inventory, 120 rounds, with
 ; the game's own function, checked against the dump first), drawn, and put away when they hold none; a weapon this
@@ -462,22 +501,24 @@ weapon_give=1
 ; when those functions are what our dump has). 0: only the first way.
 weapon_give_internal=1
 
-; What a player carries and does with their hands (gearsync.h, ported from gecko-vimp). Off until tested in game.
-; loadout_sync=1: every weapon you carry is read from your inventory every 2 s and sent when the set changes; another
+; What a player carries and does with their hands (gearsync.h, ported from gecko-vimp). Always on:
+; every weapon you carry is read from your inventory every 2 s and sent when the set changes; another
 ; player's copy here is given the ones it lacks (one every 200 ms, none put in its hand: that stays weapon_give's).
 ; Needs weapon_give=1. body_weapons=1 (with it): the places on the body a carried weapon sits are shown on the copy,
 ; so a rifle on the back is seen; 0: given, not shown. [gear:]
-loadout_sync=0
 body_weapons=1
-; gadget_sync=1: binoculars at the eyes go as aiming (the copy raises them), a lit flashlight is lit on the copy, and
-; the fishing rod's stage is set on a copy that runs the rod's item interaction. The gadget itself is given by
+; Gadgets, always on: binoculars at the eyes go as aiming (the copy raises them), a lit flashlight is lit on the copy,
+; and the fishing rod's stage is set on a copy that runs the rod's item interaction. The gadget itself is given by
 ; weapon_give. [gear:]
-gadget_sync=0
-; point_sync=1: hold point_key on foot (not in chat, a menu or a vehicle, not aiming) and your character points where
-; the camera looks, with the game's own gesture; the others see their copy of you point there. point_key: none turns
-; it off. [gear:]
-point_sync=0
+; look_sync=1 (the default): on foot and not aiming, the others see your copy turn its head where your camera looks
+; (within 100 degrees of where you face). A server turns it off for everyone with vimp_look_sync off. [look:]
+look_sync=1
+; Pointing, always on: hold point_key on foot (not in chat, a menu or a vehicle, not aiming) and your character points
+; where the camera looks, with the game's own gesture; the others see their copy of you point there. [gear:]
 point_key=B
+; ladder_sync=1 (the default): on a ladder, the others see your copy climb it (TASK_CLIMB_LADDER). A server turns it
+; off for everyone with vimp_ladder_sync off. [ladder:]
+ladder_sync=1
 
 ; outfit_sync=1: what you wear is read once a second and sent when it changes; another player's copy here is dressed
 ; in theirs (the game's own outfit commands, checked against the dump first), one copy at a time, read back and dressed
@@ -577,6 +618,10 @@ aim_extrap_ms=80
 ; shot_task=1: an aiming, standing copy fires its own weapon with the weapon task (the game's firing animation and
 ; recoil) instead of our bullet. Its bullet is the game's, so it may hurt here on top of damage_sync. 0 (default).
 shot_task=0
+; A copy that walks or runs while its player aims is ordered as GotTwoApples does it: three movement classes (still
+; under 0.35 m/s, walk under 2.4, run), the walk-while-aiming order's blend ratio 1 or 2, the wanted blend ratio held
+; every frame and no move rate override, and a new order only after 6 frames and a 20 degree turn of the aim or 25 of
+; the way.
 ; death_sync=1: when a player dies, their copy here is killed and lies where it fell (no orders, not moved); when they
 ; are alive again, or their copy died here of something else (a car, an explosion) while they live, it is made again
 ; 1.5 s later where they are. 0: copies are left to the game.
@@ -599,25 +644,19 @@ copy_health_floor=100
 personal_pages=1
 theme=
 
-; Voice chat (docs/VOICE.md). voice=0 turns it off. voice_key: push to talk (a letter, F1..F12,
+; Voice (docs/VOICE.md): the microphone opens only on a server whose resources use voice (voice, pma-voice...). voice=0 turns it off for you, on every server. voice_key: push to talk (a letter, F1..F12,
 ; CAPSLOCK, LALT or a virtual-key number). voice_mode=open talks whenever the microphone is louder
-; than voice_vad (0..1). voice_range: metres you are heard at, until a resource (pma-voice) says.
+; than voice_vad (0..1).
 voice=1
 voice_key=N
 voice_mode=ptt
 voice_vad=0.02
-voice_range=15
 voice_volume=1
 mic_gain=1
 ; The microphone and the speakers: Windows endpoint ids, empty for Windows' default. Pick them in the F2 menu
-; or the launcher's Settings rather than by hand. voice_hud=0 hides the voice chip (bottom right).
+; or the launcher's Settings rather than by hand.
 voice_input_device=
 voice_output_device=
-voice_hud=1
-; voice_hud_style: icon (default): a loudspeaker in the bottom right corner, lit while you talk, with the others
-; talking beside it; chip: the old chip with the push-to-talk key and the talkers above it (it sat under a
-; speedometer). [voice: the corner]
-voice_hud_style=icon
 
 ; ---- Developer tools (need dev=1, or VIMP_DEV=1) ----
 ; Without dev=1 every key below is ignored (vimp.log names what it skipped). Leave dev=0 for a normal game.
@@ -645,47 +684,13 @@ dev=0
 ; Beside the first remote player; logs sync stats (mirror lines) — for two-player aim/movement tests.
 ;observe=1
 
-; ---- Sync plan features (Phases 0-6: all OFF by default on the server; see docs/SYNC-TEST-CHECKLIST.md) ----
-; Server-gated HELLO_* capabilities default to 1 here so enabling them in server.cfg alone works without touching
-; vimp.ini (just like npc_sync=1 and world_sync=1); set any of them to 0 here to opt out locally.
-; Client-only switches default to 0 and replicate automatically from server.cfg.
-; Phase 1: world objects (server gate: vimp_object_sync), pedestrian activities, vehicle polish.
-object_sync=1
-ped_activity_sync=0
-veh_horn=0
-veh_indicators=0
-veh_engine=0
-veh_radio=0
-veh_locks=0
-; Phase 2: NPC reactions, seamless handover (server gate: vimp_npc_handover), ambient ped dedup, NPCs in vehicles.
-npc_reactions=0
-npc_handover=1
-npc_dedup=0
-npc_in_vehicles=0
-; Phase 3: shared driven traffic and parked cars (server gates: vimp_traffic_sync, vimp_parked_sync, vimp_traffic_handover).
-traffic_sync=1
-parked_sync=1
-traffic_handover=1
+; ---- Sync plan (Phases 1-6) ----
+; Always on, each negotiated with the server in its HELLO_*: world objects, ped activities, vehicle polish, NPC
+; reactions, handover, dedup and NPCs in vehicles, shared traffic and parked cars, police and crime, reloads,
+; drive-bys, bikes, boats, aircraft, deformation, props, injured walk, projectiles and parachutes. What can be tuned:
 traffic_max=12
 parked_max=16
 traffic_radius=150
-; Phase 4: wanted level, armed/police NPCs, robberies, registers, safes and alarms (server gate: vimp_crime_sync).
-crime_sync=1
-wanted_sync=0
-npc_combat_sync=0
-robbery_sync=0
-alarm_sync=0
-; Phase 5: reload, drive-by, bikes/boats/aircraft, deformation, props, injured walk, projectiles, parachutes.
-reload_sync=0
-driveby_sync=0
-veh_bikes=0
-veh_boats=0
-veh_aircraft=0
-veh_damage_sync=0
-ped_props_sync=0
-injured_walk_sync=0
-projectile_sync=0
-parachute_sync=0
 ; Phase 6: F4 test scoreboard (logs live per-subsystem counters on key press).
 sync_scoreboard=0
 scoreboard_key=F4
@@ -694,6 +699,5 @@ net_batch=1
 net_rto=0
 net_fast_retransmit=0
 net_quant=1
-net_delta=1
 net_session_token=1
 max_dgram_bytes=1200

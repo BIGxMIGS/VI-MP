@@ -55,15 +55,24 @@ inline uint8_t motionOf(const MotionIn& s) {
 // `rearmMs` after the last one started.
 struct JumpDetector {
     float vz = 2.5f;          // jump_vz (0: IS_PED_JUMPING only)
+    // jump_vz_air (1.2 by default): rising faster than this (1.2 m/s, as sixm's takeoff.rs) is also a jump, but only while the
+    // ped is in the air and not ragdolling: a standing jump has IS_PED_JUMPING false and rises at 1.2-2.5 m/s, while
+    // stairs and slopes make a grounded ped rise at about the same speed (so the ground check is what tells them apart).
+    float vzAir = 0.0f;
     uint32_t holdMs = 300;
     uint32_t rearmMs = 700;
     uint64_t lastSeen = 0, lastStart = 0;
     bool held = false;
     int byNative = 0, bySpeed = 0;  // jumps started by each signal (the log)
 
+    // Whether the caller should read inAir and ragdoll for this vertical speed (they cost a native call each).
+    bool needsAirCheck(float verticalSpeed) const { return vzAir > 0 && verticalSpeed > vzAir && (vz <= 0 || verticalSpeed <= vz); }
+
     // true: a jump starts now (send EVENT_JUMP). `held` says whether the pose's jump flag is up.
-    bool step(uint64_t now, bool nativeJumping, float verticalSpeed, bool onFoot, bool climbing) {
+    // `inAir` and `ragdoll` are read by the caller only when they matter (see needsAirCheck).
+    bool step(uint64_t now, bool nativeJumping, float verticalSpeed, bool onFoot, bool climbing, bool inAir = false, bool ragdoll = false) {
         bool fast = vz > 0 && onFoot && !climbing && verticalSpeed > vz;
+        if (!fast && vzAir > 0 && onFoot && !climbing && inAir && !ragdoll && verticalSpeed > vzAir) fast = true;
         bool any = (nativeJumping && onFoot) || fast;
         bool start = false;
         if (any) {
@@ -259,7 +268,11 @@ constexpr uint8_t EVENT_MELEE = 5;
 
 // MB_CHUTE_OPEN (with M_PARACHUTE): the chute is open; without it, free fall. A receiver that does not know it reads
 // any parachute motion as free fall.
-enum : uint8_t { MB_DUCK = 1, MB_ENTERING = 2, MB_INJURED = 4, MB_CHUTE_OPEN = 8 };
+// MB_LADDER (after 0.3.3-beta.10): on a ladder (_IS_PED_CLIMBING_LADDER). A receiver that does not know it plays the
+// motion alone (a climb or a walk).
+// MB_UNDER (after 0.3.4, with M_SWIM): wholly under water (IS_PED_SWIMMING_UNDER_WATER). A receiver that does not
+// know it plays the swim alone (at the surface).
+enum : uint8_t { MB_DUCK = 1, MB_ENTERING = 2, MB_INJURED = 4, MB_CHUTE_OPEN = 8, MB_LADDER = 16, MB_UNDER = 32 };
 
 struct MotionNode {
     uint8_t motion = 0, bits = 0;

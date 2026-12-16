@@ -276,6 +276,10 @@ Commands typed in the `vimp-server` window run with `source = 0` and full permis
 
 These three are registered by the default `pvp` resource (`VimpPvpCommand(playerId, line)`); remove it from `server.cfg` to reclaim the names for your own resources. Any server resource registering a command with the same name as a built-in admin command (`kick`, `ban`, etc.) takes precedence.
 
+`VimpSetGlobalBlips(on)` (server Lua): every player on everyone's map, not only those in `vimp_range` (`true`), or
+back to range only (`false`). The default `playerblips` resource calls it with `Config.Global` from its `config.lua`;
+it only has an effect while `playerblips` runs, and stopping that resource turns it off.
+
 ---
 
 ## ACE permissions
@@ -372,7 +376,6 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 | `vimp_ui_players` | `setr` | `on` | `on` \| `off` | Built-in player list (F3). |
 | `vimp_ui_notices` | `setr` | `on` | `on` \| `off` | Built-in corner notices. |
 | `vimp_ui_chat` | `setr` | `on` | `on` \| `off` | Built-in chat box. |
-| `vimp_ui_voice` | `setr` | `on` | `on` \| `off` | Built-in voice HUD chip. |
 | `vimp_ui_badge` | `setr` | `on` | `on` \| `off` | Built-in connection badge. |
 | `vimp_ui_drops` | `setr` | `on` | `on` \| `off` | Built-in ground weapon drop labels. |
 | `vimp_game_hud` | `setr` | `on` | `on` \| `off` | `off`: GTA's own player vitals, wanted stars, alerts, money, vehicle, weapon, ammo, threat and damage displays are hidden. The player's Interface settings read Off on this server and come back when they leave. Game build 1.0.2.1 only. |
@@ -384,20 +387,24 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 
 ### Entity synchronization
 
+The game's own people, traffic and parked cars are not shared between players for now: two games on the same save
+each showed their own and the other's copy. `vimp_npc_sync`, `vimp_npc_handover`, `vimp_npc_in_vehicles`,
+`vimp_traffic_sync`, `vimp_parked_sync` and `vimp_traffic_handover` are ignored (the server logs a line if one is
+set). Players, their vehicles and what scripts create are shared as before.
+
 | Convar | Default | Units / values | Description |
 |---|---|---|---|
-| `vimp_npc_sync` | `on` | `on` \| `off` | Share ambient NPCs across nearby players. |
 | `vimp_npc_max` | `24` | peds (`1..64`) | Max NPCs one player may claim at once. |
 | `vimp_npc_damage` | `on` | `on` \| `off` | Route hits on remote NPC copies to their owner. |
 | `vimp_vehicle_keep` | `30` | **minutes** (`0` = until stop) | How long unoccupied synced vehicles persist (up to 256). |
-| `vimp_object_sync` | `off` | `on` \| `off` | Experimental synced world objects (Phase 1). |
-| `vimp_npc_handover` | `off` | `on` \| `off` | Experimental NPC authority handover (Phase 3). |
-| `vimp_traffic_sync` | `off` | `on` \| `off` | Experimental shared AI traffic vehicles (Phase 4). |
+
+Broken world objects and police and crime sync are always on, each negotiated with the player's game. The limits
+below are kept for when shared traffic and parked cars come back:
+
+| Convar | Default | Units / values | Description |
+|---|---|---|---|
 | `vimp_traffic_max` | `16` | vehicles | Max active traffic vehicles claimed per player. |
-| `vimp_parked_sync` | `off` | `on` \| `off` | Experimental shared parked vehicles (Phase 4). |
 | `vimp_parked_max` | `16` | vehicles | Max parked vehicles claimed per player. |
-| `vimp_traffic_handover` | `off` | `on` \| `off` | Experimental traffic vehicle authority handover. |
-| `vimp_crime_sync` | `off` | `on` \| `off` | Experimental wanted/police crime sync (Phase 5). |
 
 ### Sync rates
 
@@ -408,33 +415,31 @@ A kind's own convar wins over `vimp_sync_hz`.
 | Convar | Default | Range | What goes at that rate |
 |---|---|---|---|
 | `vimp_sync_hz` | none | | All of the below that have no convar of their own, each kept within its range |
-| `vimp_pose_hz` | `20` | `10..128` | The player's pose, and the car they drive with it |
+| `vimp_pose_hz` | `20` | `10..128` | Clients before 0.3.3 only: the player's pose, and the car they drive with it. Since 0.3.3 it is fixed at 30 and not part of `vimp_sync_hz` |
 | `vimp_npc_rate` | `vimp.ini`'s `npc_rate` (10) | `1..60` | Each person (NPC) the player shares |
 | `vimp_traffic_hz` | `10` | `1..60` | Each moving traffic car the player shares (parked ones: once a second) |
 | `vimp_aim_hz` | `5` | `1..60` | The aim point while aiming |
 | `vimp_controls_hz` | `10` | `1..60` | The steering, throttle and brake of the car the player drives |
 | `vimp_motion_hz` | `10` | `1..60` | At most this many changes of motion (jump, climb, getting in) |
-| `vimp_pose_hz_near` | `30` | `0..128` | The player's pose while another player is within `vimp_pose_near_m` and it is on foot (0, or not above `vimp_pose_hz`: no change); not part of `vimp_sync_hz` |
-| `vimp_pose_near_m` | `50` | `10..300` | How near that other player is |
 | `vimp_error_blend_ms` | `200` | `0..1000` | A late pose's step eased out over this (0: followed at once); not part of `vimp_sync_hz` |
+| `vimp_car_predict_ms` | `300` | `0..500` | A remote car is drawn in the present: carried past its newest pose by at most this (80 ms past the shown time before); not part of `vimp_sync_hz` |
 | `vimp_ped_run_on_ms` | `150` | `0..250` | How long a person's copy keeps moving past its newest pose (250 before); not part of `vimp_sync_hz` |
 
-Distance rates (after 0.3.3-beta.3, `vimp_distance_rates`, on by default; not replicated, the server's own): a player is sent
+Distance rates (after 0.3.3-beta.3; always on, no convar, vehicles too since 0.3.3): a player is sent
 every pose of what is within 50 m of it, and fewer of what is farther: 20 a second to 150 m, 10 to 300 m, 5 past
-it, but every pose of what it aims at (within 12 m of its aim point). So a game near someone sends 30 a second and
-only the players near it get them all. Vehicles are left out (every pose goes) unless
-`vimp_distance_rates_vehicles on`. Once a minute the console says how many poses were held back (`rates:`).
-`vimp_distance_rates off`: every pose to everyone who sees the entity, as before.
+it, but every pose of what it aims at (within 12 m of its aim point). So a game sends 30 a second and
+only the players near it get them all. Once a minute the console says how many poses were held back (`rates:`).
 
-`vimp_jump_style <0..20>` (replicated, for tests): how each player's game plays the others' jumps, one of the
+`vimp_jump_style <0..25>` (replicated, for tests): how each player's game plays the others' jumps, one of the
 client's jump ways (`jump test:` lines in `vimp.log` name them; 19 and 20 also change how a standing copy is held). Empty (the default) leaves each player's own setting.
 The `jumptest` resource (`server-data/resources/jumptest`) goes through several and measures each.
 
 - Never more than one of each a frame: a game at 60 fps sends 60 even when the server asks 128.
 - Poses are sent once (a lost one is not sent again); aim, controls and motion are nodes, sent reliably, so they stop
   at 60.
-- Clients before 0.3.1 read only `vimp_pose_hz`, up to 60; the rest stay at their defaults there. Clients up to
-  0.3.3-beta.3 do not read `vimp_pose_hz_near`: they send `vimp_pose_hz` near or far.
+- Clients before 0.3.1 read only `vimp_pose_hz`, up to 60; the rest stay at their defaults there. Since 0.3.3 a
+  client sends its pose 30 times a second whatever the server says (20 vs 30 vs 60 measured: 30 the least error, 60 no
+  better for twice the upload).
 - What it costs, per player (with its IP and UDP headers, ~80 bytes a pose): 128 poses a second are ~80 kbit/s up;
   each player near you adds as much down, so 32 players at 128 Hz are ~1.4 Mbit/s down each and ~44 Mbit/s out of
   the server. 24 shared people at 60 Hz are ~900 kbit/s up per player. `tools/netbench` (`--pose-hz`) measures it.
@@ -449,16 +454,16 @@ The `jumptest` resource (`server-data/resources/jumptest`) goes through several 
 | `vimp_relay` | `instant` | `instant` \| `tick` | Relay player poses immediately (`instant`) or on snapshot ticks. |
 | `vimp_relay_batch_ms` | `10` | **ms** (`0..50`) | Relay coalescing window (`0` = no batching). |
 | `vimp_recv_batch` | `64` | datagrams (`1..1024`) | Max UDP datagrams drained per server loop pass. |
-| `vimp_net_batch` | `off` | `on` \| `off` | UDP packet batching (`HELLO_NET_V2`). |
-| `vimp_net_rto` | `off` | `on` \| `off` | Adaptive RTT-based retransmit timeout (RFC 6298). |
-| `vimp_net_fast_retransmit` | `off` | `on` \| `off` | Fast retransmit on duplicate ACKs. |
-| `vimp_net_quant` | `off` | `on` \| `off` | Quantized compact pose encoding. |
-| `vimp_net_delta` | `off` | `on` \| `off` | Baseline delta compression for snapshots. |
-| `vimp_priority_sync` | `off` | `on` \| `off` | Distance/relevance priority scheduler. |
-| `vimp_congestion_control` | `off` | `on` \| `off` | Adaptive bandwidth congestion control. |
-| `vimp_net_budget_kbps` | `0` | **kbit/s** (`0` = uncapped) | Per-client outbound bandwidth cap when priority sync is on. |
+| `vimp_net_budget_kbps` | `512` | **kbit/s** (`0` = uncapped) | Per-client outbound bandwidth cap for entity poses (the priority scheduler). |
 | `vimp_max_dgram_bytes` | `1200` | **bytes** (`512..1400`) | Max UDP payload size per datagram. |
-| `vimp_session_token` | `off` | `on` \| `off` | Session cookie anti-spoofing handshake check. |
+| `vimp_flood_move` | `1000` | **MOVE/s** per player (`0` = no limit) | Anti-flood: all the poses one player sends (its own, its vehicle, the people it shares), burst 0.5 s. Excess is dropped; one log line per player every 10 s. A client sends at most 128 a second per entity. |
+| `vimp_flood_move_entity` | `150` | **MOVE/s** per entity (`0` = no limit) | Anti-flood: poses for one entity (burst 0.25 s). |
+| `vimp_flood_node` | `600` | **NODE/s** per player (`0` = no limit) | Anti-flood: node changes one player sends (burst 0.5 s). |
+| `vimp_flood_node_key` | `30` | **NODE/s** per (entity, node) (`0` = no limit) | Anti-flood: one node of one entity (burst 1 s). |
+| `vimp_unauth_reply_bps` | `4096` | **bytes/s** per address (`0` = no limit) | PING / INFO from an address that is not a player is answered only within this budget when the reply is bigger than the request (reflection amplification). |
+| `vimp_unauth_reply_total_bps` | `262144` | **bytes/s** (`0` = no limit) | The same budget for all such addresses together. |
+| `vimp_bulk_kbps` | `8192` | **kbit/s** per player (`0` = no pacing) | Pace of big blobs on the reliable lane (resource files, long script events, 2 kB and up): they go after what else is queued, so entities, nodes and events do not wait for a download. A blob already half sent keeps the lane: other blobs wait for its last piece, other items do not. |
+| `vimp_bulk_window` | `256` | **pieces** (`8..65536`) | How many 200-byte pieces of big blobs may be on the wire unacked per player. |
 | `rateLimiter_netEvent_rate` / `_burst` | `50` / `200` | **events/s** / burst | Per-client `TriggerServerEvent` soft limit (excess dropped). |
 | `rateLimiter_netEventFlood_rate` / `_burst` | `75` / `300` | **events/s** / burst | Flood threshold (client kicked when exceeded). |
 | `rateLimiter_netEventSize_rate` / `_burst` | `131072` / `393216` | **bytes/s** / **bytes** | Event payload bandwidth limit (128 KB/s, 384 KB burst). |
@@ -478,6 +483,7 @@ The example server ships optional resources in `resources/`. None of them are bu
 | `admin` | Example ACE-restricted admin chat commands (`/players`, `/tp`, `/bring`, `/announce`). |
 | `chat` | The text chat for everyone while it runs; says who joins, leaves and dies (Lua). |
 | `playerlist`, `playernames`, `playerblips` | Manifest only: the client's native player list, name tags and player blips are on for everyone while each runs. |
+| `voice` | Voice chat for everyone: proximity voice (`voice_range`, 15 m) and its HUD, in client.lua through the Mumble natives. VI:MP only carries voice: without a voice resource (this one, pma-voice...) no microphone opens. |
 | `pvp` | `/passive`, `/pvp`, `/team`. |
 | `sessionmanager` | Example session state (`exports.sessionmanager:getSession()`, `GlobalState.sessionPlayers`). |
 | `spawnmanager` | FiveM-compatible `addSpawnPoint` / `spawnPlayer` / `setAutoSpawn` exports. |

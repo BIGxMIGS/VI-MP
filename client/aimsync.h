@@ -8,6 +8,8 @@
 // Ported from gecko-vimp (https://github.com/Geckomacabre/vimp, commit c4a47fe), crates/vimp-asi/src/game.rs
 // (`weapon_task`, `ped_aim`, `muzzle`, `copy_bullet`, `fire_shot`) and crates/vimp-asi/src/shoot.rs, GPL-3.0-or-later,
 // Copyright (c) the vimp contributors.
+// The movement classes and re-order rules of GotTwoApples (https://github.com/TideOPL/GotTwoApples, GPL-3.0-or-later,
+// Based on GotTwoApples by TideOPL and contributors), crates/gottwoapples-game/src/ped/state.rs; see aim.h.
 // Changed: written in C++ for VI:MP's client; every call is guarded; a walking copy takes the walk-while-aiming task
 // with the walk order's own goal and gait, so follow.h keeps deciding where it goes.
 #pragma once
@@ -152,7 +154,8 @@ bool shot(uint16_t id, Remote& rm, const float at[3], uint64_t now) {
 
 // One frame of a copy on foot, after follow.h's step `o` and before its orders are given. true: the copy has an aim
 // order, so the walk order and the stand order of this frame must not be given (they would bring the weapon down).
-bool frame(uint16_t id, Remote& rm, const follow::Step& o, const float cur[3], float poseZ, uint64_t now) {
+bool frame(uint16_t id, Remote& rm, const follow::Step& o, const float cur[3], const float pose[3], uint64_t now, const float vel[3],
+           float mbr) {
     if (!on()) return false;
     if (rm.aimPed != rm.ped) {  // a new ped: it has no order yet
         rm.aimPed = rm.ped;
@@ -183,9 +186,40 @@ bool frame(uint16_t id, Remote& rm, const follow::Step& o, const float cur[3], f
             rm.aimCheckAt = now + 2000;  // looked at again while it aims
         }
     }
+    // Walking while it aims: like walk_order=straight, one order far along its player's way (4 m past its pose) at the
+    // blend ratio for its player's speed, given again only when its class changes, the way turns 25 degrees, it nears
+    // that point or 2.5 s passed (aim.h runOrderDue). Given again with every walk order (5 a second) to a goal 1-5 m ahead at the follow's
+    // gait, the copy ran at 156-180 % of a walk and turned away from its aim (jumptest aim-walk 16-12).
+    float sp = std::hypot(vel[0], vel[1]);
+    bool walkOrder = o.task;
+    float wgoal[3] = {};
+    bool farGoal = moving && sp > aim::kRunStillMps;
+    float aimMbr = mbr;
+    uint8_t cls = 0;  // its movement class
+    if (farGoal) {
+        float dx = vel[0] / sp, dy = vel[1] / sp;
+        // The order's blend ratio is its movement class's (aim.h), the wanted one is held every frame, no move rate.
+        cls = aim::moveClass(sp);
+        aimMbr = aim::classBlend(cls);
+        if (rm.aimState.on && rm.aimState.walking) TASK::SET_PED_DESIRED_MOVE_BLEND_RATIO(rm.ped, aim::heldBlend(mbr));
+        wgoal[0] = pose[0] + dx * 4.0f;
+        wgoal[1] = pose[1] + dy * 4.0f;
+        wgoal[2] = pose[2];
+        float cosA = dx * rm.aimWalkDir[0] + dy * rm.aimWalkDir[1];
+        float left = std::hypot(rm.aimWalkGoal[0] - cur[0], rm.aimWalkGoal[1] - cur[1]);
+        // Not again within 300 ms (an order given the frame after another one did not take: the copy stood 2 s), but
+        // again when it still stands 300 ms after one (the first one after the standing aim seldom takes).
+        uint64_t since = now - rm.aimWalkAt;
+        bool stuck = since > 300 && ENTITY::GET_ENTITY_SPEED(rm.ped) < 0.3f;
+        walkOrder = !rm.aimWalkAt || stuck || aim::runOrderDue(cls, rm.aimWalkClass, cosA, left < 2.0f, since);
+    }
     bool wasOn = rm.aimState.on;
-    switch (aim::decide(rm.aimState, want, at, moving, o.task, cur, now)) {
+    // A walking aim order is renewed for a 20 degree turn of the aim after 6 frames; a standing one for ~3 degrees after 300 ms.
+    const bool runTune = moving;
+    switch (aim::decide(rm.aimState, want, at, moving, walkOrder, cur, now, runTune ? aim::kRunAimTurn : aim::kRetaskTurn,
+                        runTune ? aim::kRunMinMs : aim::kRetaskMinMs)) {
     case aim::AIM_STAND: {
+        rm.aimWalkAt = 0;
         bb(id, "aim-stand", at);
         bool ok = weaponTask(rm.ped, aim::kModeAim, at, -1, 0);
         ++rm.sync.aimOrders;
@@ -202,9 +236,20 @@ bool frame(uint16_t id, Remote& rm, const follow::Step& o, const float cur[3], f
     }
     case aim::AIM_WALK: {
         // The walk order's own goal and gait (follow.h); between two of them, the last one's.
-        float goal[3] = {o.task ? o.goal[0] : rm.follow.lastGoal[0], o.task ? o.goal[1] : rm.follow.lastGoal[1], o.task ? o.goal[2] : poseZ};
+        // Between walk orders: where its player is drawn (the last walk order's goal could be the previous way's end,
+        // and the copy walked back there at the start of the next one: jumptest aim-run 16-12).
+        float goal[3] = {o.task ? o.goal[0] : pose[0], o.task ? o.goal[1] : pose[1], o.task ? o.goal[2] : pose[2]};
         float blend = o.task ? o.blend : (rm.follow.lastBlend > 0 ? rm.follow.lastBlend : 1.0f);
-        if (!o.task && !rm.follow.lastIssued) {  // no walk goal yet: the next frame's walk order brings one
+        if (farGoal) {
+            for (int i = 0; i < 3; ++i) goal[i] = wgoal[i];
+            blend = aimMbr;
+            rm.aimWalkGoal[0] = wgoal[0];
+            rm.aimWalkGoal[1] = wgoal[1];
+            rm.aimWalkDir[0] = vel[0] / sp;
+            rm.aimWalkDir[1] = vel[1] / sp;
+            rm.aimWalkClass = cls;
+            rm.aimWalkAt = now;
+        } else if (!o.task && !rm.follow.lastIssued) {  // no walk goal yet: the next frame's walk order brings one
             rm.aimState.given = 0;
             break;
         }
@@ -223,6 +268,7 @@ bool frame(uint16_t id, Remote& rm, const follow::Step& o, const float cur[3], f
         break;
     }
     case aim::END:
+        rm.aimWalkAt = 0;
         bb(id, "aim-end");
         ++rm.sync.aimEnds;
         rm.aimCheckAt = 0;

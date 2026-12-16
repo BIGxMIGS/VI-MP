@@ -251,6 +251,7 @@ struct HealthTrack {
     bool dying = false;     // dead here while its player lives, since deadSince
     uint64_t deadSince = 0;
     bool ownerWasDead = false;  // its player was seen dead: the next life is a respawn
+    uint64_t oursAt = 0;    // the last drop here that was ours (the game played its own reaction to it here)
 
     // One frame: damage we did (see Blame) noted and put back; its player's health (`ownerHealth`, 0 unknown) and
     // death (`ownerDead`) followed.
@@ -284,6 +285,7 @@ struct HealthTrack {
                 }
             }
             if ((weapon || rammed) && cfg.report) {
+                oursAt = now;
                 uint32_t d = static_cast<uint32_t>(std::max(1, expected - here));
                 owed += d;
                 if (rammed) owedByCar += d;
@@ -354,6 +356,30 @@ struct HealthTrack {
             ownerWasDead = false;
         }
         return out;
+    }
+};
+
+// C5: a copy feels its player's hits. Its player's health (NODE_HEALTH) dropping by kReactMinDrop or more
+// is played on the copy as a cry and a small push (combatsync.h), as melee_react plays a blow on our own ped. Not a
+// drop we did here (the game already reacted to our bullet or blow on the copy), not twice within kReactGapMs (fire,
+// drowning, a burst), and not its death (death_sync plays that).
+constexpr int kReactMinDrop = 5;
+constexpr uint64_t kReactGapMs = 1200;
+constexpr uint64_t kReactOursMs = 2000;  // a drop of ours here comes back in its player's health within this
+struct HitReact {
+    int last = 0;      // its player's health last seen alive (0: not known)
+    uint64_t at = 0;   // the last reaction
+    // ownerHealth: 0 not known; oursAt: HealthTrack::oursAt. Returns the drop to react to, or 0.
+    int update(int ownerHealth, bool ownerDead, uint64_t oursAt, uint64_t now) {
+        int prev = last;
+        last = ownerHealth > 0 && !ownerDead ? ownerHealth : 0;
+        if (!prev || !last) return 0;
+        int drop = prev - last;
+        if (drop < kReactMinDrop) return 0;
+        if (oursAt && now - oursAt < kReactOursMs) return 0;
+        if (at && now - at < kReactGapMs) return 0;
+        at = now;
+        return drop;
     }
 };
 

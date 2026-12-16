@@ -498,12 +498,11 @@ pub struct Loaded {
 pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     // Existing client sync tuning
     "vimp_pose_hz",
-    // Near rate: poses a second while another player is near, and how near (client/vimp.cpp g_nearEvery)
-    "vimp_pose_hz_near",
-    "vimp_pose_near_m",
     // A late pose's step eased out over this, and how long a person is carried past its newest pose (client/blend.h)
     "vimp_error_blend_ms",
     "vimp_ped_run_on_ms",
+    // How far past its newest pose a remote car is drawn, to show it in the present (client vimp.cpp carTime)
+    "vimp_car_predict_ms",
     // How many times a second each kind of sync data goes (client/syncrates.h)
     "vimp_sync_hz",
     "vimp_npc_rate",
@@ -519,55 +518,24 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     "vimp_catchup_mode",
     "vimp_walk_order",
     "vimp_ahead_cap",
-    // How a remote player's jump is played (0-15, jump_mode's ways): the jumptest resource's A/B
+    // How a remote player's jump is played (0-25, jump_mode's ways): the jumptest resource's A/B
     "vimp_jump_style",
     "players_only",
     "empty_world",
-    "vimp_world_sweep_new",
     // Phase 0 (client-side transport tuning)
-    "vimp_net_rto",
-    "vimp_net_fast_retransmit",
     "vimp_max_dgram_bytes",
     // Phase 1 (cheap & visible)
     "vimp_npc_outfit_ref",
     "vimp_player_outfit_ref",
-    "vimp_ped_activity_sync",
-    "vimp_veh_horn",
-    "vimp_veh_indicators",
-    "vimp_veh_engine",
-    "vimp_veh_siren",
-    "vimp_veh_radio",
-    "vimp_veh_locks",
-    // Phase 2 (NPC behavior)
-    "vimp_npc_reactions",
-    "vimp_npc_dedup",
-    "vimp_npc_in_vehicles",
     // Phase 3 (traffic)
     "vimp_traffic_radius",
-    // Phase 4 (police & crime)
-    "vimp_wanted_sync",
-    "vimp_npc_combat_sync",
-    "vimp_robbery_sync",
-    "vimp_alarm_sync",
     // Phase 5 (player & vehicle polish)
-    "vimp_reload_sync",
-    "vimp_loadout_sync",
-    "vimp_gadget_sync",
-    "vimp_point_sync",
-    "vimp_teleport_mark",
-    "vimp_block_slowmo",
+    "vimp_melee_guarded",
+    "vimp_look_sync",
+    "vimp_ladder_sync",
     // The game's full map for everyone: the key that opens it, and the fog lifted (client/mapreveal.h)
     "vimp_big_map_key",
     "vimp_map_reveal",
-    "vimp_driveby_sync",
-    "vimp_veh_bikes",
-    "vimp_veh_boats",
-    "vimp_veh_aircraft",
-    "vimp_veh_damage_sync",
-    "vimp_ped_props_sync",
-    "vimp_injured_walk_sync",
-    "vimp_projectile_sync",
-    "vimp_parachute_sync",
     // Phase 6 (diagnostics)
     "vimp_sync_scoreboard",
 ];
@@ -751,12 +719,12 @@ convar_category 'PMA-Voice' {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
             root.join("server.cfg"),
-            "set vimp_veh_horn on\nset VIMP_SYNC_SCOREBOARD 1\nset vimp_delay_max_ms 700\nset vimp_big_map_key M\nset vimp_map_reveal 1\nset sv_hostname \"Private\"\n",
+            "set vimp_traffic_radius 120\nset VIMP_SYNC_SCOREBOARD 1\nset vimp_delay_max_ms 700\nset vimp_big_map_key M\nset vimp_map_reveal 1\nset sv_hostname \"Private\"\n",
         )
         .unwrap();
         let cfg = ServerCfg::load(&root.join("server.cfg")).unwrap();
         let l = load(&cfg, &root.join("resources"));
-        assert_eq!(l.convars.get("vimp_veh_horn"), Some(&("on".to_string(), true)));
+        assert_eq!(l.convars.get("vimp_traffic_radius"), Some(&("120".to_string(), true)));
         assert_eq!(l.convars.get("vimp_sync_scoreboard"), Some(&("1".to_string(), true)));
         assert_eq!(l.convars.get("vimp_delay_max_ms"), Some(&("700".to_string(), true)));
         assert_eq!(l.convars.get("vimp_big_map_key"), Some(&("M".to_string(), true)));
