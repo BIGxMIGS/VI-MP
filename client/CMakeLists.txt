@@ -148,7 +148,7 @@ set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(OPUS_STATIC_RUNTIME ON CACHE BOOL "" FORCE)
 add_subdirectory("${OPUS_DIR}" opus EXCLUDE_FROM_ALL)
 
-add_library(vimp SHARED vimp.cpp trace.cpp scripts.cpp script_sandbox.cpp nui.cpp native_prompts.cpp voice.cpp ui_fonts.rc gfx_movies.rc
+add_library(vimp SHARED vimp.cpp trace.cpp scripts.cpp script_sandbox.cpp nui.cpp nui_surface.cpp nui_frame.cpp native_prompts.cpp voice.cpp ui_fonts.rc gfx_movies.rc
             "${CMAKE_CURRENT_BINARY_DIR}/gen/version.rc")
 target_include_directories(vimp PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
 target_link_libraries(vimp PRIVATE "${VICEHOOK_LIB}" ws2_32 lua54 opus winmm)
@@ -186,6 +186,10 @@ target_compile_options(filecache_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(serverkeys_test serverkeys_test.cpp)
 target_compile_options(serverkeys_test PRIVATE /W4 /EHsc /utf-8)
 
+# integrity_test: integrity.h (the report of the game's program files: places, the wire layout, SHA-256 in pieces), no game.
+add_executable(integrity_test integrity_test.cpp)
+target_compile_options(integrity_test PRIVATE /W4 /EHsc /utf-8)
+
 # roster_test: roster.h (the server's list of every player and the player list made of it), no game.
 add_executable(roster_test roster_test.cpp)
 target_compile_options(roster_test PRIVATE /W4 /EHsc /utf-8)
@@ -209,6 +213,22 @@ target_compile_options(syncrates_test PRIVATE /W4 /EHsc /utf-8)
 # anim_test: the animation sync's pure decisions (anim.h: motion, jumps, getting in and out, seats, wire data), no game.
 add_executable(anim_test anim_test.cpp)
 target_compile_options(anim_test PRIVATE /W4 /EHsc /utf-8)
+
+# gait_test: the gait from the buttons and the speed, a running copy's order horizon (gait.h), no game.
+add_executable(gait_test gait_test.cpp)
+target_compile_options(gait_test PRIVATE /W4 /EHsc /utf-8)
+
+# taskgate_test: which remote copies are given no new order (taskgate.h), no game.
+add_executable(taskgate_test taskgate_test.cpp)
+target_compile_options(taskgate_test PRIVATE /W4 /EHsc /utf-8)
+
+# crouch_test: crouching told by the head's height (crouch.h), no game.
+add_executable(crouch_test crouch_test.cpp)
+target_compile_options(crouch_test PRIVATE /W4 /EHsc /utf-8)
+
+# look_test: where a player looks, for its copy's head (look.h), no game.
+add_executable(look_test look_test.cpp)
+target_compile_options(look_test PRIVATE /W4 /EHsc /utf-8)
 
 # blend_test: blend.h (the error blend of a copy's followed point, the teleport mark), no game.
 add_executable(blend_test blend_test.cpp)
@@ -250,6 +270,12 @@ target_compile_options(pausecalc_test PRIVATE /W4 /EHsc /utf-8)
 # gfx_test: the game addresses' checks and the layouts of gfx.h (a movie of ours in the game's interface), no game.
 add_executable(gfx_test gfx_test.cpp)
 target_compile_options(gfx_test PRIVATE /W4 /EHsc /utf-8)
+
+# nui_surface_test: in-game pages (nui_surface.h: the picture's triple buffer, the input ring, which messages a page
+# with the focus takes, its cursor; nui_frame.h: the changed rectangle's upload, premultiplied blending, the quads,
+# back buffer formats, finding the game's queue, falling back frame -> overlay -> window), no game, no helper.
+add_executable(nui_surface_test nui_surface_test.cpp)
+target_compile_options(nui_surface_test PRIVATE /W4 /EHsc /utf-8)
 
 # screenproj_test: when the game's own screen projection is trusted for the name tags (screenproj.h), no game.
 add_executable(screenproj_test screenproj_test.cpp)
@@ -299,7 +325,7 @@ target_compile_options(chatcmd_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(ui_preview ui_preview.cpp ui_fonts.rc)
 target_compile_options(ui_preview PRIVATE /W4 /EHsc /utf-8)
 # scripts_test: the client scripts (scripts.cpp) against a real vimp-server, natives stubbed, no game.
-add_executable(scripts_test scripts_test.cpp scripts.cpp script_sandbox.cpp nui.cpp native_prompts.cpp voice.cpp)
+add_executable(scripts_test scripts_test.cpp scripts.cpp script_sandbox.cpp nui.cpp nui_surface.cpp nui_frame.cpp native_prompts.cpp voice.cpp)
 target_compile_definitions(scripts_test PRIVATE VICEHOOK_BUILDING VIMP_VERSION_STR="${VIMP_VERSION}")
 target_include_directories(scripts_test PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
 target_link_libraries(scripts_test PRIVATE ws2_32 lua54 opus winmm)

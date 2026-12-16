@@ -106,13 +106,14 @@ ensure chat
 ensure playerlist
 ensure playernames
 ensure playerblips
+ensure voice
 ensure pvp
 ensure admin
 ```
 
 The settings most servers touch (all of them, with defaults, are in
-[server.cfg.example](../packaging/server.cfg.example) and the README's
-[convar table](../README.md#servercfg)):
+[server.cfg.example](../packaging/server.cfg.example) and in the
+[convar reference](SERVER-API.md#servercfg-convars-reference)):
 
 | Convar | Default | What it does |
 |---|---|---|
@@ -130,11 +131,9 @@ The settings most servers touch (all of them, with defaults, are in
 | `vimp_range` | `300` | Metres within which players see each other (50 to 1000) |
 | `vimp_global_blips` | `off` | `on`: clients with the `playerblips` resource enabled see coordinate blips for every live player, refreshed once a second. This shares positions server-wide, including beyond `vimp_range`; keep it off unless that disclosure is intended. |
 | `vimp_tick_hz` | `20` | Snapshots a second (10 to 128) |
-| `setr vimp_pose_hz` | `20` | Poses a second each player's game sends (10 to 128); the players follow the server. At most one a frame, and games before 0.3.1 stop at 60. More costs upload and download for everyone: see the README |
-| `setr vimp_pose_hz_near` | `30` | Poses a second while another player is within `vimp_pose_near_m` (`50`) and the player is on foot; `0` turns it off ([sync rates](SERVER-API.md#sync-rates)) |
+| `setr vimp_pose_hz` | `20` | Only for clients before 0.3.3: poses a second they send. Newer clients always send 30 |
 | `setr vimp_error_blend_ms` | `200` | A late pose's step is eased out over this many ms instead of being followed at once; `0` follows it at once, as before ([sync rates](SERVER-API.md#sync-rates)) |
 | `setr vimp_ped_run_on_ms` | `150` | How long a person's copy keeps moving past its newest pose (`0` to `250`; `250` as before) |
-| `vimp_distance_rates` | `on` | Fewer poses of what is far from each player: all within 50 m, 20 a second to 150 m, 10 to 300 m, 5 past it, all of what it aims at. `off`: every pose to everyone in range. Vehicles too with `vimp_distance_rates_vehicles on` (off by default) |
 | `setr vimp_sync_hz` | none | Every send rate at once (poses, people, traffic, aim, car controls, motion), each within its range: [the list](SERVER-API.md#sync-rates) |
 | `vimp_min_client_version` | `server` | The oldest game version let in ([below](#7-versions-and-updates)) |
 | `vimp_server_log` | `off` | Keep the console in `server-logs/`, one file per start |
@@ -195,7 +194,34 @@ who changed PC: see [SERVER-KEYS.md](SERVER-KEYS.md).
 
 **Event limits.** Players' `TriggerServerEvent` calls are rate-limited as in FiveM (`rateLimiter_netEvent_*`,
 `rateLimiter_netEventFlood_*`, `rateLimiter_netEventSize_*`). Raise them only if one of your resources really sends
-that much: see the README's [Event limits](../README.md#event-limits).
+that much: see [SERVER-API.md](SERVER-API.md#networking-transport-rate-limits--logging).
+
+**Modified games.** The server checks the program files of every player's game: VI:MP's own files must be the
+ones of the release the player has, no other `.asi`, `.dll` or `.exe` may be in the game's mods folder, and no
+unsigned DLL may be loaded into the game from outside its folder. A player who fails is put out with a text that
+names the files, and the server's log has an `integrity:` line for every player. There is nothing to turn on. Two
+lists tune it:
+
+```
+# Files this server takes besides VI:MP's own: SHA-256 hashes (64 hex digits) or file names.
+set vimp_allowed_files "mymenu.asi 3f5a...e1"
+# Files this server never takes, wherever they are loaded from.
+set vimp_blocked_files "trainer.asi"
+```
+
+A name is easy to fake by renaming a file; a hash is not. To let in a build of VI:MP of your own (not a published
+release), allow its three files: `set vimp_allowed_files "vimp.asi ViceHook.dll xinput1_4.dll"`, or better their
+hashes. The server asks GitHub once for each release's `SHA256SUMS.txt`; a server without a way out can have
+that file as `client-hashes/<version>.txt` beside server.cfg. Players on the server's own machine are never put
+out (the log says what would have been refused).
+
+Keep `vimp_min_client_version` at its default (`server`): a game older than this check cannot report its files and
+is let in without it, so a server that lowers the minimum lets players skip the check by joining with an old
+version.
+
+This catches players who drop a trainer into the game or run a changed client without more effort. It cannot
+catch someone who changes the client to lie about its files, so keep the rules that matter on the server: ACE for
+commands, and checks in your resources' server events ([SECURITY.md](SECURITY.md), "Modified clients").
 
 ## 5. Show it in the Public tab
 

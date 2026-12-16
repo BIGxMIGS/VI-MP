@@ -490,7 +490,8 @@ if IS_SERVER then
 	function GetPlayerIdentifier(id, i) return GetPlayerIdentifiers(id)[(i or 0) + 1] end
 	function GetNumPlayerIdentifiers(id) return #GetPlayerIdentifiers(id) end
 	function GetPlayerEndpoint(id) return host.player_endpoint(tonumber(id) or 0) end
-	function GetPlayerPing(id) return 0 end
+	-- Measured round-trip time in whole milliseconds; 0 while unmeasured or not connected.
+	function GetPlayerPing(id) return host.player_ping(tonumber(id) or 0) end
 	function DropPlayer(id, reason) host.drop_player(tonumber(id) or 0, tostring(reason or '')) end
 	-- The name the others see on a player: its name tag, the player list, players.json (a roleplay character's name,
 	-- say). At most 32 bytes; '' or nil gives the player's own name back. GetPlayerName, the identifiers, the log and
@@ -633,6 +634,9 @@ if not IS_SERVER then
 		return host.voice_talking and host.voice_talking(GetPlayerServerId(p)) or false
 	end
 	NetworkIsPlayerTalking = MumbleIsPlayerTalking
+	-- VI:MP extension: our own voice for a voice HUD (talking, mode, key, micLevel, heardBy, ackAgo, muted,
+	-- serverMuted, monitor), or nil while voice does not run (no resource uses it, or the player turned it off).
+	function GetVimpVoiceState() return host.voice_state and host.voice_state() or nil end
 
 	-- GTA VI has no IS_PAUSE_MENU_ACTIVE: the client tells it from the game asking to pause (Escape's menu).
 	function IsPauseMenuActive() return host.pause_menu and host.pause_menu() or false end

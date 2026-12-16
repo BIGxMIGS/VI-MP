@@ -130,8 +130,12 @@ struct Found {
     info: Option<(ServerInfo, u64)>,
 }
 
+/// How long the scan of this PC and the local network is given: they answer in a few milliseconds.
+const SCAN_WAIT: Duration = Duration::from_millis(250);
+
 /// Asks the given servers, every port of LOCAL_PORTS on this PC and the local network (broadcast), all at
-/// once. The answers that come within `wait`.
+/// once. The answers that come within `wait`; sooner once every known server has answered (and the scan has
+/// had SCAN_WAIT), so a list where all answer is not held for the slowest possible one.
 fn probe(known: &[SocketAddr], wait: Duration) -> BTreeMap<SocketAddr, (ServerInfo, u64)> {
     let mut got = BTreeMap::new();
     let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else { return got };
@@ -144,6 +148,9 @@ fn probe(known: &[SocketAddr], wait: Duration) -> BTreeMap<SocketAddr, (ServerIn
     let mut sent = 0;
     let mut buf = [0u8; 512];
     while start.elapsed() < wait {
+        if start.elapsed() >= SCAN_WAIT.min(wait) && known.iter().all(|a| got.contains_key(a)) {
+            break;
+        }
         // Twice for the ones we know of (a datagram may be lost), once for the scan.
         let round = start.elapsed().as_millis() as u32 / 250;
         if round >= sent && sent < 2 {
@@ -322,6 +329,14 @@ fn picture_url(pic: Pic, a: &SocketAddr) -> Option<String> {
     png.as_ref().map(|_| format!("{}?a={a}&v={version}", pic.route()))
 }
 
+/// `picture_url`, only when the picture kept is the version the server says it has now: an old banner is not
+/// shown (and so is asked for again) once the server has another one.
+fn picture_url_of(pic: Pic, a: &SocketAddr, version: &str) -> Option<String> {
+    let c = pictures().lock().unwrap_or_else(|e| e.into_inner());
+    let (kept, png) = c.get(&(pic, *a))?;
+    (kept == version).then(|| png.as_ref().map(|_| format!("{}?a={a}&v={kept}", pic.route()))).flatten()
+}
+
 /// The picture such an address names: the one kept for that server, if it is still that version.
 fn picture_from_query(pic: Pic, query: &str) -> Option<Arc<Vec<u8>>> {
     let part = |k: &str| query.split('&').find_map(|p| p.strip_prefix(k)?.strip_prefix('='));
@@ -418,14 +433,15 @@ fn parse_info(body: &str) -> HttpInfo {
     HttpInfo { version, resources, region, mode, icon_version, banner_version, description }
 }
 
-/// The info.json of the servers that answered, asked in parallel, and remembered (10 minutes; 1 minute when it
-/// did not say its version).
-fn server_infos(addrs: &[SocketAddr]) -> BTreeMap<SocketAddr, HttpInfo> {
+/// The info.json of the servers that answered, asked in parallel, and remembered for a minute (15 seconds when it
+/// did not say its version). `force` (Refresh) asks all of them again: a server restarted with another region,
+/// icon or banner shows them at once.
+fn server_infos(addrs: &[SocketAddr], force: bool) -> BTreeMap<SocketAddr, HttpInfo> {
     use std::collections::HashMap;
     use std::sync::OnceLock;
     static CACHE: OnceLock<Mutex<HashMap<SocketAddr, (Instant, HttpInfo)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    let fresh = |at: &Instant, i: &HttpInfo| at.elapsed() < Duration::from_secs(if i.version.is_empty() { 60 } else { 600 });
+    let fresh = |at: &Instant, i: &HttpInfo| !force && at.elapsed() < Duration::from_secs(if i.version.is_empty() { 15 } else { 60 });
     let todo: Vec<SocketAddr> = {
         let c = cache.lock().unwrap_or_else(|e| e.into_inner());
         addrs.iter().filter(|a| !c.get(*a).is_some_and(|(at, i)| fresh(at, i))).copied().collect()
@@ -589,26 +605,51 @@ fn client_part(word: &str, fixable: bool) -> &'static str {
     }
 }
 
-fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open: bool) -> String {
+/// What the last round of asking the servers found: the answers (with the ping), their info.json, who plays,
+/// and every address that was asked (a server the list shows that is not among them has not been asked yet).
+#[derive(Clone, Default)]
+struct Measured {
+    asked: Vec<SocketAddr>,
+    got: BTreeMap<SocketAddr, (ServerInfo, u64)>,
+    infos: BTreeMap<SocketAddr, HttpInfo>,
+    playing: BTreeMap<SocketAddr, Who>,
+}
+
+/// Every server the list has an address for: favourites, added by hand, Recent, and the masterlist's while
+/// Servers > Public is open. Host names are resolved once every few minutes, not on every list.
+fn known_servers(ctx: &Ctx, public: &masterlist::Public, public_open: bool) -> Vec<SocketAddr> {
+    let mut known: Vec<SocketAddr> = ctx.cfg.pairs("servers").iter().filter_map(|(_, v)| resolve_cached(v)).collect();
+    known.extend(ctx.cfg.pairs(MANUAL).iter().filter_map(|(a, _)| resolve_cached(a)));
+    known.extend(ctx.cfg.pairs(RECENT).iter().filter_map(|(r, _)| resolve_cached(r)));
+    known.extend(public.servers.iter().filter(|_| public_open).filter_map(|l| resolve_cached(&l.addr)));
+    known.sort();
+    known.dedup();
+    known
+}
+
+/// Asks the servers: the ping over UDP, then over TCP, both at once, info.json (version, resources, region,
+/// pictures) of every one that answered and who is playing on the ones that are not empty. `force`: Refresh.
+fn measure(known: &[SocketAddr], force: bool) -> Measured {
+    let got = probe(known, Duration::from_millis(700));
+    let busy: Vec<SocketAddr> = got.iter().filter(|(_, (i, _))| i.players > 0).map(|(a, _)| *a).collect();
+    let (infos, playing) = std::thread::scope(|sc| {
+        let p = sc.spawn(|| server_players(&busy));
+        (server_infos(&got.keys().copied().collect::<Vec<_>>(), force), p.join().unwrap_or_default())
+    });
+    Measured { asked: known.to_vec(), got, infos, playing }
+}
+
+/// The page's state, with the servers as `m` found them. A server `m` did not ask yet (just listed by the
+/// masterlist, just added) is `"pending"`: shown at once with what the masterlist says, its ping to come.
+fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open: bool, m: &Measured) -> String {
     let saved = ctx.cfg.pairs("servers");
     // Added by hand (Add server): address = name, the name may be empty.
     let manual = ctx.cfg.pairs(MANUAL);
     let recent: Vec<String> = ctx.cfg.pairs(RECENT).into_iter().map(|(k, _)| k).collect();
-    let mut known: Vec<SocketAddr> = saved.iter().filter_map(|(_, v)| resolve(v)).collect();
-    known.extend(manual.iter().filter_map(|(a, _)| resolve(a)));
-    known.extend(recent.iter().filter_map(|r| resolve(r)));
-    // The masterlist's (host names resolved once every few minutes, not on every list).
+    let resolve = |a: &str| resolve_cached(a);
     let listed: Vec<(&masterlist::Listed, Option<SocketAddr>)> =
         public.servers.iter().filter(|_| public_open).map(|l| (l, resolve_cached(&l.addr))).collect();
-    known.extend(listed.iter().filter_map(|(_, s)| *s));
-    let got = probe(&known, Duration::from_millis(700));
-    // Over TCP, both at once: info.json (version, resources) of every one that answered, and who is playing
-    // on the ones that are not empty.
-    let busy: Vec<SocketAddr> = got.iter().filter(|(_, (i, _))| i.players > 0).map(|(a, _)| *a).collect();
-    let (infos, playing) = std::thread::scope(|sc| {
-        let p = sc.spawn(|| server_players(&busy));
-        (server_infos(&got.keys().copied().collect::<Vec<_>>()), p.join().unwrap_or_default())
-    });
+    let Measured { asked, got, infos, playing } = m;
 
     struct Row<'a> {
         addr: String,
@@ -675,7 +716,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
             from: "public",
         });
     }
-    for (sa, r) in &got {
+    for (sa, r) in got.iter() {
         if seen.contains(sa) {
             continue;
         }
@@ -708,6 +749,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
             let place = if here { "this PC" } else if lan { "local network" } else { "internet" };
             let pl = r.public;
             let locked = r.found.info.as_ref().map_or(pl.is_some_and(|l| l.locked), |(i, _)| i.locked);
+            let pending = sa.is_some_and(|s| !asked.contains(&s));
             let (name, players, slots, ping, desc) = match &r.found.info {
                 Some((i, rtt)) => {
                     let d = if i.version != VERSION {
@@ -721,7 +763,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
                 }
                 // Not answering: what the masterlist says of it, if it is there.
                 None => match pl {
-                    Some(l) => (l.name.clone(), 0, l.max, "null".into(), String::new()),
+                    Some(l) => (l.name.clone(), if pending { l.players } else { 0 }, l.max, "null".into(), String::new()),
                     None => (r.label.clone().unwrap_or_else(|| r.addr.clone()), 0, 0, "null".into(), String::new()),
                 },
             };
@@ -745,11 +787,15 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
             let other_version = !version.is_empty() && version != update::current();
             let region = http.map(|i| i.region.as_str()).unwrap_or("");
             let or_null = |u: Option<String>| u.map(|u| jstr(&u)).unwrap_or_else(|| "null".into());
-            let icon = or_null(sa.and_then(|s| picture_url(Pic::Icon, &s)));
+            // Its pictures: only the ones it says it has now (a server restarted with another one shows it).
+            let icon = or_null(sa.and_then(|s| match http {
+                Some(i) => picture_url_of(Pic::Icon, &s, &i.icon_version),
+                None => picture_url(Pic::Icon, &s),
+            }));
             // Its banner: the version it says it has (the page asks for it when the server is looked at: `banner`),
             // and the picture once the launcher has it.
             let banner = or_null(http.map(|i| i.banner_version.clone()).filter(|v| !v.is_empty()));
-            let photo = or_null(sa.filter(|_| http.is_some_and(|i| !i.banner_version.is_empty())).and_then(|s| picture_url(Pic::Banner, &s)));
+            let photo = or_null(sa.zip(http).filter(|(_, i)| !i.banner_version.is_empty()).and_then(|(s, i)| picture_url_of(Pic::Banner, &s, &i.banner_version)));
             // Its own words (sets sv_projectDesc) before the launcher's.
             let desc = http.map(|i| i.description.clone()).filter(|d| !d.is_empty()).unwrap_or(desc);
             // Its own word (sets gametype / sets tags); a server that says nothing is freeroam.
@@ -759,7 +805,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
                 _ => name,
             };
             format!(
-                "{{\"id\":{a},\"addr\":{a},\"name\":{},\"sub\":{},\"mode\":{},\"players\":{players},\"slots\":{slots},\"ping\":{ping},\
+                "{{\"id\":{a},\"addr\":{a},\"name\":{},\"sub\":{},\"mode\":{},\"players\":{players},\"slots\":{slots},\"ping\":{ping},\"pending\":{pending},\
                  \"fav\":{},\"manual\":{},\"recent\":{},\"public\":{},\"official\":{},\"from\":\"{}\",\"local\":{here},\"lan\":{lan},\"locked\":{locked},\
                  \"version\":{},\"otherVersion\":{other_version},\"description\":{},\"region\":\"{region}\",\"icon\":{icon},\"banner\":{banner},\"photo\":{photo},\"resources\":[{resources}],\"who\":[{who}]}}",
                 jstr(&name),
@@ -974,7 +1020,7 @@ fn settings_json(ctx: &Ctx) -> String {
 /// The client's settings the in-game menu (F2) has too, with the client's defaults (chat, the player list, name
 /// tags and blips are not here: the server's resources decide them). The launcher writes them
 /// to larp\mods\vimp.ini, and a running game picks the change up within a second.
-const GAME_SETTINGS: [(&str, &str); 15] = [
+const GAME_SETTINGS: [(&str, &str); 20] = [
     ("debug", "0"),
     ("tag_range", "150"),
     ("ui_scale", "1"),
@@ -992,6 +1038,13 @@ const GAME_SETTINGS: [(&str, &str); 15] = [
     ("trace_csv", ""),
     // Advanced: name tags drawn by the game's own interface (client/gfx.h), a test; off unless asked for.
     ("native_tags", "0"),
+    // Advanced: the most car copies of other players made at once (client/vimp.cpp).
+    ("car_copies_max", "96"),
+    // Advanced: tuning of how the copies of other players are ordered and told apart (client/vimp.cpp).
+    ("stand_heading_deg", "6"),
+    ("jump_turn_pause_ms", "300"),
+    ("order_budget", "16"),
+    ("jump_vz_air", "1.2"),
 ];
 
 /// The client's vimp.ini: in the mods folder of the game layer the launcher plays with.
@@ -1018,6 +1071,8 @@ fn check_game_setting(key: &str, value: &str) -> Result<String, String> {
         "trace_level" => Err(format!("trace_level: {v} is not error, warn, info or debug")),
         "trace_snapshot_hz" if v.is_empty() || matches!(v.parse::<u32>(), Ok(0..=20)) => Ok(v.to_string()),
         "trace_snapshot_hz" => Err(format!("trace_snapshot_hz: {v} is not a number from 0 to 20")),
+        "car_copies_max" if matches!(v.parse::<u32>(), Ok(1..=500)) => Ok(v.to_string()),
+        "car_copies_max" => Err(format!("car_copies_max: {v} is not a number from 1 to 500")),
         "tag_range" => range(10.0, 2000.0),
         "ui_scale" => range(0.5, 3.0),
         "voice_volume" => range(0.0, 2.0),
@@ -1025,6 +1080,10 @@ fn check_game_setting(key: &str, value: &str) -> Result<String, String> {
         // Windows' endpoint ids ("{0.0.1.00000000}.{guid}"); "" is the default device.
         "voice_input_device" | "voice_output_device" if v.len() <= 300 && !v.chars().any(|c| c.is_control() || c == '[' || c == ']') => Ok(v.to_string()),
         "voice_input_device" | "voice_output_device" => Err(format!("{key}: not a device id")),
+        "stand_heading_deg" => range(0.0, 45.0),
+        "jump_turn_pause_ms" => range(0.0, 2000.0),
+        "order_budget" => range(0.0, 256.0),
+        "jump_vz_air" => range(0.5, 10.0),
         _ => Err(format!("unknown setting {key}")),
     }
 }
@@ -1094,16 +1153,9 @@ fn needs_setup(ctx: &Ctx, have_layer: bool) -> bool {
     ctx.get("setup").is_none() && !have_layer
 }
 
-/// A build's name for people.
+/// A build family's name for people.
 fn family_name(f: crate::runtime::Family) -> &'static str {
-    use crate::runtime::Family;
-    match f {
-        Family::Larp => "larp",
-        Family::Victory => "VIctory",
-        Family::Bogdy => "VIctory Bogdy",
-        Family::Darner => "Darner",
-        Family::Custom => "a custom layer",
-    }
+    f.name()
 }
 
 /// One check for the page: whether it is fine, a line for people, and more fields (each already JSON).
@@ -1138,9 +1190,10 @@ fn setup_check_json(ctx: &Ctx, msg: &str) -> String {
     let layer_json = match &layer {
         Ok(rt) => check_json(
             true,
-            &format!("{} found: {}", family_name(rt.family), rt.exe.display()),
+            &format!("{} found: {}", rt.build_name(), rt.exe.display()),
             &[
                 ("family", jstr(rt.family.word())),
+                ("build", jstr(&rt.build_name())),
                 ("label", jstr(&rt.label())),
                 ("root", jstr(&rt.root.display().to_string())),
                 ("mods", jstr(&rt.mods.display().to_string())),
@@ -1168,7 +1221,7 @@ fn setup_check_json(ctx: &Ctx, msg: &str) -> String {
                 &format!("Found by itself: {}", p.display()),
                 &[("path", jstr(&p.display().to_string())), ("auto", "true".into())],
             ),
-            None => check_json(false, &format!("{} does not say where the game is: pick game_scarlett_master.exe.", family_name(rt.family)), &[]),
+            None => check_json(false, &format!("{} does not say where the game is: pick game_scarlett_master.exe.", rt.build_name()), &[]),
         },
     };
 
@@ -1211,7 +1264,8 @@ extern "system" {
 /// VIctory Bogdy, Raptor, Darner) at the top of each local disk and in its Games folder, and on the desktop, in Downloads and
 /// in Documents (plus VIctory Bogdy's launcher folder). Local disks only: a network drive that is gone would hang the look.
 fn find_layers() -> Vec<crate::runtime::Runtime> {
-    const WORDS: [&str; 7] = ["larp", "vodka", "minixs", "victory", "bogdy", "raptor", "darner"];
+    // The words of every known build (runtime::BUILDS): a new port there is looked for here too.
+    let words: Vec<&str> = crate::runtime::BUILDS.iter().flat_map(|b| b.words.iter().copied()).collect();
     const DRIVE_FIXED: u32 = 3;
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mask = unsafe { GetLogicalDrives() };
@@ -1252,7 +1306,7 @@ fn find_layers() -> Vec<crate::runtime::Runtime> {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for e in entries.flatten() {
             let n = e.file_name().to_string_lossy().to_ascii_lowercase();
-            if WORDS.iter().any(|w| n.contains(w)) && e.path().is_dir() {
+            if words.iter().any(|w| n.contains(w)) && e.path().is_dir() {
                 add(&e.path());
             }
         }
@@ -1326,6 +1380,8 @@ struct Host {
     public_busy: AtomicBool,
     /// The page shows Servers > Public: only then is the masterlist fetched and its servers asked.
     public_open: AtomicBool,
+    /// Refresh was pressed: the next round asks every server's info.json again (region, icon, banner).
+    refresh_forced: AtomicBool,
     /// Read handles on client files beside vimp.exe (see client_digest::hold_client_files).
     client_hold: Mutex<Option<crate::client_digest::ClientHold>>,
     /// resources.vimp.app's catalog, as last fetched (the Resources tab).
@@ -1788,8 +1844,9 @@ impl Host {
                         .iter()
                         .map(|rt| {
                             format!(
-                                "{{\"family\":{},\"label\":{},\"root\":{},\"exe\":{}}}",
+                                "{{\"family\":{},\"build\":{},\"label\":{},\"root\":{},\"exe\":{}}}",
                                 jstr(rt.family.word()),
+                                jstr(&rt.build_name()),
                                 jstr(&rt.label()),
                                 jstr(&rt.root.display().to_string()),
                                 jstr(&rt.exe.display().to_string())
@@ -1908,7 +1965,7 @@ impl Host {
                 let Some(a) = field(msg, "addr").and_then(|a| a.parse::<SocketAddr>().ok()) else { return };
                 let me = self.clone();
                 std::thread::spawn(move || {
-                    let version = server_infos(&[a]).get(&a).map(|i| i.banner_version.clone()).unwrap_or_default();
+                    let version = server_infos(&[a], false).get(&a).map(|i| i.banner_version.clone()).unwrap_or_default();
                     fetch_picture(Pic::Banner, &a, &version);
                     if picture_url(Pic::Banner, &a).is_some() {
                         let _ = me.refresh.send(());
@@ -1916,6 +1973,7 @@ impl Host {
                 });
             }
             "refresh" => {
+                self.refresh_forced.store(true, Ordering::SeqCst);
                 self.fetch_public(true);
                 let _ = self.refresh.send(());
             }
@@ -3104,6 +3162,7 @@ pub fn run(from_explorer: bool, link: Option<String>) -> Result<(), String> {
         public: Mutex::new(masterlist::Public::default()),
         public_busy: AtomicBool::new(false),
         public_open: AtomicBool::new(false),
+        refresh_forced: AtomicBool::new(false),
         client_hold: Mutex::new(Some(crate::client_digest::hold_client_files(&exe_dir()))),
         hub: Mutex::new(HubCatalog::default()),
         hub_busy: AtomicBool::new(false),
@@ -3152,6 +3211,7 @@ pub fn run(from_explorer: bool, link: Option<String>) -> Result<(), String> {
         let mut test = std::env::var("VIMP_UI_EVAL").ok();
         let mut checked = false;
         let mut updated_from = updated_from;
+        let mut last = Measured::default();
         std::thread::spawn(move || loop {
             match wake.recv_timeout(Duration::from_secs(4)) {
                 Ok(()) | Err(RecvTimeoutError::Timeout) => {}
@@ -3169,10 +3229,17 @@ pub fn run(from_explorer: bool, link: Option<String>) -> Result<(), String> {
             }
             host.fetch_public(false);
             let ctx = Ctx::load();
-            let state = {
-                let public = host.public.lock().unwrap_or_else(|e| e.into_inner());
-                state_json(&ctx, &host.hosting_json(), &public, host.public_open.load(Ordering::SeqCst))
-            };
+            let public_open = host.public_open.load(Ordering::SeqCst);
+            let public = host.public.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let known = known_servers(&ctx, &public, public_open);
+            // Servers not asked yet (the first list, the masterlist just came, one just added): the list first,
+            // at once, with what is known of them; their ping and the rest a moment later.
+            if known.iter().any(|a| !last.asked.contains(a)) {
+                let state = state_json(&ctx, &host.hosting_json(), &public, public_open, &last);
+                host.eval(format!("window.vimp&&window.vimp.state({state})"));
+            }
+            last = measure(&known, host.refresh_forced.swap(false, Ordering::SeqCst));
+            let state = state_json(&ctx, &host.hosting_json(), &public, public_open, &last);
             host.eval(format!("window.vimp&&window.vimp.state({state})"));
             // Again with every state until the page has it: the first ones can come before the page is up.
             if let Some(server) = host.link.lock().unwrap_or_else(|e| e.into_inner()).clone() {
@@ -3489,10 +3556,23 @@ mod tests {
         assert!(check_game_setting("trace_legacy_log", "").is_err());
         assert_eq!(check_game_setting("native_tags", "1").unwrap(), "1");
         assert!(check_game_setting("native_tags", "yes").is_err());
+        assert_eq!(check_game_setting("car_copies_max", "96"), Ok("96".into()));
+        assert!(check_game_setting("car_copies_max", "501").is_err());
+        assert!(check_game_setting("car_copies_max", "0").is_err());
+        assert!(check_game_setting("car_copies_max", "-1").is_err());
         assert_eq!(check_game_setting("trace_level", "debug"), Ok("debug".into()));
         assert!(check_game_setting("trace_level", "all").is_err());
         assert_eq!(check_game_setting("trace_snapshot_hz", "5"), Ok("5".into()));
         assert!(check_game_setting("trace_snapshot_hz", "50").is_err());
+        assert!(check_game_setting("stand_heading_deg", "6").is_ok());
+        assert!(check_game_setting("stand_heading_deg", "9999").is_err());
+        assert!(check_game_setting("jump_turn_pause_ms", "300").is_ok());
+        assert!(check_game_setting("jump_turn_pause_ms", "9999").is_err());
+        assert!(check_game_setting("order_budget", "16").is_ok());
+        assert!(check_game_setting("order_budget", "999").is_err());
+        assert!(check_game_setting("jump_vz_air", "1.2").is_ok());
+        assert!(check_game_setting("jump_vz_air", "50").is_err());
+        assert!(check_game_setting("jump_vz_air", "0.1").is_err());
         assert!(GAME_SETTINGS.iter().all(|(k, d)| check_game_setting(k, d).is_ok()));
     }
 

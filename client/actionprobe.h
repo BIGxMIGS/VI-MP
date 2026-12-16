@@ -37,6 +37,7 @@ struct State {
     int next = 0;  // next index of the running sweep, kTasks when none
     int sweeps = 0;
     int seconds = 30;
+    bool chat = true;  // started from the chat: it says when it is done
     Who me, rem;
     bool hasRem = false;
     bool off[32] = {};  // a state native that failed once
@@ -203,7 +204,7 @@ void finish(uint64_t now) {
     if (g.hasRem) snprintf(rem, sizeof rem, "%s %d and %d", g.rem.label, g.rem.taskChanges, g.rem.stateChanges);
     logf("tasks: end after %.0f s: %d sweeps; me %d task changes, %d state changes; %s", since(now), g.sweeps,
          g.me.taskChanges, g.me.stateChanges, rem);
-    kit::chatLine("tasks", "done (log: tasks)", kit::kSun);
+    if (g.chat) kit::chatLine("tasks", "done (log: tasks)", kit::kSun);
     g.until = 0;
 }
 
@@ -244,6 +245,7 @@ void step(Ped me, uint64_t now) {
 }
 
 char g_remLabel[48];
+void start(int s, const char* why, bool chat);
 
 // "tasks" or "tasks N" (5-300 s), with or without a slash.
 bool command(const std::string& line) {
@@ -253,17 +255,25 @@ bool command(const std::string& line) {
     int s = l.size() > 6 ? std::atoi(l.c_str() + 6) : 30;
     if (s < 5 || s > 300) s = 30;
     logf("tasks: asked in the chat (%s)", line.c_str());
+    start(s, "the chat", true);
+    return true;
+}
+
+// The probe for s seconds; why: what started it (for the log); chat: whether the chat says so.
+void start(int s, const char* why, bool chat) {
     Ped me = PLAYER::PLAYER_PED_ID();
     if (!me.valid()) {
         logf("tasks: PLAYER_PED_ID invalid: nothing done");
-        kit::chatLine("tasks", "no ped of ours yet: nothing done", kit::kSun);
-        return true;
+        if (chat) kit::chatLine("tasks", "no ped of ours yet: nothing done", kit::kSun);
+        return;
     }
+    if (!chat) logf("tasks: started by %s", why);
     uint64_t now = nowMs();
     g.me = Who{};
     g.rem = Who{};
     std::memset(g.off, 0, sizeof g.off);
     g.seconds = s;
+    g.chat = chat;
     g.began = now;
     g.until = now + static_cast<uint64_t>(s) * 1000;
     g.sweepAt = g.stateAt = now;
@@ -290,10 +300,10 @@ bool command(const std::string& line) {
     } else {
         logf("tasks: start, %d s; no remote player near, only ours", s);
     }
+    if (!chat) return;
     char b[96];
     snprintf(b, sizeof b, "%d s: punch, kick, get in and out of a car (log: tasks)", s);
     kit::chatLine("tasks", b, kit::kSun);
-    return true;
 }
 
 }  // namespace actionprobe

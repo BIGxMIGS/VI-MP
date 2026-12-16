@@ -465,6 +465,7 @@ fn main() {
                         // beyond vimp_range, as after freeroam moves them to the spawn point), else their last pose here.
                         let at = b.jt.tester.and_then(|t| b.cl.remotes.get(&t)).and_then(|r| r.timeline.last_t().and_then(|t| r.timeline.at(t)));
                         let nums = jumptest::numbers(&a);
+                        b.jt.plan = nums.get(5).map_or(0, |&p| p.max(0.0) as u32);
                         if nums.len() >= 4 {
                             let pos = [nums[1] as f32, nums[2] as f32, nums[3] as f32];
                             let heading = match nums.get(4) {

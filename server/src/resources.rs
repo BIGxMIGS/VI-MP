@@ -498,9 +498,6 @@ pub struct Loaded {
 pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     // Existing client sync tuning
     "vimp_pose_hz",
-    // Near rate: poses a second while another player is near, and how near (client/vimp.cpp g_nearEvery)
-    "vimp_pose_hz_near",
-    "vimp_pose_near_m",
     // A late pose's step eased out over this, and how long a person is carried past its newest pose (client/blend.h)
     "vimp_error_blend_ms",
     "vimp_ped_run_on_ms",
@@ -519,14 +516,12 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     "vimp_catchup_mode",
     "vimp_walk_order",
     "vimp_ahead_cap",
-    // How a remote player's jump is played (0-15, jump_mode's ways): the jumptest resource's A/B
+    // How a remote player's jump is played (0-24, jump_mode's ways): the jumptest resource's A/B
     "vimp_jump_style",
     "players_only",
     "empty_world",
     "vimp_world_sweep_new",
     // Phase 0 (client-side transport tuning)
-    "vimp_net_rto",
-    "vimp_net_fast_retransmit",
     "vimp_max_dgram_bytes",
     // Phase 1 (cheap & visible)
     "vimp_npc_outfit_ref",
@@ -541,7 +536,6 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     // Phase 2 (NPC behavior)
     "vimp_npc_reactions",
     "vimp_npc_dedup",
-    "vimp_npc_in_vehicles",
     // Phase 3 (traffic)
     "vimp_traffic_radius",
     // Phase 4 (police & crime)
@@ -551,10 +545,15 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     "vimp_alarm_sync",
     // Phase 5 (player & vehicle polish)
     "vimp_reload_sync",
+    "vimp_melee_guarded",
     "vimp_loadout_sync",
     "vimp_gadget_sync",
     "vimp_point_sync",
+    "vimp_look_sync",
     "vimp_teleport_mark",
+    "vimp_down_sync",
+    "vimp_block_slowmo",
+    "vimp_ladder_sync",
     "vimp_driveby_sync",
     "vimp_veh_bikes",
     "vimp_veh_boats",

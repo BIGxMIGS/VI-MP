@@ -77,6 +77,69 @@ bool setItemState(Ped p, uint32_t state) {
     }
 }
 
+// GET_PED_WEAPON_GUID_AT_ATTACH_POINT (ped, out guid, point, which): read from the exe 2026-12-16, the handler takes an
+// out pointer second (the native table types it int) and a bool last that picks one of the point's two slots. The
+// mask of points that hold a weapon, for the log (gear: attach points ...): ours against a copy's.
+bool guardedGuidAt(Ped p, int point, bool which, bool& has) {
+    __try {
+        alignas(16) uint8_t guid[32] = {};
+        has = vh::invoke<BOOL>(0xA71ADD9A96D61DDEull, p, guid, point, which ? TRUE : FALSE) != 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool attachMask(Ped p, uint32_t& a, uint32_t& b) {
+    a = b = 0;
+    for (int i = 0; i < gear::kAttachPoints; ++i) {
+        bool x = false, y = false;
+        if (!guardedGuidAt(p, i, false, x) || !guardedGuidAt(p, i, true, y)) return false;
+        if (x) a |= 1u << i;
+        if (y) b |= 1u << i;
+    }
+    return true;
+}
+std::string maskText(uint32_t m) {
+    std::string s;
+    for (int i = 0; i < gear::kAttachPoints; ++i)
+        if (m & (1u << i)) s += (s.empty() ? "" : ",") + std::to_string(i);
+    return s.empty() ? "none" : s;
+}
+
+// Every 30 s, and when ours change: which attach points hold a weapon on us and on each player's copy, so a game shows
+// whether a carried weapon is on the body here and missing on the copy (body_weapons).
+void attachReport(Ped me, uint64_t now) {
+    static uint64_t next = 0;
+    static uint32_t lastA = ~0u, lastB = ~0u;
+    static bool broken = false;
+    static int lines = 0;
+    if (broken || !g_cfg.bodyWeapons || lines >= 200) return;
+    uint32_t a = 0, b = 0;
+    static uint64_t readAt = 0;
+    if (now - readAt < 1000) return;
+    readAt = now;
+    if (!attachMask(me, a, b)) {
+        broken = true;
+        logf("gear: GET_PED_WEAPON_GUID_AT_ATTACH_POINT failed (guarded): attach points not reported");
+        return;
+    }
+    bool changed = a != lastA || b != lastB;
+    if (!changed && now < next) return;
+    next = now + 30000;
+    lastA = a;
+    lastB = b;
+    ++lines;
+    std::string theirs;
+    for (auto& [id, rm] : g_remotes) {
+        if (rm.kind != ENTITY_PLAYER || !rm.spawned || rm.stale || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) continue;
+        uint32_t ca = 0, cb = 0;
+        if (!attachMask(rm.ped, ca, cb)) continue;
+        theirs += "; " + rm.name + "'s copy " + maskText(ca) + " / " + maskText(cb);
+    }
+    logf("gear: attach points holding a weapon (slot 0 / slot 1): ours %s / %s%s", maskText(a).c_str(), maskText(b).c_str(),
+         theirs.c_str());
+}
+
 bool showAttachPoint(Ped p, int point) {
     __try {
         vh::invoke<void>(0xA3F368F3981DE533ull, p, point, TRUE);  // _SET_PED_WEAPON_ATTACH_POINT_VISIBILITY
@@ -230,9 +293,15 @@ void loadoutTheirs(uint16_t id, Remote& rm, Theirs& t, uint64_t now) {
             if (!g_bodyOk) logf("gear: _SET_PED_WEAPON_ATTACH_POINT_VISIBILITY is not in this game: carried weapons are not shown on the body");
         }
         if (!g_bodyOk) break;
-        int made = 0;
-        for (int p : gear::kBodyPoints) made += showAttachPoint(rm.ped, p) ? 1 : 0;
-        logf("gear: player %u (%s): its copy's body attach points shown (%d of 7 calls made)", id, rm.name.c_str(), made);
+        int made = 0, calls = 0;
+        if (g_cfg.bodyPointsAll)
+            for (int p = 0; p < gear::kAttachPoints; ++p, ++calls) made += showAttachPoint(rm.ped, p) ? 1 : 0;
+        else
+            for (int p : gear::kBodyPoints) made += (++calls, showAttachPoint(rm.ped, p) ? 1 : 0);
+        uint32_t a = 0, b = 0;
+        bool read = attachMask(rm.ped, a, b);
+        logf("gear: player %u (%s): its copy's body attach points shown (%d of %d calls made); points holding a weapon: %s / %s", id,
+             rm.name.c_str(), made, calls, read ? maskText(a).c_str() : "?", read ? maskText(b).c_str() : "?");
         break;
     }
     case gear::Stow::DONE: {
@@ -420,6 +489,7 @@ void step(Ped me, uint64_t weapon, uint64_t now) {
     if (loadoutOn()) loadoutOurs(me, now, connected);
     if (gadgetOn()) gadgetOurs(me, weapon, now, connected);
     pointOurs(me, now, connected);
+    if (loadoutOn()) attachReport(me, now);
     for (auto it = g_theirs.begin(); it != g_theirs.end();) {
         auto r = g_remotes.find(it->first);
         if (r == g_remotes.end()) {  // the player left (or is out of range): what it sent comes again with it

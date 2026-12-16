@@ -331,6 +331,9 @@ void close(DWORD key) {
 }
 
 void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
+    // In-game pages: a page holding the keyboard gets the keys, not us (the page window in front
+    // used to keep them from the game's window).
+    if (!isUp && nui::keyboardTaken()) return;
     if (isUp) {
         if (g_closingKey && key == g_closingKey) { g_closingKey = 0; g_holdFrames = 6; }
         return;

@@ -76,11 +76,9 @@
 #set vimp_server_log_dir "server-logs"
 #set vimp_server_log_total_mb 500
 
-# The game's own people (NPCs) shared: each player's game shares the people near it (ENTITY_PED entities) and shows
-# the others', so everyone near sees the same people. On by default; off: each game keeps its own, as before.
-# vimp_npc_max: the most people one player shares at once (1 to 64).
-#set vimp_npc_sync "on"
-#set vimp_npc_max 24
+# The game's own people (NPCs), traffic and parked cars are not shared between players for now: two games on the same
+# save each showed their own and the other's copy. vimp_npc_sync, vimp_npc_handover, vimp_npc_in_vehicles,
+# vimp_traffic_sync, vimp_parked_sync and vimp_traffic_handover are ignored.
 # Hits on a shared person's copy go to its owner, whose game hurts it (on by default; off: copies are invincible).
 #set vimp_npc_damage "on"
 # Minutes a vehicle no one drives stays in everyone's game, kept by the server (left parked, or its owner left).
@@ -120,11 +118,11 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 # With instant: poses that come within this many ms go on together, one datagram per player (with 32 players, at
 # most 100 a second per player instead of ~620). 0 to 50; 0: each pose at once. Default: 10.
 #set vimp_relay_batch_ms 10
-# Snapshots a second the server sends. 10 to 60 (30 before 0.2.9). Default: 20. (Clients send 20 a second.)
+# Snapshots a second the server sends. 10 to 60 (30 before 0.2.9). Default: 20. (Clients send 30 a second, 60 with another player near.)
 #set vimp_tick_hz 20
-# How often each player sends its pose, for the players of this server (replicated: setr). 10 to 60; a player never
-# sends more than one a frame. Default: 20. Clients before 0.2.9 take more than 30 as 30.
-#setr vimp_pose_hz 20
+# Players send their pose 30 times a second, fixed since 0.3.3. Only older clients read vimp_pose_hz (default 20);
+# set it to 30 so they match.
+#setr vimp_pose_hz 30
 # How the players' copies follow them, for the players of this server (replicated: setr), in place of their vimp.ini
 # (walk_order, catchup_mode, ahead_cap; see client/vimp.ini.example). Default: straight, snap, 1. Unset: each
 # player's vimp.ini. Clients before this version ignore them.
@@ -139,7 +137,6 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 #   vimp_ui_notices   notices, top left
 #   vimp_ui_chat      the text chat: no lines, its key does nothing, no client commands (carry the chat with a
 #                     resource: chatMessage and ExecutePlayerCommand, docs/RESOURCES.md)
-#   vimp_ui_voice     the voice chip ("PUSH N TO TALK", who talks); the voice itself stays
 #   vimp_ui_badge     the connection badge, bottom left
 #   vimp_ui_drops     the tag over a weapon on the ground (picking it up with its key stays)
 # A part's own convar wins over vimp_builtin_ui (off with vimp_ui_badge on: only the badge stays). The join screen,
@@ -160,6 +157,14 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 # here. The links are kept in server-keys.txt beside this file. 0: the key is not read, as on an older server.
 # Default: 1.
 #set vimp_server_keys 1
+# Game files: the server always checks the program files of its players' games (VI:MP's own files against the
+# release the player has; no other .asi/.dll/.exe in the game's mods folder; no unsigned DLL loaded from outside
+# the game's folder) and puts out a player who fails (docs/HOSTING.md, "Modified games"). These two lists tune it.
+# Entries are SHA-256 hashes (64 hex digits) or file names, apart by spaces. Default: both empty.
+# Files taken besides VI:MP's own (a menu your server allows; your own build of vimp.asi):
+#set vimp_allowed_files ""
+# Files never taken, wherever they are loaded from:
+#set vimp_blocked_files ""
 # The least VI:MP version a player's game may have to join: server (this server's own version), off (any), or a
 # version like 0.2.9-beta.2. Games before 0.2.9-beta.2 say no version, and count as older. Default: server.
 #set vimp_min_client_version "server"
@@ -168,17 +173,11 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 # Every switch below works from server.cfg alone (clients do not need to edit vimp.ini; both `set` and `setr`
 # replicate automatically). See docs/SYNC-TEST-CHECKLIST.md for what each one tests.
 #
-# Phase 0 — Network transport, quantization, priority budget and anti-spoofing:
-#set vimp_net_batch "on"
-#set vimp_net_rto "on"
-#set vimp_net_fast_retransmit "on"
-#set vimp_net_quant "on"
-#set vimp_net_delta "on"
-#set vimp_priority_sync "on"
-#set vimp_net_budget_kbps 256
-#set vimp_congestion_control "on"
+# Phase 0 — Network transport, quantization, priority budget and anti-spoofing. Batching, adaptive retransmit,
+# quantized poses, the priority scheduler and the session token are always on (each is negotiated with the player's
+# game, so older games are served as before). What can be tuned:
+#set vimp_net_budget_kbps 512
 #set vimp_max_dgram_bytes 1200
-#set vimp_session_token "on"
 #set vimp_delay_max_ms 700
 #
 # Phase 1 — World objects, ped activities, vehicle polish and NPC outfit refs:
@@ -195,14 +194,9 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 #
 # Phase 2 — NPC reactions, seamless handover, dedup and NPCs in vehicles:
 #set vimp_npc_reactions "on"
-#set vimp_npc_handover "on"
 #set vimp_npc_dedup "on"
-#set vimp_npc_in_vehicles "on"
 #
 # Phase 3 — Shared ambient traffic and parked cars:
-#set vimp_traffic_sync "on"
-#set vimp_parked_sync "on"
-#set vimp_traffic_handover "on"
 #set vimp_traffic_max 12
 #set vimp_parked_max 16
 #set vimp_traffic_radius 150
@@ -247,6 +241,9 @@ ensure chat
 ensure playerlist
 ensure playernames
 ensure playerblips
+# Voice chat for every player: proximity voice and its HUD (docs/VOICE.md). VI:MP only carries voice: without a
+# voice resource (this one, pma-voice...) no microphone opens. setr voice_range 15 sets the distance.
+ensure voice
 # /passive, /pvp and /team for the players.
 ensure pvp
 ensure admin

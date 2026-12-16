@@ -35,7 +35,7 @@ Scale test (32 and 64 players):
 
 ```powershell
 .\target\release\vimp-netbench.exe --profile normal --players 64 --secs 15 `
-  --net-batch --rto --fast-retransmit --pose quant --priority --budget-kbps 256 --hermite
+  --net-batch --rto --fast-retransmit --pose quant --budget-kbps 256 --hermite
 ```
 
 ## Decision Rules

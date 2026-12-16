@@ -1,0 +1,42 @@
+// gait_test: the gait from the buttons and the speed, and a running copy's order horizon (gait.h), no game.
+#include "gait.h"
+
+#include <cstdio>
+
+static int g_checks = 0, g_failed = 0;
+static void check(bool ok, const char* what) {
+    ++g_checks;
+    if (!ok) {
+        ++g_failed;
+        std::printf("FAIL: %s\n", what);
+    }
+}
+
+int main() {
+    using namespace gait;
+    check(fromInput(RUN, 5.4f, false, true) == SPRINT, "5.4 m/s said run (the staging log): a sprint");
+    check(fromInput(RUN, 3.9f, true, true) == SPRINT, "sprint held at 3.9 m/s: a sprint");
+    check(fromInput(RUN, 3.9f, false, true) == RUN, "3.9 m/s without the button: a run");
+    check(fromInput(WALK, 1.5f, true, true) == WALK, "sprint held but walking pace: a walk");
+    check(fromInput(WALK, 3.0f, false, true) == RUN, "said walk at 3 m/s: a run");
+    check(fromInput(SPRINT, 2.0f, false, true) == SPRINT, "never lowered");
+    check(fromInput(STILL, 0.2f, true, true) == STILL, "standing: as said");
+    check(fromInput(RUN, 5.4f, true, false) == RUN, "input_gait=0: as the game said");
+    check(horizon(5.5f, true) > 16.0f && horizon(5.5f, true) < 17.0f, "a sprint looks 16.5 m ahead");
+    check(horizon(1.4f, true) == kMinHorizonM, "a walk still looks 8 m ahead");
+    check(horizon(5.5f, false) == 11.0f, "run_horizon=0: 2 s ahead, as before");
+    check(renewWhenLeft(16.5f, true) > 6.5f && renewWhenLeft(16.5f, true) < 6.7f, "renewed with 40 % left");
+    check(renewWhenLeft(16.5f, false) == 4.0f, "run_horizon=0: 4 m left, as before");
+    {
+        // A sprint at 5.5 m/s: how often a new order goes (along the way, from one renewal to the next).
+        float h = horizon(5.5f, true), used = h - renewWhenLeft(h, true);
+        float s = used / 5.5f;
+        check(s > 1.7f, "a sprint renews its order every ~1.8 s, not every ~1.3 s");
+        float h0 = horizon(5.5f, false), s0 = (h0 - renewWhenLeft(h0, false)) / 5.5f;
+        check(s > s0, "less often than before");
+    }
+    check(pace(2.5f, SPRINT) == 3.0f, "a sprint's copy gets a sprint's pace");
+    check(pace(2.5f, RUN) == 2.5f, "a run's pace as read from the speed");
+    std::printf("gait_test: %d checks, %d failed\n", g_checks, g_failed);
+    return g_failed ? 1 : 0;
+}

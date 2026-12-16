@@ -116,13 +116,13 @@ take FiveM's *architecture* and drive it with what we can reach: natives through
 
 **Outfit sync (shipped 0.2.7+, Kerosene pass 2026-12):** `NODE_OUTFIT` via the outfit pool (`outfitsync.h`); optional
 `outfit_mode` 1/2 adds MetaPed inventory dress from [Kerosene](https://github.com/ACDevkit/Kerosene); format 2 sends
-MetaPed category per item; see [`docs/KEROSENE-SYNC.md`](KEROSENE-SYNC.md).
+MetaPed category per item; see [`docs/notes/KEROSENE-SYNC.md`](notes/KEROSENE-SYNC.md).
 
 **Vehicle paint / siren (Kerosene-inspired):** optional PAINT1/PAINT2 items and `veh_siren` in extended `VEHSTATE`
-([`docs/VEHICLES-KEROSENE.md`](VEHICLES-KEROSENE.md)).
+([`docs/notes/VEHICLES-KEROSENE.md`](notes/VEHICLES-KEROSENE.md)).
 
 **Later:** handing a car to a new driver; giving the weapon for real (find the native); emotes (`EVENT_SCENARIO`,
-[`docs/EMOTES-SYNC.md`](EMOTES-SYNC.md)); a pass on driving the ped, measured with the mirror.
+[`docs/notes/EMOTES-SYNC.md`](notes/EMOTES-SYNC.md)); a pass on driving the ped, measured with the mirror.
 
 **World pass 1 (0.3.0, tests without the game; needs checking in game):** what one player sees, the others see.
 Every part is on by default since 0.3.0-beta.8 (it was off in beta.7) and can be turned off on its own (client

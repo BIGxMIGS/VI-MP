@@ -237,6 +237,33 @@ while the launcher is open would otherwise let a different build join after Conn
 This is not anti-cheat: someone with full control of the PC can edit or replace both the binaries and
 `client.sha256`. It keeps the installed release and what goes into the game aligned for normal use and updates.
 
+### Modified clients (what a server checks)
+
+Servers check the program files of their players' games (`docs/PROTOCOL.md`, "Game files"). When a server asks,
+the game sends the names (without folders) and SHA-256 of the `.asi`, `.dll` and `.exe` files in its mods folder
+and of the modules loaded into the game from outside Windows' own folder, and whether Windows finds a valid
+signature on each. Nothing is sent to a server that does not ask, and nothing else is read: no other folders, no
+list of running programs, no file contents.
+
+The server compares VI:MP's own three files with the hashes of the release the game says it is, and refuses other
+programs in mods (a trainer, another menu) and unsigned DLLs loaded from outside the game's folder, unless its
+owner allowed them (`vimp_allowed_files`).
+
+What this stops, and what it does not:
+
+- **Stops:** a trainer or another `.asi` / `.dll` left in mods, a `vimp.asi`, `ViceHook.dll` or loader that is not
+  the release's, an unsigned DLL injected into the game while the client is the release's own, also when it is
+  loaded in the middle of a session (the list is read again every 30 s).
+- **Does not stop:** someone who changes the client so that it reports a clean game. The report is made on the
+  player's PC, by a program the player controls, and VI:MP is open source: no check of this kind can be made
+  impossible to fake, only more work. It also does not see changes made to the game's memory from another process,
+  files the game's own folder holds (a layer's DLLs differ from one layer and version to the next, so they are
+  listed and not judged; `vimp_blocked_files` refuses one by name or hash), or scripts another mod runs.
+- **So a server must not trust the client for what matters.** What a player may do is decided on the server:
+  commands and admin rights by ACE, the limits on a client's events and state writes, the flood limits on
+  movement and nodes, the distance checks on seats, damage caps and the PvP rule, and the checks a resource makes
+  in its own server events (never give money or items because a client event said so).
+
 ## What VI:MP never does
 
 - **No administrator rights.** Every program carries a manifest with `requestedExecutionLevel asInvoker`
@@ -307,7 +334,7 @@ Releases are built by GitHub Actions from this repository (`.github/workflows/re
 
 Everything shipped is built from this repository plus ViceHook (at the commit pinned in
 `.github/workflows/release.yml`, with `third_party/vicehook-patches`) and libopus 1.5.2 (`tools/fetch-opus.ps1`
-checks its SHA-256). See the README's "Build and install": `tools\build.cmd <ViceHook folder>`, then
+checks its SHA-256). See [BUILDING.md](BUILDING.md): `tools\build.cmd <ViceHook folder>`, then
 `tools\package-release.ps1 -Version <version> -ViceHook <ViceHook folder>` makes the same zip, its
 `SHA256SUMS.txt`, and `client.sha256`. A `vimp.exe` built from the repository (`target\release`) never updates
 itself and does not require `client.sha256` while you develop.

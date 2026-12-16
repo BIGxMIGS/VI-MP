@@ -22,6 +22,7 @@ Follow these steps in order:
    - Verify every GTA VI native hash and signature in `C:\Projects\vicehook\sdk\inc\natives.h`.
    - Wrap all native calls in POD-only `__try`/`__except` SEH helpers.
    - Gate behind a `g_cfg.*` flag (default `false`) loaded in `client/vimp.cpp` and documented in `client/vimp.ini.example`.
+   - Make that flag settable in the launcher (no loose `vimp.ini` keys): `GAME_SETTINGS` in `cli/src/window.rs`, `ADVANCED()` in `launcher/app.js`, and its `game.<key>` label in `launcher/locales/en.json`.
    - Emit a 60-second summary line to `vimp.log` with counters (sent, received, applied, errors).
 4. **Docs & verification:**
    - Document the wire format in `docs/PROTOCOL.md` and add the in-game test steps to `docs/SYNC-TEST-CHECKLIST.md`.
