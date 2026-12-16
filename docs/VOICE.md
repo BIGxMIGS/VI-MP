@@ -94,6 +94,11 @@ The debug panel (F11) has a `voice:` line:
   - by distance and by side, relative to the camera;
   - a resource's volume override plays a speaker flat at that volume;
   - an audio submix plays as a band-limited radio voice.
+- **Mouth:** while a player's voice arrives, their copy's mouth moves: the client gives the copy the game's facial mood
+  `moodtalking` (`_SET_PLAYER_FACIAL_MOOD`), and `moodnormal` when they stop, then lets the mood go
+  (`_CLEAR_PLAYER_FACIAL_MOOD`) so the game's own faces come back. It changes only when a player starts or stops
+  talking. A model without that mood keeps a still mouth; a fault turns it off and logs it. Nothing on the wire: it
+  follows the voice frames that arrive.
 
 ## Resources (pma-voice)
 
