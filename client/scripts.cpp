@@ -1908,6 +1908,20 @@ int h_block_keys(lua_State* L) {
     return 0;
 }
 
+bool gameFocused();
+// GetGamepadButtons (VI:MP): the pad's XINPUT_GAMEPAD_* buttons (A is cross, B circle), or nil with no pad, the game
+// not in front, or a ViceHook without getPadState. ViceHook's merged pads (XInput, and larp's SDL pads), never blocked:
+// while a page holds the keyboard, blockGameInput hides the d-pad, A and B from every other reader of the pad.
+int h_pad_buttons(lua_State* L) {
+    using PadFn = BOOL (*)(VhPad*);  // looked up: getPadState is newer than ViceHook 0.3.2 (sdk/inc/main.h)
+    static const PadFn get = reinterpret_cast<PadFn>(GetProcAddress(GetModuleHandleW(L"ViceHook.dll"), "getPadState"));
+    VhPad pad{};
+    const bool front = nui::ingame() ? gameFocused() : gameFocused() || (nui::focused() && nui::helperFocused());
+    if (front && get && get(&pad)) lua_pushinteger(L, pad.buttons);
+    else lua_pushnil(L);
+    return 1;
+}
+
 int h_raw_keymap(lua_State* L) {
     int vk = static_cast<int>(luaL_checkinteger(L, 2));
     if (vk) g_keys.push_back(KeyMap{luaL_checkstring(L, 1), vmOf(L)->name, vk, true, false});
@@ -2032,7 +2046,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"load_file", h_load_file}, {"resource_state", h_resource_state}, {"resource_path", h_resource_path},
         {"resources", h_resources}, {"joaat", h_joaat}, {"my_server_id", h_my_server_id},
         {"voice", h_voice}, {"voice_ptt", h_voice_ptt}, {"voice_talking", h_voice_talking}, {"voice_state", h_voice_state},
-        {"key_mapping", h_key_mapping}, {"raw_keymap", h_raw_keymap}, {"block_keys", h_block_keys}, {"kvp_get", h_kvp_get}, {"kvp_set", h_kvp_set},
+        {"key_mapping", h_key_mapping}, {"raw_keymap", h_raw_keymap}, {"block_keys", h_block_keys}, {"pad_buttons", h_pad_buttons}, {"kvp_get", h_kvp_get}, {"kvp_set", h_kvp_set},
         {"nui_message", h_nui_message}, {"nui_focus", h_nui_focus}, {"nui_keep_input", h_nui_keep_input},
         {"nui_is_focused", h_nui_is_focused}, {"nui_is_keeping_input", h_nui_is_keeping_input},
         {"nui_cursor_pos", h_nui_cursor_pos}, {"nui_set_cursor", h_nui_set_cursor}, {"nui_reply", h_nui_reply},
