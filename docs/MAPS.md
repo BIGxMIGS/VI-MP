@@ -78,8 +78,8 @@ New models are only read while the game starts, so the files go before it opens:
 4. The game tells the server which revision it has (`HELLO_STREAM`). A game without the server's revision is
    refused with a message to join again from the launcher: its world would be missing the server's models.
 
-Changing a streamed file while the server runs changes the revision; players who join after that get the new files,
-players already in keep theirs until they join again. Players can turn streamed files off in the launcher
+Restarting a resource after changing its streamed files changes the revision; players who join after that get the new
+files, players already in keep theirs until they join again. Players can turn streamed files off in the launcher
 (Settings, "Server files"); then they cannot join a server that streams.
 
 The streaming layer is VISE's vise-vfs (MIT, https://github.com/letilav0/VISE), in `client/third_party/vise_vfs`.
