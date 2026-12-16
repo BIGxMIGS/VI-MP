@@ -225,9 +225,9 @@ int g_bodyOk = -1;            // _SET_PED_WEAPON_ATTACH_POINT_VISIBILITY: -1 not
 int g_gives = 0, g_giveRefused = 0, g_pointReplays = 0;
 bool g_loadoutOffSaid = false, g_driftSaid = false, g_itemSaid = false, g_armFaultSaid = false;
 
-bool loadoutOn() { return g_cfg.loadoutSync; }
-bool gadgetOn() { return g_cfg.gadgetSync; }
-bool pointOn() { return g_cfg.pointSync && g_cfg.pointKey; }
+bool loadoutOn() { return true; }
+bool gadgetOn() { return true; }
+bool pointOn() { return g_cfg.pointKey; }
 
 // ---- the loadout --------------------------------------------------------------------------------------------------
 // Our weapons: every item of our inventory this game defines as a weapon (not fists). false: not readable.
@@ -442,7 +442,7 @@ void pointOurs(Ped me, uint64_t now, bool connected) {
 }
 
 void pointTheirs(uint16_t id, Remote& rm, Theirs& t, uint64_t now) {
-    bool on = g_cfg.pointSync && t.pointWanted && !t.pointGaveUp && !rm.vehNet && !rm.dead;
+    bool on = t.pointWanted && !t.pointGaveUp && !rm.vehNet && !rm.dead;
     if (!on && !t.point.started) {
         t.point.on = false;
         return;

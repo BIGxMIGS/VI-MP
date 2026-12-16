@@ -1,4 +1,4 @@
-//! S17–S21: Wanted level coordination, store robberies, cash registers, safes and alarms (`vimp_crime_sync`, off by default).
+//! S17–S21: Wanted level coordination, store robberies, cash registers, safes and alarms (always on, negotiated with HELLO_CRIME).
 //!
 //! Tracks authoritative state of active store robberies, looted registers, cracked safes, and active alarms
 //! so late joiners see the same crime state and two players cannot double-loot the same register/safe within cooldown.

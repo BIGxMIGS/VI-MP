@@ -92,8 +92,6 @@ struct Settings {
     int delayStallMs = 150;                  // delay_stall_ms: poses read after a pause of ours this long are not lateness
     float teleportM = 8.0f;
     bool ladderSync = true;                  // ladder_sync: ladders sent (MB_LADDER) and played with TASK_CLIMB_LADDER (animsync.h)
-    bool blockSlowmo = true;                 // block_slowmo: no special ability, no slow motion (slowmo.h)
-    bool teleportMark = true;                // teleport_mark: our teleports are said (EVENT_TELEPORT), theirs never drawn as a slide
     int errorBlendMs = 200;                  // error_blend_ms: a late pose's step eased out over this (0: followed at once, as before)
     int pedRunOnMs = 150;                    // ped_run_on_ms: a person past its newest pose is carried on this long (250 before)
     bool sendRealModel = true;               // model=auto (default): the others are asked for our own ped's model
@@ -284,16 +282,12 @@ struct Settings {
     bool vehLights = true;                   // veh_lights=0: headlights and high beams are not read or put on
     bool vehBurnout = true;                  // veh_burnout=0: a copy does not burn out
     bool vehPaint = true;                    // veh_paint=0: custom paint item hashes are not synced (Kerosene)
-    bool vehSiren = false;                   // veh_siren=1: copy gets police siren parts (Kerosene #70)
     // The weapon in a copy's hand (weaponsync.h).
     bool weaponGive = true;                  // weapon_give=0: a copy is only told SET_CURRENT_PED_WEAPON
     bool weaponGiveInternal = true;          // weapon_give_internal=0: no second way of giving (the game's give steps)
     // What a player carries and does with their hands (gear.h, gearsync.h); off until tested in game.
-    bool loadoutSync = true;                 // loadout_sync (0: off): every weapon we carry is sent; copies carry theirs
     bool bodyWeapons = true;                 // body_weapons=0 (with loadout_sync): carried weapons not shown on the body
-    bool gadgetSync = true;                  // gadget_sync (0: off): binoculars raised, a lit flashlight, the rod's stage
     bool lookSync = true;                    // look_sync: a copy turns its head where its player looks (lookat.h)
-    bool pointSync = true;                   // point_sync (0: off): point_key held on foot points, and the others see it
     int pointKey = 'B';                      // point_key: the key held to point (none: off)
     // What a player wears, between games (outfitsync.h).
     bool outfitPiece = false;
@@ -348,7 +342,6 @@ struct Settings {
     // world_sweep_new (clearworld.h), with players_only=1 and empty_world=1: every frame, a person the game has just
     // made (a pointer new in its ped pool) is deleted at once, wherever it is, before it is seen walking about.
     // The server's vimp_world_sweep_new sets it for everyone.
-    bool worldSweepNew = true;
     // npc_sync=1 (npcsync.h), with a server that says HELLO_NPCS: the game's own people near us are shared, and the
     // others' shown. 0: each game keeps its people, as before.
     bool npcSync = true;
@@ -387,40 +380,11 @@ struct Settings {
     std::string personalDir;                 // personal_dir (VIMP_PERSONAL_DIR, set by the launcher): where they are
     bool personalPages = true;               // personal_pages=0: none of our own pages shown (themes still apply)
     std::string theme;                       // theme: a theme's name, none, or empty: the one installed last
-    // Phase 1-6 sync plan flags. Server-gated HELLO_* capabilities default to ready (server.cfg keeps them OFF
-    // by default; setting =0 in vimp.ini opts out locally). Client-only switches default to OFF and replicate from server.cfg.
-    bool objectSync = true;                  // S4: object_sync=1 (server gate: vimp_object_sync)
-    bool pedActivitySync = true;             // S5: ped_activity_sync (0: off)
-    bool vehHorn = false;                    // S6: veh_horn=1
-    bool vehIndicators = false;              // S6: veh_indicators=1
-    bool vehEngine = false;                  // S6: veh_engine=1
-    bool vehRadio = false;                   // S7: veh_radio=1
-    bool vehLocks = false;                   // S8: veh_locks=1
-    bool npcReactions = false;               // S9: npc_reactions=1
-    bool npcHandover = true;                 // S10: npc_handover=1 (server gate: vimp_npc_handover)
-    bool npcDedup = false;                   // S11: npc_dedup=1
-    bool npcInVehicles = false;              // S12: npc_in_vehicles=1
-    bool trafficSync = true;                 // S13: traffic_sync=1 (server gate: vimp_traffic_sync)
-    bool parkedSync = true;                  // S14/S15: parked_sync=1 (server gate: vimp_parked_sync)
-    bool trafficHandover = true;             // S16: traffic_handover=1 (server gate: vimp_traffic_handover)
+    // Phase 1-6 sync plan: every feature is always on (objects, NPCs, traffic, crime, vehicle and player polish), each
+    // negotiated with the server in its HELLO_*. Only these tune it.
     int trafficMax = 12;                     // S13: traffic_max
     int parkedMax = 16;                      // S14: parked_max
     float trafficRadius = 150.0f;            // S13: traffic_radius
-    bool crimeSync = true;                   // S17-S21: crime_sync=1 (server gate: vimp_crime_sync)
-    bool wantedSync = false;                 // S17: wanted_sync=1
-    bool npcCombatSync = false;              // S18/S19: npc_combat_sync=1
-    bool robberySync = false;                // S20/S21: robbery_sync=1
-    bool alarmSync = false;                  // S21: alarm_sync=1
-    bool reloadSync = true;                  // S22: reload_sync (0: off)
-    bool drivebySync = true;                 // S23: driveby_sync (0: off)
-    bool vehBikes = false;                   // S24: veh_bikes=1
-    bool vehBoats = false;                   // S25: veh_boats=1
-    bool vehAircraft = false;                // S26: veh_aircraft=1
-    bool vehDamageSync = false;              // S27: veh_damage_sync=1
-    bool pedPropsSync = false;               // S28: ped_props_sync=1
-    bool injuredWalkSync = true;             // S29: injured_walk_sync (0: off)
-    bool projectileSync = false;             // S30: projectile_sync=1
-    bool parachuteSync = true;               // S31: parachute_sync (0: off)
     bool syncScoreboard = false;             // S34: sync_scoreboard=1 (F4 test diagnostics)
     int scoreboardKey = VK_F4;               // S34: scoreboard_key=F4
     // Phase 0 network transport switches (HELLO_NET bits server-gated off by default; RTO/fast-retransmit replicate from server.cfg).
@@ -1041,40 +1005,10 @@ void loadSettings() {
     g_cfg.explosionDamage = std::max(0.0f, std::min(1.0f, static_cast<float>(std::atof(iniString("explosion_damage", "0").c_str()))));
     g_cfg.vehWreck = iniString("veh_wreck", "1") != "0";
     g_cfg.worldSync = iniString("world_sync", "1") != "0";
-    // Phase 1-6 sync plan switches: HELLO_*-gated capabilities advertise support by default and only activate when
-    // the server turns them on in server.cfg (setting =0 in vimp.ini opts out locally). Client-only switches default OFF.
-    g_cfg.objectSync = iniString("object_sync", "1") != "0";
-    g_cfg.pedActivitySync = iniString("ped_activity_sync", "1") != "0";
-    g_cfg.vehHorn = iniString("veh_horn", "0") == "1";
-    g_cfg.vehIndicators = iniString("veh_indicators", "0") == "1";
-    g_cfg.vehEngine = iniString("veh_engine", "0") == "1";
-    g_cfg.vehRadio = iniString("veh_radio", "0") == "1";
-    g_cfg.vehLocks = iniString("veh_locks", "0") == "1";
-    g_cfg.npcReactions = iniString("npc_reactions", "0") == "1";
-    g_cfg.npcHandover = iniString("npc_handover", "1") != "0";
-    g_cfg.npcDedup = iniString("npc_dedup", "0") == "1";
-    g_cfg.npcInVehicles = iniString("npc_in_vehicles", "0") == "1";
-    g_cfg.trafficSync = iniString("traffic_sync", "1") != "0";
-    g_cfg.parkedSync = iniString("parked_sync", "1") != "0";
-    g_cfg.trafficHandover = iniString("traffic_handover", "1") != "0";
+    // Phase 1-6 sync plan: always on (see Cfg); only the limits below are read.
     g_cfg.trafficMax = std::max(1, std::min(48, std::atoi(iniString("traffic_max", "12").c_str())));
     g_cfg.parkedMax = std::max(1, std::min(48, std::atoi(iniString("parked_max", "16").c_str())));
     g_cfg.trafficRadius = std::max(40.0f, std::min(300.0f, static_cast<float>(std::atof(iniString("traffic_radius", "150").c_str()))));
-    g_cfg.crimeSync = iniString("crime_sync", "1") != "0";
-    g_cfg.wantedSync = iniString("wanted_sync", "0") == "1";
-    g_cfg.npcCombatSync = iniString("npc_combat_sync", "0") == "1";
-    g_cfg.robberySync = iniString("robbery_sync", "0") == "1";
-    g_cfg.alarmSync = iniString("alarm_sync", "0") == "1";
-    g_cfg.reloadSync = iniString("reload_sync", "1") != "0";
-    g_cfg.drivebySync = iniString("driveby_sync", "1") != "0";
-    g_cfg.vehBikes = iniString("veh_bikes", "0") == "1";
-    g_cfg.vehBoats = iniString("veh_boats", "0") == "1";
-    g_cfg.vehAircraft = iniString("veh_aircraft", "0") == "1";
-    g_cfg.vehDamageSync = iniString("veh_damage_sync", "0") == "1";
-    g_cfg.pedPropsSync = iniString("ped_props_sync", "0") == "1";
-    g_cfg.injuredWalkSync = iniString("injured_walk_sync", "1") != "0";
-    g_cfg.projectileSync = iniString("projectile_sync", "0") == "1";
-    g_cfg.parachuteSync = iniString("parachute_sync", "1") != "0";
     g_cfg.syncScoreboard = iniString("sync_scoreboard", "0") == "1";
     g_cfg.scoreboardKey = keyByName(iniString("scoreboard_key", "F4"));
     // Phase 0 capabilities (HELLO_NET): client advertises support by default and lets server.cfg decide which
@@ -1109,7 +1043,6 @@ void loadSettings() {
     g_cfg.pauseHideHud = iniString("pause_hide_hud", "1") != "0";
     g_cfg.worldSweep = std::max(0, std::atoi(iniString("world_sweep", "2").c_str()));
     g_cfg.worldSweepRadius = std::max(50.0f, std::min(1000.0f, static_cast<float>(std::atof(iniString("world_sweep_radius", "300").c_str()))));
-    g_cfg.worldSweepNew = iniString("world_sweep_new", "0") == "1";  // off until tried in a game (AGENTS.md)
     g_cfg.weaponDropOnDeath = iniString("weapon_drop_on_death", "1") != "0";
     g_cfg.weaponDropKey = keyByName(iniString("weapon_drop_key", "none"));
     g_cfg.weaponPickupKey = keyByName(iniString("weapon_pickup_key", "E"));
@@ -1166,13 +1099,9 @@ void loadSettings() {
     g_cfg.vehBurnout = iniString("veh_burnout", "1") != "0";
     g_cfg.vehLights = iniString("veh_lights", "1") != "0";
     g_cfg.vehPaint = iniString("veh_paint", "1") != "0";
-    g_cfg.vehSiren = iniString("veh_siren", "0") == "1";
     g_cfg.weaponGive = iniString("weapon_give", "1") != "0";
     g_cfg.weaponGiveInternal = iniString("weapon_give_internal", "1") != "0";
-    g_cfg.loadoutSync = iniString("loadout_sync", "1") != "0";
     g_cfg.bodyWeapons = iniString("body_weapons", "1") != "0";
-    g_cfg.gadgetSync = iniString("gadget_sync", "1") != "0";
-    g_cfg.pointSync = iniString("point_sync", "1") != "0";
     g_cfg.lookSync = iniString("look_sync", "1") != "0";
     g_cfg.pointKey = keyByName(iniString("point_key", "B"));
     g_cfg.outfitPiece = iniString("outfit_piece", "0") == "1";
@@ -1198,8 +1127,6 @@ void loadSettings() {
     g_cfg.delayMaxMs = std::max(g_cfg.delayMs, std::atoi(iniString("delay_max_ms", "400").c_str()));
     g_cfg.delayStallMs = std::max(0, std::atoi(iniString("delay_stall_ms", "150").c_str()));
     g_cfg.teleportM = static_cast<float>(std::atof(iniString("teleport_m", "8").c_str()));
-    g_cfg.teleportMark = iniString("teleport_mark", "1") != "0";
-    g_cfg.blockSlowmo = iniString("block_slowmo", "1") != "0";
     g_cfg.ladderSync = iniString("ladder_sync", "1") != "0";
     g_cfg.errorBlendMs = std::clamp(std::atoi(iniString("error_blend_ms", "200").c_str()), 0, 1000);
     g_cfg.pedRunOnMs = std::clamp(std::atoi(iniString("ped_run_on_ms", "150").c_str()), 0, 250);
@@ -1305,17 +1232,16 @@ void loadSettings() {
     logf("duck options: duck_detect %s, duck_height %.2f, duck_drop_m %.2f",
          g_cfg.duckDetect == 1 ? "crouch" : g_cfg.duckDetect == 2 ? "height" : g_cfg.duckDetect == 3 ? "head" : g_cfg.duckDetect == 4 ? "input" : "isped", g_cfg.duckHeight,
          g_cfg.duckDropM);
-    logf("port options: pending_guard %s, veh_state %d, veh_look %d, veh_parts %d, veh_burnout %d, veh_lights %d, veh_paint %d, veh_siren %d, car_controls_send %d, "
+    logf("port options: pending_guard %s, veh_state %d, veh_look %d, veh_parts %d, veh_burnout %d, veh_lights %d, veh_paint %d, car_controls_send %d, "
          "weapon_give %d, weapon_give_internal %d, outfit_sync %d, outfit_body %d, outfit_allow %d, outfit_mode %d",
          g_cfg.pendingGuard == 2 ? "watch" : g_cfg.pendingGuard ? "1" : "0", (int)g_cfg.vehState, (int)g_cfg.vehLook,
-         (int)g_cfg.vehParts, (int)g_cfg.vehBurnout, (int)g_cfg.vehLights, (int)g_cfg.vehPaint, (int)g_cfg.vehSiren,
+         (int)g_cfg.vehParts, (int)g_cfg.vehBurnout, (int)g_cfg.vehLights, (int)g_cfg.vehPaint,
          (int)g_cfg.carControlsSend, (int)g_cfg.weaponGive,
          (int)g_cfg.weaponGiveInternal,
          (int)g_cfg.outfitSync, g_cfg.outfitBody, (int)g_cfg.outfitAllow, g_cfg.outfitMode);
     logf("pvp options: copy_target %d, damage_sync %d, damage_by_me %d, hurt_apply %d, shot_sync %d, death_sync %d, aim_sync %d, shot_task %d",
          (int)g_cfg.copyTarget, (int)g_cfg.damageSync, g_cfg.damageByMe, g_cfg.hurtApply, (int)g_cfg.shotSync, (int)g_cfg.deathSync, (int)g_cfg.aimSync, (int)g_cfg.shotTask);
-    logf("gear options: loadout_sync %d, body_weapons %d, gadget_sync %d, point_sync %d, point_key 0x%02X", (int)g_cfg.loadoutSync,
-         (int)g_cfg.bodyWeapons, (int)g_cfg.gadgetSync, (int)g_cfg.pointSync, g_cfg.pointKey);
+    logf("gear options: body_weapons %d, point_key 0x%02X", (int)g_cfg.bodyWeapons, g_cfg.pointKey);
 }
 
 // ---- network ------------------------------------------------------------------------------------
@@ -1891,14 +1817,9 @@ void serverFloat(const char* name, float lo, float hi, float& value, float& ini)
 struct ServerSyncIni {
     int delayMaxMs = -1, maxDgramBytes = -1, npcOutfitRef = -1, outfitRef = -1;
     float trafficRadius = -1.0f;
-    int playersOnly = -1, emptyWorld = -1, worldSweepNew = -1;
-    int pedActivitySync = -1, vehHorn = -1, vehIndicators = -1, vehEngine = -1, vehSiren = -1, vehRadio = -1, vehLocks = -1;
-    int npcReactions = -1, npcDedup = -1, npcInVehicles = -1;
-    int wantedSync = -1, npcCombatSync = -1, robberySync = -1, alarmSync = -1;
-    int reloadSync = -1, drivebySync = -1, vehBikes = -1, vehBoats = -1, vehAircraft = -1;
+    int playersOnly = -1, emptyWorld = -1;
     int errorBlendMs = -1, pedRunOnMs = -1;
-    int loadoutSync = -1, gadgetSync = -1, pointSync = -1, teleportMark = -1, blockSlowmo = -1, ladderSync = -1;
-    int vehDamageSync = -1, pedPropsSync = -1, injuredWalkSync = -1, projectileSync = -1, parachuteSync = -1;
+    int ladderSync = -1;
     int lookSync = -1;
     int syncScoreboard = -1;
     int meleeGuarded = -1;
@@ -2034,7 +1955,6 @@ void applyServerSync(uint64_t now) {
     // World mode (vimp_world_mode -> players_only / empty_world).
     bool worldChanged = serverBool("players_only", g_cfg.playersOnly, g_srvIni.playersOnly);
     worldChanged |= serverBool("empty_world", g_cfg.emptyWorld, g_srvIni.emptyWorld);
-    serverBool("vimp_world_sweep_new", g_cfg.worldSweepNew, g_srvIni.worldSweepNew);
     if (worldChanged && g_cfg.playersOnly) population::emptyWorld();
     // Phase 0 (client-side transport tuning from server.cfg).
     serverInt("vimp_delay_max_ms", 100, 2000, g_cfg.delayMaxMs, g_srvIni.delayMaxMs);
@@ -2042,46 +1962,17 @@ void applyServerSync(uint64_t now) {
     serverInt("vimp_max_dgram_bytes", 512, 1200, g_cfg.maxDgramBytes, g_srvIni.maxDgramBytes);
     g_relSend.rtoMode = true;  // N2: always on (adaptive RTO, fast retransmit)
     g_relSend.fastRetransmit = true;
-    // Phases 1-6 sync plan switches (replicated automatically from server.cfg so vimp.ini edits are not required).
+    // Phases 1-6 sync plan: tuning a server may send (the features themselves are always on).
     serverInt("vimp_npc_outfit_ref", 0, 2, g_cfg.npcOutfitRef, g_srvIni.npcOutfitRef);
     serverInt("vimp_player_outfit_ref", 0, 2, g_cfg.outfitRef, g_srvIni.outfitRef);
     serverInt("vimp_error_blend_ms", 0, 1000, g_cfg.errorBlendMs, g_srvIni.errorBlendMs);
     serverInt("vimp_ped_run_on_ms", 0, 250, g_cfg.pedRunOnMs, g_srvIni.pedRunOnMs);
-    serverBool("vimp_ped_activity_sync", g_cfg.pedActivitySync, g_srvIni.pedActivitySync);
-    serverBool("vimp_veh_horn", g_cfg.vehHorn, g_srvIni.vehHorn);
-    serverBool("vimp_veh_indicators", g_cfg.vehIndicators, g_srvIni.vehIndicators);
-    serverBool("vimp_veh_engine", g_cfg.vehEngine, g_srvIni.vehEngine);
-    serverBool("vimp_veh_siren", g_cfg.vehSiren, g_srvIni.vehSiren);
-    serverBool("vimp_veh_radio", g_cfg.vehRadio, g_srvIni.vehRadio);
-    serverBool("vimp_veh_locks", g_cfg.vehLocks, g_srvIni.vehLocks);
-    serverBool("vimp_npc_reactions", g_cfg.npcReactions, g_srvIni.npcReactions);
-    serverBool("vimp_npc_dedup", g_cfg.npcDedup, g_srvIni.npcDedup);
-    serverBool("vimp_npc_in_vehicles", g_cfg.npcInVehicles, g_srvIni.npcInVehicles);
     serverFloat("vimp_traffic_radius", 40.0f, 300.0f, g_cfg.trafficRadius, g_srvIni.trafficRadius);
-    serverBool("vimp_wanted_sync", g_cfg.wantedSync, g_srvIni.wantedSync);
-    serverBool("vimp_npc_combat_sync", g_cfg.npcCombatSync, g_srvIni.npcCombatSync);
-    serverBool("vimp_robbery_sync", g_cfg.robberySync, g_srvIni.robberySync);
-    serverBool("vimp_alarm_sync", g_cfg.alarmSync, g_srvIni.alarmSync);
-    serverBool("vimp_reload_sync", g_cfg.reloadSync, g_srvIni.reloadSync);
     serverBool("vimp_melee_guarded", g_cfg.meleeGuarded, g_srvIni.meleeGuarded);
     // On by default after 0.3.3-beta.6: a server can turn each off for everyone, without a release.
-    serverBool("vimp_loadout_sync", g_cfg.loadoutSync, g_srvIni.loadoutSync);
-    serverBool("vimp_gadget_sync", g_cfg.gadgetSync, g_srvIni.gadgetSync);
-    serverBool("vimp_point_sync", g_cfg.pointSync, g_srvIni.pointSync);
     serverBool("vimp_look_sync", g_cfg.lookSync, g_srvIni.lookSync);
-    serverBool("vimp_teleport_mark", g_cfg.teleportMark, g_srvIni.teleportMark);
     serverBool("vimp_down_sync", g_cfg.downSync, g_srvIni.downSync);
-    serverBool("vimp_block_slowmo", g_cfg.blockSlowmo, g_srvIni.blockSlowmo);
     serverBool("vimp_ladder_sync", g_cfg.ladderSync, g_srvIni.ladderSync);
-    serverBool("vimp_driveby_sync", g_cfg.drivebySync, g_srvIni.drivebySync);
-    serverBool("vimp_veh_bikes", g_cfg.vehBikes, g_srvIni.vehBikes);
-    serverBool("vimp_veh_boats", g_cfg.vehBoats, g_srvIni.vehBoats);
-    serverBool("vimp_veh_aircraft", g_cfg.vehAircraft, g_srvIni.vehAircraft);
-    serverBool("vimp_veh_damage_sync", g_cfg.vehDamageSync, g_srvIni.vehDamageSync);
-    serverBool("vimp_ped_props_sync", g_cfg.pedPropsSync, g_srvIni.pedPropsSync);
-    serverBool("vimp_injured_walk_sync", g_cfg.injuredWalkSync, g_srvIni.injuredWalkSync);
-    serverBool("vimp_projectile_sync", g_cfg.projectileSync, g_srvIni.projectileSync);
-    serverBool("vimp_parachute_sync", g_cfg.parachuteSync, g_srvIni.parachuteSync);
     serverBool("vimp_sync_scoreboard", g_cfg.syncScoreboard, g_srvIni.syncScoreboard);
 }
 
@@ -2982,7 +2873,7 @@ void onItem(const Item& it, uint64_t now) {
         auto f = g_remotes.find(it.net);
         if (f == g_remotes.end()) break;
         // teleport_mark: from now on, no way is drawn across this moment (poseAt), and drive places the copy there.
-        if (it.event == EVENT_TELEPORT && g_cfg.teleportMark) {
+        if (it.event == EVENT_TELEPORT) {
             f->second.teleports.push_back(it.t);
             while (f->second.teleports.size() > 4) f->second.teleports.pop_front();
         }
@@ -8769,7 +8660,7 @@ void tickBody() {
         {
             static float lastPos[3] = {};
             static uint64_t lastT = 0;
-            if (g_cfg.teleportMark && lastT && !(p.flags & F_VEHICLE) && g_myId >= 0 &&
+            if (lastT && !(p.flags & F_VEHICLE) && g_myId >= 0 &&
                 blend::isTeleport(lastPos, p.pos, static_cast<float>(now - lastT) / 1000.0f)) {
                 Item it;
                 it.kind = ITEM_EVENT;

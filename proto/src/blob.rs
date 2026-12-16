@@ -82,7 +82,7 @@ pub const LOG_CHUNK: usize = 1024;
 pub const KIND_HELLO_NPCS: u8 = 27;
 /// HELLO_NPCS answer flag (its second byte):
 /// bit 0: hits on shared people go to their owner (vimp_npc_damage on).
-/// bit 1: server hands over NPCs when owner leaves or releases them (vimp_npc_handover on, S10).
+/// bit 1: server hands over NPCs when owner leaves or releases them (S10; always set by newer servers).
 pub const NPCS_DAMAGE: u8 = 1;
 pub const NPCS_HANDOVER: u8 = 1 << 1;
 /// Client to server: our shot, blow or car took that much health from the copy of a shared person here. Body as
@@ -156,7 +156,7 @@ pub fn read_hello_net(b: &[u8]) -> Option<(u8, u32)> {
     Some((flags, token))
 }
 
-/// S4: Broken / looted world objects persisted for late joiners (`vimp_object_sync`).
+/// S4: Broken / looted world objects persisted for late joiners.
 pub const KIND_HELLO_OBJECTS: u8 = 42;
 pub const KIND_OBJ_STATE: u8 = 43;
 /// S10: Client -> server: release an owned NPC so the server can hand it over to a nearby player instead of deleting it.

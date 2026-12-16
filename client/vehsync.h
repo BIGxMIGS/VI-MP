@@ -241,7 +241,6 @@ bool applyPaint(Vehicle v, uint32_t pri, uint32_t sec) {
 }
 
 void applySiren(Vehicle v) {
-    if (!g_cfg.vehSiren) return;
     for (uint32_t part : kSirenParts) fitMod(v, part);
 }
 
@@ -387,19 +386,13 @@ uint32_t g_polishApplied = 0, g_polishErrors = 0;
 bool readPolish(Vehicle v, Ped me, vehstate::State& st) {
     if (g_polishBroken) return false;
     __try {
-        if (g_cfg.vehSiren) {
-            if (vh::invoke<BOOL>(0x2BD8340A7E0612F6ull, v)) st.flags |= vehstate::kSiren;        // IS_VEHICLE_SIREN_ON
-            if (vh::invoke<BOOL>(0xC32047AEEAF9E21Bull, v)) st.flags2 |= vehstate::kSirenAudio;  // IS_VEHICLE_SIREN_AUDIO_ON
-        }
-        if (g_cfg.vehEngine) {
-            if (vh::invoke<float>(0xBC4DDF7E6F240053ull, v) > 0.05f && PED::IS_PED_IN_VEHICLE(me, v, FALSE, FALSE, FALSE))
-                st.flags2 |= vehstate::kEngineOn;
-        }
-        if (g_cfg.vehLocks) {
-            int lockSt = vh::invoke<int>(0xB0DB962C379802EBull, v);  // GET_VEHICLE_DOOR_LOCK_STATUS
-            if (lockSt >= 2) st.flags2 |= vehstate::kDoorsLocked;
-        }
-        if (g_cfg.vehRadio && PED::IS_PED_IN_VEHICLE(me, v, FALSE, FALSE, FALSE)) {
+        if (vh::invoke<BOOL>(0x2BD8340A7E0612F6ull, v)) st.flags |= vehstate::kSiren;        // IS_VEHICLE_SIREN_ON
+        if (vh::invoke<BOOL>(0xC32047AEEAF9E21Bull, v)) st.flags2 |= vehstate::kSirenAudio;  // IS_VEHICLE_SIREN_AUDIO_ON
+        if (vh::invoke<float>(0xBC4DDF7E6F240053ull, v) > 0.05f && PED::IS_PED_IN_VEHICLE(me, v, FALSE, FALSE, FALSE))
+            st.flags2 |= vehstate::kEngineOn;
+        int lockSt = vh::invoke<int>(0xB0DB962C379802EBull, v);  // GET_VEHICLE_DOOR_LOCK_STATUS
+        if (lockSt >= 2) st.flags2 |= vehstate::kDoorsLocked;
+        if (PED::IS_PED_IN_VEHICLE(me, v, FALSE, FALSE, FALSE)) {
             int idx = vh::invoke<int>(0x3F95236C1750883Bull);  // GET_PLAYER_RADIO_STATION_INDEX
             if (idx >= 0 && idx < 255) {
                 st.radioStation = static_cast<uint32_t>(idx + 1);
@@ -418,48 +411,38 @@ bool readPolish(Vehicle v, Ped me, vehstate::State& st) {
 void applyPolish(Copy& c, const vehstate::State& st, uint64_t now) {
     if (g_polishBroken || now - c.since < 1500) return;
     __try {
-        if (g_cfg.vehHorn) {
-            bool want = (st.flags2 & vehstate::kHorn) != 0;
-            if (want != c.horn) {
-                vh::invoke<void>(0xF7A6B2F189297C3Eull, c.v, want ? TRUE : FALSE);  // SET_HORN_ENABLED
-                c.horn = want;
-                ++g_polishApplied;
-            }
+        bool wantHorn = (st.flags2 & vehstate::kHorn) != 0;
+        if (wantHorn != c.horn) {
+            vh::invoke<void>(0xF7A6B2F189297C3Eull, c.v, wantHorn ? TRUE : FALSE);  // SET_HORN_ENABLED
+            c.horn = wantHorn;
+            ++g_polishApplied;
         }
-        if (g_cfg.vehIndicators) {
-            uint8_t want = st.flags & (vehstate::kIndicatorLeft | vehstate::kIndicatorRight);
-            if (want != c.indicators) {
-                vh::invoke<void>(0x1561A233A564614Aull, c.v, (want & vehstate::kIndicatorLeft) ? TRUE : FALSE,
-                                 (want & vehstate::kIndicatorRight) ? TRUE : FALSE);  // SET_VEHICLE_INDICATOR_LIGHTS
-                c.indicators = want;
-                ++g_polishApplied;
-            }
+        uint8_t wantInd = st.flags & (vehstate::kIndicatorLeft | vehstate::kIndicatorRight);
+        if (wantInd != c.indicators) {
+            vh::invoke<void>(0x1561A233A564614Aull, c.v, (wantInd & vehstate::kIndicatorLeft) ? TRUE : FALSE,
+                             (wantInd & vehstate::kIndicatorRight) ? TRUE : FALSE);  // SET_VEHICLE_INDICATOR_LIGHTS
+            c.indicators = wantInd;
+            ++g_polishApplied;
         }
-        if (g_cfg.vehEngine) {
-            bool want = (st.flags2 & vehstate::kEngineOn) != 0;
-            if (want != c.engineOn) {
-                vh::invoke<void>(0x3465D18749B305EBull, c.v, want ? TRUE : FALSE, TRUE, FALSE);  // SET_VEHICLE_ENGINE_ON
-                c.engineOn = want;
-                ++g_polishApplied;
-            }
+        bool wantEngine = (st.flags2 & vehstate::kEngineOn) != 0;
+        if (wantEngine != c.engineOn) {
+            vh::invoke<void>(0x3465D18749B305EBull, c.v, wantEngine ? TRUE : FALSE, TRUE, FALSE);  // SET_VEHICLE_ENGINE_ON
+            c.engineOn = wantEngine;
+            ++g_polishApplied;
         }
-        if (g_cfg.vehSiren) {
-            bool wantAud = (st.flags2 & vehstate::kSirenAudio) != 0;
-            if (wantAud != c.sirenAudio) {
-                vh::invoke<void>(0x4691430DE010F97Cull, c.v, wantAud ? TRUE : FALSE);  // SET_SIREN_WITH_NO_DRIVER
-                c.sirenAudio = wantAud;
-                ++g_polishApplied;
-            }
+        bool wantAud = (st.flags2 & vehstate::kSirenAudio) != 0;
+        if (wantAud != c.sirenAudio) {
+            vh::invoke<void>(0x4691430DE010F97Cull, c.v, wantAud ? TRUE : FALSE);  // SET_SIREN_WITH_NO_DRIVER
+            c.sirenAudio = wantAud;
+            ++g_polishApplied;
         }
-        if (g_cfg.vehLocks) {
-            bool wantLock = (st.flags2 & vehstate::kDoorsLocked) != 0;
-            if (wantLock != c.locked) {
-                vh::invoke<void>(0xF8A2AA2669087595ull, c.v, wantLock ? 2 : 1);  // SET_VEHICLE_DOORS_LOCKED
-                c.locked = wantLock;
-                ++g_polishApplied;
-            }
+        bool wantLock = (st.flags2 & vehstate::kDoorsLocked) != 0;
+        if (wantLock != c.locked) {
+            vh::invoke<void>(0xF8A2AA2669087595ull, c.v, wantLock ? 2 : 1);  // SET_VEHICLE_DOORS_LOCKED
+            c.locked = wantLock;
+            ++g_polishApplied;
         }
-        if (g_cfg.vehRadio && (st.flags2 & vehstate::kRadioKnown) && st.radioStation != c.radio) {
+        if ((st.flags2 & vehstate::kRadioKnown) && st.radioStation != c.radio) {
             c.radio = st.radioStation;
             ++g_polishApplied;
         }
@@ -733,7 +716,7 @@ void copies(Ped me, uint64_t now) {
             uint32_t pri = 0, sec = 0;
             if (!readPaint(c.v, pri, sec) || pri != st.paintPri || sec != st.paintSec) applyPaint(c.v, st.paintPri, st.paintSec);
         }
-        if ((st.flags & vehstate::kSiren) && g_cfg.vehSiren && now - c.since >= 1500) applySiren(c.v);
+        if ((st.flags & vehstate::kSiren) && now - c.since >= 1500) applySiren(c.v);
         bool wreck = (st.flags2 & vehstate::kWrecked) && g_cfg.vehWreck && !g_wreckBroken;
         if (wreck && !c.wrecked && now - c.since >= 1500) {
             c.wrecked = true;
