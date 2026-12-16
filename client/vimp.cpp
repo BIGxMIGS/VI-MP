@@ -160,7 +160,7 @@ struct Settings {
     int carSpin = 1;                         // car_spin: 0 off, 1 world, 2 local (the axes of the angular velocity)
     float carSpinPull = 4.0f;                // car_spin_pull: how hard a copy is turned toward its pose's angles (1/s)
     bool carSpinWrite = false;               // car_spin_write=1: also SET_ENTITY_ANGULAR_VELOCITY on the copy (0.2.9-beta.4)
-    int jumpMode = 23;                       // jump_mode=23 (TASK_JUMP; standing: from the walk motion state), test, or 0..23
+    int jumpMode = 24;                       // jump_mode=24 (23, standing: the game's own jump task first), test, or 0..24
     bool placeClear = false;                 // place_clear=1: clear the walk order before placing from far
     bool aimFace = true;                     // aim_face=0: the copy does not turn to the aim point
     int taskCheck = 0;                       // task_check: 1 log the walk order's status, 2 also redo it when gone
@@ -803,8 +803,8 @@ void loadSettings() {
     std::sscanf(iniString("mirror_vehicle_offset", "5,0").c_str(), "%f,%f", &g_cfg.mirrorVehOffset[0],
                 &g_cfg.mirrorVehOffset[1]);
     g_cfg.record = iniString("record", "0") == "1";
-    std::string jm = iniString("jump_mode", "23");
-    g_cfg.jumpMode = jm == "test" ? -1 : (jm == "off" ? -2 : std::atoi(jm.c_str()) % 24);  // 0-23, see kJumpWayCount
+    std::string jm = iniString("jump_mode", "24");
+    g_cfg.jumpMode = jm == "test" ? -1 : (jm == "off" ? -2 : std::atoi(jm.c_str()) % 25);  // 0-24, see kJumpWayCount
     g_cfg.debug = iniString("debug", "0") == "1";
     {
         // car_rot: how a remote car's copy is turned. rad (default): SET_ENTITY_ROTATION gets the pose's pitch, roll
@@ -1059,10 +1059,12 @@ void loadSettings() {
     g_cfg.passengerStay = iniString("passenger_stay", "1") != "0";
     g_cfg.passengerFlag = std::max(0, std::min(1000, std::atoi(iniString("passenger_flag", "184").c_str())));
     {
-        std::string dd = iniString("duck_detect", "head");
-        // "ducking" was the value vimp.ini.example wrote before 0.3.3-beta.11; IS_PED_DUCKING never answers in this build,
-        // so it now means the default too (duck_detect=isped keeps the native alone).
-        g_cfg.duckDetect = dd == "crouch" || dd == "1" ? 1 : dd == "height" || dd == "2" ? 2 : dd == "isped" || dd == "0" ? 0 : dd == "head" || dd == "3" ? 3 : 4;
+        // input (default): the crouch button, checked by the head. 0.3.3-beta.12 still read a missing key as "head" (the
+        // default before it), so the button was never used: 12-16 test, "duck_detect head" on both games and no crouch
+        // seen. "ducking" and "head" were what vimp.ini.example wrote before; both mean the default now. headonly (or 3)
+        // keeps the head alone, isped (or 0) IS_PED_DUCKING alone.
+        std::string dd = iniString("duck_detect", "input");
+        g_cfg.duckDetect = dd == "crouch" || dd == "1" ? 1 : dd == "height" || dd == "2" ? 2 : dd == "isped" || dd == "0" ? 0 : dd == "headonly" || dd == "3" ? 3 : 4;
         g_cfg.crouchProbe = iniString("crouch_probe", "1") != "0";
         g_cfg.inputGait = iniString("input_gait", "1") != "0";
         g_cfg.vaultDetect = iniString("vault_detect", "1") != "0";
@@ -1228,7 +1230,7 @@ void loadSettings() {
          g_cfg.carControls == 1 ? "1" : g_cfg.carControls == 2 ? "bias" : "0", (int)g_cfg.jackGuard);
     logf("jack options: jack_sync %d, jacked_leave %d", (int)g_cfg.jackSync, g_cfg.jackedLeave);
     logf("duck options: duck_detect %s, duck_height %.2f, duck_drop_m %.2f",
-         g_cfg.duckDetect == 1 ? "crouch" : g_cfg.duckDetect == 2 ? "height" : g_cfg.duckDetect == 3 ? "head" : g_cfg.duckDetect == 4 ? "input" : "isped", g_cfg.duckHeight,
+         g_cfg.duckDetect == 1 ? "crouch" : g_cfg.duckDetect == 2 ? "height" : g_cfg.duckDetect == 3 ? "headonly" : g_cfg.duckDetect == 4 ? "input" : "isped", g_cfg.duckHeight,
          g_cfg.duckDropM);
     logf("port options: pending_guard %s, veh_state %d, veh_look %d, veh_parts %d, veh_burnout %d, veh_lights %d, veh_paint %d, car_controls_send %d, "
          "weapon_give %d, weapon_give_internal %d, outfit_sync %d, outfit_body %d, outfit_allow %d, outfit_mode %d",
@@ -1414,6 +1416,7 @@ struct Remote {
     bool standTurning = false;  // stand_turn: turning to its player's heading now
     bool jumpPlacedNow = false;  // jump way 23: placed at its take-off spot in the jump's frame
     uint64_t jumpForceAt = 0;  // jump way 23: when the walk motion state is forced (after a placing)
+    bool jumpGame = false;     // jump way 24: a standing copy is given the game's own jump task (mode 3), not TASK_JUMP
     bool jumpLanded = false;  // jump way 23: its standing jump landed and it was stopped there
     uint64_t jumpLandedAt = 0;
     uint64_t jumpAnimAt = 0;          // jump way 23 standing: when its jump animation was first seen
@@ -1940,9 +1943,9 @@ void applyServerSync(uint64_t now) {
     serverSwitch("vimp_catchup_mode", "snap", "slide", g_cfg.catchupSnap, g_iniSnap);
     serverSwitch("vimp_walk_order", "straight", "anymeans", g_cfg.walkStraight, g_iniStraight);
     serverSwitch("vimp_ahead_cap", "1", "0", g_cfg.aheadCap, g_iniAheadCap);
-    // vimp_jump_style <0-23>: how a remote player's jump is played (jump_mode's ways, kJumpWays), for A/B from the
+    // vimp_jump_style <0-24>: how a remote player's jump is played (jump_mode's ways, kJumpWays), for A/B from the
     // server (the jumptest resource goes through them; 0-20); empty: vimp.ini's jump_mode.
-    serverInt("vimp_jump_style", 0, 23, g_cfg.jumpMode, g_srvIni.jumpStyle);
+    serverInt("vimp_jump_style", 0, 24, g_cfg.jumpMode, g_srvIni.jumpStyle);
     serverFloat("vimp_walk_catchup", 1.0f, 3.0f, g_cfg.walkCatchup, g_srvIni.walkCatchup);
     serverFloat("vimp_stand_turn_dps", 30.0f, 3600.0f, g_cfg.standTurnDps, g_srvIni.standTurnDps);
     serverBool("vimp_stop_ahead", g_cfg.stopAhead, g_srvIni.stopAhead);
@@ -4874,7 +4877,7 @@ bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
 // The jump test: ways of making a ped jump, tried in turn (this build's TASK_JUMP has no documented
 // arguments; in GTA V it was ped, usePlayerLaunchForce, doSuperJump, useFullSuperJumpForce).
 // Ways 0-3 (TASK_JUMP) did nothing in the first test (0 of 6); 4 and 5 are tried now.
-constexpr int kJumpWayCount = 24;
+constexpr int kJumpWayCount = 25;
 const char* kJumpWays[kJumpWayCount] = {"TASK_JUMP(ped,0)", "TASK_JUMP(ped,1)", "clear tasks + TASK_JUMP(ped,0)",
                                         "clear tasks + TASK_JUMP(ped,1,0,0)", "push up (SET_ENTITY_VELOCITY z 5.5)",
                                         "follow the sender's height (coords each frame)", "TASK_CLIMB(ped,0)",
@@ -4888,7 +4891,8 @@ const char* kJumpWays[kJumpWayCount] = {"TASK_JUMP(ped,0)", "TASK_JUMP(ped,1)", 
                                         "18, a standing copy holds no task (move blend ratio 0), not TASK_STAND_STILL",
                                         "sixm: a standing copy holds no task; standing, put at the take-off pose, then TASK_JUMP; height after 200 ms",
                                         "21, a standing copy's tasks cleared when it stops (no TASK_STAND_STILL)",
-                                        "18; standing: FORCE_PED_MOTION_STATE walk, TASK_JUMP the next frame"};
+                                        "18; standing: FORCE_PED_MOTION_STATE walk, TASK_JUMP the next frame",
+                                        "23; standing: the game's own jump task (0xD55E176AFBCE32A7) first, 23's walk + TASK_JUMP if none in 120 ms"};
 struct JumpStats { int tried = 0, jumped = 0, anim = 0; } g_jumps[kJumpWayCount];
 uint32_t g_jumpTurn = 0;
 int g_jumpRetries = 0;  // jump way 23's retries (the jump test line)
@@ -5047,6 +5051,46 @@ int taskGateAsk(Ped ped, taskgate::Cond c) {
 
 follow::OrderBudget g_orderBudget;  // order_budget: reset every frame before the copies are driven
 
+// A SHOOT event the timeline has reached: a bullet of 0 damage from the copy (shot_sync, csync::shotPlay).
+void playShot(uint16_t id, Remote& rm, const Remote::Ev& ev, uint64_t now) {
+    rm.lastShot = now;
+    if (ev.data.size() >= 12) {
+        float at[3];
+        std::memcpy(at, ev.data.data(), 12);
+        rm.sync.shotT = ev.t;
+        csync::shotPlay(id, rm, at, now);
+    } else if (id != kMirrorId && rm.kind == ENTITY_PLAYER) {
+        csync::shotSkipped(id, rm, SKIP_BAD);
+    }
+    if (id == kMirrorId || (g_cfg.observe && rm.kind == ENTITY_PLAYER)) ++g_mtotal.shotsIn;
+    if (rm.shotsLogged++ < 20 && ev.data.size() >= 12) {
+        float at[3];
+        std::memcpy(at, ev.data.data(), 12);
+        logf("player %u (%s) shoots at %.1f %.1f %.1f", id, rm.name.c_str(), at[0], at[1], at[2]);
+    }
+}
+
+// A seated copy (seatPed) returns before drive() plays its events, so its player's shots from a car waited there
+// and were dropped 2 s late once it got out (12-16 test on 0.3.3-beta.12: 22 of a passenger's shots "waiting", none
+// seen or heard). Its shots are played here when the timeline reaches them; the rest (a jump, a blow) mean nothing
+// to a seated copy and go, as drive() would drop them 2 s late.
+void playSeatedEvents(uint16_t id, Remote& rm, uint64_t now) {
+    uint32_t rt = renderTime(rm, now);
+    while (!rm.events.empty() && tdiff(rt, rm.events.front().t) >= 0) {
+        auto ev = rm.events.front();
+        rm.events.pop_front();
+        if (tdiff(rt, ev.t) > 2000) {
+            if (ev.kind == EVENT_SHOOT) csync::shotSkipped(id, rm, SKIP_LATE);
+            ++rm.net.eventsDropped;
+            continue;
+        }
+        ++rm.eventsPlayed;
+        if (ev.kind == EVENT_SHOOT) playShot(id, rm, ev, now);
+        if (ev.kind == EVENT_ENTER_VEHICLE || ev.kind == EVENT_LEAVE_VEHICLE)
+            logf("player %u (%s) %s a vehicle", id, rm.name.c_str(), ev.kind == EVENT_ENTER_VEHICLE ? "gets into" : "gets out of");
+    }
+}
+
 void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (rm.kind == ENTITY_VEHICLE) {
         carControlsRemote(id, rm, now);
@@ -5108,7 +5152,10 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     applyWeapon(id, rm);
     if (rm.haveMotionShown) polishsync::injuredRemote(id, rm.ped, (rm.motionShown.bits & anim::MB_INJURED) != 0);
     if (boardRemote(id, rm, now)) return;  // getting in or out with the animation: left alone
-    if (seatPed(id, rm, now)) return;  // in a vehicle: the vehicle carries it
+    if (seatPed(id, rm, now)) {  // in a vehicle: the vehicle carries it
+        playSeatedEvents(id, rm, now);
+        return;
+    }
     Vector3 cur = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
     if (now - rm.lastReport >= 5000) {
         rm.lastReport = now;
@@ -5229,23 +5276,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         ++rm.eventsPlayed;
         if (ev.kind == EVENT_JUMP) jumpNow = true;
         if (ev.kind == anim::EVENT_MELEE) meleeEvent(id, rm, ev.data, now);
-        if (ev.kind == EVENT_SHOOT) {
-            rm.lastShot = now;
-            if (ev.data.size() >= 12) {
-                float at[3];
-                std::memcpy(at, ev.data.data(), 12);
-                rm.sync.shotT = ev.t;
-                csync::shotPlay(id, rm, at, now);  // shot_sync: a bullet of 0 damage from the copy
-            } else if (id != kMirrorId && rm.kind == ENTITY_PLAYER) {
-                csync::shotSkipped(id, rm, SKIP_BAD);
-            }
-            if (id == kMirrorId || (g_cfg.observe && rm.kind == ENTITY_PLAYER)) ++g_mtotal.shotsIn;
-            if (rm.shotsLogged++ < 20 && ev.data.size() >= 12) {
-                float at[3];
-                std::memcpy(at, ev.data.data(), 12);
-                logf("player %u (%s) shoots at %.1f %.1f %.1f", id, rm.name.c_str(), at[0], at[1], at[2]);
-            }
-        }
+        if (ev.kind == EVENT_SHOOT) playShot(id, rm, ev, now);
         if (ev.kind == EVENT_ENTER_VEHICLE || ev.kind == EVENT_LEAVE_VEHICLE)
             logf("player %u (%s) %s a vehicle", id, rm.name.c_str(), ev.kind == EVENT_ENTER_VEHICLE ? "gets into" : "gets out of");
     }
@@ -5253,6 +5284,10 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (jumpNow && now - rm.lastJump > 500 && !(p.flags & F_VEHICLE)) {
         static const int kTry[] = {6, 7, 8, 9, 5, 15};  // jump_mode=test: the candidates in turn
         int way = g_cfg.jumpMode >= 0 ? g_cfg.jumpMode : kTry[g_jumpTurn++ % 6];
+        // 24 is 23 with another first order for a standing copy (below); the jump test line names 24.
+        int variant = way;
+        if (way == 24) way = 23;
+        rm.jumpGame = variant == 24 && speed < 0.5f;
         bb(id, "jump", p.pos, static_cast<float>(way));
         if (way >= 15 && way <= 23) {
             // 17: a copy standing still holds TASK_STAND_STILL(-1); TASK_JUMP on it did nothing 2 of 3 times (15).
@@ -5278,8 +5313,16 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
                 // (437), on a copy or on our own ped; with the ped put in the walk motion state a frame before, the
                 // jump plays from where it stands (jt_probe 16-12: 0.36 m, jump animation from the first frame).
                 // Placed in this frame, the jump would not start (as a placing during it ends it): 50 ms later then.
+                // 24: the game's own jump task instead. TASK_JUMP builds the jump-or-climb task (type 439) in mode 0,
+                // TASK_CLIMB in mode 1; native 0xD55E176AFBCE32A7 (one argument, the ped) builds it in mode 3, as most
+                // of the game's own code does (game+0x44E05D0 -> ctor game+0x1934B20, mode at +0x104). The walk motion
+                // state makes the moving jump play, carrying the copy forward: "it jumps forward, like a walking jump,
+                // not up" (12-16 test). Not tested in game yet: with no jump in 120 ms, 23's retries (walk + TASK_JUMP)
+                // follow as before.
                 if (rm.jumpPlacedNow) {
                     rm.jumpForceAt = now + 50;
+                } else if (rm.jumpGame) {
+                    vh::invoke<void>(0xD55E176AFBCE32A7ull, rm.ped);
                 } else {
                     vh::invoke<BOOL>(0xB0A8F2350D769A2Full, rm.ped, 0xD827C3DBu, FALSE, 0, FALSE);  // FORCE_PED_MOTION_STATE
                     rm.delayedJumpAt = now + 1;
@@ -5304,7 +5347,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);  // no walk order under the placing
             rm.follow.lastIssued = 0;  // and a new one right after it (retask_deg would think the old one still runs)
         }
-        rm.jumpVariant = way;
+        rm.jumpVariant = variant;
         rm.jumpWay = way;
         rm.jumpZ = cur.z;
         rm.jumpRise = 0;
@@ -5322,8 +5365,12 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     }
     if (rm.jumpForceAt && now >= rm.jumpForceAt) {
         rm.jumpForceAt = 0;
-        vh::invoke<BOOL>(0xB0A8F2350D769A2Full, rm.ped, 0xD827C3DBu, FALSE, 0, FALSE);  // FORCE_PED_MOTION_STATE walk
-        rm.delayedJumpAt = now + 1;
+        if (rm.jumpGame) {
+            vh::invoke<void>(0xD55E176AFBCE32A7ull, rm.ped);  // jump way 24: the game's own jump task (above)
+        } else {
+            vh::invoke<BOOL>(0xB0A8F2350D769A2Full, rm.ped, 0xD827C3DBu, FALSE, 0, FALSE);  // FORCE_PED_MOTION_STATE walk
+            rm.delayedJumpAt = now + 1;
+        }
     } else if (rm.delayedJumpAt && now >= rm.delayedJumpAt) {
         rm.delayedJumpAt = 0;
         bb(id, "jump-order", p.pos, static_cast<float>(rm.jumpWay));
@@ -8531,7 +8578,8 @@ void tickBody() {
     scripts::tick();
     native_prompts::tick();
     g_step = "voice";
-    voiceFrame(me, now, gameInFront() || (nui::focused() && nui::keepingInput() && nui::helperFocused()));
+    voiceFrame(me, now, nui::ingame() ? gameInFront() && !nui::keyboardTaken()
+                                      : gameInFront() || (nui::focused() && nui::keepingInput() && nui::helperFocused()));
     g_step = "personal";
     personalStep(me, now);
 
@@ -9016,6 +9064,12 @@ void scriptMain() {
         };
         // Resource pages (nui.h): the vimp.exe that started the game says where it is (VIMP_NUI_HOST).
         env.nuiHost = iniString("nui_host", "");
+        // In-game pages, always on (no vimp.ini switch): drawn into the game's own frame (a Present hook, nui_frame.h),
+        // the game keeps the foreground (nui_surface.h). It falls back by itself, frame -> overlay -> window, and
+        // vimp.log says why. The cursor is chosen by itself too (auto).
+        env.nuiIngame = true;
+        env.nuiCursor = 0;
+        env.nuiFrame = true;
         env.pauseMenu = []() { return pausekeep::menuUp(); };
         env.measureResourceText = [](const std::string& text, float size) {
             return kit::plainMeasure(text, kit::u(size)) / kit::U;

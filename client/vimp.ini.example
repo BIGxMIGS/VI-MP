@@ -366,7 +366,9 @@ enter_lock_door=1
 enter_keep=1
 leave_flags=1
 ; Jumps: rising faster than jump_vz m/s on foot counts as a jump too (IS_PED_JUMPING misses some; 0: only it).
-; jump_mode=23 (default): a remote jumps with TASK_JUMP and is left alone jump_hold_ms; with no jump animation after
+; jump_mode=24 (default): as 23, but a copy standing still is first given the game's own jump task (native
+; 0xD55E176AFBCE32A7, the mode most of the game uses), so it jumps up instead of the walking jump forward; with no
+; jump in 120 ms it goes on as 23. 23: a remote jumps with TASK_JUMP and is left alone jump_hold_ms; with no jump animation after
 ; 400 ms it follows its player's height instead. TASK_JUMP on a ped standing still never plays the jump, so a standing
 ; copy is put in the walk motion state a frame before; the ~0.5 m that jump carries it forward is slid back once it
 ; lands (jumptest 16-12: 10 of 10 with the animation). 18: the same without that (standing: no animation, it only
@@ -386,8 +388,8 @@ jump_hold_ms=800
 down_sync=1
 stance_sync=0
 ; duck_detect: how your game tells the others you crouch. input (default): the crouch button turns it on and off,
-; checked by the head's height when the head bone can be read. head: the head's height alone. isped: IS_PED_DUCKING
-; (never answers in this build; "ducking", the old value here, now means input). height: lower than duck_height
+; checked by the head's height when the head bone can be read. headonly: the head's height alone. isped: IS_PED_DUCKING
+; (never answers in this build). "ducking" and "head", old values here, now mean input. height: lower than duck_height
 ; metres above the ground. [crouch:]
 duck_detect=input
 duck_height=0.70
