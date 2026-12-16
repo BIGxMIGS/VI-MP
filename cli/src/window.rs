@@ -1094,16 +1094,9 @@ fn needs_setup(ctx: &Ctx, have_layer: bool) -> bool {
     ctx.get("setup").is_none() && !have_layer
 }
 
-/// A build's name for people.
+/// A build family's name for people.
 fn family_name(f: crate::runtime::Family) -> &'static str {
-    use crate::runtime::Family;
-    match f {
-        Family::Larp => "larp",
-        Family::Victory => "VIctory",
-        Family::Bogdy => "VIctory Bogdy",
-        Family::Darner => "Darner",
-        Family::Custom => "a custom layer",
-    }
+    f.name()
 }
 
 /// One check for the page: whether it is fine, a line for people, and more fields (each already JSON).
@@ -1138,9 +1131,10 @@ fn setup_check_json(ctx: &Ctx, msg: &str) -> String {
     let layer_json = match &layer {
         Ok(rt) => check_json(
             true,
-            &format!("{} found: {}", family_name(rt.family), rt.exe.display()),
+            &format!("{} found: {}", rt.build_name(), rt.exe.display()),
             &[
                 ("family", jstr(rt.family.word())),
+                ("build", jstr(&rt.build_name())),
                 ("label", jstr(&rt.label())),
                 ("root", jstr(&rt.root.display().to_string())),
                 ("mods", jstr(&rt.mods.display().to_string())),
@@ -1168,7 +1162,7 @@ fn setup_check_json(ctx: &Ctx, msg: &str) -> String {
                 &format!("Found by itself: {}", p.display()),
                 &[("path", jstr(&p.display().to_string())), ("auto", "true".into())],
             ),
-            None => check_json(false, &format!("{} does not say where the game is: pick game_scarlett_master.exe.", family_name(rt.family)), &[]),
+            None => check_json(false, &format!("{} does not say where the game is: pick game_scarlett_master.exe.", rt.build_name()), &[]),
         },
     };
 
@@ -1211,7 +1205,8 @@ extern "system" {
 /// VIctory Bogdy, Raptor, Darner) at the top of each local disk and in its Games folder, and on the desktop, in Downloads and
 /// in Documents (plus VIctory Bogdy's launcher folder). Local disks only: a network drive that is gone would hang the look.
 fn find_layers() -> Vec<crate::runtime::Runtime> {
-    const WORDS: [&str; 7] = ["larp", "vodka", "minixs", "victory", "bogdy", "raptor", "darner"];
+    // The words of every known build (runtime::BUILDS): a new port there is looked for here too.
+    let words: Vec<&str> = crate::runtime::BUILDS.iter().flat_map(|b| b.words.iter().copied()).collect();
     const DRIVE_FIXED: u32 = 3;
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mask = unsafe { GetLogicalDrives() };
@@ -1252,7 +1247,7 @@ fn find_layers() -> Vec<crate::runtime::Runtime> {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for e in entries.flatten() {
             let n = e.file_name().to_string_lossy().to_ascii_lowercase();
-            if WORDS.iter().any(|w| n.contains(w)) && e.path().is_dir() {
+            if words.iter().any(|w| n.contains(w)) && e.path().is_dir() {
                 add(&e.path());
             }
         }
@@ -1788,8 +1783,9 @@ impl Host {
                         .iter()
                         .map(|rt| {
                             format!(
-                                "{{\"family\":{},\"label\":{},\"root\":{},\"exe\":{}}}",
+                                "{{\"family\":{},\"build\":{},\"label\":{},\"root\":{},\"exe\":{}}}",
                                 jstr(rt.family.word()),
+                                jstr(&rt.build_name()),
                                 jstr(&rt.label()),
                                 jstr(&rt.root.display().to_string()),
                                 jstr(&rt.exe.display().to_string())

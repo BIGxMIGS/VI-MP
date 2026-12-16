@@ -161,6 +161,15 @@ inline bool guardedIsMissionVeh(Entity ref, bool& out) {
 
 // S15: Match a local ambient parked car the player is entering against a known remote parked vehicle (same model within 4 m).
 // Replaces any unentered duplicate remote copy with `v` so subsequent frames recognize `rm.ped == v` and handover promotes `v`.
+// Only a car shared as parked (NODE_TRAFFIC) that no player sits in: another player's car of the same model close by
+// (two cars that crash, a derby where everyone has the same one) is theirs, and taking it wrecks it for them.
+// The caller never passes a vehicle of our own (g_myVehicles).
+inline bool remoteHasPlayer(uint16_t net) {
+    for (const auto& [_, p] : g_remotes)
+        if (p.kind == ENTITY_PLAYER && p.vehNet == net) return true;
+    return false;
+}
+
 inline uint16_t matchParkedOnEntry(Vehicle v) {
     if (!parkedActive() || !ENTITY::DOES_ENTITY_EXIST(v)) return 0;
     uint64_t mod = modelOf(v);
@@ -168,6 +177,8 @@ inline uint16_t matchParkedOnEntry(Vehicle v) {
     const float r2 = 4.0f * 4.0f;
     for (auto& [net, rm] : g_remotes) {
         if (rm.kind != ENTITY_VEHICLE || rm.model != mod || rm.samples.empty()) continue;
+        auto kind = g.remoteKind.find(net);
+        if (kind == g.remoteKind.end() || kind->second != TRAFFIC_PARKED || remoteHasPlayer(net)) continue;
         const Pose& p = rm.samples.back().second;
         float dx = p.pos[0] - at.x, dy = p.pos[1] - at.y, dz = p.pos[2] - at.z;
         if (dx * dx + dy * dy + dz * dz <= r2) {

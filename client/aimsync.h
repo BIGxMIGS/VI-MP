@@ -152,7 +152,8 @@ bool shot(uint16_t id, Remote& rm, const float at[3], uint64_t now) {
 
 // One frame of a copy on foot, after follow.h's step `o` and before its orders are given. true: the copy has an aim
 // order, so the walk order and the stand order of this frame must not be given (they would bring the weapon down).
-bool frame(uint16_t id, Remote& rm, const follow::Step& o, const float cur[3], float poseZ, uint64_t now) {
+bool frame(uint16_t id, Remote& rm, const follow::Step& o, const float cur[3], const float pose[3], uint64_t now, const float vel[3],
+           float mbr) {
     if (!on()) return false;
     if (rm.aimPed != rm.ped) {  // a new ped: it has no order yet
         rm.aimPed = rm.ped;
@@ -183,9 +184,47 @@ bool frame(uint16_t id, Remote& rm, const follow::Step& o, const float cur[3], f
             rm.aimCheckAt = now + 2000;  // looked at again while it aims
         }
     }
+    // Walking while it aims: like walk_order=straight, one order far along its player's way (4 m past its pose) at the
+    // blend ratio for its player's speed, given again only when the way turns 8 degrees, the pace changes, it nears
+    // that point or 2.5 s passed. Given again with every walk order (5 a second) to a goal 1-5 m ahead at the follow's
+    // gait, the copy ran at 156-180 % of a walk and turned away from its aim (jumptest aim-walk 16-12).
+    float sp = std::hypot(vel[0], vel[1]);
+    bool walkOrder = o.task;
+    float wgoal[3] = {};
+    bool farGoal = moving && sp > 0.3f;
+    float aimMbr = mbr;
+    if (farGoal) {
+        float dx = vel[0] / sp, dy = vel[1] / sp;
+        // Its pace: the walk-while-aiming task walks faster than a walk at the same blend ratio (132-140 % of its
+        // player, jumptest 16-12): 0.8 of it, more while behind its player's pose and less while ahead.
+        float behind = (pose[0] - cur[0]) * dx + (pose[1] - cur[1]) * dy;
+        aimMbr = mbr * std::max(0.55f, std::min(1.2f, 0.8f + 0.4f * behind));
+        // The task keeps its own pace whatever the blend ratio (~2.2 m/s for a 1.5 m/s walk): its stride is slowed
+        // to its player's speed instead, every frame (SET_PED_MOVE_RATE_OVERRIDE, back to 1 when it stops aiming).
+        if (rm.aimState.on && rm.aimState.walking) {
+            float rate = sp / 2.2f * std::max(0.8f, std::min(1.25f, 1.0f + 0.3f * behind));
+            PED::SET_PED_MOVE_RATE_OVERRIDE(rm.ped, std::max(0.6f, std::min(1.15f, rate)));
+            rm.aimRateSet = true;
+        }
+        wgoal[0] = pose[0] + dx * 4.0f;
+        wgoal[1] = pose[1] + dy * 4.0f;
+        wgoal[2] = pose[2];
+        float cosA = dx * rm.aimWalkDir[0] + dy * rm.aimWalkDir[1];
+        float left = std::hypot(rm.aimWalkGoal[0] - cur[0], rm.aimWalkGoal[1] - cur[1]);
+        // Not again within 300 ms (an order given the frame after another one did not take: the copy stood 2 s), but
+        // again when it still stands 300 ms after one (the first one after the standing aim seldom takes).
+        uint64_t since = now - rm.aimWalkAt;
+        bool stuck = since > 300 && ENTITY::GET_ENTITY_SPEED(rm.ped) < 0.3f;
+        walkOrder = !rm.aimWalkAt || stuck ||
+                    (since > 300 && (cosA < 0.990268f || since > 2500 || left < 2.0f || std::fabs(aimMbr - rm.aimWalkMbr) > 0.15f));
+    } else if (rm.aimRateSet) {
+        PED::SET_PED_MOVE_RATE_OVERRIDE(rm.ped, 1.0f);
+        rm.aimRateSet = false;
+    }
     bool wasOn = rm.aimState.on;
-    switch (aim::decide(rm.aimState, want, at, moving, o.task, cur, now)) {
+    switch (aim::decide(rm.aimState, want, at, moving, walkOrder, cur, now)) {
     case aim::AIM_STAND: {
+        rm.aimWalkAt = 0;
         bb(id, "aim-stand", at);
         bool ok = weaponTask(rm.ped, aim::kModeAim, at, -1, 0);
         ++rm.sync.aimOrders;
@@ -202,9 +241,20 @@ bool frame(uint16_t id, Remote& rm, const follow::Step& o, const float cur[3], f
     }
     case aim::AIM_WALK: {
         // The walk order's own goal and gait (follow.h); between two of them, the last one's.
-        float goal[3] = {o.task ? o.goal[0] : rm.follow.lastGoal[0], o.task ? o.goal[1] : rm.follow.lastGoal[1], o.task ? o.goal[2] : poseZ};
+        // Between walk orders: where its player is drawn (the last walk order's goal could be the previous way's end,
+        // and the copy walked back there at the start of the next one: jumptest aim-run 16-12).
+        float goal[3] = {o.task ? o.goal[0] : pose[0], o.task ? o.goal[1] : pose[1], o.task ? o.goal[2] : pose[2]};
         float blend = o.task ? o.blend : (rm.follow.lastBlend > 0 ? rm.follow.lastBlend : 1.0f);
-        if (!o.task && !rm.follow.lastIssued) {  // no walk goal yet: the next frame's walk order brings one
+        if (farGoal) {
+            for (int i = 0; i < 3; ++i) goal[i] = wgoal[i];
+            blend = aimMbr;
+            rm.aimWalkGoal[0] = wgoal[0];
+            rm.aimWalkGoal[1] = wgoal[1];
+            rm.aimWalkDir[0] = vel[0] / sp;
+            rm.aimWalkDir[1] = vel[1] / sp;
+            rm.aimWalkMbr = aimMbr;
+            rm.aimWalkAt = now;
+        } else if (!o.task && !rm.follow.lastIssued) {  // no walk goal yet: the next frame's walk order brings one
             rm.aimState.given = 0;
             break;
         }
@@ -223,6 +273,11 @@ bool frame(uint16_t id, Remote& rm, const follow::Step& o, const float cur[3], f
         break;
     }
     case aim::END:
+        rm.aimWalkAt = 0;
+        if (rm.aimRateSet) {
+            PED::SET_PED_MOVE_RATE_OVERRIDE(rm.ped, 1.0f);
+            rm.aimRateSet = false;
+        }
         bb(id, "aim-end");
         ++rm.sync.aimEnds;
         rm.aimCheckAt = 0;

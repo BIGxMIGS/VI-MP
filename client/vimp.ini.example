@@ -110,6 +110,25 @@ catchup_mode=snap
 ; guesses along the last velocity, and a copy aiming there overshot each stop and turn). 0: as in 0.2.9.
 ; Server: setr vimp_ahead_cap 1|0.
 ahead_cap=1
+; How a walking or running copy moves (jumptest walk plan, 16-12: no snaps, stops within 0.1-0.5 m, no sudden turns).
+; walk_catchup: a walking copy behind its player goes at most this many times its player's speed (it broke into a run
+; to catch up before). Server: setr vimp_walk_catchup.
+walk_catchup=1.25
+; stop_ahead=1: once its player's newest pose has stopped, the copy is sent to that spot and slows down there (it
+; walked 0.5-0.9 m past, or stood 0.6 m short and walked back). stop_slide: metres that order slides at its end (0).
+; Server: setr vimp_stop_ahead / vimp_stop_slide.
+stop_ahead=1
+stop_slide=0
+; stand_turn=1: a standing copy turns to its player's heading at most stand_turn_dps degrees a second instead of being
+; set to it in one frame (TASK_ACHIEVE_HEADING turned ~70 deg/s, too slow). Server: setr vimp_stand_turn,
+; vimp_stand_turn_dps.
+stand_turn=1
+stand_turn_dps=540
+; path_aim=1: a go-straight order aims at a point of its player's path, not on the way from the copy to its goal (a
+; copy a little off set off on a slant). straight_turn_deg: the order is given again once its way turns this much (20
+; before: a copy 13-17 degrees off kept going 0.9 m off a 6 m walk). Server: setr vimp_path_aim / vimp_straight_turn_deg.
+path_aim=1
+straight_turn_deg=8
 ; place_offset=0: a remote ped placed (far off, or part of the way when it lags 3 m) is put at its pose's height
 ; (SET_ENTITY_COORDS_NO_OFFSET); 1: SET_ENTITY_COORDS, which lifts it ~1 m (it flew, then fell), as before.
 place_offset=0
@@ -343,9 +362,11 @@ enter_lock_door=1
 enter_keep=1
 leave_flags=1
 ; Jumps: rising faster than jump_vz m/s on foot counts as a jump too (IS_PED_JUMPING misses some; 0: only it).
-; jump_mode=18 (default): a remote jumps with TASK_JUMP and is left alone jump_hold_ms; with no jump animation after
-; 400 ms it follows its player's height instead (16: after 150 ms; 5: only the height, the old default; 15: only
-; TASK_JUMP). A copy standing still seldom takes TASK_JUMP (1 of 3 in game): it rises without the animation.
+; jump_mode=23 (default): a remote jumps with TASK_JUMP and is left alone jump_hold_ms; with no jump animation after
+; 400 ms it follows its player's height instead. TASK_JUMP on a ped standing still never plays the jump, so a standing
+; copy is put in the walk motion state a frame before; the ~0.5 m that jump carries it forward is slid back once it
+; lands (jumptest 16-12: 10 of 10 with the animation). 18: the same without that (standing: no animation, it only
+; rises); 16: after 150 ms; 5: only the height, the old default; 15: only TASK_JUMP.
 ; The server can set it for everyone (vimp_jump_style). [jump:] [jump test:]
 jump_vz=2.5
 jump_hold_ms=800

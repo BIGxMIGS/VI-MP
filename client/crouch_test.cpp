@@ -1,0 +1,85 @@
+// crouch_test: crouching told by the head's height (crouch.h), no game.
+#include "crouch.h"
+
+#include <cstdio>
+
+static int g_checks = 0, g_failed = 0;
+static void check(bool ok, const char* what) {
+    ++g_checks;
+    if (!ok) {
+        ++g_failed;
+        std::printf("FAIL: %s\n", what);
+    }
+}
+
+int main() {
+    using crouch::Head;
+    {
+        Head h;
+        uint64_t t = 1000;
+        bool any = false;
+        for (int i = 0; i < 300; ++i, t += 16) any |= h.step(0.65f + (i % 7) * 0.01f, true, t);  // walking: the head bobs
+        check(!any, "a walk's bob is not a crouch");
+        check(h.have && h.stand >= 0.7f, "standing height learned from the highest");
+    }
+    {
+        Head h;
+        uint64_t t = 1000;
+        for (int i = 0; i < 60; ++i, t += 16) h.step(0.70f, true, t);
+        check(!h.step(0.30f, true, t), "the first low frame waits");
+        t += 100;
+        check(!h.step(0.30f, true, t), "still within the hold");
+        t += 60;
+        check(h.step(0.30f, true, t), "held low: crouched");
+        bool still = true;
+        for (int i = 0; i < 3000; ++i, t += 16) still &= h.step(0.30f, true, t);
+        check(still, "a long crouch stays a crouch (standing height not dragged down)");
+        t += 16;
+        check(h.step(0.50f, true, t), "half up is still crouched");
+        t += 16;
+        check(!h.step(0.68f, true, t), "standing again");
+    }
+    {
+        Head h;
+        uint64_t t = 1000;
+        for (int i = 0; i < 60; ++i, t += 16) h.step(0.70f, true, t);
+        h.step(0.30f, true, t);
+        t += 100;
+        check(!h.step(0.70f, true, t), "a landing's dip shorter than the hold is not a crouch");
+        t += 200;
+        check(!h.step(0.30f, true, t), "the hold starts again");
+    }
+    {
+        Head h;
+        uint64_t t = 1000;
+        for (int i = 0; i < 60; ++i, t += 16) h.step(0.70f, true, t);
+        h.step(0.30f, true, t);
+        t += 200;
+        check(h.step(0.30f, true, t), "crouched");
+        t += 16;
+        check(!h.step(0.30f, false, t), "not on foot (a vehicle, a jump): never crouched");
+        t += 16;
+        check(!h.step(0.0f, true, t), "no head bone (0): not crouched");
+        check(!h.step(3.0f, true, t), "a bad read: not crouched");
+    }
+    {
+        Head h;
+        uint64_t t = 1000;
+        for (int i = 0; i < 60; ++i, t += 16) h.step(0.70f, true, t);
+        for (int i = 0; i < 2000; ++i, t += 16) h.step(0.62f, true, t);  // a lower stance (a slope, an outfit)
+        check(h.stand < 0.66f, "standing height follows a lower stance while standing");
+        bool any = false;
+        for (int i = 0; i < 100; ++i, t += 16) any |= h.step(0.62f, true, t);
+        check(!any, "and that stance is not a crouch");
+    }
+    {
+        Head h;
+        uint64_t t = 1000;
+        for (int i = 0; i < 60; ++i, t += 16) h.step(0.70f, true, t);
+        h.step(0.50f, true, t, 0.15f);
+        t += 200;
+        check(h.step(0.50f, true, t, 0.15f), "duck_drop_m sets how far below counts");
+    }
+    std::printf("crouch_test: %d checks, %d failed\n", g_checks, g_failed);
+    return g_failed ? 1 : 0;
+}
