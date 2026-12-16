@@ -571,7 +571,13 @@ if not IS_SERVER then
 	function SetControlNormal(_, control, value)
 		if control == 249 and (value or 0) > 0 and host.voice_ptt then host.voice_ptt() end
 	end
-	function DisableControlAction() end
+	function DisableControlAction(_, control, disable)
+		if (control == 199 or control == 200) and disable ~= false and host.block_pause then host.block_pause() end
+	end
+	function ActivateFrontendMenu(menu)
+		if not host.open_frontend then return end
+		host.open_frontend(menu == GetHashKey('FE_MENU_VERSION_LANDING_KEYMAPPING_MENU') or menu == GetHashKey('FE_MENU_VERSION_LANDING_MENU'))
+	end
 	function IsPlayerDead(p)
 		if isMe(p) then
 			local f = nat('IsPlayerDead')

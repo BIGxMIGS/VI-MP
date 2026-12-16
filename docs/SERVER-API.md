@@ -379,6 +379,7 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 | `vimp_game_notifications` | `setr` | `on` | `on` \| `off` | `off`: GTA's HUD notifications are hidden: area and street names, news feed, criminal profile, relationship, help, tips, objective, missions, phone (same way). |
 | `vimp_game_progress` | `setr` | `on` | `on` \| `off` | `off`: GTA's progression notifications and the activities' scoreboard, center messages and timer are hidden (same way). |
 | `vimp_game_controls` | `setr` | `on` | `on` \| `off` | `off`: GTA's on-screen control prompts are hidden: in-game, mini-game, bottom-right and persistent (same way). |
+| `vimp_custom_pause` | `setr` | `off` | `on` \| `off` | `on`: the server's resources make their own pause menu, as on FiveM: `DisableControlAction(0, 200, true)` keeps Escape (and the pad's pause) from the game, and `ActivateFrontendMenu` opens GTA's pause menu or settings screen (game build 1.0.2.1 only). |
 | `vimp_personal` | `setr` | `1` | `1` \| `0` | Allow or disallow players' personal HUD pages (`resources.vimp.app`). |
 
 ### Entity synchronization

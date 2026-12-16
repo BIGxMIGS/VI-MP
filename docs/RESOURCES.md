@@ -362,6 +362,26 @@ play on that server. Not set, or `on`: the player's own choice. Their own option
 the game's settings are not where 1.0.2.1 keeps them, nothing is changed and `vimp.log` says why in one `gamehud:`
 line (`docs/ENGINE-ADDRESSES.md`). Clients older than this ignore the convars.
 
+### A server with a pause menu of its own
+
+On FiveM a resource draws its own pause menu by calling `DisableControlAction(0, 200, true)` every frame, so Escape
+does not open the game's, and opens the game's screens from its buttons with `ActivateFrontendMenu`. On VI:MP that
+works once the server says so:
+
+```
+setr vimp_custom_pause on
+```
+
+- `DisableControlAction(0, 200, true)` (or `199`) keeps Escape, and the pad's pause, from the game for that frame.
+  While the game's own pause menu is up, Escape still reaches it, so it can be closed.
+- `ActivateFrontendMenu(GetHashKey('FE_MENU_VERSION_LANDING_KEYMAPPING_MENU'), false, -1)` (or
+  `FE_MENU_VERSION_LANDING_MENU`) opens GTA's settings screen, and any other menu, such as
+  `FE_MENU_VERSION_MP_PAUSE`, GTA's pause menu. They are launched the way `big_map_key` launches the map
+  (`docs/ENGINE-ADDRESSES.md`), on game build 1.0.2.1 only; elsewhere nothing opens and `vimp.log` says why in one
+  `pause:` line.
+
+Not set, or `off`: both do nothing, as before. Clients older than this ignore the convar.
+
 ## Server events from the players' games
 
 The server tells its resources what the players' games say about them. `source` is the player (for an entity, its

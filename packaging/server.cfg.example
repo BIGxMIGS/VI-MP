@@ -144,6 +144,10 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 # A part's own convar wins over vimp_builtin_ui (off with vimp_ui_badge on: only the badge stays). The join screen,
 # the connection-lost box and the settings menu always stay. Default: all on. Clients before this version ignore it.
 #setr vimp_builtin_ui off
+# A pause menu of the server's own, as on FiveM (replicated: setr). on: DisableControlAction(0, 200, true) keeps
+# Escape and the pad's pause from the game, and ActivateFrontendMenu opens GTA's pause menu or settings screen
+# (docs/RESOURCES.md). Default: off. Clients before this version ignore it.
+#setr vimp_custom_pause on
 # Datagrams read in one pass of the server's loop (those already waiting). 1 to 1024; 1: one a pass, as before 0.2.9.
 # Default: 64.
 #set vimp_recv_batch 64
