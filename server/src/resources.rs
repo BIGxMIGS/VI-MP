@@ -556,6 +556,9 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     "vimp_point_sync",
     "vimp_teleport_mark",
     "vimp_block_slowmo",
+    // The game's full map for everyone: the key that opens it, and the fog lifted (client/mapreveal.h)
+    "vimp_big_map_key",
+    "vimp_map_reveal",
     "vimp_driveby_sync",
     "vimp_veh_bikes",
     "vimp_veh_boats",
@@ -748,7 +751,7 @@ convar_category 'PMA-Voice' {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
             root.join("server.cfg"),
-            "set vimp_veh_horn on\nset VIMP_SYNC_SCOREBOARD 1\nset vimp_delay_max_ms 700\nset sv_hostname \"Private\"\n",
+            "set vimp_veh_horn on\nset VIMP_SYNC_SCOREBOARD 1\nset vimp_delay_max_ms 700\nset vimp_big_map_key M\nset vimp_map_reveal 1\nset sv_hostname \"Private\"\n",
         )
         .unwrap();
         let cfg = ServerCfg::load(&root.join("server.cfg")).unwrap();
@@ -756,6 +759,8 @@ convar_category 'PMA-Voice' {
         assert_eq!(l.convars.get("vimp_veh_horn"), Some(&("on".to_string(), true)));
         assert_eq!(l.convars.get("vimp_sync_scoreboard"), Some(&("1".to_string(), true)));
         assert_eq!(l.convars.get("vimp_delay_max_ms"), Some(&("700".to_string(), true)));
+        assert_eq!(l.convars.get("vimp_big_map_key"), Some(&("M".to_string(), true)));
+        assert_eq!(l.convars.get("vimp_map_reveal"), Some(&("1".to_string(), true)));
         assert_eq!(l.convars.get("sv_hostname"), Some(&("Private".to_string(), false)));
         let _ = std::fs::remove_dir_all(&root);
     }
