@@ -291,7 +291,8 @@ oxmysql in place of VI:MP's:
   `database: vimp.db (SQLite; ...)` still shows: server KVP, `VimpDbQuery` and `VimpDbTransaction` stay in SQLite.
 - SQL reaches the database as written, so triggers, stored procedures and `FOR UPDATE` work. Nothing is copied over
   from `vimp.db`.
-- Tried with oxmysql 2.6.0 and MariaDB 11.8. That version has no `MySQL.startTransaction`.
+- Take oxmysql 2.6.0 (tried with MariaDB 11.8). 2.15.0 does not load yet (`module is not defined`), and 2.6.0 has no
+  `MySQL.startTransaction`.
 
 **Files.** `SaveResourceFile(resource, 'data/x.json', text, length)` writes inside that resource's folder only (no
 `..`, no full paths), making the folders on the way. With `vimp_autoreload 1` a resource that saves into its own
