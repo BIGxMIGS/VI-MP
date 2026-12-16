@@ -109,7 +109,11 @@ td.reg .flag { margin: 0; vertical-align: middle; }
 .photo .mode { color: var(--aqua); font-size: 14px; }
 .photo .title { display: flex; align-items: flex-end; gap: 12px; margin-top: 2px; }
 .photo .title .sicon { width: 48px; height: 48px; margin: 0 0 3px; border-radius: 8px; box-shadow: 0 0 0 1px rgba(255, 255, 255, .18); }
-.photo .title h2 { min-width: 0; overflow-wrap: anywhere; }
+.photo .title h2 { min-width: 0; }
+/* At most two lines, ending in "…"; words wrap whole (no "UL-/RP.COM"), only a single over-long word breaks.
+   The padding keeps the italic's last letter from being clipped. Long names step down in size (titleFit in app.js). */
+.photo h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: break-word; padding-right: .12em; padding-bottom: .04em; }
+.photo h2.fit-1 { font-size: 38px; } .photo h2.fit-2 { font-size: 32px; } .photo h2.fit-3 { font-size: 27px; line-height: 1; }
 .photo h2 { font-family: var(--display); font-weight: 900; font-style: italic; text-transform: uppercase; font-size: 46px; line-height: .95; margin-top: 2px; }
 .detail .stripe { height: 5px; margin-right: -8px; overflow: hidden; }
 .body-pane { padding: 20px 26px 0; display: flex; flex-direction: column; gap: 18px; min-height: 0; flex: 1; }
@@ -176,7 +180,14 @@ thead th { position: sticky; top: 0; z-index: 1; background: var(--night-1); bor
 .enter { flex: none; }
 /* Short windows: a smaller photo leaves room for the details; Connect stays pinned at the bottom either way. */
 @media (max-height: 720px) { .detail .photo { height: 170px; } .photo h2 { font-size: 36px; } .enter { padding: 12px 26px 14px; } }
+@media (max-height: 720px) { .photo h2.fit-1 { font-size: 32px; } .photo h2.fit-2 { font-size: 28px; } .photo h2.fit-3 { font-size: 24px; } }
 @media (max-height: 560px) { .detail .photo { height: 110px; } .photo h2 { font-size: 28px; } }
+@media (max-height: 560px) { .photo h2.fit-1, .photo h2.fit-2, .photo h2.fit-3 { font-size: 22px; } .photo h2 { -webkit-line-clamp: 1; } }
+/* Other long text in the details: links in a description wrap; a long resource or player name ends in "…". */
+.body-pane p { overflow-wrap: anywhere; }
+.resources span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who div { min-width: 0; gap: 8px; } .who div > span { flex: none; }
+.who div > b { font-weight: inherit; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 
 /* ---- notices from the host ---- */
