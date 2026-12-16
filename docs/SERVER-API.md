@@ -389,10 +389,11 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 
 The game's own people on foot are shared between players, always: where two players' areas meet, the game of the
 player with the lower id makes the people and the other game removes its own and shows those copies, so nobody sees
-them twice (`docs/PROTOCOL.md`, "The game's own people"). `vimp_npc_sync` is ignored. Traffic and parked cars are not
-shared for now: two games on the same save each showed their own and the other's copy. `vimp_npc_handover`,
-`vimp_npc_in_vehicles`, `vimp_traffic_sync`, `vimp_parked_sync` and `vimp_traffic_handover` are ignored (the server
-logs a line if one is set). Players, their vehicles and what scripts create are shared as before.
+them twice (`docs/PROTOCOL.md`, "The game's own people"). Traffic and parked cars follow the same rule, with
+`traffic_radius` (150 m) + 25 m as each game's keep range: the same parked car is not shown twice on the same spot.
+`vimp_npc_sync`, `vimp_traffic_sync` and `vimp_parked_sync` are ignored. Handing people or cars over to another player
+is not available for now: `vimp_npc_handover`, `vimp_npc_in_vehicles` and `vimp_traffic_handover` are ignored (the
+server logs a line if one is set). Players, their vehicles and what scripts create are shared as before.
 
 | Convar | Default | Units / values | Description |
 |---|---|---|---|

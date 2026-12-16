@@ -383,10 +383,10 @@ struct Settings {
     std::string theme;                       // theme: a theme's name, none, or empty: the one installed last
     // Phase 1-6 sync plan: every feature is always on (objects, NPCs, traffic, crime, vehicle and player polish), each
     // negotiated with the server in its HELLO_*. Only these tune it.
-    // S13-S15 shared ambient traffic and parked cars: off for now, two games on the same savegame see the same cars
-    // and show shared ones twice. Not read from vimp.ini: the game does not ask for HELLO_TRAFFIC.
-    bool trafficSync = false;
-    bool parkedSync = false;
+    // S13-S15 shared ambient traffic and parked cars, no setting: where two players meet one game makes the cars
+    // (trafficsync.h, npcowner.h), so the same parked car is not shown twice.
+    bool trafficSync = true;
+    bool parkedSync = true;
     int trafficMax = 12;                     // S13: traffic_max
     int parkedMax = 16;                      // S14: parked_max
     float trafficRadius = 150.0f;            // S13: traffic_radius
@@ -483,6 +483,7 @@ void step(Ped me, uint64_t now);
 }
 namespace trafficsync {
 bool active();
+bool yieldsAt(float x, float y, float z);
 bool drivenActive();
 bool parkedActive();
 bool shares(uintptr_t p);
