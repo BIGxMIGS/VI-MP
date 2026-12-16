@@ -15,6 +15,9 @@
 // While a page has the keyboard, key messages go to the ring (the hook runs TranslateMessage itself so the page
 // gets WM_CHAR with the keyboard layout's dead keys and IME), and the game's window does not get them; while a page
 // has the cursor, mouse messages do the same. The hook can be removed at any time (unlike a window subclass).
+//
+// While the game hides Windows' cursor, the page's cursor moves by raw mouse steps (WM_INPUT) or, where the game's
+// window gets none, by a low-level mouse hook on our own thread (nui_surface.h: StepSource), set only for that time.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -52,6 +55,7 @@ struct Pending {
     uint32_t gen = 0;
 } g_pending;
 Cursor g_cur;
+StepSource g_steps;
 struct Reader {
     uint32_t gen = 0, front = 2;
 } g_reader;  // the triple buffer's reader slot (noteFront), handed from the frame drawing to the overlay
@@ -83,17 +87,19 @@ DWORD g_hookThread = 0;
 bool g_heldKey[256] = {};    // keys that went down to the page (their up follows them)
 bool g_heldButton[5] = {};   // the same for mouse buttons
 
-uint16_t modsNow() {
+// `state`: GetKeyState on the game window's thread (the keys as of the message), GetAsyncKeyState on ours, whose
+// queue gets no input.
+uint16_t modsNow(SHORT(WINAPI* state)(int) = GetKeyState) {
     uint16_t m = 0;
-    if (GetKeyState(VK_MENU) & 0x8000) m |= MODS_ALT;
-    if (GetKeyState(VK_CONTROL) & 0x8000) m |= MODS_CTRL;
-    if ((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) m |= MODS_META;
-    if (GetKeyState(VK_SHIFT) & 0x8000) m |= MODS_SHIFT;
-    if (GetKeyState(VK_LBUTTON) & 0x8000) m |= 1 << 8;
-    if (GetKeyState(VK_RBUTTON) & 0x8000) m |= 2 << 8;
-    if (GetKeyState(VK_MBUTTON) & 0x8000) m |= 4 << 8;
-    if (GetKeyState(VK_XBUTTON1) & 0x8000) m |= 8 << 8;
-    if (GetKeyState(VK_XBUTTON2) & 0x8000) m |= 16 << 8;
+    if (state(VK_MENU) & 0x8000) m |= MODS_ALT;
+    if (state(VK_CONTROL) & 0x8000) m |= MODS_CTRL;
+    if ((state(VK_LWIN) | state(VK_RWIN)) & 0x8000) m |= MODS_META;
+    if (state(VK_SHIFT) & 0x8000) m |= MODS_SHIFT;
+    if (state(VK_LBUTTON) & 0x8000) m |= 1 << 8;
+    if (state(VK_RBUTTON) & 0x8000) m |= 2 << 8;
+    if (state(VK_MBUTTON) & 0x8000) m |= 4 << 8;
+    if (state(VK_XBUTTON1) & 0x8000) m |= 8 << 8;
+    if (state(VK_XBUTTON2) & 0x8000) m |= 16 << 8;
     return m;
 }
 
@@ -108,10 +114,14 @@ uint16_t keyChar(UINT vk, UINT scan) {
     return n == 1 && buf[0] >= 0x20 ? static_cast<uint16_t>(buf[0]) : 0;
 }
 
+SRWLOCK g_sendLock = SRWLOCK_INIT;  // the ring takes one writer at a time: the game window's thread and ours
+
 void send(const Event& e) {
     uint8_t* ring = g_ring.load(std::memory_order_acquire);
     if (!ring) return;
+    AcquireSRWLockExclusive(&g_sendLock);
     push(ring, e);
+    ReleaseSRWLockExclusive(&g_sendLock);
     if (HANDLE ev = g_ringEvent.load(std::memory_order_acquire)) SetEvent(ev);
 }
 
@@ -139,6 +149,7 @@ void onRawInput(MSG& m, const Focus& f) {
             {
                 Locked l;
                 moved = g_cur.step(ri.data.mouse.lLastX, ri.data.mouse.lLastY);
+                if (moved) g_steps.raw(GetTickCount64());
                 e.x = g_cur.x;
                 e.y = g_cur.y;
             }
@@ -238,6 +249,62 @@ LRESULT CALLBACK getMessageHook(int code, WPARAM wp, LPARAM lp) {
     const LRESULT r = CallNextHookEx(nullptr, code, wp, lp);
     g_inHook.fetch_sub(1, std::memory_order_acq_rel);
     return r;
+}
+
+// ---- the mouse steps where the game's window gets no WM_INPUT (our thread) -------------------------------------
+HHOOK g_mouseHook = nullptr;  // our thread only
+
+// Called on our thread, before Windows moves its cursor: `pt` is where the mouse wants to go, unclipped, and
+// GetCursorPos is still where it was, so their difference is the step whether the game pins the cursor or not.
+LRESULT CALLBACK mouseHook(int code, WPARAM wp, LPARAM lp) {
+    if (code == HC_ACTION && wp == WM_MOUSEMOVE && g_relative.load(std::memory_order_relaxed) &&
+        g_cursorFocus.load(std::memory_order_relaxed)) {
+        const POINT to = reinterpret_cast<const MSLLHOOKSTRUCT*>(lp)->pt;
+        // pt is in real pixels whatever the process says of its DPI: the cursor is asked for in the same.
+        const DPI_AWARENESS_CONTEXT dpi = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        POINT from{};
+        const bool known = GetCursorPos(&from) != 0;
+        if (dpi) SetThreadDpiAwarenessContext(dpi);
+        DWORD pid = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+        if (known && pid == GetCurrentProcessId()) {
+            Event e;
+            bool moved = false, first = false;
+            {
+                Locked l;
+                if (g_steps.hookCounts(GetTickCount64())) moved = g_cur.step(to.x - from.x, to.y - from.y);
+                e.x = g_cur.x;
+                e.y = g_cur.y;
+            }
+            static bool said = false;
+            if (moved && !said) said = first = true;
+            if (moved) {
+                e.kind = EV_MOVE;
+                e.mods = modsNow(GetAsyncKeyState);
+                send(e);
+            }
+            if (first) say("in-game pages: the game's window gets no raw mouse: the page's cursor follows a mouse hook");
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+// The hook is there only while our cursor is the page's: every mouse move of the PC waits for it.
+void setMouseHook(bool on) {
+    if (on == (g_mouseHook != nullptr)) return;
+    if (!on) {
+        UnhookWindowsHookEx(g_mouseHook);
+        g_mouseHook = nullptr;
+        return;
+    }
+    static bool failedSaid = false;
+    // The exe's module, not ours: Windows would hold a reference to ours (see hookGame). A low-level hook is called
+    // on the thread that set it, so the module is never loaded anywhere.
+    g_mouseHook = SetWindowsHookExW(WH_MOUSE_LL, mouseHook, GetModuleHandleW(nullptr), 0);
+    if (!g_mouseHook && !failedSaid) {
+        failedSaid = true;
+        say("in-game pages: no mouse hook (error " + std::to_string(GetLastError()) + "): the page's cursor moves only where the game's window gets raw mouse");
+    }
 }
 
 HMODULE selfModule() {
@@ -527,7 +594,9 @@ DWORD WINAPI surfaceMain(void*) {
             }
         }
         if (want) wasCursor = cursorFocus;
-        g_drawCursor.store(want && cursorFocus && g_relative.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        const bool ours = want && cursorFocus && g_relative.load(std::memory_order_relaxed);
+        g_drawCursor.store(ours, std::memory_order_relaxed);
+        setMouseHook(ours);
 
         if (frameMode) {
             // The game's renderer draws the pages; this thread only watches it.
@@ -636,6 +705,7 @@ DWORD WINAPI surfaceMain(void*) {
         nuiframe::disable(gen, front);
         DeleteFileW(mark.c_str());
     }
+    setMouseHook(false);
     unhook();
     if (curDc) {
         SelectObject(curDc, curOld);
