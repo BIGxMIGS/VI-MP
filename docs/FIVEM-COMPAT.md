@@ -265,8 +265,8 @@ VI:MP) and 104 do not exist under that name. The full list is in FIVEM-NATIVES.m
 - Maths: `GetDistanceBetweenCoords`, and `GetEntityVelocity` if there is another way to read it.
 - The "disabled" variants of the controls (`IsDisabledControlPressed`): the game has the normal ones.
 - Creation: GTA VI creates asynchronously (`VI_CREATE_PED_ASYNC`, `VI_CREATE_VEHICLE_ASYNC`,
-  `VI_CREATE_OBJECT_ASYNC`). `CreatePed`, `CreateVehicle` and `CreateObject` can be offered with FiveM's signature
-  by waiting inside the script's thread. The arguments of the vehicle one are not decoded yet.
+  `VI_CREATE_OBJECT_ASYNC`). `CreateVehicle` and `CreateObject` are offered with FiveM's signature by waiting inside
+  the script's thread (docs/CLIENT-API.md); `CreatePed` is not yet. `map` files and `stream/` folders: docs/MAPS.md.
 
 **Needs research, one by one.**
 

@@ -259,6 +259,7 @@ u16 length and UTF-8. A blob over 4 MB is dropped. Kinds:
 | 38 | PARK | u16 vehicle | client, to a server whose HELLO_VEHICLES answer has bit 0: I leave this vehicle of mine behind (below) |
 | 39 | HELLO_WORLD | (none) | client: I take the server's clock and weather; a server with `vimp_world` on answers with WORLD |
 | 40 | WORLD | u8 hour, u8 minute, u8 second, u8 flags (bit 0 the clock stands still, bit 1 no clock: each game keeps its own), u16 real ms a game minute lasts (60000: real time), u32 weather (joaat of its id; 0 each game keeps its own), u16 seconds a change of weather takes | server: on HELLO_WORLD, every 30 s and on each change (below) |
+| 53 | HELLO_STREAM | 32-byte revision, or empty | client, after WELCOME: the revision of the server's streamed files the launcher put in place before the game started (empty: none; docs/MAPS.md). A server with `vimp_stream` on and files to stream drops a client whose revision is not its own, with a message to join again from the launcher. A server without streamed files takes any; an older server ignores it, and a client that never says it is not checked. |
 | 52 | HELLO_GLOBAL_BLIPS | (none) | client: I can show server-wide player positions on the map. The server echoes this capability only when `vimp_global_blips` is enabled; older servers ignore it. The client sends no position data. |
 
 Chat: the server cleans each line (control characters and new lines become spaces, runs of spaces fold, at most
