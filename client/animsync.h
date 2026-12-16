@@ -515,26 +515,6 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         clearTo(5, why);
         return true;
     }
-    // Down.
-    if (rm.stance == 1) {
-        if (downNow) return true;
-        if (pedOrdersOk(rm.ped)) {
-            bb(id, "get-up");
-            vh::invoke<void>(0x1E908484004ADF5Cull, rm.ped, 0);  // _TASK_KNOCKED_OUT_SET_DURATION
-            TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
-            PED::SET_PED_CAN_RAGDOLL(rm.ped, g_cfg.ragdoll ? TRUE : FALSE);
-        }
-        clearTo(0, "gets up (knocked out ended, ragdoll back as ragdoll= says)");
-        return false;
-    }
-    if (g_cfg.downSync && downNow && rm.stance == 0) {
-        if (!pedOrdersOk(rm.ped)) return false;
-        bb(id, "knocked-out");
-        PED::SET_PED_CAN_RAGDOLL(rm.ped, TRUE);
-        TASK::TASK_KNOCKED_OUT(rm.ped, -1, TRUE);
-        clearTo(1, m == anim::M_RAGDOLL ? "goes down (ragdoll): TASK_KNOCKED_OUT" : "goes down (falling over 1 s): TASK_KNOCKED_OUT");
-        return true;
-    }
     // Ladders (ladder_sync, after 0.3.3-beta.10): its player is on a ladder (MB_LADDER). The copy is put where its
     // player got on, facing the same way, and given TASK_CLIMB_LADDER: the game's ladder task finds the ladder nearest
     // the ped (its own search, read from the exe: game+0x44EB3A0) and climbs it with the ladder animation. 300 ms on,
@@ -585,6 +565,26 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         }
         rm.ladderTook = -1;
         clearTo(6, "gets on a ladder: placed there, TASK_CLIMB_LADDER");
+        return true;
+    }
+    // Down.
+    if (rm.stance == 1) {
+        if (downNow) return true;
+        if (pedOrdersOk(rm.ped)) {
+            bb(id, "get-up");
+            vh::invoke<void>(0x1E908484004ADF5Cull, rm.ped, 0);  // _TASK_KNOCKED_OUT_SET_DURATION
+            TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+            PED::SET_PED_CAN_RAGDOLL(rm.ped, g_cfg.ragdoll ? TRUE : FALSE);
+        }
+        clearTo(0, "gets up (knocked out ended, ragdoll back as ragdoll= says)");
+        return false;
+    }
+    if (g_cfg.downSync && downNow && rm.stance == 0) {
+        if (!pedOrdersOk(rm.ped)) return false;
+        bb(id, "knocked-out");
+        PED::SET_PED_CAN_RAGDOLL(rm.ped, TRUE);
+        TASK::TASK_KNOCKED_OUT(rm.ped, -1, TRUE);
+        clearTo(1, m == anim::M_RAGDOLL ? "goes down (ragdoll): TASK_KNOCKED_OUT" : "goes down (falling over 1 s): TASK_KNOCKED_OUT");
         return true;
     }
     // Climbing (a wall climbed or jumped over): TASK_CLIMB on its start, facing the way its player went. climb_follow=1
