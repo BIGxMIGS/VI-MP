@@ -509,6 +509,7 @@
   // Functions, not lists: their labels follow the language.
   const OPTS = () => ({
     runtime: [['', t('opt.runtime.auto')], ['larp', t('opt.runtime.larp')], ['victory', t('opt.runtime.victory')], ['bogdy', t('opt.runtime.bogdy')], ['darner', 'Darner'], ['custom', t('opt.runtime.custom')]],
+    console: [['', t('opt.console.auto')], ['x', t('opt.console.x')], ['s', t('opt.console.s')]],
     base_save: [['off', t('opt.base_save.off')], ['on', t('opt.base_save.on')]],
     auto_update: [['auto', t('opt.update.auto')], ['notify', t('opt.update.notify')], ['off', t('opt.update.off')]],
     update_channel: [['stable', t('opt.channel.stable')], ['beta', t('opt.channel.beta')]],
@@ -567,6 +568,7 @@
       ${pick('discord', ...lh('discord'))}
       <h2>${esc(t('set.h.game'))}</h2>${text('larp', ...lh('larp'), true)}
       ${pick('runtime', ...lh('runtime'))}
+      ${pick('console', ...lh('console'))}
       ${text('game', ...lh('game'), true)}
       ${pick('base_save', ...lh('base_save'))}
       <h2>${esc(t('set.h.updates'))}</h2>${pick('auto_update', ...lh('auto_update'))}
@@ -615,7 +617,7 @@
 
   const saveSettings = () => {
     const m = { cmd: 'settings' };
-    ['language', 'name', 'larp', 'runtime', 'game', 'base_save', 'auto_update', 'update_channel', 'news', 'discord'].forEach((k) => { m[k] = $(`#s-${k}`).value; });
+    ['language', 'name', 'larp', 'runtime', 'console', 'game', 'base_save', 'auto_update', 'update_channel', 'news', 'discord'].forEach((k) => { m[k] = $(`#s-${k}`).value; });
     document.querySelectorAll('[data-game]').forEach((el) => { m[el.id.slice(2)] = el.value; });
     send(m);
   };

@@ -998,7 +998,7 @@ fn host_cfg_from(msg: &str, base: HostCfg) -> (HostCfg, Vec<String>) {
 
 /// The keys of config.ini the Settings screen edits. Graphics, controls and intro movies are not among them:
 /// the game takes those from the layer's own settings (its F10 menu, settings.ini...), as when the layer starts it.
-const SETTINGS: [&str; 10] = ["language", "name", "larp", "runtime", "game", "base_save", "auto_update", "update_channel", "news", "discord"];
+const SETTINGS: [&str; 11] = ["language", "name", "larp", "runtime", "console", "game", "base_save", "auto_update", "update_channel", "news", "discord"];
 /// Keys older launchers wrote to config.ini (Settings > Graphics and controls). Nothing reads them now; saving
 /// the settings takes them out.
 const OLD_SETTINGS: [&str; 6] = ["resolution", "upscaler", "quality", "fg", "controls", "skip_intro"];
@@ -1116,6 +1116,12 @@ fn check_setting(key: &str, value: &str) -> Result<Option<String>, String> {
         "larp" if crate::is_layer(std::path::Path::new(v)) => Ok(Some(v.to_string())),
         "larp" => Err(format!("{v} is not a game folder VI:MP knows: no larp (or a fork of it), VIctory, VIctory Bogdy or Darner in it")),
         "runtime" => crate::Family::parse(v).map(|f| f.map(|f| f.word().to_string())),
+        "console" if v.eq_ignore_ascii_case("auto") => Ok(None),
+        "console" => match v.to_ascii_lowercase().as_str() {
+            "x" | "series-x" => Ok(Some("x".to_string())),
+            "s" | "series-s" => Ok(Some("s".to_string())),
+            _ => Err(format!("{key}: {v} is not auto, x or s")),
+        },
         "game" if std::path::Path::new(v).is_file() => Ok(Some(v.to_string())),
         "game" => Err(format!("{v} is not a file")),
         // Freeroam from VI:MP's base save instead of a new game (main.rs play): off is the default: no key.
@@ -3537,6 +3543,10 @@ mod tests {
         assert_eq!(check_setting("update_channel", "stable"), Ok(None));
         assert_eq!(check_setting("update_channel", "beta"), Ok(Some("beta".into())));
         assert!(check_setting("update_channel", "nightly").is_err());
+        assert_eq!(check_setting("console", "auto"), Ok(None));
+        assert_eq!(check_setting("console", "s"), Ok(Some("s".into())));
+        assert_eq!(check_setting("console", "series-x"), Ok(Some("x".into())));
+        assert!(check_setting("console", "ps5").is_err());
     }
 
     #[test]
