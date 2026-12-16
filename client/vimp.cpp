@@ -344,7 +344,7 @@ struct Settings {
     // The server's vimp_world_sweep_new sets it for everyone.
     // npc_sync=1 (npcsync.h), with a server that says HELLO_NPCS: the game's own people near us are shared, and the
     // others' shown. 0: each game keeps its people, as before.
-    bool npcSync = true;
+    bool npcSync = false;  // off for now, no setting: two games on the same save showed everyone twice
     bool npcDamage = true;                   // npc_damage=0: copies of shared people stay invincible, as before
     bool npcOutfit = true;                   // npc_outfit=0: shared people's clothes are not sent or put on, as before
     bool npcOutfitFallback = true;           // npc_outfit_fallback=0: a person's copy left half undressed stays so, as before
@@ -1028,7 +1028,6 @@ void loadSettings() {
     g_cfg.logPreviousKb = std::max(16, std::min(4096, std::atoi(iniString("log_previous_kb", "256").c_str())));
     g_cfg.chatFontWarm = iniString("chat_font_warm", "1") != "0";
     g_cfg.pauseKeepRunning = iniString("pause_keep_running", "1") != "0";
-    g_cfg.npcSync = iniString("npc_sync", "1") != "0";
     g_cfg.npcDamage = iniString("npc_damage", "1") != "0";
     g_cfg.npcOutfit = iniString("npc_outfit", "1") != "0";
     g_cfg.carrySync = iniString("carry_sync", "1") != "0";

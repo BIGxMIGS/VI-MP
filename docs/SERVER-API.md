@@ -383,16 +383,19 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 
 ### Entity synchronization
 
+The game's own people, traffic and parked cars are not shared between players for now: two games on the same save
+each showed their own and the other's copy. `vimp_npc_sync`, `vimp_npc_handover`, `vimp_npc_in_vehicles`,
+`vimp_traffic_sync`, `vimp_parked_sync` and `vimp_traffic_handover` are ignored (the server logs a line if one is
+set). Players, their vehicles and what scripts create are shared as before.
+
 | Convar | Default | Units / values | Description |
 |---|---|---|---|
-| `vimp_npc_sync` | `on` | `on` \| `off` | Share ambient NPCs across nearby players. |
 | `vimp_npc_max` | `24` | peds (`1..64`) | Max NPCs one player may claim at once. |
 | `vimp_npc_damage` | `on` | `on` \| `off` | Route hits on remote NPC copies to their owner. |
 | `vimp_vehicle_keep` | `30` | **minutes** (`0` = until stop) | How long unoccupied synced vehicles persist (up to 256). |
 
-Broken world objects and police and crime sync are always on, each negotiated with the player's game. Shared NPC
-handover, traffic and parked cars stay off for now: two games on the same savegame see the same ambient cars and
-people, so shared ones would show twice (the server ignores their old convars).
+Broken world objects and police and crime sync are always on, each negotiated with the player's game. The limits
+below are kept for when shared traffic and parked cars come back:
 
 | Convar | Default | Units / values | Description |
 |---|---|---|---|
