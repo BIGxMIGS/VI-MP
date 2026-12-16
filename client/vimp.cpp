@@ -37,6 +37,7 @@
 #include "blend.h"
 #include "crouch.h"
 #include "gait.h"
+#include "taskgate.h"
 #include "netlost.h"
 #include "roster.h"
 #include "gamehud.h"
@@ -87,7 +88,6 @@ struct Settings {
     float tagHeight = 1.0f;
     int delayMs = 70;                        // interpolation delay (with adaptive_delay: the least); 120 before 0.2.7-beta.5
     bool adaptiveDelay = true;               // adaptive_delay=1: each sender drawn as far behind as its poses need (jitter.h)
-    bool poseNear = true;                    // pose_near=1: more poses while another player is near and we are on foot
     int delayMaxMs = 400;                    // delay_max_ms: the most adaptive_delay goes to
     int delayStallMs = 150;                  // delay_stall_ms: poses read after a pause of ours this long are not lateness
     float teleportM = 8.0f;
@@ -114,11 +114,13 @@ struct Settings {
     bool autotestBump = false;               // autotest_bump=1: the route runs into the copy over and over
     bool ragdoll = false;                    // ragdoll=1: remote peds may ragdoll (a crash suspect: off)
     // Vehicles between players.
-    uint64_t carFallback = 0xAB8A9425D879B1C4ull;  // car_fallback: the model made when a remote's own will not load (0: none)
     int clearWorldEvery = 0;                 // clear_world_every: seconds between clearworld runs (0: only by hand)
     float carClear = 4.0f;                   // car_clear: metres of the game's own cars cleared where a remote's copy appears (0: off)
-    float carSnap = 6.0f;                    // car_snap: metres off its pose (across) before a remote car is put back at once
-    float carPull = 3.0f;                    // car_pull: how hard a remote car is steered toward its pose (1/s)
+    // A remote car more than carSnap m off its pose (across) is put back at once; below that it is steered toward it,
+    // carPull times its gap a second (capped at 12 m/s). Fixed, no vimp.ini key: 15 m covers a car at 200 km/h a
+    // quarter of a second late without a jump, yet never leaves one far off for long (6 m and 3 until 0.3.3).
+    float carSnap = 15.0f;
+    float carPull = 2.0f;
     int carLeadMs = 80;                      // car_lead_ms: a remote car aims this far past the shown time (0: as before)
     int carLeadPastMs = 60;                  // car_lead_past_ms: but at most this far past its newest pose
     bool carAirPose = true;                  // car_air=pose: off its wheels over 0.5 s, or a boat: height as the pose's
@@ -206,6 +208,15 @@ struct Settings {
     // vimp_stand_turn_dps.
     bool standTurn = true;
     float standTurnDps = 540.0f;
+    // A copy whose player stopped (or that landed from a jump) gets no stand-still task: TASK_STAND_STILL(-1) also
+    // blocks TASK_JUMP, so the standing jump (jump_mode=23) played only 3-5 of 10. The go-straight order to the stop
+    // spot just finishes and the copy is left with no task (as sixm and GotTwoApples do); the small drift is closed
+    // gently (follow::standConverge).
+    // stand_heading_deg: a standing copy (stand, aim_face) is turned only when more than this many degrees off, until it
+    // is within 1. jump_turn_pause_ms: no turning of a standing copy this long after its jump began (a heading set
+    // while it jumps kept the standing jump from playing).
+    float standHeadingDeg = 6.0f;
+    int jumpTurnPauseMs = 300;
     // path_aim=1: a go-straight order aims at a point on its player's path a horizon ahead. Server: vimp_path_aim.
     bool pathAim = true;
     // straight_turn_deg: a go-straight order is given again once the way to its target turns this much (20 before: a
@@ -228,12 +239,14 @@ struct Settings {
     bool promptDebug = false;                // prompt_debug=1: the game prompts' state and labels in vimp.log
     int debugKey = VK_F11;                   // debug_key=F11 shows and hides them (larp has F5-F10; ViceHook F4)
     // Animation sync (animsync.h, anim.h).
+    int orderBudget = 16;                    // order_budget: walk and stand orders a frame across all copies
     bool pedGuard = true;                    // ped_guard=0: orders to remote peds without checking they can take them
     bool enterAnim = true;                   // enter_anim=0: remote players are put in and out of vehicles at once
     bool enterNoJack = true;
     bool enterLockDoor = true;               // enter_lock_door=0: G walks in past a player driver with the driver's door open, as before                 // enter_no_jack=0: a copy walks to a passenger seat past a player driver, as before
     bool enterKeep = true;                   // enter_keep=0: a copy seated before its sender is pulled out again (as before)
     int leaveFlags = 1;                      // leave_flags: TASK_LEAVE_VEHICLE's flags for a remote getting out (1 or 0)
+    float jumpVzAir = 1.2f;                  // jump_vz_air: rising faster than this IN THE AIR is also a jump (anim.h)
     float jumpVz = 2.5f;                     // jump_vz: rising faster than this on foot is a jump (0: IS_PED_JUMPING only)
     int jumpHoldMs = 800;                    // jump_hold_ms: jump_mode=15 leaves the jump alone this long
     bool downSync = false, duckSync = false, climbSync = false;  // stance_sync=1 (all) or down_sync, duck_sync, climb_sync
@@ -361,6 +374,7 @@ struct Settings {
     int mapLift = 200;                       // map_lift: how far the badge and the chat go up meanwhile (0: as before)
     bool mapLiftVehicle = true;              // map_lift_vehicle=0: not lifted in a vehicle (the minimap is up there)
     int passengerKey = 'G';                  // passenger_key: into the nearest car's free passenger seat (none: off)
+    int carCopiesMax = 96;                   // car_copies_max: the most car copies made at once; the farthest stay uncreated
     bool carPark = true;                     // car_park=0: a car of ours left behind goes from the others' games, as before
     bool explosionSync = true;               // explosion_sync=0: explosions are neither told nor shown, as before (boom.h)
     float explosionDamage = 0.0f;            // explosion_damage: how much another game's explosion harms here (0: none)
@@ -411,8 +425,6 @@ struct Settings {
     int scoreboardKey = VK_F4;               // S34: scoreboard_key=F4
     // Phase 0 network transport switches (HELLO_NET bits server-gated off by default; RTO/fast-retransmit replicate from server.cfg).
     bool netBatch = true;                    // N1: net_batch=1 (server gate: vimp_net_batch)
-    bool netRto = false;                     // N2: net_rto=1 (Jacobson/Karels SRTT + 4*RTTVAR)
-    bool netFastRetransmit = false;          // N2: net_fast_retransmit=1 (resend on ACK mask gap)
     bool netQuant = true;                    // N3: net_quant=1 (server gate: vimp_net_quant)
     bool netDelta = true;                    // N4: net_delta=1 (server gate: vimp_net_delta)
     bool netSessionToken = true;             // N12: net_session_token=1 (server gate: vimp_session_token)
@@ -896,11 +908,8 @@ void loadSettings() {
 #endif
                               ) == "1";
     g_cfg.ragdoll = iniString("ragdoll", "0") == "1";
-    g_cfg.carFallback = std::strtoull(iniString("car_fallback", "0xAB8A9425D879B1C4").c_str(), nullptr, 0);
     g_cfg.carClear = static_cast<float>(std::atof(iniString("car_clear", "4").c_str()));
     g_cfg.clearWorldEvery = std::atoi(iniString("clear_world_every", "0").c_str());
-    g_cfg.carSnap = std::max(1.0f, static_cast<float>(std::atof(iniString("car_snap", "6").c_str())));
-    g_cfg.carPull = std::clamp(static_cast<float>(std::atof(iniString("car_pull", "3").c_str())), 0.5f, 10.0f);
     g_cfg.carLeadMs = std::clamp(std::atoi(iniString("car_lead_ms", "80").c_str()), 0, 250);
     g_cfg.carAirPose = iniString("car_air", "pose") != "gravity";
     g_cfg.carLeadPastMs = std::clamp(std::atoi(iniString("car_lead_past_ms", "60").c_str()), 0, 250);
@@ -955,6 +964,8 @@ void loadSettings() {
     g_cfg.stopAhead = iniString("stop_ahead", "1") != "0";
     g_cfg.stopSlide = std::max(0.0f, std::min(2.0f, static_cast<float>(std::atof(iniString("stop_slide", "0").c_str()))));
     g_cfg.standTurn = iniString("stand_turn", "1") != "0";
+    g_cfg.standHeadingDeg = std::max(0.0f, std::min(45.0f, static_cast<float>(std::atof(iniString("stand_heading_deg", "6").c_str()))));
+    g_cfg.jumpTurnPauseMs = std::max(0, std::min(2000, std::atoi(iniString("jump_turn_pause_ms", "300").c_str())));
     g_cfg.standTurnDps = std::max(30.0f, std::min(3600.0f, static_cast<float>(std::atof(iniString("stand_turn_dps", "540").c_str()))));
     g_cfg.pathAim = iniString("path_aim", "1") != "0";
     g_cfg.straightTurnDeg = std::max(2.0f, std::min(45.0f, static_cast<float>(std::atof(iniString("straight_turn_deg", "8").c_str()))));
@@ -980,12 +991,14 @@ void loadSettings() {
         g_cfg.move = m == "set" ? follow::SET : (m == "task" ? follow::TASK : (m == "lead" ? follow::LEAD : follow::BLEND));
     }
     g_cfg.pedGuard = iniString("ped_guard", "1") != "0";
+    g_cfg.orderBudget = std::max(0, std::min(256, std::atoi(iniString("order_budget", "16").c_str())));
     g_cfg.enterAnim = iniString("enter_anim", "1") != "0";
     g_cfg.enterNoJack = iniString("enter_no_jack", "1") != "0";
     g_cfg.enterLockDoor = iniString("enter_lock_door", "1") != "0";
     g_cfg.enterKeep = iniString("enter_keep", "1") != "0";
     g_cfg.leaveFlags = std::atoi(iniString("leave_flags", "1").c_str());
     g_cfg.jumpVz = static_cast<float>(std::atof(iniString("jump_vz", "2.5").c_str()));
+    g_cfg.jumpVzAir = std::max(0.0f, std::min(10.0f, static_cast<float>(std::atof(iniString("jump_vz_air", "1.2").c_str()))));
     g_cfg.jumpHoldMs = std::max(100, std::atoi(iniString("jump_hold_ms", "800").c_str()));
     {
         bool all = iniString("stance_sync", "0") == "1";
@@ -1023,6 +1036,7 @@ void loadSettings() {
     g_cfg.meleeReact = iniString("melee_react", "1") == "0" ? 0 : 1;
     g_cfg.weaponDropSync = iniString("weapon_drop_sync", "1") != "0";
     g_cfg.carPark = iniString("car_park", "1") != "0";
+    g_cfg.carCopiesMax = std::clamp(std::atoi(iniString("car_copies_max", "96").c_str()), 1, 500);
     g_cfg.explosionSync = iniString("explosion_sync", "1") != "0";
     g_cfg.explosionDamage = std::max(0.0f, std::min(1.0f, static_cast<float>(std::atof(iniString("explosion_damage", "0").c_str()))));
     g_cfg.vehWreck = iniString("veh_wreck", "1") != "0";
@@ -1066,8 +1080,6 @@ void loadSettings() {
     // Phase 0 capabilities (HELLO_NET): client advertises support by default and lets server.cfg decide which
     // bits to enable (old 0.3.0 servers ignore HELLO_NET; net_*=0 in vimp.ini still opts out locally).
     g_cfg.netBatch = iniString("net_batch", "1") != "0";
-    g_cfg.netRto = iniString("net_rto", "0") == "1";
-    g_cfg.netFastRetransmit = iniString("net_fast_retransmit", "0") == "1";
     g_cfg.netQuant = iniString("net_quant", "1") != "0";
     g_cfg.netDelta = iniString("net_delta", "1") != "0";
     g_cfg.netSessionToken = iniString("net_session_token", "1") != "0";
@@ -1183,7 +1195,6 @@ void loadSettings() {
     g_cfg.tagHeight = static_cast<float>(std::atof(iniString("tag_height", "1.0").c_str()));
     g_cfg.delayMs = std::atoi(iniString("delay_ms", "70").c_str());
     g_cfg.adaptiveDelay = iniString("adaptive_delay", "1") != "0";
-    g_cfg.poseNear = iniString("pose_near", "1") != "0";
     g_cfg.delayMaxMs = std::max(g_cfg.delayMs, std::atoi(iniString("delay_max_ms", "400").c_str()));
     g_cfg.delayStallMs = std::max(0, std::atoi(iniString("delay_stall_ms", "150").c_str()));
     g_cfg.teleportM = static_cast<float>(std::atof(iniString("teleport_m", "8").c_str()));
@@ -1268,9 +1279,9 @@ void loadSettings() {
          ""
 #endif
     );
-    logf("options: players_only %d, car_fallback 0x%llX, car_clear %.1f, car_snap %.1f, car_pull %.1f, "
+    logf("options: players_only %d, car_clear %.1f, car_snap %.1f, car_pull %.1f, "
          "ahead_ms %d, lead_ms %d, voice %d, debug %d, dev %d",
-         (int)g_cfg.playersOnly, (unsigned long long)g_cfg.carFallback, g_cfg.carClear, g_cfg.carSnap,
+         (int)g_cfg.playersOnly, g_cfg.carClear, g_cfg.carSnap,
          g_cfg.carPull, g_cfg.aheadMs, g_cfg.leadMs, (int)g_cfg.voice, (int)g_cfg.debug, (int)g_cfg.dev);
     logf("rp-sync-v2: walk_order %s, catchup_mode %s, ahead_cap %d (the server may change each: vimp_walk_order, "
          "vimp_catchup_mode, vimp_ahead_cap)", g_cfg.walkStraight ? "straight" : "anymeans", g_cfg.catchupSnap ? "snap" : "slide",
@@ -1412,6 +1423,7 @@ struct Remote {
     int stopLogs = 0;
     uint64_t turnLogAt = 0;
     uint64_t standTurnAt = 0;    // stand_turn: when a standing copy was last told to turn to its player's heading
+    uint64_t standConvAt = 0;    // when a standing copy was last moved toward its player's pose
     uint64_t standRenewAt = 0;   // jump way 19: when its standing copy's TASK_STAND_STILL(2600) is given again
     int lastTaskStatus = -1, taskStatusLogs = 0, taskRedo = 0;
     bool haveInfo = false;
@@ -1455,9 +1467,9 @@ struct Remote {
     uint64_t aimAtWhen = 0;
     float aimPrev[3] = {};     // the aim point before the last (for aim_extrap_ms)
     uint64_t aimPrevWhen = 0;
-    float aimWalkGoal[2] = {}, aimWalkDir[2] = {}, aimWalkMbr = 0;  // aim_sync: the last walk-while-aiming order
+    float aimWalkGoal[2] = {}, aimWalkDir[2] = {};  // aim_sync: the last walk-while-aiming order
     uint64_t aimWalkAt = 0;
-    bool aimRateSet = false;  // aim_sync: its stride slowed while it walks aiming
+    uint8_t aimWalkClass = 0;  // the movement class of the last walking aim order
     uint64_t weaponTried = 0;  // the weapon last put in the ped's hand
     arm::State arm;            // weapon_give: what its ped was given and holds (weaponsync.h), for ped armPed
     Ped armPed;
@@ -1474,6 +1486,7 @@ struct Remote {
     float jumpSpeed = 0;
     float jumpRise = 0;
     int jumpRetries = 0;  // jump way 23: walk motion state + TASK_JUMP given again
+    bool faceTurning = false;   // stand_heading_deg: aim_face is turning the copy now
     bool standTurning = false;  // stand_turn: turning to its player's heading now
     bool jumpPlacedNow = false;  // jump way 23: placed at its take-off spot in the jump's frame
     uint64_t jumpForceAt = 0;  // jump way 23: when the walk motion state is forced (after a placing)
@@ -1661,28 +1674,20 @@ std::map<uint16_t, Remote> g_remotes;
 uint64_t g_lastHello = 0, g_lastPose = 0, g_lastPong = 0;
 double g_nextPose = 0;  // when our next pose goes: every g_poseEvery ms on average, whatever the frame rate
 // The server may set both with replicated convars (setr in its server.cfg), so its players need not touch vimp.ini:
-//   vimp_sync_hz, vimp_pose_hz, vimp_npc_rate, vimp_traffic_hz, vimp_aim_hz, vimp_controls_hz, vimp_motion_hz: how
-//                          many times a second each kind goes (syncrates.h, g_rates). For our pose:
-//   vimp_pose_hz  10..128: how often we send our pose (default 20, 50 ms). 30: 33 ms, the copies 17 ms fresher; 60: one
-//                          a frame at 60 fps; 128: one every 7.8 ms (never more than one a frame: a player at 60 fps
-//                          sends 60 whatever the server asks, at 10 fps 10). Up to 30 until 0.2.8, up to 60 until 0.3.1.
+//   vimp_sync_hz, vimp_npc_rate, vimp_traffic_hz, vimp_aim_hz, vimp_controls_hz, vimp_motion_hz: how many times a
+//                          second each kind goes (syncrates.h, g_rates). Our pose is fixed at 30 a second (33 ms;
+//                          since 0.3.3, 20 before): vimp_pose_hz is no longer read.
 //   vimp_delay_ms 30..400: the least interpolation delay (delay_ms), in place of vimp.ini's while on that server.
 //   vimp_trim_max_m 0..0.05: trim_max_m (follow.h), in place of vimp.ini's.
 //   vimp_catchup_rate 0.5..5: catchup_rate, in place of vimp.ini's. 12-12 ghost test (a bot repeating a player 2 m aside,
 //                 straight runs): at 1.5 a running copy stayed 2.1-2.5 m behind, at 3 0.3-0.4 m; slid in both.
-// Read once a second (applyServerSync); back to 50 ms and vimp.ini's delay when the server sets none.
-int g_poseMs = 50;          // that interval rounded, for the delay (jitter.h)
-double g_poseEvery = 50.0;  // and exact: 128 Hz is 7.8125 ms, not 8 (125 Hz)
-// Near rate (pose_near=1, the default; after 0.3.3-beta.3): while another player is within g_nearM and we are on foot, our pose goes
-// every g_nearEvery ms (30 a second) instead, as GTA V sends more of what is near. The server passes all of them on
-// to whoever is within 50 m and fewer to whoever is farther (vimp_distance_rates), so the far ones cost no more.
-//   vimp_pose_hz_near 0..128: poses a second while someone is near (default 30; 0, or not above vimp_pose_hz: off).
-//   vimp_pose_near_m 10..300: how near (default 50 m).
-// In a vehicle our pose (and the car's, which goes with it) stays at vimp_pose_hz.
-double g_nearEvery = 1000.0 / 30;
-float g_nearM = 50.0f;
-bool g_nearNow = false;     // on our last pose: on foot, with another player within g_nearM
-uint64_t g_nearLogAt = 0;   // its changes are logged at most every 30 s
+// Read once a second (applyServerSync); back to 30 a second and vimp.ini's delay when the server sets none.
+int g_poseMs = 33;               // that interval rounded, for the delay (jitter.h)
+double g_poseEvery = 1000.0 / 30;  // and exact: 128 Hz is 7.8125 ms, not 8 (125 Hz)
+// Our pose goes 30 times a second, near or far, on foot or driving (syncrates.h; the near rate of 0.3.3-beta.3, 30
+// a second on foot near another player, is gone: 30 is the rate everywhere, and 60 measured no better for twice the
+// upload, docs/NETBENCH.md). The server passes all of them on to whoever is within 50 m and fewer to whoever is
+// farther (distance rates, vehicles too), so the far ones cost no more.
 // What the server says each kind of sync data goes at (syncrates.h: vimp_sync_hz, vimp_pose_hz, vimp_npc_rate...).
 syncrates::Rates g_rates = syncrates::read([](const char*) { return std::string(); });
 int g_iniDelayMs = -1;    // vimp.ini's delay_ms, kept while a server's vimp_delay_ms is in force
@@ -1887,7 +1892,6 @@ struct ServerSyncIni {
     int delayMaxMs = -1, maxDgramBytes = -1, npcOutfitRef = -1, outfitRef = -1;
     float trafficRadius = -1.0f;
     int playersOnly = -1, emptyWorld = -1, worldSweepNew = -1;
-    int netRto = -1, netFastRetransmit = -1;
     int pedActivitySync = -1, vehHorn = -1, vehIndicators = -1, vehEngine = -1, vehSiren = -1, vehRadio = -1, vehLocks = -1;
     int npcReactions = -1, npcDedup = -1, npcInVehicles = -1;
     int wantedSync = -1, npcCombatSync = -1, robberySync = -1, alarmSync = -1;
@@ -1937,17 +1941,6 @@ float mbrForSpeed(float v) {
     return std::fmin(3.0f, 2.0f + (v - 4.2f) / 2.3f);
 }
 
-// Whether a copy of another player (not the mirror's) was last placed within `m` metres of `pos`.
-bool playerWithin(const float pos[3], float m) {
-    for (const auto& [net, r] : g_remotes) {
-        if (r.kind != ENTITY_PLAYER || r.localClock || r.samples.empty()) continue;
-        const Pose& q = r.samples.back().second;
-        float dx = q.pos[0] - pos[0], dy = q.pos[1] - pos[1], dz = q.pos[2] - pos[2];
-        if (dx * dx + dy * dy + dz * dz <= m * m) return true;
-    }
-    return false;
-}
-
 void voiceFollowResources();  // below, with the voice
 void applyServerSync(uint64_t now) {
     if (now < g_syncReadAt) return;
@@ -1967,21 +1960,6 @@ void applyServerSync(uint64_t now) {
              g_rates.server[syncrates::kPose] ? "the server's" : "default");
         g_poseEvery = every;
         g_poseMs = std::max(1, static_cast<int>(every + 0.5));
-    }
-    int nearHz = g_cfg.poseNear ? convarInt("vimp_pose_hz_near", 0, 128) : 0;
-    if (nearHz < 0) nearHz = 30;  // the server sets none: the default
-    if (nearHz > 0 && nearHz < 10) nearHz = 10;
-    double nearEvery = nearHz > 0 ? 1000.0 / nearHz : 0.0;
-    int nearM = convarInt("vimp_pose_near_m", 10, 300);
-    float nearMf = nearM > 0 ? static_cast<float>(nearM) : 50.0f;
-    if (nearEvery != g_nearEvery || nearMf != g_nearM) {
-        if (nearEvery > 0 && nearEvery < g_poseEvery)
-            logf("sync: poses %d a second while another player is within %.0f m and we are on foot", nearHz, nearMf);
-        else
-            logf("sync: no more poses when someone is near (%s)", !g_cfg.poseNear ? "pose_near=0"
-                 : nearEvery > 0 ? "vimp_pose_hz is already as high" : "the server's vimp_pose_hz_near 0");
-        g_nearEvery = nearEvery;
-        g_nearM = nearMf;
     }
     int d = convarInt("vimp_delay_ms", 30, 400);
     if (d > 0) {
@@ -2062,10 +2040,8 @@ void applyServerSync(uint64_t now) {
     serverInt("vimp_delay_max_ms", 100, 2000, g_cfg.delayMaxMs, g_srvIni.delayMaxMs);
     g_cfg.delayMaxMs = std::max(g_cfg.delayMaxMs, g_cfg.delayMs);
     serverInt("vimp_max_dgram_bytes", 512, 1200, g_cfg.maxDgramBytes, g_srvIni.maxDgramBytes);
-    serverBool("vimp_net_rto", g_cfg.netRto, g_srvIni.netRto);
-    serverBool("vimp_net_fast_retransmit", g_cfg.netFastRetransmit, g_srvIni.netFastRetransmit);
-    g_relSend.rtoMode = g_cfg.netRto;
-    g_relSend.fastRetransmit = g_cfg.netFastRetransmit;
+    g_relSend.rtoMode = true;  // N2: always on (adaptive RTO, fast retransmit)
+    g_relSend.fastRetransmit = true;
     // Phases 1-6 sync plan switches (replicated automatically from server.cfg so vimp.ini edits are not required).
     serverInt("vimp_npc_outfit_ref", 0, 2, g_cfg.npcOutfitRef, g_srvIni.npcOutfitRef);
     serverInt("vimp_player_outfit_ref", 0, 2, g_cfg.outfitRef, g_srvIni.outfitRef);
@@ -2345,6 +2321,7 @@ const char* ownerReason(uint8_t r) {
     case 3: return "its owner left";
     case 4: return "the last one sent no pose of it";
     case 5: return "its owner left it parked";
+    case 6: return "another player is near it and its owner is far";
     default: return "as it is";
     }
 }
@@ -3313,8 +3290,8 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             g_netCaps = 0;
             g_sessionToken.store(0, std::memory_order_relaxed);
             g_quantDec.reset();
-            g_relSend.rtoMode = g_cfg.netRto;
-            g_relSend.fastRetransmit = g_cfg.netFastRetransmit;
+            g_relSend.rtoMode = true;
+            g_relSend.fastRetransmit = true;
             g_netWant = 0;
             if (g_cfg.netBatch) g_netWant |= NET_BATCH;
             if (g_cfg.netQuant || g_cfg.netDelta) g_netWant |= NET_QUANT;
@@ -4218,7 +4195,7 @@ struct SpawnJob {
     int state = 0;            // 0 free, 1 asked, 2 being made, 3 made or refused
     uint16_t id = 0;
     uint64_t firstSeen = 0;   // the remote it is for
-    bool vehicle = false, fallback = false;
+    bool vehicle = false;
     uint64_t model = 0;
     Vector3 pos{};
     float heading = 0;
@@ -4227,14 +4204,13 @@ struct SpawnJob {
     uint64_t asked = 0, done = 0;
 } g_job;
 
-void askSpawn(uint16_t id, const Remote& rm, bool vehicle, uint64_t model, const float pos[3], float heading, bool fallback,
+void askSpawn(uint16_t id, const Remote& rm, bool vehicle, uint64_t model, const float pos[3], float heading,
               uint64_t now) {
     g_job = SpawnJob{};
     g_job.state = 1;
     g_job.id = id;
     g_job.firstSeen = rm.firstSeen;
     g_job.vehicle = vehicle;
-    g_job.fallback = fallback;
     g_job.model = model;
     g_job.pos = vec(pos[0], pos[1], pos[2]);
     g_job.heading = heading;
@@ -4282,8 +4258,8 @@ void spawnOrphans() {
     g_job = SpawnJob{};
 }
 
-// The remote's model, then (every third try) car_fallback or, when that is the same model, another of kCarModels;
-// never given up: every 3 s, then every 10 s after four failures. Not while someone stands where it goes.
+// The remote's own model, never another one; never given up: every 3 s, then every 10 s after four failures and
+// every 30 s after eight. Not while someone stands where it goes.
 bool trySpawnVehicle(uint16_t id, Remote& rm, uint64_t now) {
     SpawnJob got;
     if (!spawnResult(id, rm, got)) {
@@ -4311,10 +4287,7 @@ bool trySpawnVehicle(uint16_t id, Remote& rm, uint64_t now) {
             }
             logf("vehicle %u: a player's copy stands where it goes: made 4 m above, then put in place", id);
         }
-        uint64_t other = g_cfg.carFallback && g_cfg.carFallback != rm.model ? g_cfg.carFallback
-                       : rm.model != 0xC90B5928E300DA7Full ? 0xC90B5928E300DA7Full : 0xAB8A9425D879B1C4ull;
-        bool fallback = rm.spawnFails % 3 == 2;
-        uint64_t model = fallback ? other : rm.model;
+        uint64_t model = rm.model;
         if (!newcars::room("a player's car copy")) {
             rm.nextSpawnTry = now + 500;
             return false;
@@ -4322,13 +4295,12 @@ bool trySpawnVehicle(uint16_t id, Remote& rm, uint64_t now) {
         if (rm.spawnFails == 0) clearForCopy(id, p.pos);
         ++rm.spawnTries;
         char st[48];
-        snprintf(st, sizeof st, "creating (try %d%s)", rm.spawnTries, fallback ? ", fallback" : "");
+        snprintf(st, sizeof st, "creating (try %d)", rm.spawnTries);
         setState(id, rm, st, now);
-        askSpawn(id, rm, true, model, at, p.heading, fallback, now);
+        askSpawn(id, rm, true, model, at, p.heading, now);
         return true;
     }
     now = got.asked;
-    bool fallback = got.fallback;
     uint64_t model = got.model;
     char st[48];
     Vehicle v = got.out;
@@ -4336,10 +4308,11 @@ bool trySpawnVehicle(uint16_t id, Remote& rm, uint64_t now) {
     uint64_t after = got.done;
     if (!ok || !v.valid()) {
         ++rm.spawnFails;
-        rm.nextSpawnTry = after + (rm.spawnFails >= 4 ? 10000 : 3000);
-        logf("vehicle %u: spawnVehicle 0x%016llX%s failed after %llu ms (try %d); trying again in %d s, its driver hidden meanwhile",
-             id, (unsigned long long)model, fallback ? " (fallback)" : "", (unsigned long long)(after - now), rm.spawnTries,
-             rm.spawnFails >= 4 ? 10 : 3);
+        // The waits grow: the same model is not worth asking for every 3 s.
+        rm.nextSpawnTry = after + (rm.spawnFails >= 8 ? 30000 : rm.spawnFails >= 4 ? 10000 : 3000);
+        logf("vehicle %u: spawnVehicle 0x%016llX failed after %llu ms (try %d); trying again in %d s, its driver hidden meanwhile",
+             id, (unsigned long long)model, (unsigned long long)(after - now), rm.spawnTries,
+             rm.spawnFails >= 8 ? 30 : rm.spawnFails >= 4 ? 10 : 3);
         snprintf(st, sizeof st, "failed %d times (%llu ms)", rm.spawnFails, (unsigned long long)(after - now));
         setState(id, rm, st, after);
         return true;
@@ -4359,8 +4332,6 @@ bool trySpawnVehicle(uint16_t id, Remote& rm, uint64_t now) {
     rm.spawnFails = 0;
     newcars::made(v);
     setState(id, rm, "made", after);
-    if (fallback) logf("vehicle %u: its model 0x%016llX would not load; made 0x%016llX instead", id, (unsigned long long)rm.model,
-                       (unsigned long long)model);
     ENTITY::SET_ENTITY_AS_MISSION_ENTITY(v, TRUE, TRUE);
     ENTITY::SET_ENTITY_INVINCIBLE(v, TRUE);
     vh::invoke<void>(0x3465D18749B305EBull, v, TRUE, TRUE, FALSE);  // SET_VEHICLE_ENGINE_ON
@@ -4964,7 +4935,7 @@ bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
         // Their own model (Jason, Lucia, a skin...) unless it already failed this session; then ours.
         uint64_t model = (rm.model && !badModel(rm.model)) ? rm.model : g_cfg.model;
         setState(id, rm, "creating", now);
-        askSpawn(id, rm, false, model, p.pos, p.heading, false, now);
+        askSpawn(id, rm, false, model, p.pos, p.heading, now);
         return true;
     }
     now = got.asked;
@@ -5169,6 +5140,25 @@ namespace {
 #include "blips.h"
 #include "syncreport.h"
 
+// task_gate: one condition of a remote ped, from the game (guarded: an unreadable one blocks, see taskgate.h).
+int taskGateAsk(Ped ped, taskgate::Cond c) {
+    static const bool haveGettingUp = nativeExists(0x0D0FF113D58B1E2Aull) != FALSE;  // IS_PED_GETTING_UP
+    __try {
+        switch (c) {
+        case taskgate::DEAD: return ENTITY::IS_ENTITY_DEAD(ped) ? taskgate::kYes : taskgate::kNo;
+        case taskgate::RAGDOLL: return PED::IS_PED_RAGDOLL(ped) ? taskgate::kYes : taskgate::kNo;
+        case taskgate::FALLING: return PED::IS_PED_FALLING(ped) ? taskgate::kYes : taskgate::kNo;
+        default:
+            if (!haveGettingUp) return taskgate::kNo;
+            return vh::invoke<BOOL>(0x0D0FF113D58B1E2Aull, ped) ? taskgate::kYes : taskgate::kNo;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return taskgate::kUnreadable;
+    }
+}
+
+follow::OrderBudget g_orderBudget;  // order_budget: reset every frame before the copies are driven
+
 void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (rm.kind == ENTITY_VEHICLE) {
         carControlsRemote(id, rm, now);
@@ -5312,6 +5302,28 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
                 logf("jump: player %u (%s) way %d %s", id, rm.name.c_str(), rm.jumpWay,
                      rm.jumpFollowing ? "followed the height (no jump animation in time)" : "played TASK_JUMP");
             rm.jumpVariant = -1;
+        }
+    }
+    // task_gate (taskgate.h): no new task for a copy that is dead, ragdolling, falling or getting up; its orders are
+    // worked out again once it can take them. A fall is let through while a jump plays (the jump code owns it). Far off
+    // its pose it is still put there.
+    if (id != kMirrorId) {
+        const char* why = taskgate::block([&](taskgate::Cond c) { return taskGateAsk(rm.ped, c); }, now - rm.lastJump < 1500);
+        if (why) {
+            static uint32_t gated = 0;
+            if (++gated <= 8 || (gated & (gated - 1)) == 0)
+                logf("task gate: player %u (%s) is %s: no order for it (%u so far)", id, rm.name.c_str(), why, gated);
+            rm.follow.lastIssued = 0;  // its orders are worked out again when it can take them
+            rm.follow.lastTask = 0;
+            rm.follow.standing = false;
+            rm.psAt = 0;
+            rm.psStopping = false;
+            rm.standPending = false;
+            if (std::hypot(p.pos[0] - cur.x, p.pos[1] - cur.y) > g_cfg.teleportM && !PED::IS_PED_IN_ANY_VEHICLE(rm.ped, FALSE, FALSE, FALSE)) {
+                bb(id, "gate-place", p.pos);
+                ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+            }
+            return;
         }
     }
     // Events, when the timeline reaches the moment they happened (one too late by 2 s is dropped).
@@ -5488,7 +5500,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
                 rm.jumpLandedAt = now;
                 TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
                 vh::invoke<BOOL>(0xB0A8F2350D769A2Full, rm.ped, 0x9072A713u, FALSE, 0, FALSE);  // FORCE_PED_MOTION_STATE idle
-                TASK::TASK_STAND_STILL(rm.ped, -1);
+                // Left with no task: TASK_STAND_STILL would block the next TASK_JUMP.
                 // It stands now: no second stand order (CLEAR_PED_TASKS + TASK_STAND_STILL) once the hold ends. Given
                 // under 0.7 s before the next jump, that jump played no animation (jumptest 16-12, 3 of 5 after walks).
                 rm.follow.standing = true;
@@ -5573,7 +5585,19 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     float ownSpeed = g_cfg.trimMaxM > 0 ? ENTITY::GET_ENTITY_SPEED(rm.ped) : 0.0f;
     float ownHead = ownSpeed > 0 ? ENTITY::GET_ENTITY_HEADING(rm.ped) * 0.01745329252f : 0.0f;
     float curA[3] = {cur.x, cur.y, cur.z}, curV[3] = {-std::sin(ownHead) * ownSpeed, std::cos(ownHead) * ownSpeed, zVel};
+    const follow::State followBefore = rm.follow;
     follow::Step o = follow::step(g_cfg.move, fk, rm.follow, tg, curA, curV, now);
+    // order_budget: over the frame's budget (it counts walk and stand orders of all copies), this one waits for the next
+    // frame: the follow state is as it was and the order is worked out again then. Not when it comes with a placing.
+    if ((o.task || o.stand) && !o.place && !g_orderBudget.take()) {
+        rm.follow = followBefore;
+        o.task = false;
+        o.stand = false;
+        static uint32_t logged = 0;
+        if (++logged <= 4 || (logged & (logged - 1)) == 0)
+            logf("order budget: %d orders a frame used up: player %u (%s) waits for the next frame (%u deferred so far)", g_cfg.orderBudget, id,
+                 rm.name.c_str(), g_orderBudget.deferred);
+    }
     {
         Remote::MoveStats& ms = rm.diagMove;
         if (ms.heldBase < 0) ms.heldBase = rm.follow.skipped, ms.slowBase = rm.follow.slowRetasks;
@@ -5623,6 +5647,8 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         }
     }
     if (o.heading && !o.stand) ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);  // a stand's heading: with the stand, below
+    // jump_turn_pause_ms: a standing copy is not turned while its jump begins (aim_face, stand, stand_turn).
+    const bool jumpTurnPause = g_cfg.jumpTurnPauseMs > 0 && rm.lastJump && now - rm.lastJump < static_cast<uint64_t>(g_cfg.jumpTurnPauseMs);
     {
         // Same target as aim_sync (wants + aim_extrap_ms): body faces it while standing; the weapon task aims too.
         aim::Input ain;
@@ -5632,7 +5658,9 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
             float want = std::atan2(-(faceAt[0] - c.x), faceAt[1] - c.y);
             float speedNow = std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]);
-            if (g_cfg.aimFace && speedNow < 0.5f) ENTITY::SET_ENTITY_HEADING(rm.ped, want < 0 ? want + 6.2831853f : want);
+            if (g_cfg.aimFace && speedNow < 0.5f && !jumpTurnPause &&
+                follow::headingGate(want - ENTITY::GET_ENTITY_HEADING(rm.ped), g_cfg.standHeadingDeg, rm.faceTurning))
+                ENTITY::SET_ENTITY_HEADING(rm.ped, want < 0 ? want + 6.2831853f : want);
             if (id == kMirrorId || (g_cfg.observe && rm.kind == ENTITY_PLAYER)) {
                 float d = std::fmod(std::fabs(ENTITY::GET_ENTITY_HEADING(rm.ped) - want) * 57.29578f + 720.0f, 360.0f);
                 if (d > 180.0f) d = 360.0f - d;
@@ -5692,7 +5720,9 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     float straightMbr = gait::pace(mbrForSpeed(std::fmin(spNow + 0.6f * std::fmax(o.behind, 0.0f), catchCap)),
                                    g_cfg.inputGait ? static_cast<uint8_t>(p.flags & GAIT_MASK) : 0);
     // aim_sync: an aiming copy keeps its weapon up; its walk and stand orders become aim orders.
-    bool aimHolds = aimsync::frame(id, rm, o, curA, p.pos, now, p.vel, straightMbr);
+    // The blend ratio it gets has no lag in it.
+    float aimBaseMbr = gait::pace(mbrForSpeed(spNow), g_cfg.inputGait ? static_cast<uint8_t>(p.flags & GAIT_MASK) : 0);
+    bool aimHolds = aimsync::frame(id, rm, o, curA, p.pos, now, p.vel, aimBaseMbr);
     // stop_ahead: its player's newest pose has stopped (drawn ~0.1 s later here): one go-straight order to that spot,
     // which the copy slows down for, and no other walk order until it stands or its player moves again.
     bool stopping = false;
@@ -5774,15 +5804,30 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (o.stand && (aimHolds || stopping)) rm.standPending = !aimHolds;  // stop_ahead: not before it got there
     if (!rm.follow.standing) rm.standPending = false;
     bool standNow = !aimHolds && !stopping && (o.stand || rm.standPending);
+    // No CLEAR and no TASK_STAND_STILL (jump ways 19-22 keep their own holds).
+    const bool noHold = holdWay == 0;
     if (standNow) {
+        // A go-straight order still running without stop_ahead having ended it: one short order to the stop spot
+        // (it arrives and ends), else the copy would walk on to the far end of the order with nothing to stop it.
+        const bool orderRuns = rm.psAt && !rm.psStopping;
         rm.standPending = false;
         rm.psStopping = false;
         if (rm.psAt) ++rm.psReset[2];
         rm.psAt = 0;
         bb(id, "stand", nullptr, static_cast<float>(holdWay));
-        if (!g_cfg.standTurn) ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);  // stand_turn: turned below, frame by frame
-        if (holdWay != 21) TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
-        if (holdWay == 21 || holdWay == 22) {
+        if (!g_cfg.standTurn && !jumpTurnPause &&
+            follow::headingGate(p.heading - ENTITY::GET_ENTITY_HEADING(rm.ped), g_cfg.standHeadingDeg, rm.faceTurning))
+            ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);  // stand_turn: turned below, frame by frame
+        if (noHold) {
+            if (orderRuns) {
+                float own = ENTITY::GET_ENTITY_SPEED(rm.ped);
+                goStraightCells(rm.ped, p.pos[0], p.pos[1], p.pos[2], std::fmax(mbrForSpeed(own), 0.5f), -1, g_cfg.stopSlide, 40000.0f);
+            }
+            rm.standRenewAt = 0;
+        } else if (holdWay != 21) {
+            TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+        }
+        if (noHold || holdWay == 21 || holdWay == 22) {
             rm.standRenewAt = 0;
         } else if (holdWay == 19) {
             TASK::TASK_STAND_STILL(rm.ped, 2600);
@@ -5801,17 +5846,29 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     } else if (!rm.follow.standing) {
         rm.standRenewAt = 0;
     }
+    // With no stand-still task the copy drifts a little: closed gently while it stands and does not
+    // jump (a ped placed every frame plays no animation, so never within 1.5 s of a jump or while its order ends).
+    if (noHold && rm.follow.standing && !aimHolds && !stopping && !rm.psAt && now - rm.lastJump > 1500 && !rm.jumpAnim &&
+        ENTITY::GET_ENTITY_SPEED(rm.ped) < 0.3f) {
+        float dt = std::min(0.1f, static_cast<float>(now - rm.standConvAt) / 1000.0f);
+        float to[3];
+        if (rm.standConvAt && follow::standConverge(curA, p.pos, dt, to))
+            ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(to[0], to[1], curA[2]), FALSE, FALSE, FALSE, -1.0f);
+        rm.standConvAt = now;
+    } else {
+        rm.standConvAt = 0;
+    }
     // stand_turn while it stands: its player turned on the spot (as one does before setting off): it turns too. A
     // standing copy kept its heading, so it turned only once the run had begun: a stall and a 40 m/s2 jerk 1 s into
     // the run, and up to 5 m behind (jumptest run 16-12).
-    if (g_cfg.standTurn && rm.follow.standing && !aimHolds && !stopping) {
+    if (g_cfg.standTurn && rm.follow.standing && !aimHolds && !stopping && !jumpTurnPause) {
         float h = ENTITY::GET_ENTITY_HEADING(rm.ped);
         float diff = std::remainder(p.heading - h, 6.2831853f);
         float dt = std::min(0.1f, static_cast<float>(now - rm.standTurnAt) / 1000.0f);
         float most = g_cfg.standTurnDps * 0.01745329252f * dt;
         // From 6 degrees off until within 0.5: a ped whose heading is set every frame no longer takes the standing jump
         // (jump way 23: 5 of 10 after this turned every frame for any tiny difference, jumptest 16-12).
-        if (std::fabs(diff) > 0.1f) rm.standTurning = true;
+        if (std::fabs(diff) > (g_cfg.standHeadingDeg > 0.0f ? g_cfg.standHeadingDeg * 0.01745329252f : 0.1f)) rm.standTurning = true;
         if (std::fabs(diff) < 0.01f) rm.standTurning = false;
         if (rm.standTurning) {
             if (std::fabs(diff) > 0.35f && now - rm.turnLogAt > 2000 && rm.turnLogs++ < 20 && (rm.turnLogAt = now))
@@ -5837,7 +5894,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         ++rm.diagMove.blendN;
         rm.diagMove.blendSum += o.moveBlend;
     }
-    if (o.moveRate > 0 && !g_cfg.noRate) {
+    if (o.moveRate > 0 && !g_cfg.noRate && !aimHolds) {  // aimsync.h owns the rate (and the gait) of an aiming copy
         ++rm.diagMove.rateN;
         rm.diagMove.rateSum += o.moveRate;
         PED::SET_PED_MOVE_RATE_OVERRIDE(rm.ped, o.moveRate);
@@ -8669,8 +8726,7 @@ void tickBody() {
     }
     g_step = "our pose";
     applyServerSync(now);
-    // Near rate: more poses while another player is near and we are on foot (g_nearNow, from our last pose).
-    double poseEvery = g_nearNow && g_nearEvery > 0 && g_nearEvery < g_poseEvery ? g_nearEvery : g_poseEvery;
+    double poseEvery = g_poseEvery;
     if (me.valid() && now >= g_nextPose) {
         // 20 Hz on average (g_poseEvery 50): at 60 fps every third frame; at 45 fps 44 then 66 ms, not 66 every time (15
         // Hz). Above the frame rate: one a frame (the next is already due).
@@ -8730,13 +8786,6 @@ void tickBody() {
             std::memcpy(lastPos, p.pos, sizeof lastPos);
             lastT = now;
         }
-        bool nearNow = g_cfg.poseNear && g_nearEvery > 0 && !(p.flags & 0x20) && playerWithin(p.pos, g_nearM);
-        if (nearNow != g_nearNow && now - g_nearLogAt >= 30000) {
-            g_nearLogAt = now;
-            logf(nearNow ? "sync: a player within %.0f m: our poses %.0f a second" : "sync: no player within %.0f m: our poses %.0f a second",
-                 g_nearM, 1000.0 / (nearNow && g_nearEvery < g_poseEvery ? g_nearEvery : g_poseEvery));
-        }
-        g_nearNow = nearNow;
         if (g_myId >= 0) {
             Writer w(MOVE);
             w.put<uint16_t>(static_cast<uint16_t>(g_myId));
@@ -8839,15 +8888,34 @@ void tickBody() {
     g_step = "remotes";
     spawnOrphans();
     if (me.valid()) {
-        bool spawnedOne = false;
+        // Copies are made one a frame, the nearest to us first (not in net-id order: a crowd of far cars made before
+        // the one beside us). car_copies_max leaves the farthest car copies uncreated once that many are
+        // made; those near us come first, so it is the far ones that wait.
+        Vector3 mine = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+        std::vector<std::pair<float, uint16_t>> pending;
+        int carsMade = 0;
+        g_orderBudget.reset(g_cfg.orderBudget);
         for (auto& [id, rm] : g_remotes) {
             delayStep(rm, now);
             if (rm.stale) continue;  // its news first
             if (!rm.spawned) {
-                if (!spawnedOne) spawnedOne = trySpawn(id, rm, now);
+                float d = 0.0f;
+                if (!rm.samples.empty()) {
+                    const Pose& at = rm.samples.back().second;
+                    d = (at.pos[0] - mine.x) * (at.pos[0] - mine.x) + (at.pos[1] - mine.y) * (at.pos[1] - mine.y) +
+                        (at.pos[2] - mine.z) * (at.pos[2] - mine.z);
+                }
+                pending.emplace_back(d, id);
                 continue;
             }
+            if (rm.kind == ENTITY_VEHICLE) ++carsMade;
             drive(id, rm, nowMs());
+        }
+        std::sort(pending.begin(), pending.end());
+        for (auto& [d, id] : pending) {
+            Remote& rm = g_remotes[id];
+            if (rm.kind == ENTITY_VEHICLE && carsMade >= g_cfg.carCopiesMax) continue;
+            if (trySpawn(id, rm, now)) break;
         }
     }
 

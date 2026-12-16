@@ -21,31 +21,31 @@ int main() {
     using namespace syncrates;
     {
         Rates r = with({});
-        check(r.hz[kPose] == 20 && r.hz[kNpc] == 0 && r.hz[kTraffic] == 10 && r.hz[kAim] == 5 && r.hz[kControls] == 10 &&
+        check(r.hz[kPose] == 30 && r.hz[kNpc] == 0 && r.hz[kTraffic] == 10 && r.hz[kAim] == 5 && r.hz[kControls] == 10 &&
                   r.hz[kMotion] == 10,
               "a server that sets nothing: the defaults");
         check(list(r).empty(), "nothing from the server in the log");
-        check(r.everyMs(kPose) == 50.0 && r.everyMs(kNpc, 10) == 100.0 && r.everyMs(kAim) == 200.0, "their intervals");
+        check(r.everyMs(kPose) == 1000.0 / 30 && r.everyMs(kNpc, 10) == 100.0 && r.everyMs(kAim) == 200.0, "their intervals");
     }
     {
         Rates r = with({{"vimp_pose_hz", "128"}});
-        check(r.hz[kPose] == 128 && r.server[kPose] && !r.server[kNpc] && r.hz[kAim] == 5, "vimp_pose_hz alone");
-        check(r.everyMs(kPose) == 1000.0 / 128, "128 Hz is 7.8125 ms, not 8");
+        check(r.hz[kPose] == 30 && !r.server[kPose] && !r.server[kNpc] && r.hz[kAim] == 5, "vimp_pose_hz: ignored, the pose is fixed at 30");
+        check(list(r).empty(), "nothing from the server in the log");
     }
     {
         Rates r = with({{"vimp_sync_hz", "128"}});
-        check(r.hz[kPose] == 128 && r.hz[kNpc] == 60 && r.hz[kTraffic] == 60 && r.hz[kAim] == 60 && r.hz[kControls] == 60 &&
+        check(r.hz[kPose] == 30 && r.hz[kNpc] == 60 && r.hz[kTraffic] == 60 && r.hz[kAim] == 60 && r.hz[kControls] == 60 &&
                   r.hz[kMotion] == 60,
               "vimp_sync_hz 128: each up to its own top");
-        check(list(r) == "pose 128, npc 60, traffic 60, aim 60, controls 60, motion 60", "the log line");
+        check(list(r) == "npc 60, traffic 60, aim 60, controls 60, motion 60", "the log line");
     }
     {
         Rates r = with({{"vimp_sync_hz", "30"}, {"vimp_aim_hz", "10"}, {"vimp_pose_hz", "500"}});
-        check(r.hz[kPose] == 128 && r.hz[kAim] == 10 && r.hz[kNpc] == 30, "a kind's own convar wins over vimp_sync_hz");
+        check(r.hz[kPose] == 30 && r.hz[kAim] == 10 && r.hz[kNpc] == 30, "a kind's own convar wins over vimp_sync_hz");
     }
     {
         Rates r = with({{"vimp_sync_hz", "5"}});
-        check(r.hz[kPose] == 10 && r.hz[kNpc] == 5, "below a kind's least: its least");
+        check(r.hz[kPose] == 30 && r.hz[kNpc] == 5, "below a kind's least: its least");
         Rates bad = with({{"vimp_sync_hz", "fast"}, {"vimp_pose_hz", "-3"}});
         check(bad == with({}), "words and negative numbers say nothing");
     }

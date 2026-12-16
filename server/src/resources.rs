@@ -498,9 +498,6 @@ pub struct Loaded {
 pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     // Existing client sync tuning
     "vimp_pose_hz",
-    // Near rate: poses a second while another player is near, and how near (client/vimp.cpp g_nearEvery)
-    "vimp_pose_hz_near",
-    "vimp_pose_near_m",
     // A late pose's step eased out over this, and how long a person is carried past its newest pose (client/blend.h)
     "vimp_error_blend_ms",
     "vimp_ped_run_on_ms",
@@ -525,8 +522,6 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     "empty_world",
     "vimp_world_sweep_new",
     // Phase 0 (client-side transport tuning)
-    "vimp_net_rto",
-    "vimp_net_fast_retransmit",
     "vimp_max_dgram_bytes",
     // Phase 1 (cheap & visible)
     "vimp_npc_outfit_ref",

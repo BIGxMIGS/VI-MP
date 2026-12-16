@@ -33,6 +33,12 @@ A v1 client (HELLO with version 1) is answered REFUSE "protocol 1, server speaks
   and per client). The receiver hands items over once each and in order, and answers ACK. The sender
   sends again until an ACK covers the item: after twice the round trip the ACKs measure plus 30 ms, 60 to 200 ms (200
   before the first measure; it was always 200 ms before 0.2.7-beta.5).
+  The number is given when an item first goes out, not when it is queued; the wire format is the same. Two things
+  follow for the sender, neither needs the receiver's help: a NODE still waiting to go out is replaced by a newer
+  version of the same (entity, node) (newest wins; one already on the wire is never rewritten, only resent as the
+  newest version waiting), and the pieces of a big blob (a resource's files, a long event, 2 kB and up) go at
+  `vimp_bulk_kbps`, so entities, nodes and events queued meanwhile are numbered ahead of the rest of it. Blobs keep
+  their order and their pieces stay together, as the receiver's assembler requires (it starts over on a change of kind).
 
 ## Messages
 
@@ -188,7 +194,7 @@ blob, takes part; an older client or server ignores the blob and everything stay
   handed none.
 - Each hand-over raises the vehicle's epoch and is told with blob OWNER (11): u16 vehicle, u16 owner (0:
   the server), u16 epoch, u8 reason (1 new driver, 2 nearest after the driver got out, 3 owner left,
-  4 the last owner sent no pose, 5 its owner left it parked; 0 the state as it is, when the vehicle comes into range). A client that
+  4 the last owner sent no pose, 5 its owner left it parked, 6 a player stayed near it while its owner was far (owner proximity; a client that does not know a reason only logs it); 0 the state as it is, when the vehicle comes into range). A client that
   takes part puts the epoch after the pose of its vehicle MOVEs (u16; an older server does not read it),
   then the vehicle's spin (6 bytes, above; a server that does not know it does not read past the epoch),
   and the server drops a MOVE with another epoch. A new owner that sends no pose of it within 2 s loses
@@ -203,6 +209,8 @@ blob, takes part; an older client or server ignores the blob and everything stay
   player pulled out naming that seat does not take it back.
   A seat asked for is held 10 s for the player's VEHICLE node to say they sit there; the VEHICLE node
   also fills and frees seats. Asking for the wheel of a vehicle with no driver hands it over.
+  A VEHICLE node that names a seat the player was not given by a request is believed only within 12 m of the vehicle's
+  last pose; the wheel is never handed over from farther than that.
 - Joining again (a new session, a new id): the game's client asks for each of its vehicles back under its
   old entity (the wheel, when the server keeps it; it is the same car: same model, within 25 m) and claims
   one anew only if that entity does not come back within 4 s (an older server) or is refused. If someone
@@ -441,14 +449,14 @@ choice of key was made before HELLO.
 
 ## Rules
 
-- Distance rates (after 0.3.3-beta.3, `vimp_distance_rates`, on by default): with `vimp_relay instant` the server passes a
+- Distance rates (after 0.3.3-beta.3; always on, vehicles too): with `vimp_relay instant` the server passes a
   player every pose of what is within 50 m of it, and of what is farther one every 50 ms of the poses' own times to
   150 m, every 100 ms to 300 m and every 200 ms past it (`entities::rate_interval_ms`, `rate_due`: on average, so 30
   a second thinned to 20 sends two of three), and every pose of what it aims at (its WEAPON node aims within 12 m of
-  the entity). A pose held back goes at no tick either. Vehicles are left out unless `vimp_distance_rates_vehicles`.
-  Nothing changes on the wire: a receiver measures each sender's interval itself (`adaptive_delay`). A game
-  (after 0.3.3-beta.3, `pose_near=1`) sends its pose `vimp_pose_hz_near` (30) times a second while another player's copy is
-  within `vimp_pose_near_m` (50) and it is on foot; an older server passes all of them on.
+  the entity). A pose held back goes at no tick either.
+  Nothing changes on the wire: a receiver measures each sender's interval itself (`adaptive_delay`). A game sends its
+  pose 30 times a second, near or far, on foot or driving (fixed since 0.3.3; 0.3.3-beta.3 to beta.11 sent 30 near
+  another player on foot and `vimp_pose_hz` otherwise).
 - Corrections (after 0.3.3-beta.6, client/blend.h): a person's copy is carried past its newest pose for at most
   `vimp_ped_run_on_ms` (150; 250 before, as a car still is), and a step of the point it follows that its own motion
   does not explain (a late pose, the end of a pause) is eased out over `vimp_error_blend_ms` (200; 0: followed at
@@ -506,6 +514,13 @@ All extensions below are negotiated via capability blobs or added as new node/ev
 | 22 | `REL_BATCH` | `u32 ack_upto`, `u32 ack_mask`, `u8 count`, `count × (u32 seq, item)` | `NET_BATCH` (bit 0) |
 | 23 | `TOKEN_WRAP` | `u32 session_token`, then inner message type byte + body | `NET_TOKEN` (bit 3) |
 | 24 | `SNAPSHOT_QUANT` | `u32 seq`, `u8 count`, `u8 flags` (bit 0: `u32 ack_upto, u32 ack_mask`; bit 1: `u32 base_seq`), then `count × (u16 net, u32 t, u8 mask, quantized/delta fields)` | `NET_QUANT` (bit 1) / `NET_DELTA` (bit 2) |
+
+**Range of `SNAPSHOT_QUANT` positions.** An absolute position is three `i24` in millimetres, so a coordinate is exact
+within +-8,388.607 m and clamped to it beyond (the entity is drawn at the edge). A delta entry (under 30 m from the
+baseline) has no such limit. `testdata/rec-larp1.csv`, the one real recording we have, runs from x -2,182 to -2,154 m and
+y -5,722 to -5,648 m: 68 % of the range on its largest axis. No map extent is known that comes near +-8.4 km, so the
+format stays; if the map turns out to be larger, a capability bit would switch to 2 mm steps (+-16.7 km), which a
+client would announce in `HELLO_NET`, with `SNAPSHOT` (full `f32` poses) as the fallback for any entity out of range.
 
 Optional `SNAPSHOT` tail `SNAP_ACK` (`u8 2`, `u32 upto`, `u32 mask`) rides after `SNAP_SPIN` (if any) when `NET_BATCH` is negotiated. `ACK` may carry an optional trailing `u32 snap_seq` when `NET_DELTA` is negotiated.
 

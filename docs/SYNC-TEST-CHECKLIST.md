@@ -13,15 +13,15 @@ communication is not covered.
 
 | Id | `server.cfg` convar | Default | How to test | Pass criteria |
 | --- | --- | --- | --- | --- |
-| N1 | `set vimp_net_batch on` | `off` | Join with 2+ players, inspect `net:` / `vimp-netbench` | Multi-item `REL_BATCH` & piggybacked ACKs; zero stalls |
-| N2 | `set vimp_net_rto on` + `set vimp_net_fast_retransmit on` | `off` | Test over lossy internet / `vimp-netbench --profile bad` | Lower event p99 and join time; zero stuck items |
-| N3 | `set vimp_net_quant on` | `off` | 2+ players driving & walking | ~29% lower `down_kbps`, no position jitter |
+| N1 | always on (`NET_BATCH`) | on | Join with 2+ players, inspect `net:` / `vimp-netbench` | Multi-item `REL_BATCH` & piggybacked ACKs; zero stalls |
+| N2 | always on (retransmit timer, fast retransmit) | on | Test over lossy internet / `vimp-netbench --profile bad` | Lower event p99 and join time; zero stuck items |
+| N3 | always on (`NET_QUANT`) | on | 2+ players driving & walking | ~29% lower `down_kbps`, no position jitter |
 | N4 | `set vimp_net_delta on` | `off` | Many stationary entities | Lower `down_kbps` when standing still, zero drift |
-| N5 | `set vimp_priority_sync on` + `set vimp_net_budget_kbps 256` | `off` / `0` | 32–64 bots + NPCs | Bandwidth stays near budget; near players stay smooth |
+| N5 | always on; `set vimp_net_budget_kbps 256` tunes it | `512` | 32–64 bots + NPCs | Bandwidth stays near budget; near players stay smooth |
 | N9 | `set vimp_delay_max_ms 700` | `400` | High-jitter/loss client | Lower `past_newest_%` and vehicle error |
 | N10 | `set vimp_congestion_control on` | `off` | High-loss client | Far entities throttle cleanly, near entities unaffected |
 | N11 | `set vimp_max_dgram_bytes 1200` | `1200` | Default MTU | No fragmentation |
-| N12 | `set vimp_session_token on` | `off` | Normal play + spoofed UDP packet | `spoof_dropped` increments on forged packet; normal play unaffected |
+| N12 | always on (`NET_TOKEN`) | on | Normal play + spoofed UDP packet | `spoof_dropped` increments on forged packet; normal play unaffected |
 
 ## Phase 1 — Cheap & Visible (S1–S8)
 

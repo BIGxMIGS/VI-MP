@@ -55,15 +55,24 @@ inline uint8_t motionOf(const MotionIn& s) {
 // `rearmMs` after the last one started.
 struct JumpDetector {
     float vz = 2.5f;          // jump_vz (0: IS_PED_JUMPING only)
+    // jump_vz_air (1.2 by default): rising faster than this (1.2 m/s, as sixm's takeoff.rs) is also a jump, but only while the
+    // ped is in the air and not ragdolling: a standing jump has IS_PED_JUMPING false and rises at 1.2-2.5 m/s, while
+    // stairs and slopes make a grounded ped rise at about the same speed (so the ground check is what tells them apart).
+    float vzAir = 0.0f;
     uint32_t holdMs = 300;
     uint32_t rearmMs = 700;
     uint64_t lastSeen = 0, lastStart = 0;
     bool held = false;
     int byNative = 0, bySpeed = 0;  // jumps started by each signal (the log)
 
+    // Whether the caller should read inAir and ragdoll for this vertical speed (they cost a native call each).
+    bool needsAirCheck(float verticalSpeed) const { return vzAir > 0 && verticalSpeed > vzAir && (vz <= 0 || verticalSpeed <= vz); }
+
     // true: a jump starts now (send EVENT_JUMP). `held` says whether the pose's jump flag is up.
-    bool step(uint64_t now, bool nativeJumping, float verticalSpeed, bool onFoot, bool climbing) {
+    // `inAir` and `ragdoll` are read by the caller only when they matter (see needsAirCheck).
+    bool step(uint64_t now, bool nativeJumping, float verticalSpeed, bool onFoot, bool climbing, bool inAir = false, bool ragdoll = false) {
         bool fast = vz > 0 && onFoot && !climbing && verticalSpeed > vz;
+        if (!fast && vzAir > 0 && onFoot && !climbing && inAir && !ragdoll && verticalSpeed > vzAir) fast = true;
         bool any = (nativeJumping && onFoot) || fast;
         bool start = false;
         if (any) {
