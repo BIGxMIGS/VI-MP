@@ -198,6 +198,11 @@ pub struct Config {
     /// (`vimp_flood_move`, `vimp_flood_move_entity`, `vimp_flood_node`, `vimp_flood_node_key`,
     /// `vimp_unauth_reply_bps`, `vimp_unauth_reply_total_bps`; 0 = no limit).
     pub flood: ratelimit::FloodConfig,
+    /// vimp_bulk_kbps (default 8192 = 1 MB/s, 0 = no pacing): the pace of big blobs (a resource's files, a long script
+    /// event) to each player, so they do not hold back entities, nodes and events queued after them.
+    pub bulk_kbps: u32,
+    /// vimp_bulk_window (default 256 pieces, about 50 kB): how many pieces of big blobs may be on the wire unacked.
+    pub bulk_window: usize,
     /// N1 (vimp_net_batch, on by default): multi-item REL_BATCH datagrams and piggybacked ACKs for peers that
     /// announce `NET_BATCH` in `HELLO_NET`.
     pub net_batch: bool,
@@ -272,6 +277,8 @@ impl Default for Config {
             global_blips: false,
             world_settings: Vec::new(),
             flood: ratelimit::FloodConfig::default(),
+            bulk_kbps: 8192,
+            bulk_window: 256,
             net_batch: true,
             net_rto: true,
             net_fast_retransmit: true,
@@ -539,6 +546,21 @@ impl FileIndex {
     }
 }
 
+/// Bodies at least this long go as bulk (see `Config::bulk_kbps`).
+const BULK_MIN_BYTES: usize = 2048;
+
+/// Queues a blob on a player's reliable lane: a big one at the bulk pace, a small one as it is.
+fn push_blob(tx: &mut RelSend, kind: u8, body: &[u8]) {
+    let items = blob::split(kind, body);
+    if body.len() >= BULK_MIN_BYTES {
+        tx.push_bulk(items);
+    } else {
+        for it in items {
+            tx.push(it);
+        }
+    }
+}
+
 /// A resource's client files, then its START, onto a player's reliable lane. A player that keeps files on disk
 /// (HELLO_CACHE) gets the key they are sealed with (once), then each file's hash, and asks for the ones it does not
 /// have (KIND_FILE_WANT).
@@ -557,7 +579,10 @@ fn push_resource(p: &mut Player, cr: &ClientResource, key: Option<&[u8; 32]>) {
                 p.offered.insert(*sha);
                 blob::split(blob::KIND_FILE_REF, &blob::file_ref(r, path, sha, sealed.len() as u32))
             }
-            _ => blob::split(blob::KIND_FILE, &blob::file(r, path, bytes)),
+            _ => {
+                push_blob(&mut p.tx, blob::KIND_FILE, &blob::file(r, path, bytes));
+                continue;
+            }
         };
         for it in body {
             p.tx.push(it);
@@ -569,6 +594,7 @@ fn push_resource(p: &mut Player, cr: &ClientResource, key: Option<&[u8; 32]>) {
         .filter(|s| (p.js || !s.ends_with(".js")) && (p.cs || !manager::is_net_dll(s)))
         .cloned()
         .collect();
+    // (A blob queued behind one that waits for its pace goes after it: the START stays after the files.)
     for it in blob::split(blob::KIND_START, &blob::start(&cr.name, &scripts)) {
         p.tx.push(it);
     }
@@ -1203,9 +1229,7 @@ impl Core {
                 continue;
             }
             if !p.latent {
-                for it in blob::split(blob::KIND_EVENT, &body) {
-                    p.tx.push(it);
-                }
+                push_blob(&mut p.tx, blob::KIND_EVENT, &body);
             } else if !p.latent_out.push(body.clone(), rate) {
                 full.push(id);
             }
@@ -1219,9 +1243,7 @@ impl Core {
     pub fn send_blob(&mut self, target: i32, kind: u8, body: &[u8]) {
         for (&id, p) in self.players.iter_mut() {
             if p.scripts && (target < 0 || target == id as i32) {
-                for it in blob::split(kind, body) {
-                    p.tx.push(it);
-                }
+                push_blob(&mut p.tx, kind, body);
             }
         }
     }
@@ -1983,6 +2005,8 @@ impl Core {
         let mut tx = RelSend::default();
         tx.rto_mode = self.cfg.net_rto;
         tx.fast_retransmit = self.cfg.net_fast_retransmit;
+        tx.bulk_bps = u64::from(self.cfg.bulk_kbps) * 125;
+        tx.bulk_window = self.cfg.bulk_window.max(8);
         self.players.insert(
             id,
             Player {
@@ -2232,9 +2256,7 @@ impl Core {
                                 .map(|(f, _)| f.2.clone())
                         });
                         if let Some(bytes) = found {
-                            for it in blob::split(blob::KIND_FILE, &blob::file(&r, &path, &bytes)) {
-                                p.tx.push(it);
-                            }
+                            push_blob(&mut p.tx, blob::KIND_FILE, &blob::file(&r, &path, &bytes));
                         }
                     }
                     blob::KIND_EVENT => {

@@ -465,6 +465,8 @@ The `jumptest` resource (`server-data/resources/jumptest`) goes through several 
 | `vimp_flood_node_key` | `30` | **NODE/s** per (entity, node) (`0` = no limit) | Anti-flood: one node of one entity (burst 1 s). |
 | `vimp_unauth_reply_bps` | `4096` | **bytes/s** per address (`0` = no limit) | PING / INFO from an address that is not a player is answered only within this budget when the reply is bigger than the request (reflection amplification). |
 | `vimp_unauth_reply_total_bps` | `262144` | **bytes/s** (`0` = no limit) | The same budget for all such addresses together. |
+| `vimp_bulk_kbps` | `8192` | **kbit/s** per player (`0` = no pacing) | Pace of big blobs on the reliable lane (resource files, long script events, 2 kB and up): they go after what else is queued, so entities, nodes and events do not wait for a download. A blob already half sent keeps the lane: other blobs wait for its last piece, other items do not. |
+| `vimp_bulk_window` | `256` | **pieces** (`8..65536`) | How many 200-byte pieces of big blobs may be on the wire unacked per player. |
 | `rateLimiter_netEvent_rate` / `_burst` | `50` / `200` | **events/s** / burst | Per-client `TriggerServerEvent` soft limit (excess dropped). |
 | `rateLimiter_netEventFlood_rate` / `_burst` | `75` / `300` | **events/s** / burst | Flood threshold (client kicked when exceeded). |
 | `rateLimiter_netEventSize_rate` / `_burst` | `131072` / `393216` | **bytes/s** / **bytes** | Event payload bandwidth limit (128 KB/s, 384 KB burst). |

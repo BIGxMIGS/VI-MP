@@ -226,6 +226,18 @@ fn config() -> (String, Config, Opts) {
                         }
                     }
                 }
+                if let Some(v) = cfg.var("vimp_bulk_kbps").filter(|s| !s.trim().is_empty()) {
+                    match v.trim().parse::<u32>() {
+                        Ok(n) if n <= 1_000_000 => c.bulk_kbps = n,
+                        _ => log(&format!("server.cfg: vimp_bulk_kbps {v} is not a number of kbit/s (0: no pacing): keeping {}", c.bulk_kbps)),
+                    }
+                }
+                if let Some(v) = cfg.var("vimp_bulk_window").filter(|s| !s.trim().is_empty()) {
+                    match v.trim().parse::<usize>() {
+                        Ok(n) if (8..=65_536).contains(&n) => c.bulk_window = n,
+                        _ => log(&format!("server.cfg: vimp_bulk_window {v} is not 8 to 65536 pieces: keeping {}", c.bulk_window)),
+                    }
+                }
                 if let Some(v) = cfg.var("vimp_net_budget_kbps").filter(|s| !s.trim().is_empty()) {
                     if let Ok(n) = v.trim().parse::<u32>() {
                         c.net_budget_kbps = n;

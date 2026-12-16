@@ -3527,6 +3527,59 @@ fn the_grid_and_a_scan_give_the_same_world() {
     assert_eq!(scan.1, grid.1, "the same datagrams sent");
 }
 
+/// A resource's big file goes at the bulk pace (here 100 kB/s), after its small file and before its START, and the
+/// nodes another player changes meanwhile reach the downloader without waiting for it.
+#[test]
+fn a_big_download_is_paced_and_does_not_hold_back_nodes() {
+    use vimp_proto::blob;
+    let mut cfg = Config::default();
+    cfg.bulk_kbps = 800;
+    let mut w = World::with(cfg, Conditions::PERFECT, 46);
+    let big: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    w.core.set_client_resources(vec![vimp_server::ClientResource {
+        name: "map".into(),
+        files: vec![("map".into(), "shared.lua".into(), b"Cfg = {}".to_vec().into()), ("map".into(), "client/data.bin".into(), big.clone().into())],
+        scripts: vec!["shared.lua".into()],
+        ..Default::default()
+    }]);
+    let a = w.add("Ana");
+    let b = w.add("Bea");
+    w.cl[b].send_blob(blob::KIND_HELLO_SCRIPTS, &[]);
+    w.run(1500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    let (ida, idb) = (w.id(a), w.id(b));
+    w.core.take_script_in();
+    let t0 = w.now;
+    w.core.send_resources(idb);
+    let mut worst_lag = 0u16;
+    let mut v = 0u8;
+    let mut done_at = None;
+    w.run(8_000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+        if w.now % 100 == 0 {
+            v = v.wrapping_add(1).max(1);
+            w.cl[a].set_node(ida, vimp_proto::NODE_HEALTH, vec![v, 0, 0]);
+        }
+        if done_at.is_none() && w.cl[b].blobs.iter().any(|x| x.0 == blob::KIND_START) {
+            done_at = Some(w.now - t0);
+        }
+        if let Some((_, d)) = w.cl[b].remotes.get(&ida).and_then(|r| r.nodes.get(&vimp_proto::NODE_HEALTH)) {
+            worst_lag = worst_lag.max(v.wrapping_sub(d[0]) as u16);
+        }
+    });
+    let done = done_at.expect("the resource came");
+    assert!((2500..8000).contains(&done), "300 kB at 100 kB/s took {done} ms");
+    let got = &w.cl[b].blobs;
+    assert_eq!(got.len(), 3);
+    assert_eq!(blob::read_file(&got[0].1).unwrap().1, "shared.lua");
+    assert_eq!(blob::read_file(&got[1].1).unwrap().2, big);
+    assert_eq!(blob::read_start(&got[2].1).map(|s| s.0), Some("map".into()));
+    assert!(worst_lag <= 3, "Ana's node was {worst_lag} versions old at worst while Bea downloaded");
+}
+
 /// S4: broken and looted world objects are relayed and persisted for late joiners.
 #[test]
 fn broken_world_objects_persist_for_late_joiners() {

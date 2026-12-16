@@ -1679,14 +1679,32 @@ impl Item {
 /// `crates/larp-net/src/outbox.rs` (commit 5f40c54, (c) the sixm contributors, GPL-3.0-or-later; see THIRD_PARTY.md).
 #[derive(Debug)]
 pub struct RelSend {
+    /// The sequence number the next item sent gets: given when an item first goes out, not when it is queued, so
+    /// what is urgent can go ahead of a bulk blob that is waiting its turn.
     next: u32,
-    /// Queued and never sent, in sequence order (contiguous: the first is `unsent_first`).
+    /// Queued and never sent, in the order of their tickets (contiguous: the first is `unsent_first`).
     unsent: VecDeque<Item>,
     unsent_first: u32,
-    /// The sequence of the newest unsent NODE of each (entity, node).
+    /// The ticket of the next item queued: what `push` returns (the sequence number it goes by, when no bulk blob
+    /// is sent ahead of it).
+    next_ticket: u32,
+    /// The ticket of the newest unsent NODE of each (entity, node).
     unsent_node: HashMap<(u16, u8), u32>,
-    /// The sequence of the newest unsent ENTITY or GONE of each entity: a NODE is not moved across one.
+    /// The ticket of the newest unsent ENTITY or GONE of each entity: a NODE is not moved across one.
     unsent_barrier: HashMap<u16, u32>,
+    /// Pieces of big blobs (a resource's files, a long event) waiting for their pace, and every blob queued behind
+    /// them: they go after everything in `unsent`, at `bulk_bps` and with at most `bulk_window` in flight.
+    bulk: VecDeque<Item>,
+    /// The last bulk piece sent said more follow: no other blob may start until the last does (they would be
+    /// taken for the pieces of one).
+    bulk_open: bool,
+    bulk_in_flight: usize,
+    bulk_credit: f64,
+    bulk_at: u64,
+    /// Bytes a second the bulk pieces may take (0: no pacing: `push_bulk` queues them like any other item).
+    pub bulk_bps: u64,
+    /// How many bulk pieces may be on the wire unacked.
+    pub bulk_window: usize,
     /// Sent and not acked.
     flight: BTreeMap<u32, Flight>,
     /// Nothing in flight is due before this (0: look now).
@@ -1718,6 +1736,8 @@ pub struct RelSend {
 #[derive(Debug)]
 struct Flight {
     item: Item,
+    /// A piece of a bulk blob (counted against the window).
+    bulk: bool,
     /// When it last went out.
     sent: u64,
     /// When it first went out, while it went out only once (an ack of a resent item says nothing of the round trip).
@@ -1732,6 +1752,14 @@ impl Default for RelSend {
             next: 1,
             unsent: VecDeque::new(),
             unsent_first: 1,
+            next_ticket: 1,
+            bulk: VecDeque::new(),
+            bulk_open: false,
+            bulk_in_flight: 0,
+            bulk_credit: 0.0,
+            bulk_at: 0,
+            bulk_bps: 0,
+            bulk_window: 256,
             unsent_node: HashMap::new(),
             unsent_barrier: HashMap::new(),
             flight: BTreeMap::new(),
@@ -1757,6 +1785,12 @@ impl RelSend {
     /// Queues an item; returns the sequence number it goes by. A NODE newer than one of the same (entity, node)
     /// still waiting takes that one's place (and number).
     pub fn push(&mut self, item: Item) -> u32 {
+        // Blobs keep their order (and their pieces stay together): one queued while a bulk blob waits or is half sent
+        // goes behind it, at the bulk pace. Everything else goes past it.
+        if matches!(item, Item::Blob { .. }) && (self.bulk_open || !self.bulk.is_empty()) {
+            self.bulk.push_back(item);
+            return 0;
+        }
         match &item {
             Item::Node { net, node, version, .. } => {
                 let key = (*net, *node);
@@ -1773,12 +1807,12 @@ impl RelSend {
                         }
                     }
                 }
-                let seq = self.next;
-                self.unsent_node.insert(key, seq);
+                let ticket = self.next_ticket;
+                self.unsent_node.insert(key, ticket);
                 self.queue(item)
             }
             Item::Entity { net, .. } | Item::Gone { net } => {
-                self.unsent_barrier.insert(*net, self.next);
+                self.unsent_barrier.insert(*net, self.next_ticket);
                 self.queue(item)
             }
             _ => self.queue(item),
@@ -1786,13 +1820,31 @@ impl RelSend {
     }
 
     fn queue(&mut self, item: Item) -> u32 {
-        let seq = self.next;
-        self.next = self.next.wrapping_add(1);
+        let ticket = self.next_ticket;
+        self.next_ticket = ticket.wrapping_add(1);
         if self.unsent.is_empty() {
-            self.unsent_first = seq;
+            self.unsent_first = ticket;
         }
         self.unsent.push_back(item);
-        seq
+        ticket
+    }
+
+    /// Queues the pieces of one big blob (all of its items, in order) to go at `bulk_bps` after everything else
+    /// queued, a window at a time: the entities and nodes pushed meanwhile are not stuck behind it. With no pace set,
+    /// or a blob that is not in pieces, they are queued as any other.
+    pub fn push_bulk(&mut self, items: Vec<Item>) {
+        if self.bulk_bps == 0 || items.len() < 2 || !items.iter().all(|i| matches!(i, Item::Blob { .. })) {
+            for it in items {
+                self.push(it);
+            }
+            return;
+        }
+        self.bulk.extend(items);
+    }
+
+    /// How many bulk pieces wait to go (not counting those on the wire).
+    pub fn bulk_waiting(&self) -> usize {
+        self.bulk.len()
     }
 
     /// How long an item waits for its ack before it goes again.
@@ -1813,7 +1865,7 @@ impl RelSend {
     /// Whether a flush at `now` could send anything: something never sent, or something in flight that may be due.
     /// A comparison, so a server may ask it of every player after every datagram.
     pub fn has_work(&self, now_ms: u64) -> bool {
-        !self.unsent.is_empty() || now_ms >= self.next_check
+        !self.unsent.is_empty() || !self.bulk.is_empty() || now_ms >= self.next_check
     }
 
     fn fast_cool(&self) -> u64 {
@@ -1871,10 +1923,10 @@ impl RelSend {
         }
         while out.len() < max {
             let Some(item) = self.unsent.pop_front() else { break };
-            let seq = self.unsent_first;
-            self.unsent_first = seq.wrapping_add(1);
+            let ticket = self.unsent_first;
+            self.unsent_first = ticket.wrapping_add(1);
             if let Item::Node { net, node, .. } = &item {
-                if self.unsent_node.get(&(*net, *node)) == Some(&seq) {
+                if self.unsent_node.get(&(*net, *node)) == Some(&ticket) {
                     self.unsent_node.remove(&(*net, *node));
                 }
             }
@@ -1882,13 +1934,36 @@ impl RelSend {
                 self.unsent_barrier.clear();
                 self.unsent_node.clear();
             }
-            self.loss_ema *= 0.95;
-            self.sent_total += 1;
-            self.next_check = self.next_check.min(now_ms + self.resend_after());
-            self.flight.insert(seq, Flight { item: item.clone(), sent: now_ms, first: Some(now_ms), fast: None });
-            out.push((seq, item));
+            self.send_new(item, false, now_ms, &mut out);
+        }
+        if !self.bulk.is_empty() {
+            let credit_cap = (self.bulk_bps as f64 / 10.0).max(2400.0);
+            self.bulk_credit = (self.bulk_credit + now_ms.saturating_sub(self.bulk_at) as f64 / 1000.0 * self.bulk_bps as f64).min(credit_cap);
+            self.bulk_at = now_ms;
+            // Only when nothing else is waiting to go ahead of it (what is queued is sent first), or to go on with a
+            // blob already begun.
+            while out.len() < max && (self.unsent.is_empty() || self.bulk_open) && self.bulk_in_flight < self.bulk_window && self.bulk_credit > 0.0 {
+                let Some(item) = self.bulk.pop_front() else { break };
+                self.bulk_credit -= (item.wire_size() + 4) as f64;
+                self.bulk_open = matches!(item, Item::Blob { more: true, .. });
+                self.bulk_in_flight += 1;
+                self.send_new(item, true, now_ms, &mut out);
+            }
+        } else {
+            self.bulk_at = now_ms;
         }
         out
+    }
+
+    /// An item going out for the first time: numbered, and in flight.
+    fn send_new(&mut self, item: Item, bulk: bool, now_ms: u64, out: &mut Vec<(u32, Item)>) {
+        let seq = self.next;
+        self.next = seq.wrapping_add(1);
+        self.loss_ema *= 0.95;
+        self.sent_total += 1;
+        self.next_check = self.next_check.min(now_ms + self.resend_after());
+        self.flight.insert(seq, Flight { item: item.clone(), bulk, sent: now_ms, first: Some(now_ms), fast: None });
+        out.push((seq, item));
     }
 
     /// The messages to send now: new items, and old ones not acked within `resend_after`.
@@ -1938,6 +2013,9 @@ impl RelSend {
 
     fn acked(&mut self, s: u32, now: u64) {
         if let Some(f) = self.flight.remove(&s) {
+            if f.bulk {
+                self.bulk_in_flight = self.bulk_in_flight.saturating_sub(1);
+            }
             if let Some(t) = f.first {
                 let rtt = now.saturating_sub(t) as f64;
                 match (self.srtt, self.rttvar) {
@@ -1980,6 +2058,7 @@ impl RelSend {
         if let Some((&last, _)) = self.flight.iter().next_back() {
             if last.wrapping_sub(upto) as i32 <= 0 || self.flight.keys().next().is_some_and(|&f| f.wrapping_sub(upto) as i32 <= 0) {
                 self.flight.retain(|&s, _| s.wrapping_sub(upto) as i32 > 0);
+                self.bulk_in_flight = self.flight.values().filter(|f| f.bulk).count();
             }
         }
         // N2: if a higher sequence number was acked while earlier items remain pending, mark the holes for fast resend.
@@ -1996,12 +2075,18 @@ impl RelSend {
             }
         }
         if self.flight.is_empty() {
-            self.next_check = if self.unsent.is_empty() { u64::MAX } else { 0 };
+            self.next_check = if self.unsent.is_empty() && self.bulk.is_empty() { u64::MAX } else { 0 };
         }
     }
 
+    /// Items queued or on the wire (not the bulk pieces waiting for their pace: see `pending`).
     pub fn unacked(&self) -> usize {
         self.unsent.len() + self.flight.len()
+    }
+
+    /// Everything not yet acked, the bulk pieces waiting included.
+    pub fn pending(&self) -> usize {
+        self.unacked() + self.bulk.len()
     }
 }
 
@@ -2522,6 +2607,101 @@ mod tests {
             assert_eq!(events, (0..sent_events).collect::<Vec<_>>(), "loss {loss}%: events once, in order");
             assert!(applied <= 750, "loss {loss}%: {applied} node versions applied of 750 made");
         }
+    }
+
+    /// A 100 kB file goes at 50 kB/s behind, and not in front of, what is queued after it; another blob queued while
+    /// it is half sent waits for its last piece (the pieces of two kinds must not meet); all of it arrives, on a link
+    /// that loses a fifth.
+    #[test]
+    fn a_bulk_blob_is_paced_and_does_not_hold_back_nodes_or_mix_with_another_blob() {
+        use crate::blob::{self, Asm};
+        let file: Vec<u8> = (0..100_000u32).map(|i| (i * 7) as u8).collect();
+        let small: Vec<u8> = (0..900u32).map(|i| (i * 3) as u8).collect();
+        let (mut tx, mut rx) = (RelSend { bulk_bps: 50_000, bulk_window: 64, rto_mode: true, fast_retransmit: true, ..RelSend::default() }, RelRecv::default());
+        let mut asm = Asm::default();
+        let mut rng = 0x1234_5678_9ABC_DEF1u64;
+        let mut lose = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng % 100 < 20
+        };
+        let mut link: Vec<(u64, Msg)> = Vec::new();
+        let mut acks: Vec<(u64, Msg)> = Vec::new();
+        let mut blobs: Vec<(u64, u8, Vec<u8>)> = Vec::new();
+        let mut node_at: Vec<(u16, u64)> = Vec::new();
+        let mut now = 0u64;
+        tx.push_bulk(blob::split(blob::KIND_FILE, &file));
+        assert!(tx.bulk_waiting() > 490);
+        let mut v = 0u16;
+        while now < 30_000 && (tx.pending() > 0 || blobs.len() < 2 || now < 3_200) {
+            if now % 100 == 0 && now < 3_000 {
+                v += 1;
+                tx.push(Item::Entity { net: v, owner: 1, kind: 1, local: 0 });
+                tx.push(node(v, 1, 1));
+            }
+            if now == 1000 {
+                for it in blob::split(blob::KIND_START, &small) {
+                    tx.push(it);
+                }
+            }
+            for m in tx.due(now, 64) {
+                if !lose() {
+                    link.push((now + 30, m));
+                }
+            }
+            let (arrived, rest): (Vec<_>, Vec<_>) = link.drain(..).partition(|(t, _)| *t <= now);
+            link = rest;
+            for (_, m) in arrived {
+                if let Msg::Rel { seq, item } = m {
+                    for it in rx.on_rel(seq, item) {
+                        match it {
+                            Item::Blob { kind, more, data } => {
+                                if let Some((k, body)) = asm.push(kind, more, &data) {
+                                    blobs.push((now, k, body));
+                                }
+                            }
+                            Item::Node { net, .. } => node_at.push((net, now)),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            if let Some(a) = rx.take_ack() {
+                if !lose() {
+                    acks.push((now + 30, a));
+                }
+            }
+            let (arrived, rest): (Vec<_>, Vec<_>) = acks.drain(..).partition(|(t, _)| *t <= now);
+            acks = rest;
+            for (_, a) in arrived {
+                if let Msg::Ack { upto, mask } = a {
+                    tx.on_ack_at(upto, mask, now);
+                }
+            }
+            now += 5;
+        }
+        assert_eq!(tx.pending(), 0);
+        assert_eq!(blobs.len(), 2, "both blobs arrived");
+        assert_eq!((blobs[0].1, &blobs[0].2), (blob::KIND_FILE, &file), "the file first, whole");
+        assert_eq!((blobs[1].1, &blobs[1].2), (blob::KIND_START, &small), "the one queued mid-way after it, whole");
+        // 100 kB at 50 kB/s: 2 s and more, but not several times that.
+        assert!(blobs[0].0 >= 1900 && blobs[0].0 < 6000, "the file took {} ms", blobs[0].0);
+        // The 30 nodes queued during it were delivered while it was still going, not after.
+        assert_eq!(node_at.len(), 30);
+        assert!(node_at.iter().filter(|(_, t)| *t < blobs[0].0).count() >= 18, "{:?}", node_at);
+        // And promptly: a node made at k * 100 ms came within a second (loss and the resends of a fifth of it).
+        for (net, t) in &node_at {
+            assert!(*t < (*net as u64 - 1) * 100 + 1500, "node {net} came at {t}");
+        }
+    }
+
+    #[test]
+    fn with_no_pace_set_a_bulk_blob_is_queued_like_any_other() {
+        let mut s = RelSend::default();
+        s.push_bulk(crate::blob::split(crate::blob::KIND_FILE, &[7u8; 1000]));
+        assert_eq!(s.bulk_waiting(), 0);
+        assert_eq!(s.unacked(), 5);
     }
 
     #[test]
