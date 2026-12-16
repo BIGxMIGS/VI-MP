@@ -193,24 +193,24 @@ pub struct Config {
     /// vimp_server_keys (on by default): a HELLO that ends with a per-server key is known by it, and a license
     /// linked to one comes in only with it (keys.rs, docs/SERVER-KEYS.md). Off: the key at the end is not read.
     pub server_keys: bool,
-    /// N1 (vimp_net_batch, off by default): multi-item REL_BATCH datagrams and piggybacked ACKs for peers that
+    /// N1 (vimp_net_batch, on by default): multi-item REL_BATCH datagrams and piggybacked ACKs for peers that
     /// announce `NET_BATCH` in `HELLO_NET`.
     pub net_batch: bool,
-    /// N2 (vimp_net_rto, off by default): Jacobson/Karels SRTT + 4*RTTVAR retransmission timeout.
+    /// N2 (vimp_net_rto, on by default): Jacobson/Karels SRTT + 4*RTTVAR retransmission timeout.
     pub net_rto: bool,
-    /// N2 (vimp_net_fast_retransmit, off by default): immediate resend when an ACK mask reports a hole.
+    /// N2 (vimp_net_fast_retransmit, on by default): immediate resend when an ACK mask reports a hole.
     pub net_fast_retransmit: bool,
     /// N11 (vimp_max_dgram_bytes, default 1200): largest snapshot / batch datagram the server emits.
     pub max_dgram_bytes: usize,
-    /// N12 (vimp_session_token, off by default): per-datagram 32-bit session token against IP spoofing.
+    /// N12 (vimp_session_token, on by default): per-datagram 32-bit session token against IP spoofing.
     pub session_token: bool,
-    /// N3 (vimp_net_quant, off by default): quantized poses (~18 bytes) for peers announcing `NET_QUANT`.
+    /// N3 (vimp_net_quant, on by default): quantized poses (~18 bytes) for peers announcing `NET_QUANT`.
     pub net_quant: bool,
     /// N4 (vimp_net_delta, off by default): delta-encoded quantized poses against last confirmed baseline.
     pub net_delta: bool,
-    /// N5 (vimp_priority_sync, off by default): distance/speed/kind priority accumulator for entity pose updates.
+    /// N5 (vimp_priority_sync, on by default): distance/speed/kind priority accumulator for entity pose updates.
     pub priority_sync: bool,
-    /// N5 (vimp_net_budget_kbps, 0 = unlimited): per-client snapshot byte budget in kbit/s.
+    /// N5 (vimp_net_budget_kbps, 512 by default, 0 = unlimited): per-client snapshot byte budget in kbit/s.
     pub net_budget_kbps: u32,
     /// N10 (vimp_congestion_control, off by default): throttle far entity poses when client loss or RTT rises.
     pub congestion_control: bool,
@@ -266,15 +266,15 @@ impl Default for Config {
             world: true,
             global_blips: false,
             world_settings: Vec::new(),
-            net_batch: false,
-            net_rto: false,
-            net_fast_retransmit: false,
+            net_batch: true,
+            net_rto: true,
+            net_fast_retransmit: true,
             max_dgram_bytes: vimp_proto::SNAPSHOT_MAX_BYTES,
-            session_token: false,
-            net_quant: false,
+            session_token: true,
+            net_quant: true,
             net_delta: false,
-            priority_sync: false,
-            net_budget_kbps: 0,
+            priority_sync: true,
+            net_budget_kbps: 512,
             congestion_control: false,
             object_sync: false,
             npc_handover: false,

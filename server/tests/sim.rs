@@ -3361,6 +3361,38 @@ fn phase0_hello_net_batch_quant_and_session_token_spoof_protection() {
     assert_eq!(w.core.spoof_dropped, before + 1);
 }
 
+/// Phase 0 is on by default, and a client that never says HELLO_NET (0.3.0 and older) is served as before,
+/// beside one that does.
+#[test]
+fn phase0_defaults_keep_old_clients_working() {
+    use vimp_proto::blob;
+    let c = vimp_server::Config::default();
+    assert!(c.net_batch && c.net_rto && c.net_fast_retransmit && c.net_quant && c.session_token && c.priority_sync);
+    assert!(!c.net_delta && !c.congestion_control);
+    assert_eq!(c.net_budget_kbps, 512);
+    let mut w = World::new(Conditions::PERFECT, 42);
+    let old = w.add("Old");
+    let new = w.add("New");
+    w.cl[new].set_rto(true, true);
+    w.run(400, |w| {
+        w.walk(old, at(0.0));
+        w.walk(new, at(10.0));
+    });
+    w.cl[new].hello_net(blob::NET_BATCH | blob::NET_QUANT | blob::NET_TOKEN);
+    w.run(1500, |w| {
+        w.walk(old, at(2.0));
+        w.walk(new, at(12.0));
+    });
+    let (oid, nid) = (w.cl[old].id.unwrap(), w.cl[new].id.unwrap());
+    assert_eq!(w.cl[old].net_caps, 0);
+    assert_eq!(w.cl[old].session_token, 0);
+    assert_ne!(w.cl[new].session_token, 0);
+    assert!(w.cl[old].remotes.contains_key(&nid), "the old client sees the new one");
+    assert!(w.cl[new].remotes.contains_key(&oid), "the new client sees the old one");
+    let before = w.core.spoof_dropped;
+    assert_eq!(before, 0, "an old client's datagrams are not taken for spoofed ones");
+}
+
 /// S4: broken and looted world objects are relayed and persisted for late joiners.
 #[test]
 fn broken_world_objects_persist_for_late_joiners() {

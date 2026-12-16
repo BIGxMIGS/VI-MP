@@ -126,6 +126,18 @@ fn parse_args() -> Result<Opts, String> {
             }
             "--relay" => o.instant = v()? == "instant",
             "--csv" => o.csv = true,
+            // What the server now turns on by default (`Config::default()`): N1 + N2 + N3 + N5 (512 kbps) + N7 + N9 + N12.
+            "--phase0" => {
+                o.net_batch = true;
+                o.rto = true;
+                o.fast_retransmit = true;
+                o.quant = true;
+                o.priority = true;
+                o.budget_kbps = 512;
+                o.session_token = true;
+                o.hermite = true;
+                o.delay_max = 700.0;
+            }
             "--net-batch" => o.net_batch = true,
             "--rto" => o.rto = true,
             "--fast-retransmit" => o.fast_retransmit = true,
