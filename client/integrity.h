@@ -3,7 +3,9 @@
 //   We say HELLO_INTEGRITY after WELCOME; a server that checks its players' games answers the same, and only then
 //   do we send KIND_INTEGRITY: every .asi / .dll / .exe in the mods folder (where vimp.asi is, and one folder down),
 //   and every module loaded into the game from outside Windows' own folder, each with where it is, its SHA-256 and
-//   whether Windows finds a valid signature on it. Names go without their folder, so no user name or path is sent.
+//   whether Windows finds a valid signature on it. "Where" is the mods folder, the layer's own folders (its folder
+//   with everything under it, and its cache, where larp and its forks keep the game images they load as DLLs), or
+//   anywhere else; our HELLO_INTEGRITY says so (kCapLayer), since 0.3.3 only knew the folder of the layer's program. Names go without their folder, so no user name or path is sent.
 //   The list is read again every kEveryMs and sent again when it changed (a DLL loaded later).
 //
 //   This is the honest client telling what is there. A client changed on purpose can say anything: the server's
@@ -26,6 +28,7 @@ namespace integrity {
 constexpr uint8_t KIND_HELLO_INTEGRITY = 53, KIND_INTEGRITY = 54;
 constexpr uint8_t kPlaceMods = 1, kPlaceGame = 2, kPlaceOther = 3;      // PLACE_*
 constexpr uint8_t kSigned = 1 << 0, kUnread = 1 << 1, kLoaded = 1 << 2;  // FILE_*
+constexpr uint8_t kCapLayer = 1 << 0;                                    // INTEGRITY_LAYER, in our HELLO_INTEGRITY
 constexpr size_t kMaxFiles = 512, kMaxName = 64;                         // MAX_INTEGRITY_*
 constexpr uint64_t kEveryMs = 30000;
 
@@ -101,12 +104,52 @@ inline std::string baseName(const std::string& path) {
     return at == std::string::npos ? path : path.substr(at + 1);
 }
 
+// The layer's own folder, from the folder of its program (normDir): the one above `bin\` or `target\release\`
+// (`target\amd\`), else the program's folder itself. larp keeps larp.exe in `bin\` and its mods and cache beside
+// `bin\`; VODKA keeps vodka.exe at the top (cli/src/runtime.rs, `root_of`). Never a whole drive.
+inline std::string layerRoot(const std::string& exeDir) {
+    auto up = [](const std::string& dir) {  // "c:\a\b\" -> "c:\a\"
+        size_t at = dir.size() < 2 ? std::string::npos : dir.find_last_of('\\', dir.size() - 2);
+        return at == std::string::npos ? std::string() : dir.substr(0, at + 1);
+    };
+    auto last = [&](const std::string& dir) {  // "c:\a\b\" -> "b"
+        std::string parent = up(dir);
+        return dir.size() > parent.size() ? dir.substr(parent.size(), dir.size() - parent.size() - 1) : std::string();
+    };
+    std::string root = exeDir;
+    const std::string name = last(exeDir), parent = up(exeDir);
+    if (name == "bin") root = parent;
+    else if ((name == "release" || name == "amd") && last(parent) == "target") root = up(parent);
+    return up(root).empty() ? exeDir : root;  // "c:\" has nothing above it: not a layer's folder
+}
+
+// The folders that are the layer's own (each by normDir): its folder, with everything under it, and where it keeps
+// the game images it prepares, which it loads as DLLs (`larp-image-<hash>.dll` in `<cache>\images`). The cache is
+// the one its variable names (`LARP_CACHE_DIR`..., which the launcher always sets), and where each layer keeps it
+// when nothing says so. `env`: a variable's value, empty when it is not set.
+template <class Env>
+inline std::vector<std::string> layerDirs(const std::string& exeDir, Env&& env) {
+    std::vector<std::string> dirs;
+    auto add = [&](std::string d) {
+        d = normDir(std::move(d));
+        // A folder, not a drive: "c:\x\" at least.
+        if (d.size() > 3 && d.find('\\') != d.size() - 1 && std::find(dirs.begin(), dirs.end(), d) == dirs.end()) dirs.push_back(std::move(d));
+    };
+    add(layerRoot(normDir(exeDir)));
+    for (const char* var : {"LARP_CACHE_DIR", "VICTORY_CACHE_DIR", "BOGDY_CACHE_DIR", "DARNER_CACHE_DIR"}) add(env(var));
+    const std::string local = normDir(env("LOCALAPPDATA"));
+    if (!local.empty())
+        for (const char* sub : {"larp\\cache", "victory\\cache", "darner\\cache", "bogdy\\cache", "victorybogdy\\bogdy-cache"}) add(local + sub);
+    return dirs;
+}
+
 // Where a loaded module is (all arguments normalised; the folders by normDir). 0: Windows' own, not reported.
-// The mods folder is usually inside the game's, so it is looked at first.
-inline uint8_t placeOf(const std::string& path, const std::string& modsDir, const std::string& gameDir, const std::string& winDir) {
+// The mods folder is usually inside the layer's, so it is looked at first. `layer`: layerDirs.
+inline uint8_t placeOf(const std::string& path, const std::string& modsDir, const std::vector<std::string>& layer, const std::string& winDir) {
     if (under(path, modsDir)) return kPlaceMods;
     if (under(path, winDir)) return 0;
-    if (under(path, gameDir) && path.find('\\', gameDir.size()) == std::string::npos) return kPlaceGame;
+    for (const std::string& dir : layer)
+        if (under(path, dir)) return kPlaceGame;
     return kPlaceOther;
 }
 
@@ -242,7 +285,15 @@ public:
         }
         UINT w = GetWindowsDirectoryW(buf, static_cast<UINT>(std::size(buf)));
         if (w > 0 && w < std::size(buf)) winDir.assign(buf, w);
-        const std::string mods = normDir(utf8(lowerW(modsDir))), game = normDir(utf8(lowerW(gameDir))), win = normDir(utf8(lowerW(winDir)));
+        const std::string mods = normDir(utf8(lowerW(modsDir))), win = normDir(utf8(lowerW(winDir)));
+        const std::vector<std::string> layer = layerDirs(utf8(lowerW(gameDir)), [](const char* var) {
+            wchar_t name[64], value[MAX_PATH * 2];
+            size_t len = 0;
+            for (; var[len] && len + 1 < std::size(name); ++len) name[len] = static_cast<wchar_t>(var[len]);
+            name[len] = 0;
+            DWORD got = GetEnvironmentVariableW(name, value, static_cast<DWORD>(std::size(value)));
+            return got > 0 && got < std::size(value) ? utf8(lowerW(std::wstring(value, got))) : std::string();
+        });
 
         std::map<std::wstring, File> found;  // by lower-case path
         // The programs of the mods folder, and of the folders in it.
@@ -259,7 +310,7 @@ public:
             for (BOOL ok = Module32FirstW(snap, &me); ok; ok = Module32NextW(snap, &me)) {
                 std::wstring path = me.szExePath;
                 std::wstring low = lowerW(path);
-                uint8_t place = placeOf(normPath(utf8(low)), mods, game, win);
+                uint8_t place = placeOf(normPath(utf8(low)), mods, layer, win);
                 if (place == 0) continue;
                 File& f = found[low];
                 if (f.name.empty()) fill(f, path, low);

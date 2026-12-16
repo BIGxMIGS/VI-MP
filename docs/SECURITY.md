@@ -246,8 +246,11 @@ signature on each. Nothing is sent to a server that does not ask, and nothing el
 list of running programs, no file contents.
 
 The server compares VI:MP's own three files with the hashes of the release the game says it is, and refuses other
-programs in mods (a trainer, another menu) and unsigned DLLs loaded from outside the game's folder, unless its
-owner allowed them (`vimp_allowed_files`).
+programs in mods (a trainer, another menu) and unsigned DLLs loaded from outside the game layer's folders, unless
+its owner allowed them (`vimp_allowed_files`). The layer's folders are its own folder with everything under it and
+its cache: larp and its forks load the game itself from there, as unsigned DLLs they prepare on the player's PC.
+The client of 0.3.3 could not tell those from a DLL from elsewhere, so from that client such DLLs are only written
+to the server's log; `vimp_min_client_version` keeps older clients out of a server that wants them judged.
 
 What this stops, and what it does not:
 
@@ -257,7 +260,7 @@ What this stops, and what it does not:
 - **Does not stop:** someone who changes the client so that it reports a clean game. The report is made on the
   player's PC, by a program the player controls, and VI:MP is open source: no check of this kind can be made
   impossible to fake, only more work. It also does not see changes made to the game's memory from another process,
-  files the game's own folder holds (a layer's DLLs differ from one layer and version to the next, so they are
+  files the layer's own folders hold (a layer's DLLs differ from one layer and version to the next, so they are
   listed and not judged; `vimp_blocked_files` refuses one by name or hash), or scripts another mod runs.
 - **So a server must not trust the client for what matters.** What a player may do is decided on the server:
   commands and admin rights by ACE, the limits on a client's events and state writes, the flood limits on

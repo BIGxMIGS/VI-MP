@@ -4102,9 +4102,14 @@ impl Remote {
         }
     }
 
+    /// As the client of 0.3.3: a HELLO_INTEGRITY that says nothing of what its report knows.
     fn report(&mut self, files: &[vimp_proto::blob::IntegrityFile]) {
+        self.report_as(&[], files);
+    }
+
+    fn report_as(&mut self, hello: &[u8], files: &[vimp_proto::blob::IntegrityFile]) {
         use vimp_proto::blob;
-        self.cl.send_blob(blob::KIND_HELLO_INTEGRITY, &[]);
+        self.cl.send_blob(blob::KIND_HELLO_INTEGRITY, hello);
         self.run(200);
         assert!(self.cl.blobs.iter().any(|(k, _)| *k == blob::KIND_HELLO_INTEGRITY), "the server answers HELLO_INTEGRITY");
         self.cl.send_blob(blob::KIND_INTEGRITY, &blob::integrity(files));
@@ -4153,6 +4158,38 @@ fn a_clean_game_stays_and_one_with_a_trainer_is_put_out() {
     let said = r.cl.refused.clone().expect("put out");
     assert!(said.contains("mods\\trainer.asi"), "{said}");
     assert!(r.core.player_names().is_empty());
+}
+
+/// What 0.3.3 got wrong: larp and its forks (VODKA) load the game images they prepare as unsigned DLLs from their
+/// cache, and their own DLLs from folders under their own. The client of 0.3.3 reports those as "from elsewhere"
+/// and the server of 0.3.3 put every such player out.
+#[test]
+fn a_game_on_larp_or_vodka_stays_with_the_client_of_0_3_3_and_with_one_that_knows_the_layer() {
+    use vimp_proto::blob::{FILE_LOADED, FILE_SIGNED, INTEGRITY_LAYER, PLACE_GAME, PLACE_OTHER};
+    let image = "larp-image-b99f876b74d4a77f.dll";
+    // The client of 0.3.3 on larp: bin\larp.exe is "the game's folder", the rest is "elsewhere".
+    let old = game_files(&[(PLACE_OTHER, FILE_LOADED, image), (PLACE_OTHER, FILE_LOADED, "amd_fidelityfx_upscaler_dx12.dll"), (PLACE_OTHER, FILE_LOADED | FILE_SIGNED, "d3d12core.dll")]);
+    let mut r = Remote::new(Config::default(), [203, 0, 113, 5]);
+    r.report(&old);
+    r.release(1);
+    r.run(vimp_server::integrity::REPORT_MS + 5_000);
+    assert!(r.cl.refused.is_none(), "{:?}", r.cl.refused);
+    assert_eq!(r.core.player_names().len(), 1);
+    assert!(r.core.log.iter().any(|l| l.contains(" ok: ") && l.contains("not judged") && l.contains(image)), "the log names them: {:?}", r.core.log);
+
+    // A client that says INTEGRITY_LAYER places them in the layer's folders, and bytes after its caps are not read.
+    let new = game_files(&[(PLACE_GAME, FILE_LOADED, image), (PLACE_GAME, FILE_LOADED, "amd_fidelityfx_upscaler_dx12.dll"), (PLACE_GAME, FILE_LOADED | FILE_SIGNED, "d3d12core.dll")]);
+    let mut r = Remote::new(Config::default(), [203, 0, 113, 5]);
+    r.report_as(&[INTEGRITY_LAYER, 0], &new);
+    r.release(1);
+    assert!(r.cl.refused.is_none(), "{:?}", r.cl.refused);
+    assert!(r.core.log.iter().any(|l| l.contains(" ok: ") && !l.contains("not judged")), "{:?}", r.core.log);
+    // From such a client an unsigned DLL from elsewhere is one: put out.
+    let mut injected = new.clone();
+    injected.extend(game_files(&[(PLACE_OTHER, FILE_LOADED, "inject.dll")]).into_iter().skip(4));
+    r.cl.send_blob(vimp_proto::blob::KIND_INTEGRITY, &vimp_proto::blob::integrity(&injected));
+    r.run(300);
+    assert!(r.cl.refused.as_deref().is_some_and(|s| s.contains("inject.dll")), "{:?}", r.cl.refused);
 }
 
 #[test]

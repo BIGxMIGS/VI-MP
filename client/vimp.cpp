@@ -3316,7 +3316,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             drops::hello();                      // KIND_HELLO_DROPS: weapons on the ground
             logsend::hello();                    // KIND_HELLO_LOGS: we can send our log
             integrity::stop();                   // until this server asks:
-            sendBlob(integrity::KIND_HELLO_INTEGRITY, {});  // we can say which program files the game has
+            sendBlob(integrity::KIND_HELLO_INTEGRITY, {integrity::kCapLayer});  // we can say which program files the game has
             npcsync::hello();                    // KIND_HELLO_NPCS: we share the people near us
             wsync::reset();
             wsync::hello();                      // KIND_HELLO_WORLD: the server's clock and weather
