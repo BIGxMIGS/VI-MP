@@ -551,6 +551,10 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     "vimp_alarm_sync",
     // Phase 5 (player & vehicle polish)
     "vimp_reload_sync",
+    "vimp_loadout_sync",
+    "vimp_gadget_sync",
+    "vimp_point_sync",
+    "vimp_teleport_mark",
     "vimp_driveby_sync",
     "vimp_veh_bikes",
     "vimp_veh_boats",
