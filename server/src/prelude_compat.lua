@@ -15,7 +15,7 @@ function Citizen.SetTimeout(ms, fn)
 	nextTimer = nextTimer + 1
 	local id = nextTimer
 	timers[id] = true
-	CreateThread(function()
+	CreateThreadNow(function()
 		Wait(ms)
 		if timers[id] then
 			timers[id] = nil

@@ -106,7 +106,7 @@ local function spawn(fn, src, ...)
 end
 
 Citizen = {}
-function Citizen.CreateThread(fn) spawn(fn, nil) end
+function Citizen.CreateThread(fn) threads[#threads + 1] = { co = coroutine.create(fn), src = nil, wake = 0 } end
 function Citizen.CreateThreadNow(fn) spawn(fn, nil) end
 function Citizen.Wait(ms)
 	if not current or coroutine.running() ~= current.co then

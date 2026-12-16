@@ -1204,7 +1204,7 @@ impl Runtime {
                 let (chunk, err): (Option<Function>, Option<String>) =
                     loader.call((lua.create_string(&src)?, format!("@{}/{f}", r.name)))?;
                 let chunk = chunk.ok_or_else(|| lerr(err.unwrap_or_default()))?;
-                let ct: Function = lua.globals().get("CreateThread")?;
+                let ct: Function = lua.globals().get("CreateThreadNow")?;
                 ct.call::<()>(chunk)
             })();
             charge(&self.host, &r.name, t0.elapsed());
@@ -2577,6 +2577,7 @@ mod tests {
         rt.net_event(1, "a:ping", &[0x90]);
         assert!(rt.command("acmd", 0));
         rt.tick();
+        rt.tick();
         let p = prints(&mut rt);
         assert!(p.iter().any(|s| s == "[a] a started") && p.iter().any(|s| s == "[a] a got ping") && p.iter().any(|s| s == "[a] a thread"), "{p:#?}");
         assert!(rt.stop("a"));
@@ -2600,6 +2601,42 @@ mod tests {
         let p = prints(&mut rt);
         assert_eq!(p.iter().filter(|s| *s == "[a] a got ping").count(), 1, "{p:#?}");
         assert!(p.iter().any(|s| s == "[a] a started"), "{p:#?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn createthread_starts_on_the_next_tick() {
+        let root = tmp("cttick");
+        let a = res(
+            &root,
+            "a",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
+                (
+                    "s.lua",
+                    r#"
+                    local order = {}
+                    CreateThread(function()
+                        order[#order + 1] = 'thread'
+                        print('after:' .. table.concat(order, ','))
+                    end)
+                    CreateThreadNow(function()
+                        order[#order + 1] = 'now'
+                    end)
+                    order[#order + 1] = 'sync'
+                    print('before:' .. table.concat(order, ','))
+                    "#,
+                ),
+            ],
+        );
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&a).unwrap();
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|s| s == "[a] before:now,sync"), "{p:#?}");
+        assert!(!p.iter().any(|s| s.starts_with("[a] after:")), "{p:#?}");
+        rt.tick();
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|s| s == "[a] after:now,sync,thread"), "{p:#?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
