@@ -60,10 +60,10 @@ Example (32 players, 96 people, 32 cars, 128 parked, `normal`, 20 s, seed 1, 4 c
 | options | down_kbps | up_kbps | server_ms_s |
 | --- | --- | --- | --- |
 | `--phase0` | 556 | 51 | 76.5 |
-| `--phase0 --pose delta` | 502 | 56 | 106.9 |
 | `--phase0 --no-grid` | 556 | 51 | 73.9 |
 
-Delta saves 10 % of the download here for 40 % more CPU, so `vimp_net_delta` stays off. The 512 kbps budget
+Delta snapshots were removed (`--pose delta`, `vimp_net_delta`): they saved 10 % of the download (556 -> 502 kbps) for
+40 % more CPU (73.9 -> 106.9 ms/s) and more upload (51 -> 56 kbps). The 512 kbps budget
 (`vimp_net_budget_kbps`) holds the download at about 550 kbps with headers. The spatial grid does not show at 320
 entities: the cost is elsewhere (snapshot priority and encoding, the relay), and the grid is for thousands.
 

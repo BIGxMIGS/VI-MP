@@ -54,9 +54,7 @@ struct Opts {
     rto: bool,
     fast_retransmit: bool,
     quant: bool,
-    delta: bool,
     budget_kbps: u32,
-    congestion: bool,
     hermite: bool,
     extrap_ms: u32,
     blend_back_ms: f32,
@@ -95,9 +93,7 @@ impl Default for Opts {
             rto: false,
             fast_retransmit: false,
             quant: false,
-            delta: false,
             budget_kbps: 0,
-            congestion: false,
             hermite: false,
             extrap_ms: 250,
             blend_back_ms: 0.0,
@@ -160,20 +156,13 @@ fn parse_args() -> Result<Opts, String> {
             "--pose" => match v()?.as_str() {
                 "full" => {
                     o.quant = false;
-                    o.delta = false;
                 }
                 "quant" => {
                     o.quant = true;
-                    o.delta = false;
                 }
-                "delta" => {
-                    o.quant = true;
-                    o.delta = true;
-                }
-                _ => return Err("--pose full|quant|delta".into()),
+                _ => return Err("--pose full|quant".into()),
             },
             "--budget-kbps" => o.budget_kbps = v()?.parse().map_err(|_| "--budget-kbps N")?,
-            "--congestion" => o.congestion = true,
             "--hermite" => o.hermite = true,
             "--extrap-ms" => o.extrap_ms = v()?.parse().map_err(|_| "--extrap-ms MS")?,
             "--blend-back-ms" => o.blend_back_ms = v()?.parse().map_err(|_| "--blend-back-ms MS")?,
@@ -325,9 +314,7 @@ impl Run {
             tick_hz: opts.tick,
             relay_instant: opts.instant,
             max: opts.players.max(2) + 1,
-            net_delta: opts.delta,
             net_budget_kbps: opts.budget_kbps,
-            congestion_control: opts.congestion,
             max_dgram_bytes: opts.max_dgram,
             ..Config::default()
         };
@@ -524,11 +511,8 @@ impl Run {
                 if self.opts.net_batch {
                     net_flags |= blob::NET_BATCH;
                 }
-                if self.opts.quant || self.opts.delta {
+                if self.opts.quant {
                     net_flags |= blob::NET_QUANT;
-                }
-                if self.opts.delta {
-                    net_flags |= blob::NET_DELTA;
                 }
                 if self.opts.session_token {
                     net_flags |= blob::NET_TOKEN;

@@ -185,8 +185,6 @@ fn config() -> (String, Config, Opts) {
                     }
                 }
                 for (key, slot) in [
-                    ("vimp_net_delta", &mut c.net_delta),
-                    ("vimp_congestion_control", &mut c.congestion_control),
                     ("vimp_object_sync", &mut c.object_sync),
                     ("vimp_npc_handover", &mut c.npc_handover),
                     ("vimp_global_blips", &mut c.global_blips),
@@ -961,8 +959,6 @@ fn main() {
     {
         let mut enabled: Vec<&str> = Vec::new();
         for (name, on) in [
-            ("net_delta", cfg.net_delta),
-            ("congestion_control", cfg.congestion_control),
             ("object_sync", cfg.object_sync),
             ("npc_handover", cfg.npc_handover),
             ("traffic_sync", cfg.traffic_sync),
