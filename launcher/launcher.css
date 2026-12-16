@@ -715,6 +715,12 @@ td.mode { color: var(--mist); font-size: 13px; }
 /* 2. Ping: neutral when it is good; colour only warns. */
 tbody .ping.p-ok { color: var(--sand); }
 tbody .ping.p-warn { color: var(--warn); } tbody .ping.p-bad { color: var(--danger); }
+/* Ping still being asked: three dots that pulse, in place of the number. */
+tbody .ping.wait { display: inline-flex; gap: 3px; align-items: center; height: 17px; }
+tbody .ping.wait i { width: 4px; height: 4px; border-radius: 50%; background: var(--mist-2); animation: pingwait 1s ease-in-out infinite; }
+tbody .ping.wait i:nth-child(2) { animation-delay: .15s; } tbody .ping.wait i:nth-child(3) { animation-delay: .3s; }
+@keyframes pingwait { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { tbody .ping.wait i { animation: none; opacity: .6; } }
 /* 3. Pink is for the selected row and Connect (and the one OFICIAL tag): a full server is greyed with a word,
    the active tab and the active filter use the light colour. */
 .players.full .num, .players.full .num em { color: var(--mist-2); }
