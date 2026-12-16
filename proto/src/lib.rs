@@ -198,6 +198,9 @@ pub const NODE_GADGET: u8 = 22;
 /// On a player, from its owner: pointing (client/gear.h): u8 1 / 0, then while pointing f32 x, y, z. The server passes
 /// it on as any node.
 pub const NODE_POINT: u8 = 23;
+/// On a player, from its owner: where it looks (client/look.h): u8 1 / 0, then while 1 f32 x, y, z. The server passes it
+/// on as any node; an older client ignores it.
+pub const NODE_LOOK: u8 = 24;
 
 // Event kinds (things that happen at a moment).
 pub const EVENT_JUMP: u8 = 1;

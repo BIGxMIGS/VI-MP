@@ -330,6 +330,22 @@ uint64_t g_motionSentAt = 0;
 
 // Every pose (20 Hz): the jump (its edge is the EVENT_JUMP), the motion node when it changes (at most 10 a second).
 // Returns the pose flags with the jump flag as the detector says.
+// Ladders: whether a ped is on one (the ped's own flag, read from the exe: game+0x50E1AC0 tests bit 0x20 at +0xE40,
+// next to IS_PED_CLIMBING's bit), and the copy's ladder task. TASK_CLIMB_LADDER's arguments are not documented: p1
+// and p4 are floats kept as given, p6 a position; it searches for the ladder from the ped's own position.
+bool guardedOnLadder(Ped p, bool& out) {
+    __try {
+        out = PED::_IS_PED_CLIMBING_LADDER(p) != 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool guardedLadderTask(Ped p, const float at[3]) {
+    __try {
+        TASK::TASK_CLIMB_LADDER(p, 1.0f, FALSE, FALSE, 1.0f, FALSE, vec(at[0], at[1], at[2]));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
     g_jump.vz = g_cfg.jumpVz;
     bool inVeh = (flags & F_VEHICLE) != 0;
@@ -354,6 +370,18 @@ uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
         if (polishsync::chuteOpen()) m.bits |= anim::MB_CHUTE_OPEN;
     }
     if (flags & F_DUCK) m.bits |= anim::MB_DUCK;
+    if (g_cfg.ladderSync && !inVeh) {
+        static bool broken = false;
+        bool on = false;
+        if (!broken && !guardedOnLadder(me, on)) {
+            broken = true;
+            logf("ladder: _IS_PED_CLIMBING_LADDER failed (guarded): ladders not sent");
+        }
+        if (on) m.bits |= anim::MB_LADDER;
+        static bool was = false;
+        if (on != was) logf("motion: ours %s", on ? "on a ladder" : "off the ladder");
+        was = on;
+    }
     if (g_cfg.injuredWalkSync && polishsync::isInjured()) m.bits |= anim::MB_INJURED;
     if (!inVeh) {
         uint16_t net = 0;
@@ -414,6 +442,12 @@ void jumpWay15(uint16_t id, Remote& rm) {
 // climb_sync; stance_sync=1 all three).
 // The state they act on is the one the copy's timeline has reached (motion_timeline, motionStep): the copy goes down,
 // ducks or climbs where its player did, not where it is drawn when the node comes.
+// duck_moving=motion: the crouched motion states (the joaat of V's names) and which pair crouches a copy in this build:
+// 0 MotionState_Crouch_*, 1 MotionState_Stealth_*, 2 neither (TASK_DUCK while still). Learned once a session.
+constexpr uint32_t kCrouchIdle = 0x43FB099Eu, kCrouchWalk = 0x08C31A98u, kStealthIdle = 0x422D7A25u, kStealthWalk = 0x042AB6A2u;
+int g_crouchWay = 0;
+bool g_crouchChecked = false;
+
 bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
     if (!rm.haveMotionShown || id == kMirrorId) return false;
     uint8_t m = rm.motionShown.motion;
@@ -424,7 +458,14 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
     } else {
         rm.fallSince = 0;
     }
-    bool downNow = m == anim::M_RAGDOLL || (rm.fallSince && now - rm.fallSince > 1000);
+    // down_sync: a ragdoll of 250 ms or more (a stumble is shorter; of 47 timed in 12-15/16 logs, 2 were), or a fall
+    // over 1 s.
+    if (m == anim::M_RAGDOLL) {
+        if (!rm.ragdollSince) rm.ragdollSince = now;
+    } else {
+        rm.ragdollSince = 0;
+    }
+    bool downNow = (rm.ragdollSince && now - rm.ragdollSince >= 250) || (rm.fallSince && now - rm.fallSince > 1000);
     auto clearTo = [&](uint8_t st, const char* why) {
         logf("stance: player %u (%s) %s", id, rm.name.c_str(), why);
         rm.stance = st;
@@ -487,9 +528,80 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         clearTo(5, why);
         return true;
     }
+    // Ladders (ladder_sync, after 0.3.3-beta.10): its player is on a ladder (MB_LADDER). The copy is put where its
+    // player got on, facing the same way, and given TASK_CLIMB_LADDER: the game's ladder task finds the ladder nearest
+    // the ped (its own search, read from the exe: game+0x44EB3A0) and climbs it with the ladder animation. 300 ms on,
+    // if the copy is on the ladder (_IS_PED_CLIMBING_LADDER) it is left to climb, placed only when 1.5 m off its pose;
+    // if not, it is put at its pose every frame while its player is on the ladder. Once its player is off, placed at
+    // its pose when more than 1 m off. "ladder:" lines say which.
+    bool onLadder = g_cfg.ladderSync && (rm.motionShown.bits & anim::MB_LADDER) != 0;
+    if (rm.stance == 6) {
+        uint64_t held = now - rm.stanceAt;
+        if (rm.ladderTook < 0 && held >= 300) {
+            bool on = false;
+            guardedOnLadder(rm.ped, on);
+            rm.ladderTook = on ? 1 : 0;
+            static int lines = 0;
+            if (lines < 40) {
+                ++lines;
+                logf("ladder: player %u (%s): the copy %s%s", id, rm.name.c_str(),
+                     on ? "is on the ladder (TASK_CLIMB_LADDER took): its animation plays" : "is not on the ladder: put at its pose while its player climbs",
+                     lines == 40 ? " (last ladder line)" : "");
+            }
+        }
+        Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+        float off = std::sqrt((c.x - p.pos[0]) * (c.x - p.pos[0]) + (c.y - p.pos[1]) * (c.y - p.pos[1]) + (c.z - p.pos[2]) * (c.z - p.pos[2]));
+        if (onLadder && held < 60000) {
+            if (rm.ladderTook == 0 || off > 1.5f) {
+                ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+                ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
+            }
+            return true;
+        }
+        if (off > 1.0f) ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+        char why[64];
+        std::snprintf(why, sizeof why, "off the ladder, %.1f m off its pose%s", off, off > 1.0f ? ": placed" : "");
+        clearTo(0, why);
+        return false;
+    }
+    if (onLadder && (rm.stance == 0 || rm.stance == 3)) {
+        if (!pedOrdersOk(rm.ped)) return false;
+        bb(id, "ladder");
+        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+        ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
+        ENTITY::SET_ENTITY_VELOCITY(rm.ped, vec(0, 0, 0));
+        TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+        if (!guardedLadderTask(rm.ped, p.pos)) {
+            static bool said = false;
+            if (!said) logf("ladder: TASK_CLIMB_LADDER failed (guarded): copies follow their pose on ladders");
+            said = true;
+        }
+        rm.ladderTook = -1;
+        clearTo(6, "gets on a ladder: placed there, TASK_CLIMB_LADDER");
+        return true;
+    }
     // Down.
     if (rm.stance == 1) {
-        if (downNow) return true;
+        // Down: 400 ms on, whether the copy went down (the log); while down, put at its pose when 2.5 m off (its player
+        // rolled or was thrown), at most once a second; 30 s at most.
+        if (downNow && now - rm.stanceAt < 30000) {
+            if (rm.downTook < 0 && now - rm.stanceAt >= 400) {
+                rm.downTook = PED::IS_PED_RAGDOLL(rm.ped) ? 1 : 0;
+                static int lines = 0;
+                if (lines < 30)
+                    logf("stance: player %u (%s): its copy %s%s", id, rm.name.c_str(),
+                         rm.downTook ? "is down (ragdoll)" : "is not in a ragdoll 400 ms after TASK_KNOCKED_OUT", ++lines == 30 ? " (last such line)" : "");
+            }
+            Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+            float off = std::hypot(c.x - p.pos[0], c.y - p.pos[1]);
+            if (off > 2.5f && now - rm.upAt >= 1000) {
+                rm.upAt = now;
+                ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+            }
+            return true;
+        }
+        rm.downTook = -1;
+        rm.upAt = now;
         if (pedOrdersOk(rm.ped)) {
             bb(id, "get-up");
             vh::invoke<void>(0x1E908484004ADF5Cull, rm.ped, 0);  // _TASK_KNOCKED_OUT_SET_DURATION
@@ -499,6 +611,14 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         clearTo(0, "gets up (knocked out ended, ragdoll back as ragdoll= says)");
         return false;
     }
+    // Got up 1.5 s ago and still in a ragdoll (the get-up did not take): stood up at once.
+    if (rm.stance == 0 && rm.upAt && !downNow && now - rm.upAt >= 1500) {
+        if (now - rm.upAt < 5000 && PED::IS_PED_RAGDOLL(rm.ped) && pedOrdersOk(rm.ped)) {
+            TASK::CLEAR_PED_TASKS_IMMEDIATELY(rm.ped, FALSE, FALSE);
+            logf("stance: player %u (%s): its copy still lay 1.5 s after getting up: stood up at once", id, rm.name.c_str());
+        }
+        rm.upAt = 0;
+    }
     if (g_cfg.downSync && downNow && rm.stance == 0) {
         if (!pedOrdersOk(rm.ped)) return false;
         bb(id, "knocked-out");
@@ -507,38 +627,121 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         clearTo(1, m == anim::M_RAGDOLL ? "goes down (ragdoll): TASK_KNOCKED_OUT" : "goes down (falling over 1 s): TASK_KNOCKED_OUT");
         return true;
     }
-    // Climbing (a wall climbed or jumped over): TASK_CLIMB on its start, facing the way its player went. climb_follow=1
-    // (default): put at its pose every frame while its player climbs (at least 0.6 s, at most 3 s), so it goes over
-    // the wall on its player's path whether or not the task climbs it here, instead of walking into the wall and
-    // being placed past it. climb_follow=0: left alone 1.5 s, as before.
+    // Climbing (a wall climbed or jumped over): TASK_CLIMB on its start, facing the way its player went.
+    // - climb_follow=anim (default): placed at its player's take-off spot (the drawn pose as the climb starts) first, so
+    //   the wall is in front of it. 250 ms on, if the copy climbs or vaults (IS_PED_CLIMBING / IS_PED_VAULTING) its
+    //   animation is left to play (0.3.3-beta.8 put it at its pose every frame, which stopped the animation: players saw
+    //   it slide up the wall); at the end it is placed at its pose only if more than 1 m off. If it does not climb, it
+    //   is put at its pose every frame while its player climbs, as climb_follow=pose.
+    // - climb_follow=pose: put at its pose every frame while its player climbs (0.6 to 3 s).
+    // - climb_follow=0: left alone 1.5 s.
     if (rm.stance == 3) {
         uint64_t held = now - rm.stanceAt;
-        if (g_cfg.climbFollow) {
-            if ((m == anim::M_CLIMB || held < 600) && held < 3000) {
-                ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
-                ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
-                return true;
+        bool climbing = (m == anim::M_CLIMB || held < 600) && held < 3000;
+        if (g_cfg.climbFollow == 2 && rm.climbTook < 0 && held >= 250) {
+            bool c = PED::IS_PED_CLIMBING(rm.ped) || PED::IS_PED_VAULTING(rm.ped);
+            rm.climbTook = c ? 1 : 0;
+            static int lines = 0;
+            if (lines < 40) {
+                ++lines;
+                logf("climb: player %u (%s): the copy %s%s", id, rm.name.c_str(),
+                     c ? "climbs (TASK_CLIMB took): its animation plays" : "does not climb: put at its pose while its player climbs",
+                     lines == 40 ? " (last climb line)" : "");
             }
-        } else if (held < 1500) {
+        }
+        bool follow = g_cfg.climbFollow == 1 || (g_cfg.climbFollow == 2 && rm.climbTook == 0);
+        if (follow && climbing) {
+            ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+            ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
             return true;
         }
+        if (g_cfg.climbFollow == 2 && rm.climbTook != 0) {
+            // Its own animation: until its player is over and the copy no longer climbs (3 s at most).
+            bool still = PED::IS_PED_CLIMBING(rm.ped) || PED::IS_PED_VAULTING(rm.ped);
+            if ((climbing || still) && held < 3000) return true;
+            Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+            float off = std::sqrt((c.x - p.pos[0]) * (c.x - p.pos[0]) + (c.y - p.pos[1]) * (c.y - p.pos[1]) + (c.z - p.pos[2]) * (c.z - p.pos[2]));
+            if (off > 1.0f) ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+            char why[80];
+            std::snprintf(why, sizeof why, "climb done, %.1f m off its pose%s", off, off > 1.0f ? ": placed" : "");
+            clearTo(0, why);
+            return false;
+        }
+        if (g_cfg.climbFollow == 0 && held < 1500) return true;
+        if (climbing && g_cfg.climbFollow == 2) return true;
         clearTo(0, "climb done");
         return false;
     }
-    if (g_cfg.climbSync && m == anim::M_CLIMB && rm.prevMotion != anim::M_CLIMB) {
+    if (g_cfg.climbSync && m == anim::M_CLIMB && rm.prevMotion != anim::M_CLIMB && !onLadder) {
         rm.prevMotion = m;
         if (!pedOrdersOk(rm.ped)) return false;
         bb(id, "climb");
+        if (g_cfg.climbFollow == 2) {
+            // At its player's take-off spot, facing the wall.
+            ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+            ENTITY::SET_ENTITY_VELOCITY(rm.ped, vec(0, 0, 0));
+        }
         ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
         TASK::TASK_CLIMB(rm.ped, FALSE);
-        clearTo(3, g_cfg.climbFollow ? "climbs: TASK_CLIMB, put at its pose while it climbs" : "climbs: TASK_CLIMB");
+        rm.climbTook = -1;
+        clearTo(3, g_cfg.climbFollow == 2 ? "climbs: placed at take-off, TASK_CLIMB" :
+                   g_cfg.climbFollow == 1 ? "climbs: TASK_CLIMB, put at its pose while it climbs" : "climbs: TASK_CLIMB");
         return true;
     }
     rm.prevMotion = m;
+    // duck_moving=motion (default): a crouched player's copy is given the game's crouched motion state
+    // (FORCE_PED_MOTION_STATE, the hashes of V's names, as MotionState_Walk already answers for the jump): crouched idle
+    // still, crouched walk moving, so it crouches standing and walking and keeps its walk orders (no TASK_DUCK, no
+    // slide). Given again when it starts or stops moving and every 1.5 s; the normal idle or walk once it stands up.
+    // Which states crouch a copy in this build is told by its head, 700 ms after the first: MotionState_Crouch_* first,
+    // then MotionState_Stealth_*; if neither lowers it, TASK_DUCK while still, as before ("duck:" in the log).
+    if (g_cfg.duckSync && g_cfg.duckMoving == 2 && g_crouchWay < 2) {
+        if (rm.stance == 2) {  // the old way had it (a stance before the check gave up on it)
+            clearTo(0, "stands up (crouched motion from here)");
+        }
+        bool want = ducking && m <= anim::M_WALK && speed < 3.0f;
+        bool moving = speed >= 0.3f;
+        uint32_t st = 0;
+        if (want) st = g_crouchWay == 0 ? (moving ? kCrouchWalk : kCrouchIdle) : (moving ? kStealthWalk : kStealthIdle);
+        if (st != rm.crouchState || (st && now - rm.crouchAt >= 1500)) {
+            if (!pedOrdersOk(rm.ped)) return false;
+            if (st && !rm.crouchState) {
+                rm.crouchHeadBefore = 0;
+                guardedHeadOffset(rm.ped, rm.crouchHeadBefore);
+                rm.crouchCheckAt = g_crouchChecked ? 0 : now + 700;
+                logf("duck: player %u (%s) crouches: %s", id, rm.name.c_str(), g_crouchWay == 0 ? "MotionState_Crouch" : "MotionState_Stealth");
+            }
+            uint32_t give = st ? st : (moving ? 0xD827C3DBu : 0x9072A713u);  // up again: MotionState_Walk / _Idle
+            if (st || rm.crouchState) {
+                bb(id, st ? "crouch-motion" : "crouch-end");
+                vh::invoke<BOOL>(0xB0A8F2350D769A2Full, rm.ped, give, FALSE, 0, FALSE);  // FORCE_PED_MOTION_STATE
+            }
+            if (!st && rm.crouchState) logf("duck: player %u (%s) stands up", id, rm.name.c_str());
+            rm.crouchState = st;
+            rm.crouchAt = now;
+        }
+        if (rm.crouchCheckAt && now >= rm.crouchCheckAt) {
+            rm.crouchCheckAt = 0;
+            float after = 0;
+            if (rm.crouchHeadBefore > 0 && guardedHeadOffset(rm.ped, after)) {
+                bool low = rm.crouchHeadBefore - after >= 0.2f;
+                logf("duck: player %u (%s): %s %s its copy's head (%.2f m over it before, %.2f after)%s", id, rm.name.c_str(),
+                     g_crouchWay == 0 ? "MotionState_Crouch" : "MotionState_Stealth", low ? "lowered" : "did NOT lower",
+                     rm.crouchHeadBefore, after,
+                     low ? "" : g_crouchWay == 0 ? ": MotionState_Stealth next" : ": TASK_DUCK while still from here");
+                if (low) g_crouchChecked = true;
+                else {
+                    ++g_crouchWay;
+                    rm.crouchState = 0;  // given again at once with the next way
+                }
+            }
+        }
+        return false;
+    }
     // Ducking while still: TASK_DUCK 2.6 s, renewed every 2 s; cleared when it stands up or moves.
     // duck_moving=slide: crouched and moving too, the copy stays ducked and is slid along its pose (this build names no
     // native for a crouched walk). Default: only while still, as before.
-    bool duckStill = ducking && m <= anim::M_WALK && (speed < 0.3f || (g_cfg.duckMoving && speed < 3.0f));
+    bool duckStill = ducking && m <= anim::M_WALK && (speed < 0.3f || (g_cfg.duckMoving == 1 && speed < 3.0f));
     if (rm.stance == 2) {
         if (!duckStill) {
             if (pedOrdersOk(rm.ped)) {
@@ -563,7 +766,7 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
                          rm.name.c_str(), rm.duckHeadBefore - after >= 0.2f ? "lowered" : "did NOT lower", rm.duckHeadBefore, after);
             }
         }
-        if (g_cfg.duckMoving && speed >= 0.3f) {
+        if (g_cfg.duckMoving == 1 && speed >= 0.3f) {
             ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
             ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
         }
@@ -676,6 +879,80 @@ void meleeEvent(uint16_t id, Remote& rm, const std::vector<uint8_t>& d, uint64_t
     if (!rm.meleeOn) rm.meleeTasked = 0;
 }
 
+// melee_guarded (off by default; a server turns it on with vimp_melee_guarded on): a copy fighting us gets the game's
+// fighting AI, as melee_at_us=1, so we see its blows, with two guards for what went wrong on 12-12 (a copy's AI grabbed
+// a player and killed him for real):
+// - while one fights us, our ped cannot be damaged by the civilians' group (SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_
+//   GROUP), the group copies are put in; its player's real blows still come as HURT, which this does not touch. It is
+//   lifted 2.5 s after the last such fight (civilians can hurt us again).
+// - if we are grabbed meanwhile (GET_PED_IS_BEING_GRAPPLED), every copy fighting us is stopped at once and gets no
+//   fighting AI for 5 s (it faces us, as melee_at_us=0).
+// copy_hit_guard still gives back what a copy's blow takes. "melee: guard" lines say when it is on and what it did.
+constexpr uint32_t kCivGroup = 0xE884F9B9u;  // joaat "CIV", the group copies are put in (combatsync.h kCivilians)
+struct MeleeGuard { bool on = false; Ped who{}; uint64_t until = 0; bool broken = false; int grabs = 0, lines = 0; } g_meleeGuard;
+
+bool guardedImmune(Ped me, bool immune) {
+    __try {
+        ENTITY::SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP(me, immune ? FALSE : TRUE, kCivGroup);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool guardedGrabbed(Ped me, bool& out) {
+    __try {
+        out = PED::GET_PED_IS_BEING_GRAPPLED(me) != 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+void meleeGuard(Ped me, uint64_t now);
+
+// Whether a copy fighting us may get the fighting AI now, guarded. Renews the guard (on at once).
+bool meleeGuardFor(Remote& rm, uint64_t now) {
+    if (!g_cfg.meleeGuarded || g_meleeGuard.broken || now < rm.meleeHoldUntil) return false;
+    g_meleeGuard.until = now + 2500;
+    meleeGuard(PLAYER::PLAYER_PED_ID(), now);
+    return g_meleeGuard.on;
+}
+
+void meleeGuard(Ped me, uint64_t now) {
+    MeleeGuard& g = g_meleeGuard;
+    if (g.on && me != g.who) g.on = false;  // a new ped of ours (respawned): set again
+    bool want = !g.broken && now < g.until && me.valid() && !ENTITY::IS_ENTITY_DEAD(me);
+    if (want != g.on && me.valid()) {
+        if (!guardedImmune(me, want)) {
+            g.broken = true;
+            g.until = 0;
+            logf("melee: guard: SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP failed (guarded): copies fighting us only face us");
+            return;
+        }
+        g.on = want;
+        g.who = me;
+        if (g.lines < 20) {
+            ++g.lines;
+            logf("melee: guard %s", want ? "on: a copy fights us with the game's AI; its blows cannot hurt us here" : "off: civilians can hurt us again");
+        }
+    }
+    if (!g.on) return;
+    bool grabbed = false;
+    if (!guardedGrabbed(me, grabbed)) {
+        g.broken = true;
+        logf("melee: guard: GET_PED_IS_BEING_GRAPPLED failed (guarded): copies fighting us only face us");
+        grabbed = true;  // stop them now
+    }
+    if (!grabbed) return;
+    for (auto& [id, rm] : g_remotes) {
+        if (!rm.meleeTasked || rm.melee.target != g_myId || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) continue;
+        TASK::CLEAR_PED_TASKS_IMMEDIATELY(rm.ped, FALSE, FALSE);
+        rm.meleeTasked = 0;
+        rm.meleeHoldUntil = now + 5000;
+        rm.follow.lastIssued = 0;
+        rm.follow.lastTask = 0;
+        rm.follow.standing = false;
+        logf("melee: guard: we are grabbed while player %u (%s)'s copy fights us: it is stopped, no fighting AI for 5 s (%d so far)",
+             id, rm.name.c_str(), ++g.grabs);
+    }
+}
+
 // While a remote fights a player we know: TASK_COMBAT_PED at that player, renewed every 2 s at most; no walk order
 // meanwhile. Off by default (melee_sync=1): it is the game's own fighting, which may hurt for real.
 bool meleeRemote(uint16_t id, Remote& rm, uint64_t now) {
@@ -709,7 +986,7 @@ bool meleeRemote(uint16_t id, Remote& rm, uint64_t now) {
     // such an AI grabbed a player and killed him for real, while its player was only holding him; copy_hit_guard
     // gives health back but cannot undo a death. Their real blows still come as HURT. The copy faces us and goes on
     // following its pose. A fight between two copies is still played (it hurts no one real). 1: the AI, as before.
-    if (rm.melee.target == g_myId && !g_cfg.meleeAtUs) {
+    if (rm.melee.target == g_myId && !g_cfg.meleeAtUs && !meleeGuardFor(rm, now)) {
         if (rm.meleeTasked && pedOrdersOk(rm.ped)) TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
         rm.meleeTasked = 0;
         Vector3 a = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE), b = ENTITY::GET_ENTITY_COORDS(target, FALSE);
@@ -725,6 +1002,7 @@ bool meleeRemote(uint16_t id, Remote& rm, uint64_t now) {
     if (rm.meleeTasked && now - rm.meleeTasked < 2000) return true;
     if (!pedOrdersOk(rm.ped)) return false;
     bb(id, "combat", nullptr, static_cast<float>(rm.melee.target));
+    if (rm.melee.target == g_myId && !g_cfg.meleeAtUs) PED::SET_PED_RELATIONSHIP_GROUP_HASH(rm.ped, static_cast<Hash>(kCivGroup));
     TASK::TASK_COMBAT_PED(rm.ped, target, 0, 0, 0, 0);
     logf("melee: player %u (%s) TASK_COMBAT_PED at #%u%s (%s)", id, rm.name.c_str(), rm.melee.target,
          rm.melee.target == g_myId ? " (us)" : "", rm.meleeTasked ? "renewed" : "first");

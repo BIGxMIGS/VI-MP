@@ -449,7 +449,10 @@ bool apply(uint16_t id, Remote& rm, uint64_t now) {
         rm.armPed = rm.ped;
         rm.arm = arm::State{};
     }
-    if (rm.vehNet) return true;  // in a vehicle: armed once out of it
+    // In a vehicle: armed once out of it, unless it aims from its seat (driveby_sync): TASK_DRIVE_BY on a copy with
+    // nothing in hand did nothing (12-16 test: a passenger shot at us, its copy never leaned out), so then the weapon
+    // its player holds is given and drawn here too.
+    if (rm.vehNet && !(g_cfg.drivebySync && rm.aiming && rm.weapon && rm.aimAtWhen && now - rm.aimAtWhen < 1500)) return true;
     uint32_t want = arm::normalize(rm.weapon);
     if (rm.arm.checkDue(now)) {
         bool mapped = false;

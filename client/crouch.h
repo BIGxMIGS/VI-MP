@@ -63,4 +63,41 @@ struct Head {
     }
 };
 
+// duck_detect=input: crouching told by the crouch button (0.3.3-beta.8 logs: INPUT_DUCK is a tap of ~30 ms that turns
+// the crouch on or off, as the game does; no flag, native or head bone of this build said it). A tap on foot turns it
+// over; it ends when the ped stops being on foot (vehicle, jump, fall, climb, swim) or sprints off (the game stands it
+// up: faster than kSprintUpMps with the sprint button held). When the head can be read, it has the last word: a crouch
+// the head never showed (still up kHeadCheckMs after the tap) is dropped, and the head crouching counts on its own.
+constexpr float kSprintUpMps = 3.0f;
+constexpr uint64_t kHeadCheckMs = 900;
+
+struct Toggle {
+    bool on = false;
+    uint64_t since = 0;
+    int taps = 0, dropped = 0;
+
+    // tapped: the crouch button went down this frame. headKnown/headLow: what the head says, when it can be read.
+    // Returns whether it crouches.
+    bool step(bool tapped, bool onFoot, bool sprintHeld, float speedMps, uint64_t now, bool headKnown = false, bool headLow = false) {
+        if (!onFoot) {
+            on = false;
+            return false;
+        }
+        if (tapped) {
+            ++taps;
+            on = !on;
+            since = now;
+        }
+        if (on && sprintHeld && speedMps > kSprintUpMps) on = false;
+        if (headKnown) {
+            if (headLow) return true;
+            if (on && now - since >= kHeadCheckMs) {
+                on = false;
+                ++dropped;
+            }
+        }
+        return on;
+    }
+};
+
 }  // namespace crouch
