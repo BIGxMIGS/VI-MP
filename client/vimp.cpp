@@ -6747,7 +6747,10 @@ bool line(const std::string& l, uint64_t now) {
         help(l, srv);
         return !chatcmd::has(srv.commands, "help");
     }
-    switch (chatcmd::route(w, srv)) {
+    const chatcmd::Route r = chatcmd::route(w, srv);
+    // A command a client script registered (RegisterCommand): run here, as FiveM's chat does, before the server's.
+    if (r != chatcmd::RUN_HERE && scripts::command(l)) return true;
+    switch (r) {
     case chatcmd::RUN_HERE: return run(w, l, srv, now);
     case chatcmd::TO_SERVER: return false;
     case chatcmd::UNKNOWN:
