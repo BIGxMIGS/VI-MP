@@ -14,6 +14,7 @@ use mlua::{Function, Lua, MultiValue, Value};
 
 use crate::ace::{self, Acl};
 use crate::db::{self, Db};
+use crate::fetch::{self, Fetcher};
 use crate::admin;
 use crate::deferral::{Connect, Deferrals};
 use crate::entities::{self, EntityView};
@@ -267,6 +268,7 @@ pub struct Runtime {
     db: Arc<Mutex<Db>>,
     js: Arc<Bridge>,
     cs: Arc<Bridge>,
+    http: Arc<Fetcher>,
 }
 
 fn lerr(e: impl std::fmt::Display) -> mlua::Error {
@@ -397,6 +399,7 @@ impl Runtime {
             db: Arc::new(Mutex::new(db)),
             js: Arc::new(Bridge::node()),
             cs: Arc::new(Bridge::dotnet()),
+            http: Arc::new(Fetcher::new()),
         }
     }
 
@@ -1031,6 +1034,31 @@ impl Runtime {
         t.set("kvp_get", lua.create_function(move |_, k: String| Ok(d.lock().unwrap().kvp_get(&r, &k)))?)?;
         let (d, r) = (self.db.clone(), res.to_string());
         t.set("kvp_keys", lua.create_function(move |_, prefix: String| Ok(d.lock().unwrap().kvp_keys(&r, &prefix)))?)?;
+        let (f, r) = (self.http.clone(), res.to_string());
+        t.set(
+            "http_request",
+            lua.create_function(move |_, (url, method, data, headers, follow): (String, String, mlua::LuaString, Option<mlua::Table>, bool)| {
+                let mut list = Vec::new();
+                if let Some(headers) = headers {
+                    for pair in headers.pairs::<Value, Value>() {
+                        let (k, v) = pair?;
+                        let text = |v: &Value| -> Option<String> {
+                            match v {
+                                Value::String(s) => s.to_str().ok().map(|s| s.to_string()),
+                                Value::Integer(i) => Some(i.to_string()),
+                                Value::Number(n) => Some(n.to_string()),
+                                _ => None,
+                            }
+                        };
+                        if let (Some(k), Some(v)) = (text(&k), text(&v)) {
+                            list.push((k, v));
+                        }
+                    }
+                }
+                let req = fetch::Request { url, method, body: data.as_bytes().to_vec(), headers: list, follow };
+                Ok(f.submit(&r, req))
+            })?,
+        )?;
         // (rows?, result): the rows of a SELECT as a list of tables, else { affectedRows, insertId }. Err: SQLite's.
         let d = self.db.clone();
         t.set(
@@ -1571,9 +1599,37 @@ impl Runtime {
 
     /// Wakes the threads that are due, in every resource.
     pub fn tick(&mut self) {
+        self.http_answers();
         Self::broadcast(&self.host, &self.vms, "__vimp_tick", |_| Ok(MultiValue::new()));
         self.rt_tick();
         self.roll_usage(Instant::now());
+    }
+
+    fn http_answers(&self) {
+        for d in self.http.take() {
+            let Some(lua) = Self::lua_of(&self.vms, &d.res) else { continue };
+            let t0 = Instant::now();
+            let r = (|| -> mlua::Result<()> {
+                let f: Function = lua.globals().get("__vimp_http")?;
+                let headers = lua.create_table()?;
+                for (k, v) in &d.response.headers {
+                    headers.set(k.as_str(), v.as_str())?;
+                }
+                let body = match &d.response.body {
+                    Some(b) => Value::String(lua.create_string(b)?),
+                    None => Value::Nil,
+                };
+                let error = match &d.response.error {
+                    Some(e) => Value::String(lua.create_string(e)?),
+                    None => Value::Nil,
+                };
+                f.call::<()>((d.token, d.response.status as i64, body, headers, error))
+            })();
+            charge(&self.host, &d.res, t0.elapsed());
+            if let Err(e) = r {
+                self.host.lock().unwrap().out.push(Out::Print(format!("[{}] error: {e}", d.res)));
+            }
+        }
     }
 
     /// Once a second: what each resource took in it becomes its resmon numbers.
@@ -1758,6 +1814,64 @@ mod tests {
         }
         let m = std::fs::read_to_string(dir.join("fxmanifest.lua")).unwrap();
         Resource { name: name.into(), dir, manifest: parse_manifest(&m) }
+    }
+
+    #[test]
+    fn perform_http_request_answers_by_callback_and_await() {
+        use std::io::{BufRead, Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (s, _) = l.accept().unwrap();
+                let mut r = std::io::BufReader::new(s.try_clone().unwrap());
+                let mut len = 0usize;
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).unwrap();
+                    let h = h.trim_end().to_ascii_lowercase();
+                    if h.is_empty() {
+                        break;
+                    }
+                    if let Some(v) = h.strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0u8; len];
+                r.read_exact(&mut body).unwrap();
+                let answer = format!("HTTP/1.1 200 OK\r\nX-Echo: {len}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n");
+                let mut s = s;
+                s.write_all(answer.as_bytes()).unwrap();
+                s.write_all(&body).unwrap();
+            }
+        });
+        let root = tmp("http");
+        let script = format!(
+            r#"
+            PerformHttpRequest('http://127.0.0.1:{port}/hook', function(status, body, headers, err)
+                print('callback', status, body, headers['X-Echo'], err)
+            end, 'POST', '{{"content":"hola"}}', {{ ['Content-Type'] = 'application/json' }})
+            CreateThread(function()
+                local status, body = PerformHttpRequestAwait('http://127.0.0.1:{port}/hook', 'POST', 'second')
+                print('await', status, body)
+            end)
+            PerformHttpRequest('file:///C:/Windows/win.ini', function(status, body, headers, err) print('refused', status, body, err) end)
+            "#
+        );
+        let r = res(&root, "logs", &[("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"), ("s.lua", &script)]);
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&r).unwrap();
+        let mut seen = prints(&mut rt);
+        let until = Instant::now() + Duration::from_secs(30);
+        while seen.iter().filter(|l| l.starts_with("[logs] callback") || l.starts_with("[logs] await")).count() < 2 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+            rt.tick();
+            seen.extend(prints(&mut rt));
+        }
+        server.join().unwrap();
+        assert!(seen.contains(&"[logs] refused 0 nil Failure handling HTTP request".to_string()), "{seen:?}");
+        assert!(seen.contains(&r#"[logs] callback 200 {"content":"hola"} 18 nil"#.to_string()), "{seen:?}");
+        assert!(seen.contains(&"[logs] await 200 second".to_string()), "{seen:?}");
     }
 
     fn prints(rt: &mut Runtime) -> Vec<String> {

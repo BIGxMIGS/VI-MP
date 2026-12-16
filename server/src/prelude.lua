@@ -1033,6 +1033,30 @@ if IS_SERVER then
 		local ok, why = host.db_transaction(list)
 		return ok, why
 	end
+
+	local httpDispatch = {}
+	function __vimp_http(token, status, body, headers, errorData)
+		local cb = httpDispatch[token]
+		if not cb then return end
+		httpDispatch[token] = nil
+		spawn(cb, nil, status, body, headers, errorData)
+	end
+	function PerformHttpRequest(url, cb, method, data, headers, options)
+		local followLocation = true
+		if type(options) == 'table' and options.followLocation ~= nil then followLocation = options.followLocation and true or false end
+		local id = host.http_request(tostring(url), tostring(method or 'GET'), tostring(data or ''), type(headers) == 'table' and headers or nil, followLocation)
+		if id ~= -1 then
+			httpDispatch[id] = cb
+		elseif cb then
+			cb(0, nil, {}, 'Failure handling HTTP request')
+		end
+	end
+	function PerformHttpRequestAwait(url, method, data, headers, options)
+		local p = promise.new()
+		PerformHttpRequest(url, function(...) p:resolve(table.pack(...)) end, method, data, headers, options)
+		local r = Citizen.Await(p)
+		return table.unpack(r, 1, r.n)
+	end
 end
 function GetResourceState(res) return host.resource_state(res) end
 function GetResourcePath(res) return host.resource_path(res) end

@@ -209,6 +209,18 @@ Which resources run, and what their SQL does, is the server owner's call. A reso
 
 A refused query raises an error that names `vimp_db_strict`. `set vimp_db_strict 0` in `server.cfg` allows all of it again, for a resource that needs it.
 
+### HTTP requests (server)
+
+| Function | Arguments | Returns | Notes |
+|---|---|---|---|
+| `PerformHttpRequest(url, cb, method, data, headers, options)` | `url: string` (`http://` or `https://`), `cb: function`, `method?: string` (`'GET'`), `data?: string` (`''`), `headers?: table`, `options?: { followLocation = true }` | — | As on FiveM. `cb(status, body, headers, errorData)` runs later, in a thread of its own (it may `Wait`). |
+| `PerformHttpRequestAwait(url, method, data, headers, options)` | the same, without `cb` | `status, body, headers, errorData` | Inside a thread (`CreateThread`), as on FiveM. |
+
+- An answer from 200 to 399: `status, body, headers` (`errorData` nil). From 400 up: `status`, `body` nil, `headers`, and `errorData` the answer's body (`HTTP <status>` when it has none). No answer (no such host, refused, timed out): `0, nil, {}` and why.
+- A request that cannot go (not `http(s)://`, a method that is not a word, 256 already waiting) calls back at once with `0, nil, {}, 'Failure handling HTTP request'`, as FiveM does.
+- The server never waits for it: the system's `curl` sends it (Windows' own, in System32; on Linux, `curl` must be installed), 8 at a time, 30 s at most, an answer of 16 MiB at most. A header with a line break in it is left out.
+- Any resource may call any address, as on FiveM: which resources run is the server owner's call.
+
 ### Resources & utilities (shared)
 
 `GetCurrentResourceName()`, `GetResourceState(res)`, `GetResourcePath(res)`, `GetNumResources()`, `GetResourceByFindIndex(i)`, `GetNumResourceMetadata(res, key)` *(server)*, `GetResourceMetadata(res, key, i)` *(server)*, `IsDuplicityVersion()`, `IsVimp()` *(VI:MP extension — returns `true`)*, `GetGameName()` *(returns `'fivem'` by default)*, `GetGameTimer()` *(uptime in **ms**)*, `GetHashKey(s)` / `joaat(s)` *(32-bit JOAAT hash)*.

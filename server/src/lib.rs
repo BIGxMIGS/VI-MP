@@ -16,6 +16,7 @@ pub mod db;
 pub mod deferral;
 pub mod entities;
 pub mod features;
+pub mod fetch;
 pub mod drops;
 pub mod http;
 pub mod ident;
