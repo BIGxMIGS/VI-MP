@@ -421,8 +421,6 @@ struct Settings {
     int scoreboardKey = VK_F4;               // S34: scoreboard_key=F4
     // Phase 0 network transport switches (HELLO_NET bits server-gated off by default; RTO/fast-retransmit replicate from server.cfg).
     bool netBatch = true;                    // N1: net_batch=1 (server gate: vimp_net_batch)
-    bool netRto = false;                     // N2: net_rto=1 (Jacobson/Karels SRTT + 4*RTTVAR)
-    bool netFastRetransmit = false;          // N2: net_fast_retransmit=1 (resend on ACK mask gap)
     bool netQuant = true;                    // N3: net_quant=1 (server gate: vimp_net_quant)
     bool netDelta = true;                    // N4: net_delta=1 (server gate: vimp_net_delta)
     bool netSessionToken = true;             // N12: net_session_token=1 (server gate: vimp_session_token)
@@ -1071,8 +1069,6 @@ void loadSettings() {
     // Phase 0 capabilities (HELLO_NET): client advertises support by default and lets server.cfg decide which
     // bits to enable (old 0.3.0 servers ignore HELLO_NET; net_*=0 in vimp.ini still opts out locally).
     g_cfg.netBatch = iniString("net_batch", "1") != "0";
-    g_cfg.netRto = iniString("net_rto", "0") == "1";
-    g_cfg.netFastRetransmit = iniString("net_fast_retransmit", "0") == "1";
     g_cfg.netQuant = iniString("net_quant", "1") != "0";
     g_cfg.netDelta = iniString("net_delta", "1") != "0";
     g_cfg.netSessionToken = iniString("net_session_token", "1") != "0";
@@ -1865,7 +1861,6 @@ struct ServerSyncIni {
     int delayMaxMs = -1, maxDgramBytes = -1, npcOutfitRef = -1, outfitRef = -1;
     float trafficRadius = -1.0f;
     int playersOnly = -1, emptyWorld = -1, worldSweepNew = -1;
-    int netRto = -1, netFastRetransmit = -1;
     int pedActivitySync = -1, vehHorn = -1, vehIndicators = -1, vehEngine = -1, vehSiren = -1, vehRadio = -1, vehLocks = -1;
     int npcReactions = -1, npcDedup = -1, npcInVehicles = -1;
     int wantedSync = -1, npcCombatSync = -1, robberySync = -1, alarmSync = -1;
@@ -2035,10 +2030,8 @@ void applyServerSync(uint64_t now) {
     serverInt("vimp_delay_max_ms", 100, 2000, g_cfg.delayMaxMs, g_srvIni.delayMaxMs);
     g_cfg.delayMaxMs = std::max(g_cfg.delayMaxMs, g_cfg.delayMs);
     serverInt("vimp_max_dgram_bytes", 512, 1200, g_cfg.maxDgramBytes, g_srvIni.maxDgramBytes);
-    serverBool("vimp_net_rto", g_cfg.netRto, g_srvIni.netRto);
-    serverBool("vimp_net_fast_retransmit", g_cfg.netFastRetransmit, g_srvIni.netFastRetransmit);
-    g_relSend.rtoMode = g_cfg.netRto;
-    g_relSend.fastRetransmit = g_cfg.netFastRetransmit;
+    g_relSend.rtoMode = true;  // N2: always on (adaptive RTO, fast retransmit)
+    g_relSend.fastRetransmit = true;
     // Phases 1-6 sync plan switches (replicated automatically from server.cfg so vimp.ini edits are not required).
     serverInt("vimp_npc_outfit_ref", 0, 2, g_cfg.npcOutfitRef, g_srvIni.npcOutfitRef);
     serverInt("vimp_player_outfit_ref", 0, 2, g_cfg.outfitRef, g_srvIni.outfitRef);
@@ -3240,8 +3233,8 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             g_netCaps = 0;
             g_sessionToken.store(0, std::memory_order_relaxed);
             g_quantDec.reset();
-            g_relSend.rtoMode = g_cfg.netRto;
-            g_relSend.fastRetransmit = g_cfg.netFastRetransmit;
+            g_relSend.rtoMode = true;
+            g_relSend.fastRetransmit = true;
             g_netWant = 0;
             if (g_cfg.netBatch) g_netWant |= NET_BATCH;
             if (g_cfg.netQuant || g_cfg.netDelta) g_netWant |= NET_QUANT;
