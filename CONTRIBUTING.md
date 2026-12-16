@@ -76,21 +76,23 @@ cargo test --release
 ```
 
 The submodule (`server-data`) comes first: the server's tests read it and fail without it. The Rust crates
-(`proto`, `server`, `bot`) also test on Linux; the client (`client/`, C++) and the launcher need Windows. Pull
-requests have no CI yet, so write in the pull request what you ran.
+(`proto`, `server`, `bot`) also test on Linux; the client (`client/`, C++) and the launcher need Windows. A pull
+request runs the Linux tests and the launcher's on Windows by itself; nothing runs the game, so write in the pull
+request what you tested there.
 
 ## New options and switches
 
-Something new, large or risky in the game goes in **off by default**, behind a switch, until it has been tested in
-the game. Say in the pull request which switch it is.
+Everything new goes in **on by default**, even while it is still a test, with **no switch** to turn it on or
+off. It is tried in the game on `develop`: if it works it stays; if it does not, it is fixed or removed. The only
+options accepted are real settings that tune something (a range, a rate, a key, a volume). Where one is needed:
 
 - **Server:** a `vimp_*` convar, documented in [packaging/server.cfg.example](packaging/server.cfg.example).
 - **Client:** an option the player can set **in the launcher's Settings**. A key that exists only in `vimp.ini`
   is not accepted: players should never have to edit a file by hand. Everyday options go in the *In game* list,
   the rest under *Advanced*. [AGENTS.md](AGENTS.md#client-options) lists the four places to touch.
 
-Fewer options is better. Before adding one, ask whether the right default would do; and when a switch has been
-tested and the answer is clear, remove it in the same pull request that makes it the default.
+Fewer options is better. Before adding one, ask whether the right default would do. An on/off switch for a feature
+is not accepted; an old one is removed (feature always on) the next time its feature is touched.
 
 ## Rules that must not be broken
 

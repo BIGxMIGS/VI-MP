@@ -1,0 +1,64 @@
+# The tests of a pull request: the crates that build on Linux, the client's report of the game's files (plain C++),
+# and the launcher's own tests on Windows (how it finds each game layer: larp, VODKA, VIctory...).
+# It publishes nothing and reads no secret. A release still runs every test itself (release.yml).
+name: Tests
+
+on:
+  pull_request:
+    branches: [develop, main]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: proto, server, bot (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: tests-linux-${{ hashFiles('Cargo.lock') }}
+
+      # The server's tests read the example server in server-data/ (the submodule above).
+      - name: cargo test
+        run: cargo test --release --locked -p vimp-proto -p vimp-server -p vimp-bot
+
+      # client/integrity.h is plain C++ above its Windows part: where each layer's files are placed in the report.
+      - name: The client's report of the game's files
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/integrity_test" client/integrity_test.cpp
+          "$RUNNER_TEMP/integrity_test"
+
+  launcher:
+    name: launcher (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: tests-windows-${{ hashFiles('Cargo.lock') }}
+
+      - name: cargo test
+        run: cargo test --release --locked -p vimp -p vimp-proto

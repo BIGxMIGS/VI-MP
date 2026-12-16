@@ -395,10 +395,14 @@ set). Players, their vehicles and what scripts create are shared as before.
 | `vimp_npc_max` | `24` | peds (`1..64`) | Max NPCs one player may claim at once. |
 | `vimp_npc_damage` | `on` | `on` \| `off` | Route hits on remote NPC copies to their owner. |
 | `vimp_vehicle_keep` | `30` | **minutes** (`0` = until stop) | How long unoccupied synced vehicles persist (up to 256). |
-| `vimp_object_sync` | `off` | `on` \| `off` | Experimental synced world objects (Phase 1). |
+
+Broken world objects and police and crime sync are always on, each negotiated with the player's game. The limits
+below are kept for when shared traffic and parked cars come back:
+
+| Convar | Default | Units / values | Description |
+|---|---|---|---|
 | `vimp_traffic_max` | `16` | vehicles | Max active traffic vehicles claimed per player. |
 | `vimp_parked_max` | `16` | vehicles | Max parked vehicles claimed per player. |
-| `vimp_crime_sync` | `off` | `on` \| `off` | Experimental wanted/police crime sync (Phase 5). |
 
 ### Sync rates
 

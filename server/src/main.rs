@@ -185,9 +185,7 @@ fn config() -> (String, Config, Opts) {
                     }
                 }
                 for (key, slot) in [
-                    ("vimp_object_sync", &mut c.object_sync),
                     ("vimp_global_blips", &mut c.global_blips),
-                    ("vimp_crime_sync", &mut c.crime_sync),
                 ] {
                     if let Some(d) = cfg.var(key).filter(|s| !s.trim().is_empty()) {
                         match d.trim().to_ascii_lowercase().as_str() {
@@ -976,8 +974,7 @@ fn main() {
     {
         let mut enabled: Vec<&str> = Vec::new();
         for (name, on) in [
-            ("object_sync", cfg.object_sync),
-            ("crime_sync", cfg.crime_sync),
+            ("global_blips", cfg.global_blips),
         ] {
             if on {
                 enabled.push(name);

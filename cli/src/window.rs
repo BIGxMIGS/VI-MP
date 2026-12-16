@@ -1264,8 +1264,6 @@ extern "system" {
 /// VIctory Bogdy, Raptor, Darner) at the top of each local disk and in its Games folder, and on the desktop, in Downloads and
 /// in Documents (plus VIctory Bogdy's launcher folder). Local disks only: a network drive that is gone would hang the look.
 fn find_layers() -> Vec<crate::runtime::Runtime> {
-    // The words of every known build (runtime::BUILDS): a new port there is looked for here too.
-    let words: Vec<&str> = crate::runtime::BUILDS.iter().flat_map(|b| b.words.iter().copied()).collect();
     const DRIVE_FIXED: u32 = 3;
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mask = unsafe { GetLogicalDrives() };
@@ -1280,39 +1278,17 @@ fn find_layers() -> Vec<crate::runtime::Runtime> {
     if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
         dirs.extend(["Desktop", "Downloads", "Documents", "Games"].map(|d| home.join(d)));
     }
-    let mut found: Vec<crate::runtime::Runtime> = Vec::new();
-    let mut add = |p: &Path| {
-        if let Ok(rt) = crate::runtime::Runtime::open(p, None, None, None) {
-            if !found.iter().any(|f| f.root == rt.root) {
-                found.push(rt);
-            }
-        }
-    };
-    if let Some(p) = std::env::var_os("VIMP_LARP") {
-        add(Path::new(&p));
-    }
+    // Asked for by name first, then the places a build installs itself, then the named folders.
+    let mut known: Vec<PathBuf> = Vec::new();
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
         let vb = local.join("VIctoryBogdy");
-        add(&vb);
         if let Ok(entries) = std::fs::read_dir(vb.join("versions")) {
-            for e in entries.flatten() {
-                if e.path().is_dir() {
-                    add(&e.path());
-                }
-            }
+            known.extend(entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
         }
+        known.insert(0, vb);
     }
-    for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for e in entries.flatten() {
-            let n = e.file_name().to_string_lossy().to_ascii_lowercase();
-            if words.iter().any(|w| n.contains(w)) && e.path().is_dir() {
-                add(&e.path());
-            }
-        }
-    }
-    found.truncate(6);
-    found
+    let first = std::env::var_os("VIMP_LARP").map(PathBuf::from);
+    crate::runtime::scan(first.as_deref(), &known, &dirs)
 }
 
 // ---- messages from the page ---------------------------------------------------------------------

@@ -184,42 +184,17 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 #set vimp_max_dgram_bytes 1200
 #set vimp_delay_max_ms 700
 #
-# Phase 1 — World objects, ped activities, vehicle polish and NPC outfit refs:
+# Phases 1 to 5 — always on, each negotiated with the player's game: broken world objects, ped activities, vehicle
+# horn, indicators, engine, siren, radio and locks, NPC reactions and dedup, police, wanted level, armed NPCs,
+# robberies and alarms, reloads, drive-bys, bikes, boats, aircraft, vehicle damage, props, injured walk, projectiles
+# and parachutes. What can be tuned:
 #set vimp_npc_outfit_ref 1
 #set vimp_player_outfit_ref 0   # players' copies are dressed from their outfit asset by default (1); 0: from the items, 2: both
-#set vimp_object_sync "on"
-#set vimp_ped_activity_sync "on"
-#set vimp_veh_horn "on"
-#set vimp_veh_indicators "on"
-#set vimp_veh_engine "on"
-#set vimp_veh_siren "on"
-#set vimp_veh_radio "on"
-#set vimp_veh_locks "on"
 #
-# Phase 2 — NPC reactions, seamless handover, dedup and NPCs in vehicles:
-#set vimp_npc_reactions "on"
-#set vimp_npc_dedup "on"
-#
-# Phase 3 — Shared ambient traffic and parked cars:
+# Shared traffic and parked cars are off for now (see above); their limits, for when they come back:
 #set vimp_traffic_max 12
 #set vimp_parked_max 16
 #set vimp_traffic_radius 150
-#
-# Phase 4 — Police, wanted level, armed NPCs, robberies and alarms:
-#set vimp_crime_sync "on"
-#set vimp_npc_combat_sync "on"
-#
-# Phase 5 — Player and vehicle polish:
-#set vimp_reload_sync "on"
-#set vimp_driveby_sync "on"
-#set vimp_veh_bikes "on"
-#set vimp_veh_boats "on"
-#set vimp_veh_aircraft "on"
-#set vimp_veh_damage_sync "on"
-#set vimp_ped_props_sync "on"
-#set vimp_injured_walk_sync "on"
-#set vimp_projectile_sync "on"
-#set vimp_parachute_sync "on"
 #
 # Phase 6 — Live F4 diagnostic scoreboard (logs RTT, remotes, vehicles, NPCs, traffic, objects, crime):
 #set vimp_sync_scoreboard "on"

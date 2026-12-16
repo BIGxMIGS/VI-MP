@@ -74,8 +74,19 @@ cargo test --release
 - On Linux, test the crates that build there: `cargo test --release -p vimp-proto -p vimp-server -p vimp-bot`.
 - The wire format exists twice, in `proto/` (Rust) and `client/wire.h` (C++). A change to one needs the other, and
   both have tests (`cargo test -p vimp-proto`, and `wire_test` in the client's CMake project).
-- Pull requests have no CI yet: run the tests yourself and say in the pull request what you ran. The release
-  workflow runs `cargo test` on Windows before it publishes.
+- A pull request runs `.github/workflows/test.yml`: the Linux tests above, `client/integrity_test.cpp` built with
+  g++ (the report of the game's files, which has one row per game layer), and the launcher's tests on Windows
+  (`cargo test -p vimp`, how it finds each layer). The release workflow runs `cargo test` on Windows before it
+  publishes. Nothing runs the game: say in the pull request what you tested there.
+- **A game layer (larp, VODKA, VIctory...) is tested in three places**, one row per build in each: how the launcher
+  finds it (`cli/src/runtime.rs`, `finds_each_layout` and `names_each_build`), where the client places its files
+  (`client/integrity_test.cpp`) and what the server makes of its report (`server/src/integrity.rs`, `BUILDS`). A
+  new build gets a row in each.
+- **Starting each build** is tested too: `cli/tests/ports.rs` lays out a folder as each build's, with a small
+  program in the place of its own, and runs `vimp play` against it: the build is found and named, the client goes
+  where it loads mods from, its program runs with the game and the server, and the client comes out afterwards.
+  `tools\test-ports.ps1 <folder>...` does the same with the builds installed on a PC, and closes each game as
+  soon as the client is loaded in it.
 - Launcher translations: `node tools/i18n-check.mjs` ([TRANSLATING.md](TRANSLATING.md)).
 - Network changes are measured with `tools/netbench` ([NETBENCH.md](NETBENCH.md)).
 

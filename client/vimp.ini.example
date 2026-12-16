@@ -241,12 +241,9 @@ clear_world_every=0
 ; does not set them, cars only when freeroam_cars does not. vimp.log: "world sweep:" every 60 s. [clearworld:]
 world_sweep=2
 world_sweep_radius=300
-; world_sweep_new=1 (with players_only=1 and empty_world=1): every frame, a person the game has just made is deleted
-; that same frame, wherever it is, so none is seen walking about or far off (world_sweep alone left them for up to
-; 2 s, and beyond its radius). 0 (the default, until it is tried in a game): world_sweep only. A server sets it for
-; everyone with vimp_world_sweep_new.
-; [world sweep new:]
-world_sweep_new=0
+; Always, with players_only=1 and empty_world=1: every frame, a person the game has just made is deleted that same
+; frame, wherever it is, so none is seen walking about or far off (world_sweep alone left them for up to 2 s, and
+; beyond its radius). [world sweep new:]
 ; The game's pause menu (Escape). It stops the game's scripts, ours with them: the other players stood frozen and
 ; jumped when it closed. pause_keep_running=1: the game script our pass runs in is set not to pause, so the other
 ; players keep coming; 0: we stop with the game, as before. pause_world_runs=1: while we are in a game with others,
@@ -484,9 +481,8 @@ veh_look=1
 veh_parts=1
 veh_burnout=1
 veh_lights=1
-; veh_paint=1: sync custom paint mod items (PAINT1/PAINT2; Kerosene vehcustom). veh_siren=1: send siren flag and fit police parts on copies.
+; veh_paint=1: sync custom paint mod items (PAINT1/PAINT2; Kerosene vehcustom). The siren and police parts always go.
 veh_paint=1
-veh_siren=0
 ; veh_wreck=1: a car that blows up in its driver's game blows up in yours too (a copy made of a wreck, quietly). 0: it
 ; stays whole here, as before.
 veh_wreck=1
@@ -510,24 +506,20 @@ weapon_give=1
 ; when those functions are what our dump has). 0: only the first way.
 weapon_give_internal=1
 
-; What a player carries and does with their hands (gearsync.h, ported from gecko-vimp). Off until tested in game.
-; loadout_sync=1: every weapon you carry is read from your inventory every 2 s and sent when the set changes; another
+; What a player carries and does with their hands (gearsync.h, ported from gecko-vimp). Always on:
+; every weapon you carry is read from your inventory every 2 s and sent when the set changes; another
 ; player's copy here is given the ones it lacks (one every 200 ms, none put in its hand: that stays weapon_give's).
 ; Needs weapon_give=1. body_weapons=1 (with it): the places on the body a carried weapon sits are shown on the copy,
 ; so a rifle on the back is seen; 0: given, not shown. [gear:]
-loadout_sync=0
 body_weapons=1
-; gadget_sync=1: binoculars at the eyes go as aiming (the copy raises them), a lit flashlight is lit on the copy, and
-; the fishing rod's stage is set on a copy that runs the rod's item interaction. The gadget itself is given by
+; Gadgets, always on: binoculars at the eyes go as aiming (the copy raises them), a lit flashlight is lit on the copy,
+; and the fishing rod's stage is set on a copy that runs the rod's item interaction. The gadget itself is given by
 ; weapon_give. [gear:]
-gadget_sync=0
 ; look_sync=1 (the default): on foot and not aiming, the others see your copy turn its head where your camera looks
 ; (within 100 degrees of where you face). A server turns it off for everyone with vimp_look_sync off. [look:]
 look_sync=1
-; point_sync=1: hold point_key on foot (not in chat, a menu or a vehicle, not aiming) and your character points where
-; the camera looks, with the game's own gesture; the others see their copy of you point there. point_key: none turns
-; it off. [gear:]
-point_sync=0
+; Pointing, always on: hold point_key on foot (not in chat, a menu or a vehicle, not aiming) and your character points
+; where the camera looks, with the game's own gesture; the others see their copy of you point there. [gear:]
 point_key=B
 ; ladder_sync=1 (the default): on a ladder, the others see your copy climb it (TASK_CLIMB_LADDER). A server turns it
 ; off for everyone with vimp_ladder_sync off. [ladder:]
@@ -697,47 +689,13 @@ dev=0
 ; Beside the first remote player; logs sync stats (mirror lines) — for two-player aim/movement tests.
 ;observe=1
 
-; ---- Sync plan features (Phases 0-6: all OFF by default on the server; see docs/SYNC-TEST-CHECKLIST.md) ----
-; Server-gated HELLO_* capabilities default to 1 here so enabling them in server.cfg alone works without touching
-; vimp.ini (just like npc_sync=1 and world_sync=1); set any of them to 0 here to opt out locally.
-; Client-only switches default to 0 and replicate automatically from server.cfg.
-; Phase 1: world objects (server gate: vimp_object_sync), pedestrian activities, vehicle polish.
-object_sync=1
-ped_activity_sync=0
-veh_horn=0
-veh_indicators=0
-veh_engine=0
-veh_radio=0
-veh_locks=0
-; Phase 2: NPC reactions, seamless handover (server gate: vimp_npc_handover), ambient ped dedup, NPCs in vehicles.
-npc_reactions=0
-npc_handover=1
-npc_dedup=0
-npc_in_vehicles=0
-; Phase 3: shared driven traffic and parked cars (server gates: vimp_traffic_sync, vimp_parked_sync, vimp_traffic_handover).
-traffic_sync=1
-parked_sync=1
-traffic_handover=1
+; ---- Sync plan (Phases 1-6) ----
+; Always on, each negotiated with the server in its HELLO_*: world objects, ped activities, vehicle polish, NPC
+; reactions, handover, dedup and NPCs in vehicles, shared traffic and parked cars, police and crime, reloads,
+; drive-bys, bikes, boats, aircraft, deformation, props, injured walk, projectiles and parachutes. What can be tuned:
 traffic_max=12
 parked_max=16
 traffic_radius=150
-; Phase 4: wanted level, armed/police NPCs, robberies, registers, safes and alarms (server gate: vimp_crime_sync).
-crime_sync=1
-wanted_sync=0
-npc_combat_sync=0
-robbery_sync=0
-alarm_sync=0
-; Phase 5: reload, drive-by, bikes/boats/aircraft, deformation, props, injured walk, projectiles, parachutes.
-reload_sync=0
-driveby_sync=0
-veh_bikes=0
-veh_boats=0
-veh_aircraft=0
-veh_damage_sync=0
-ped_props_sync=0
-injured_walk_sync=0
-projectile_sync=0
-parachute_sync=0
 ; Phase 6: F4 test scoreboard (logs live per-subsystem counters on key press).
 sync_scoreboard=0
 scoreboard_key=F4

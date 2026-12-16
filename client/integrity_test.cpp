@@ -36,19 +36,103 @@ int main() {
     {
         const std::string mods = normDir("C:\\Vodka\\vodka-win64\\Mods"), game = normDir("C:/Vodka/vodka-win64/"), win = normDir("C:\\WINDOWS");
         check(mods == "c:\\vodka\\vodka-win64\\mods\\" && game == "c:\\vodka\\vodka-win64\\", "folders are normalised");
-        auto place = [&](const char* p) { return placeOf(normPath(p), mods, game, win); };
+        const std::vector<std::string> layer{game};
+        auto place = [&](const char* p) { return placeOf(normPath(p), mods, layer, win); };
         check(place("C:\\Vodka\\vodka-win64\\mods\\vimp.asi") == kPlaceMods, "a module of mods");
         check(place("C:\\Vodka\\vodka-win64\\mods\\more\\x.dll") == kPlaceMods, "and of a folder in mods");
         check(place("C:\\Vodka\\vodka-win64\\xinput1_4.dll") == kPlaceGame, "the loader, beside the game's exe");
         check(place("C:\\Windows\\System32\\xinput1_4.dll") == 0, "Windows' own is not reported");
         check(place("C:\\Windows\\WinSxS\\x\\comctl32.dll") == 0, "anywhere under Windows");
         check(place("C:\\WindowsApps\\x.dll") == kPlaceOther, "a folder that only starts like Windows is not Windows");
-        check(place("C:\\Vodka\\vodka-win64\\bin\\x.dll") == kPlaceOther, "a folder under the game's is not the game's");
+        check(place("C:\\Vodka\\vodka-win64\\fsr\\x.dll") == kPlaceGame, "a folder under the layer's is the layer's");
+        check(place("C:\\Vodka\\vodka-win64-other\\x.dll") == kPlaceOther, "a folder that only starts like the layer's is not");
         check(place("D:\\cheats\\inject.dll") == kPlaceOther, "elsewhere");
-        check(placeOf("d:\\x.dll", "", "", "") == kPlaceOther, "no folders known: elsewhere");
+        check(placeOf("d:\\x.dll", "", {}, "") == kPlaceOther, "no folders known: elsewhere");
         check(program("trainer.asi") && program("a.dll") && program("x.exe") && !program("vimp.ini") && !program("vimp.log") && !program(".dll"),
               "programs by their ending");
         check(baseName("c:\\a\\b.dll") == "b.dll" && baseName("b.dll") == "b.dll", "the name without its folder");
+    }
+    {
+        // The layer's folder from its program's.
+        check(layerRoot(normDir("C:\\Larp\\bin")) == "c:\\larp\\", "larp: above bin");
+        check(layerRoot(normDir("C:\\Vodka\\vodka-win64")) == "c:\\vodka\\vodka-win64\\", "VODKA: the program's folder");
+        check(layerRoot(normDir("D:\\src\\larp\\target\\release")) == "d:\\src\\larp\\", "built from source: above target\\release");
+        check(layerRoot(normDir("D:\\src\\bogdy\\target\\amd")) == "d:\\src\\bogdy\\", "and above target\\amd");
+        check(layerRoot(normDir("D:\\games\\release")) == "d:\\games\\release\\", "a release folder without target is itself");
+        check(layerRoot(normDir("C:\\bin")) == "c:\\bin\\", "never a whole drive");
+        check(layerRoot("") == "", "nothing known stays nothing");
+    }
+    {
+        // Each build as it is on a player's PC: the files a game of VI:MP loads there, and where the report puts
+        // them. What 0.3.3 got wrong: larp and its forks load the game images they prepare as DLLs from their
+        // cache, and their own DLLs from folders under their own (bin\D3D12, fsr, dlss), which is not the folder of
+        // the program. A build is one row here; the server's side of the same builds is in server/src/integrity.rs.
+        struct Var { const char* name; const char* value; };
+        struct At { const char* path; uint8_t place; };
+        struct Build {
+            const char* name;
+            const char* exeDir;
+            const char* mods;
+            std::vector<Var> env;
+            std::vector<At> files;
+        };
+        const char* local = "C:\\Users\\ana\\AppData\\Local";
+        const std::vector<Build> builds{
+            {"larp (larpCity's release: bin\\larp.exe, started by VI:MP)", "C:\\Larp\\bin", "C:\\Larp\\mods",
+             {{"LARP_CACHE_DIR", "C:\\Larp\\cache"}, {"LOCALAPPDATA", local}},
+             {{"C:\\Larp\\bin\\larp.exe", kPlaceGame},
+              {"C:\\Larp\\bin\\msvcp140.dll", kPlaceGame},
+              {"C:\\Larp\\bin\\D3D12\\D3D12Core.dll", kPlaceGame},
+              {"C:\\Larp\\bin\\fsr\\amd_fidelityfx_upscaler_dx12.dll", kPlaceGame},
+              {"C:\\Larp\\bin\\dlss\\nvngx_dlss.dll", kPlaceGame},
+              {"C:\\Larp\\cache\\images\\larp-image-b99f876b74d4a77f.dll", kPlaceGame},
+              {"C:\\Larp\\mods\\ViceHook.dll", kPlaceMods},
+              {"C:\\Larp\\mods\\vimp.asi", kPlaceMods},
+              {"C:\\Larp\\mods\\americasm.asi", kPlaceMods},
+              {"C:\\Windows\\System32\\xinput1_4.dll", 0},
+              {"C:\\Program Files\\Overlay\\overlay64.dll", kPlaceOther},
+              {"D:\\cheats\\inject.dll", kPlaceOther}}},
+            {"larp with its cache where larp keeps it by default", "D:\\Games\\larp\\bin", "D:\\Games\\larp\\mods",
+             {{"LOCALAPPDATA", local}},
+             {{"D:\\Games\\larp\\bin\\larp.exe", kPlaceGame},
+              {"C:\\Users\\ana\\AppData\\Local\\larp\\cache\\images\\larp-image-b99f876b74d4a77f.dll", kPlaceGame},
+              {"C:\\Users\\ana\\AppData\\Local\\larp\\mods\\x.dll", kPlaceOther},
+              {"C:\\Users\\ana\\AppData\\Local\\Temp\\inject.dll", kPlaceOther},
+              {"D:\\Games\\larp\\mods\\vimp.asi", kPlaceMods}}},
+            {"VODKA (vodka.exe alone in its folder, the cache of its launcher)", "C:\\Vodka\\vodka-win64", "C:\\Vodka\\vodka-win64\\mods",
+             {{"LARP_CACHE_DIR", "C:\\Users\\ana\\AppData\\Roaming\\app.skuza.vodka\\cache"}, {"LOCALAPPDATA", local}},
+             {{"C:\\Vodka\\vodka-win64\\vodka.exe", kPlaceGame},
+              {"C:\\Vodka\\vodka-win64\\SDL3.dll", kPlaceGame},
+              {"C:\\Vodka\\vodka-win64\\mfg\\x.dll", kPlaceGame},
+              {"C:\\Vodka\\vodka-win64\\streamline\\sl.interposer.dll", kPlaceGame},
+              {"C:\\Users\\ana\\AppData\\Roaming\\app.skuza.vodka\\cache\\images\\larp-image-b99f876b74d4a77f.dll", kPlaceGame},
+              {"C:\\Users\\ana\\AppData\\Roaming\\app.skuza.vodka\\x.dll", kPlaceOther},
+              {"C:\\Vodka\\vodka-win64\\mods\\vimp.asi", kPlaceMods},
+              {"C:\\Vodka\\vodka-win64\\mods\\ViceHook.dll", kPlaceMods}}},
+            {"VIctory (the loader beside victory.exe, its cache under LOCALAPPDATA)", "C:\\VIctory", "C:\\VIctory\\mods",
+             {{"VICTORY_CACHE_DIR", "C:\\Users\\ana\\AppData\\Local\\victory\\cache"}, {"LOCALAPPDATA", local}},
+             {{"C:\\VIctory\\victory.exe", kPlaceGame},
+              {"C:\\VIctory\\xinput1_4.dll", kPlaceGame},
+              {"C:\\Users\\ana\\AppData\\Local\\victory\\cache\\images\\victory-image-b99f876b74d4a77f.dll", kPlaceGame},
+              {"C:\\VIctory\\mods\\vimp.asi", kPlaceMods}}},
+        };
+        const std::string win = normDir("C:\\Windows");
+        for (const Build& b : builds) {
+            auto env = [&](const char* var) {
+                for (const Var& v : b.env)
+                    if (std::strcmp(v.name, var) == 0) return std::string(v.value);
+                return std::string();
+            };
+            const std::vector<std::string> layer = layerDirs(b.exeDir, env);
+            for (const At& f : b.files) {
+                uint8_t got = placeOf(normPath(f.path), normDir(b.mods), layer, win);
+                if (got != f.place) std::printf("     %s: place %d, expected %d\n", f.path, got, f.place);
+                check(got == f.place, (std::string(b.name) + ": " + baseName(f.path)).c_str());
+            }
+        }
+        // A cache variable that names a drive, or nothing, gives nothing away.
+        auto drive = [](const char* var) { return std::string(std::strcmp(var, "LARP_CACHE_DIR") == 0 ? "D:\\" : ""); };
+        check(layerDirs("C:\\Larp\\bin", drive) == std::vector<std::string>{"c:\\larp\\"}, "a drive is not a cache");
     }
     {
         File a;

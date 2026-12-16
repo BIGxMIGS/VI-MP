@@ -82,7 +82,7 @@ pub const LOG_CHUNK: usize = 1024;
 pub const KIND_HELLO_NPCS: u8 = 27;
 /// HELLO_NPCS answer flag (its second byte):
 /// bit 0: hits on shared people go to their owner (vimp_npc_damage on).
-/// bit 1: server hands over NPCs when owner leaves or releases them (vimp_npc_handover on, S10).
+/// bit 1: server hands over NPCs when owner leaves or releases them (S10; always set by newer servers).
 pub const NPCS_DAMAGE: u8 = 1;
 pub const NPCS_HANDOVER: u8 = 1 << 1;
 /// Client to server: our shot, blow or car took that much health from the copy of a shared person here. Body as
@@ -156,7 +156,7 @@ pub fn read_hello_net(b: &[u8]) -> Option<(u8, u32)> {
     Some((flags, token))
 }
 
-/// S4: Broken / looted world objects persisted for late joiners (`vimp_object_sync`).
+/// S4: Broken / looted world objects persisted for late joiners.
 pub const KIND_HELLO_OBJECTS: u8 = 42;
 pub const KIND_OBJ_STATE: u8 = 43;
 /// S10: Client -> server: release an owned NPC so the server can hand it over to a nearby player instead of deleting it.
@@ -209,16 +209,27 @@ pub const KIND_HELLO_GLOBAL_BLIPS: u8 = 52;
 /// puts out a game with another revision; an older server ignores it.
 pub const KIND_HELLO_STREAM: u8 = 55;
 
-/// Client to server, after WELCOME (empty): "I can say which program files my game has loaded". The server answers
-/// the same; only then does the client send KIND_INTEGRITY, at once and again whenever the list changes. A server
-/// that never answers is sent nothing (docs/PROTOCOL.md, "Game files").
+/// Client to server, after WELCOME: "I can say which program files my game has loaded". The server answers the same
+/// (empty); only then does the client send KIND_INTEGRITY, at once and again whenever the list changes. A server
+/// that never answers is sent nothing (docs/PROTOCOL.md, "Game files"). The client's body: nothing (0.3.3), or
+/// `u8 caps` (`INTEGRITY_*`), what its report knows; bytes after it are for later versions.
 pub const KIND_HELLO_INTEGRITY: u8 = 53;
+/// In a client's KIND_HELLO_INTEGRITY: its PLACE_GAME is every folder of the game layer (the layer's folder with
+/// all under it, and its cache, where larp and its forks keep the game images they load as DLLs), so what it
+/// reports as PLACE_OTHER really comes from elsewhere. A client that does not say so (0.3.3) only knew the folder
+/// of the layer's program, and reports the layer's other files as PLACE_OTHER.
+pub const INTEGRITY_LAYER: u8 = 1 << 0;
+
+/// What a client's KIND_HELLO_INTEGRITY says its report knows (`INTEGRITY_*`); 0 for an empty one.
+pub fn read_hello_integrity(body: &[u8]) -> u8 {
+    body.first().copied().unwrap_or(0)
+}
 /// Client to server, after the server's KIND_HELLO_INTEGRITY: the files of the game process (see `integrity`).
 pub const KIND_INTEGRITY: u8 = 54;
 
 /// Where a file of a KIND_INTEGRITY report is.
 pub const PLACE_MODS: u8 = 1; // the mods folder (where vimp.asi is), loaded or not
-pub const PLACE_GAME: u8 = 2; // loaded, from the folder of the game's exe (the layer's own files, the loader)
+pub const PLACE_GAME: u8 = 2; // loaded, from the game layer's own folders (INTEGRITY_LAYER; 0.3.3: only the folder of its exe)
 pub const PLACE_OTHER: u8 = 3; // loaded, from anywhere else but Windows' own folder
 /// Flags of a file of a KIND_INTEGRITY report.
 pub const FILE_SIGNED: u8 = 1 << 0; // Windows says its Authenticode signature is valid
@@ -1022,6 +1033,8 @@ mod tests {
         assert_eq!(read_integrity(&place), None, "no such place");
         assert_eq!(read_integrity(&[2, 0, 0]), None, "another format");
         assert_eq!(read_integrity(&integrity(&[])), Some(vec![]));
+        assert_eq!(read_hello_integrity(&[]), 0, "0.3.3 says nothing");
+        assert_eq!(read_hello_integrity(&[INTEGRITY_LAYER, 0xFF]) & INTEGRITY_LAYER, INTEGRITY_LAYER, "later bytes are not read");
         let upper = vec![IntegrityFile { place: PLACE_MODS, flags: 0, sha256: [0; 32], name: "Trainer.ASI".into() }];
         assert_eq!(read_integrity(&integrity(&upper)).unwrap()[0].name, "trainer.asi");
     }

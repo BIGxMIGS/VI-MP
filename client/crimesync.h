@@ -39,22 +39,15 @@ inline void reset() {
     g.alarmSent.clear();
 }
 
-inline bool wantedOn() {
-    int ov = parseConvarBool(scripts::serverConvar("vimp_wanted_sync"));
-    return ov >= 0 ? ov != 0 : (g.active || g_cfg.wantedSync);
-}
-inline bool robberyOn() {
-    int ov = parseConvarBool(scripts::serverConvar("vimp_robbery_sync"));
-    return ov >= 0 ? ov != 0 : (g.active || g_cfg.robberySync);
-}
-inline bool alarmOn() {
-    int ov = parseConvarBool(scripts::serverConvar("vimp_alarm_sync"));
-    return ov >= 0 ? ov != 0 : (g.active || g_cfg.alarmSync);
-}
+// Wanted level, robberies and alarms are always on once the server answered HELLO_CRIME (an older server never
+// does, and then nothing is sent).
+inline bool wantedOn() { return g.active; }
+inline bool robberyOn() { return g.active; }
+inline bool alarmOn() { return g.active; }
 
 inline void hello() {
     reset();
-    if (g_cfg.crimeSync || g_cfg.wantedSync || g_cfg.robberySync || g_cfg.alarmSync) sendBlob(KIND_HELLO_CRIME, {});
+    sendBlob(KIND_HELLO_CRIME, {});
 }
 
 inline bool guardedGetWanted(Ped me, int& score) {

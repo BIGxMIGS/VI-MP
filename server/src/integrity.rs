@@ -7,16 +7,28 @@
 //! server.cfg), and refuses anything else in mods and any unsigned module loaded from elsewhere, unless server.cfg
 //! allows it (`vimp_allowed_files`). `vimp_blocked_files` refuses a file wherever it is.
 //!
+//! "Elsewhere" is outside the game layer's own folders, and only a client that says INTEGRITY_LAYER can tell: larp
+//! and its forks load the game images they prepare as unsigned DLLs from their cache, and their own DLLs from
+//! folders under their own. The client of 0.3.3 called all of that "elsewhere", so its unsigned modules from
+//! elsewhere are logged and not refused (0.3.3 put every player of every layer out for them).
+//!
 //! What this is not: proof. The report is made by the client, and a client changed on purpose can send the report
 //! of a clean game. It stops the common case (a trainer .asi dropped in mods, a patched vimp.asi, an injected DLL
 //! with an unchanged client) and nothing more; what players may do is still decided by the server's own checks
 //! (docs/SECURITY.md, "Modified clients").
+//!
+//! For now the server only writes what it would refuse to its log and puts nobody out (`PUTS_OUT`).
 //!
 //! This file has no clock and no network of its own but `fetch`, which `vimp-server` runs on a thread.
 
 use std::collections::HashMap;
 
 use vimp_proto::blob::{IntegrityFile, FILE_LOADED, FILE_SIGNED, FILE_UNREAD, PLACE_GAME, PLACE_MODS, PLACE_OTHER};
+
+/// Whether a player whose game is not taken is put out. Not for now: the check of 0.3.3 put out players whose game
+/// was clean (a layer's own files, another multiplayer's client beside ours), so until the game of every build is
+/// known to pass, the server only writes to its log what it would refuse (`integrity: ... would be refused`).
+pub const PUTS_OUT: bool = false;
 
 /// The client's own files, by the name they have in the game (lower case).
 pub const CLIENT_FILES: [&str; 3] = ["vimp.asi", "vicehook.dll", "xinput1_4.dll"];
@@ -245,10 +257,12 @@ fn short_hash(f: &IntegrityFile) -> String {
     }
 }
 
-/// Judges a report of a client that says it is `version`.
-pub fn judge(files: &[IntegrityFile], version: &str, official: &Official, lists: &Lists) -> Verdict {
+/// Judges a report of a client that says it is `version`. `layer`: the client said INTEGRITY_LAYER, so its
+/// PLACE_OTHER is really outside the game layer's folders; without it an unsigned module from there is only noted.
+pub fn judge(files: &[IntegrityFile], version: &str, official: &Official, lists: &Lists, layer: bool) -> Verdict {
     let mut v = Verdict::default();
     let (mut own, mut game, mut signed, mut allowed) = (0, 0, 0, 0);
+    let mut unplaced: Vec<String> = Vec::new();
     let mut has_client = false;
     for f in files {
         if lists.blocked.iter().any(|r| r.fits(f)) {
@@ -284,6 +298,7 @@ pub fn judge(files: &[IntegrityFile], version: &str, official: &Official, lists:
             PLACE_MODS => v.problems.push(format!("mods\\{} ({}) is not part of VI:MP", f.name, short_hash(f))),
             PLACE_GAME => game += 1,
             _ if f.flags & FILE_SIGNED != 0 => signed += 1,
+            _ if !layer => unplaced.push(format!("{} ({})", f.name, short_hash(f))),
             _ => v.problems.push(format!("{} ({}), loaded from outside the game's folder, is not signed", f.name, short_hash(f))),
         }
     }
@@ -292,6 +307,15 @@ pub fn judge(files: &[IntegrityFile], version: &str, official: &Official, lists:
     }
     if let Official::Unknown(why) = official {
         v.notes.push(format!("the files of VI:MP {version} could not be looked up ({why}): the client's own files went unchecked"));
+    }
+    if !unplaced.is_empty() {
+        const SHOWN: usize = 12;
+        let more = if unplaced.len() > SHOWN { format!(" and {} more", unplaced.len() - SHOWN) } else { String::new() };
+        v.notes.push(format!(
+            "{} unsigned module(s) from outside the folder of the game's exe, not judged (this client cannot tell the layer's own folders from elsewhere; one newer than 0.3.3 can): {}{more}",
+            unplaced.len(),
+            unplaced.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ")
+        ));
     }
     v.notes.push(format!(
         "{own} client file(s), {game} of the game's folder, {signed} signed from elsewhere, {allowed} allowed by server.cfg"
@@ -355,7 +379,7 @@ mod tests {
 
     #[test]
     fn a_clean_game_is_taken() {
-        let v = judge(&clean(), "1.0.0", &release(), &Lists::default());
+        let v = judge(&clean(), "1.0.0", &release(), &Lists::default(), true);
         assert!(v.ok(), "{:?}", v.problems);
     }
 
@@ -363,14 +387,14 @@ mod tests {
     fn a_changed_client_a_trainer_and_an_injected_dll_are_refused() {
         let mut f = clean();
         f[0].sha256 = [99; 32];
-        let v = judge(&f, "1.0.0", &release(), &Lists::default());
+        let v = judge(&f, "1.0.0", &release(), &Lists::default(), true);
         assert_eq!(v.problems.len(), 1);
         assert!(v.problems[0].starts_with("vimp.asi (636363636363) is not the file of VI:MP 1.0.0"), "{:?}", v.problems);
 
         let mut f = clean();
         f.push(file(PLACE_MODS, 0, 50, "trainer.asi"));
         f.push(file(PLACE_OTHER, FILE_LOADED, 51, "inject.dll"));
-        let v = judge(&f, "1.0.0", &release(), &Lists::default());
+        let v = judge(&f, "1.0.0", &release(), &Lists::default(), true);
         assert_eq!(v.problems.len(), 2, "{:?}", v.problems);
         assert!(v.problems[0].contains("mods\\trainer.asi") && v.problems[1].contains("inject.dll"));
 
@@ -378,11 +402,123 @@ mod tests {
         let mut f = clean();
         f[1].flags |= FILE_UNREAD;
         f[1].sha256 = [0; 32];
-        assert!(!judge(&f, "1.0.0", &release(), &Lists::default()).ok());
+        assert!(!judge(&f, "1.0.0", &release(), &Lists::default(), true).ok());
 
         // No vimp.asi in the report: not a report of our client.
         let f: Vec<_> = clean().into_iter().skip(1).collect();
-        assert!(!judge(&f, "1.0.0", &release(), &Lists::default()).ok());
+        assert!(!judge(&f, "1.0.0", &release(), &Lists::default(), true).ok());
+    }
+
+    /// One game layer as it is on a player's PC: the modules a game of VI:MP loads there besides the client's own
+    /// three files, by where they are. `0.3.3`: how the client of 0.3.3 placed them (it only knew the folder of
+    /// the layer's program); `now`: how a client that says INTEGRITY_LAYER does (client/integrity_test.cpp has the
+    /// same builds, by their paths). A new build is one row.
+    struct Build {
+        name: &'static str,
+        /// Whether ViceHook's loader (xinput1_4.dll) is beside the program.
+        loader: bool,
+        /// name, signed, its place in 0.3.3's report, its place now.
+        modules: &'static [(&'static str, bool, u8, u8)],
+    }
+
+    const IMAGE: &str = "larp-image-b99f876b74d4a77f.dll";
+    const BUILDS: &[Build] = &[
+        // larpCity's release: bin\larp.exe, DLLs in folders under bin\, the cache beside bin\.
+        Build {
+            name: "larp",
+            loader: false,
+            modules: &[
+                ("larp.exe", false, PLACE_GAME, PLACE_GAME),
+                ("msvcp140.dll", true, PLACE_GAME, PLACE_GAME),
+                ("d3d12core.dll", true, PLACE_OTHER, PLACE_GAME),
+                ("amd_fidelityfx_upscaler_dx12.dll", false, PLACE_OTHER, PLACE_GAME),
+                ("nvngx_dlss.dll", true, PLACE_OTHER, PLACE_GAME),
+                (IMAGE, false, PLACE_OTHER, PLACE_GAME),
+                ("larp-image-2d3fbea0ca5034e7.dll", false, PLACE_OTHER, PLACE_GAME),
+            ],
+        },
+        // skuza's fork: vodka.exe alone in its folder, the cache where its launcher keeps it (%APPDATA%).
+        Build {
+            name: "VODKA",
+            loader: false,
+            modules: &[
+                ("vodka.exe", false, PLACE_GAME, PLACE_GAME),
+                ("sdl3.dll", false, PLACE_GAME, PLACE_GAME),
+                ("sl.interposer.dll", true, PLACE_OTHER, PLACE_GAME),
+                ("rtxmfg.dll", false, PLACE_OTHER, PLACE_GAME),
+                (IMAGE, false, PLACE_OTHER, PLACE_GAME),
+            ],
+        },
+        // An older larp without its own mods loader: ViceHook's loader beside larp.exe, the cache in %LOCALAPPDATA%.
+        Build {
+            name: "larp with ViceHook's loader",
+            loader: true,
+            modules: &[("larp.exe", false, PLACE_GAME, PLACE_GAME), (IMAGE, false, PLACE_OTHER, PLACE_GAME)],
+        },
+        // VIctory and its forks: the loader beside victory.exe, images in %LOCALAPPDATA%\victory.
+        Build {
+            name: "VIctory",
+            loader: true,
+            modules: &[("victory.exe", false, PLACE_GAME, PLACE_GAME), ("victory-image-b99f876b74d4a77f.dll", false, PLACE_OTHER, PLACE_GAME)],
+        },
+    ];
+
+    /// The report of a clean game of `b`: `now` false as 0.3.3 sends it. What every player has loaded from outside
+    /// the layer is there too: a signed overlay.
+    fn report(b: &Build, now: bool) -> Vec<IntegrityFile> {
+        let mut f = vec![file(PLACE_MODS, FILE_LOADED, 1, "vimp.asi"), file(PLACE_MODS, FILE_LOADED, 2, "vicehook.dll")];
+        if b.loader {
+            f.push(file(PLACE_GAME, FILE_LOADED, 3, "xinput1_4.dll"));
+        }
+        for (i, &(name, signed, old, new)) in b.modules.iter().enumerate() {
+            let flags = FILE_LOADED | if signed { FILE_SIGNED } else { 0 };
+            f.push(file(if now { new } else { old }, flags, 100 + i as u8, name));
+        }
+        f.push(file(PLACE_OTHER, FILE_LOADED | FILE_SIGNED, 41, "discordhook64.dll"));
+        f
+    }
+
+    #[test]
+    fn a_clean_game_of_every_build_is_taken() {
+        for b in BUILDS {
+            // The client of 0.3.3, which is installed and cannot say INTEGRITY_LAYER: what 0.3.3's server refused.
+            let v = judge(&report(b, false), "1.0.0", &release(), &Lists::default(), false);
+            assert!(v.ok(), "{} with the client of 0.3.3: {:?}", b.name, v.problems);
+            let unsigned_elsewhere = b.modules.iter().filter(|m| !m.1 && m.2 == PLACE_OTHER).count();
+            assert_eq!(v.notes.iter().any(|n| n.contains("not judged")), unsigned_elsewhere > 0, "{}: said in the log: {:?}", b.name, v.notes);
+            // A client that knows the layer's folders.
+            let v = judge(&report(b, true), "1.0.0", &release(), &Lists::default(), true);
+            assert!(v.ok(), "{}: {:?}", b.name, v.problems);
+            assert!(!v.notes.iter().any(|n| n.contains("not judged")), "{}: {:?}", b.name, v.notes);
+        }
+    }
+
+    #[test]
+    fn every_build_is_still_checked() {
+        for b in BUILDS {
+            for now in [false, true] {
+                // Another mod left in mods (AmericasM's americasm.asi in a larp folder), a changed client.
+                let mut f = report(b, now);
+                f.push(file(PLACE_MODS, FILE_LOADED, 50, "americasm.asi"));
+                f[0].sha256 = [99; 32];
+                let v = judge(&f, "1.0.0", &release(), &Lists::default(), now);
+                assert_eq!(v.problems.len(), 2, "{} (now {now}): {:?}", b.name, v.problems);
+                assert!(v.problems.iter().any(|p| p.contains("mods\\americasm.asi")) && v.problems.iter().any(|p| p.starts_with("vimp.asi")));
+            }
+            // An unsigned DLL from outside the layer: refused when the client can tell it is outside.
+            let mut f = report(b, true);
+            f.push(file(PLACE_OTHER, FILE_LOADED, 51, "inject.dll"));
+            let v = judge(&f, "1.0.0", &release(), &Lists::default(), true);
+            assert_eq!(v.problems.len(), 1, "{}: {:?}", b.name, v.problems);
+            assert!(v.problems[0].contains("inject.dll"));
+            // The client of 0.3.3 cannot: noted, and still refused when server.cfg blocks it by name.
+            let mut f = report(b, false);
+            f.push(file(PLACE_OTHER, FILE_LOADED, 51, "inject.dll"));
+            let v = judge(&f, "1.0.0", &release(), &Lists::default(), false);
+            assert!(v.ok() && v.notes.iter().any(|n| n.contains("inject.dll")), "{}: {:?} {:?}", b.name, v.problems, v.notes);
+            let (blocked, _) = parse_rules("inject.dll");
+            assert!(!judge(&f, "1.0.0", &release(), &Lists { allowed: Vec::new(), blocked }, false).ok());
+        }
     }
 
     #[test]
@@ -393,24 +529,24 @@ mod tests {
         let (allowed, bad) = parse_rules(&format!("MyMenu.asi, {} ..\\x.dll", hex(&[99; 32])));
         assert_eq!(bad, vec!["..\\x.dll".to_string()]);
         let lists = Lists { allowed, blocked: Vec::new() };
-        assert!(judge(&f, "1.0.0", &release(), &lists).ok());
+        assert!(judge(&f, "1.0.0", &release(), &lists, true).ok());
 
         // Blocked wins over allowed, and reaches the game's folder too.
         let (blocked, _) = parse_rules(&format!("vodka.exe {}", hex(&[50; 32])));
-        let v = judge(&f, "1.0.0", &release(), &Lists { allowed: lists.allowed.clone(), blocked });
+        let v = judge(&f, "1.0.0", &release(), &Lists { allowed: lists.allowed.clone(), blocked }, true);
         assert_eq!(v.problems.len(), 2, "{:?}", v.problems);
     }
 
     #[test]
     fn an_unpublished_version_is_refused_and_an_unreachable_one_is_not() {
-        let v = judge(&clean(), "9.9.9", &Official::NotARelease, &Lists::default());
+        let v = judge(&clean(), "9.9.9", &Official::NotARelease, &Lists::default(), true);
         assert_eq!(v.problems.len(), 3, "its three client files: {:?}", v.problems);
         let (allowed, _) = parse_rules("vimp.asi vicehook.dll xinput1_4.dll");
-        assert!(judge(&clean(), "9.9.9", &Official::NotARelease, &Lists { allowed, blocked: Vec::new() }).ok(), "a build of one's own, allowed by name");
+        assert!(judge(&clean(), "9.9.9", &Official::NotARelease, &Lists { allowed, blocked: Vec::new() }, true).ok(), "a build of one's own, allowed by name");
 
         let mut f = clean();
         f.push(file(PLACE_MODS, 0, 50, "trainer.asi"));
-        let v = judge(&f, "1.0.0", &Official::Unknown("no network".into()), &Lists::default());
+        let v = judge(&f, "1.0.0", &Official::Unknown("no network".into()), &Lists::default(), true);
         assert_eq!(v.problems.len(), 1, "the rest is still checked: {:?}", v.problems);
         assert!(v.notes[0].contains("could not be looked up"));
     }

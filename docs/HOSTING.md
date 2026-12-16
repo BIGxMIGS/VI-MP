@@ -196,9 +196,14 @@ who changed PC: see [SERVER-KEYS.md](SERVER-KEYS.md).
 `rateLimiter_netEventFlood_*`, `rateLimiter_netEventSize_*`). Raise them only if one of your resources really sends
 that much: see [SERVER-API.md](SERVER-API.md#networking-transport-rate-limits--logging).
 
-**Modified games.** The server checks the program files of every player's game: VI:MP's own files must be the
+**Modified games.** For now the server puts nobody out for their game files: it writes to its log what it would
+refuse (`integrity: <player> would be refused: ...`) and the player stays. The check of 0.3.3 put out players
+whose game was clean, so it only watches until every game build is known to pass. What follows is what it checks
+and what the lists do to that log line.
+
+The server checks the program files of every player's game: VI:MP's own files must be the
 ones of the release the player has, no other `.asi`, `.dll` or `.exe` may be in the game's mods folder, and no
-unsigned DLL may be loaded into the game from outside its folder. A player who fails is put out with a text that
+unsigned DLL may be loaded into the game from outside the folders of its game layer (larp, VODKA...). A player who fails is put out with a text that
 names the files, and the server's log has an `integrity:` line for every player. There is nothing to turn on. Two
 lists tune it:
 
@@ -214,6 +219,11 @@ release), allow its three files: `set vimp_allowed_files "vimp.asi ViceHook.dll 
 hashes. The server asks GitHub once for each release's `SHA256SUMS.txt`; a server without a way out can have
 that file as `client-hashes/<version>.txt` beside server.cfg. Players on the server's own machine are never put
 out (the log says what would have been refused).
+
+The client of 0.3.3 cannot tell its layer's own DLLs (larp and VODKA load the game itself as DLLs from their cache)
+from one loaded from elsewhere, so the server only writes that client's unsigned DLLs to the log (`not judged`)
+instead of putting the player out, as the server of 0.3.3 did. That client only gets in when
+`vimp_min_client_version` was lowered.
 
 Keep `vimp_min_client_version` at its default (`server`): a game older than this check cannot report its files and
 is let in without it, so a server that lowers the minimum lets players skip the check by joining with an old
