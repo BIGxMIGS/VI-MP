@@ -164,6 +164,8 @@
   "game.stand_heading_deg.hint": "Uma cópia parada só é girada se estiver a mais destes graus fora, não por cada pequena diferença.",
   "game.jump_turn_pause_ms": "Pausa de giro após um pulo",
   "game.jump_turn_pause_ms.hint": "Uma cópia parada não é girada por este tempo depois que outro jogador pula, para o pulo acontecer.",
+  "game.order_budget": "Ordens por quadro",
+  "game.order_budget.hint": "No máximo estas ordens de andar e parar por quadro entre todas as cópias; as demais esperam o próximo quadro. 0: sem limite.",
   "opt.auto.dev": "Auto (ligado no modo desenvolvedor)",
   "opt.auto.debug": "Auto (2 por segundo com o painel de depuração)",
   "opt.auto.vista": "Auto (ligado com o teste de câmera de cima)",

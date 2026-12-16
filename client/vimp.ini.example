@@ -362,6 +362,10 @@ ped_guard=1
 ; or getting up (as sixm's ped_task_gate does); its orders are worked out again once it can take them. A fall is let
 ; through while a jump plays. Far off its pose it is still put there. 0: orders as before.
 task_gate=1
+; order_budget=16 (also in the launcher, under Advanced): at most this many walk and stand orders a frame across all
+; the copies; the rest wait for the next frame (as sixm does), so a crowd that all turns at once does not give a hundred
+; task calls in one frame. 0: no limit.
+order_budget=16
 ; enter_anim=1: a remote player getting into a car near you walks in with the animation (TASK_ENTER_VEHICLE),
 ; and gets out with it (TASK_LEAVE_VEHICLE with leave_flags, 1 or 0); 0: put in and out at once. [enter anim:] [leave anim:]
 enter_anim=1

@@ -164,6 +164,8 @@
   "game.stand_heading_deg.hint": "Une copie à l'arrêt n'est tournée que si elle s'écarte de plus de ces degrés, pas pour chaque petite différence.",
   "game.jump_turn_pause_ms": "Pause de rotation après un saut",
   "game.jump_turn_pause_ms.hint": "Une copie à l'arrêt n'est pas tournée pendant ce temps après le saut d'un autre joueur, pour que son saut se joue.",
+  "game.order_budget": "Ordres par image",
+  "game.order_budget.hint": "Au plus ce nombre d'ordres de marche et d'arrêt par image pour toutes les copies ; les autres attendent l'image suivante. 0 : sans limite.",
   "opt.auto.dev": "Auto (activé en mode développeur)",
   "opt.auto.debug": "Auto (2 par seconde avec le panneau de débogage)",
   "opt.auto.vista": "Auto (activé avec le test de caméra du dessus)",

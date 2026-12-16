@@ -164,6 +164,8 @@
   "game.stand_heading_deg.hint": "A standing copy is turned only when it is more than this many degrees off, not for every small difference.",
   "game.jump_turn_pause_ms": "Pause turning after a jump",
   "game.jump_turn_pause_ms.hint": "A standing copy is not turned for this long after another player jumps, so its jump can play.",
+  "game.order_budget": "Orders per frame",
+  "game.order_budget.hint": "At most this many walk and stand orders a frame across all copies; the rest wait for the next frame. 0: no limit.",
   "opt.auto.dev": "Auto (on in developer mode)",
   "opt.auto.debug": "Auto (2 per second with the debug panel)",
   "opt.auto.vista": "Auto (on with the top camera test)",

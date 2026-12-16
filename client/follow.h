@@ -405,6 +405,27 @@ inline bool headingGate(float diffRad, float minDeg, bool& turning) {
     return turning;
 }
 
+// order_budget: at most this many walk/stand orders a frame across all copies; the rest wait for the next frame (sixm,
+// mods/sixm/src/walk.rs, "orders per frame", GPL-3.0-or-later: 16). cap <= 0: no limit.
+struct OrderBudget {
+    int left = 0;
+    bool unlimited = true;
+    uint32_t deferred = 0;  // orders put off, for the log
+    void reset(int cap) {
+        unlimited = cap <= 0;
+        left = cap;
+    }
+    bool take() {
+        if (unlimited) return true;
+        if (left <= 0) {
+            ++deferred;
+            return false;
+        }
+        --left;
+        return true;
+    }
+};
+
 inline const char* name(Mode m) { return m == TASK ? "task" : (m == BLEND ? "blend" : (m == LEAD ? "lead" : "set")); }
 
 }  // namespace follow

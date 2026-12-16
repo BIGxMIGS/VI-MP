@@ -584,6 +584,19 @@ int main(int argc, char** argv) {
         std::printf("  %s heading gate: dead band, hysteresis, wrap\n", fine ? "ok  " : "FAIL");
         ok = ok && fine;
     }
+    {
+        follow::OrderBudget b;
+        b.reset(3);
+        int got = 0;
+        for (int i = 0; i < 5; ++i) got += b.take();
+        bool fine = got == 3 && b.deferred == 2;
+        b.reset(3);
+        fine = fine && b.take();  // a new frame, a new budget
+        b.reset(0);
+        for (int i = 0; i < 100; ++i) fine = fine && b.take();
+        std::printf("  %s order budget: capped per frame, reset each frame, 0 is unlimited\n", fine ? "ok  " : "FAIL");
+        ok = ok && fine;
+    }
     std::printf("follow_test: %s\n", ok ? "all ok (blend and lead follow closer than task)" : "FAILED");
     return ok ? 0 : 1;
 }

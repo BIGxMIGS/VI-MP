@@ -240,6 +240,7 @@ struct Settings {
     bool promptDebug = false;                // prompt_debug=1: the game prompts' state and labels in vimp.log
     int debugKey = VK_F11;                   // debug_key=F11 shows and hides them (larp has F5-F10; ViceHook F4)
     // Animation sync (animsync.h, anim.h).
+    int orderBudget = 16;                    // order_budget: walk and stand orders a frame across all copies (0: no limit)
     bool taskGate = true;                    // task_gate=0: a dead, ragdolling, falling or getting-up copy is given orders as before
     bool pedGuard = true;                    // ped_guard=0: orders to remote peds without checking they can take them
     bool enterAnim = true;                   // enter_anim=0: remote players are put in and out of vehicles at once
@@ -994,6 +995,7 @@ void loadSettings() {
     }
     g_cfg.pedGuard = iniString("ped_guard", "1") != "0";
     g_cfg.taskGate = iniString("task_gate", "1") != "0";
+    g_cfg.orderBudget = std::max(0, std::min(256, std::atoi(iniString("order_budget", "16").c_str())));
     g_cfg.enterAnim = iniString("enter_anim", "1") != "0";
     g_cfg.enterNoJack = iniString("enter_no_jack", "1") != "0";
     g_cfg.enterLockDoor = iniString("enter_lock_door", "1") != "0";
@@ -5054,6 +5056,8 @@ int taskGateAsk(Ped ped, taskgate::Cond c) {
     }
 }
 
+follow::OrderBudget g_orderBudget;  // order_budget: reset every frame before the copies are driven
+
 void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (rm.kind == ENTITY_VEHICLE) {
         carControlsRemote(id, rm, now);
@@ -5465,7 +5469,19 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     float ownSpeed = g_cfg.trimMaxM > 0 ? ENTITY::GET_ENTITY_SPEED(rm.ped) : 0.0f;
     float ownHead = ownSpeed > 0 ? ENTITY::GET_ENTITY_HEADING(rm.ped) * 0.01745329252f : 0.0f;
     float curA[3] = {cur.x, cur.y, cur.z}, curV[3] = {-std::sin(ownHead) * ownSpeed, std::cos(ownHead) * ownSpeed, zVel};
+    const follow::State followBefore = rm.follow;
     follow::Step o = follow::step(g_cfg.move, fk, rm.follow, tg, curA, curV, now);
+    // order_budget: over the frame's budget (it counts walk and stand orders of all copies), this one waits for the next
+    // frame: the follow state is as it was and the order is worked out again then. Not when it comes with a placing.
+    if ((o.task || o.stand) && !o.place && !g_orderBudget.take()) {
+        rm.follow = followBefore;
+        o.task = false;
+        o.stand = false;
+        static uint32_t logged = 0;
+        if (++logged <= 4 || (logged & (logged - 1)) == 0)
+            logf("order budget: %d orders a frame used up: player %u (%s) waits for the next frame (%u deferred so far)", g_cfg.orderBudget, id,
+                 rm.name.c_str(), g_orderBudget.deferred);
+    }
     {
         Remote::MoveStats& ms = rm.diagMove;
         if (ms.heldBase < 0) ms.heldBase = rm.follow.skipped, ms.slowBase = rm.follow.slowRetasks;
@@ -8729,6 +8745,7 @@ void tickBody() {
     spawnOrphans();
     if (me.valid()) {
         bool spawnedOne = false;
+        g_orderBudget.reset(g_cfg.orderBudget);
         for (auto& [id, rm] : g_remotes) {
             delayStep(rm, now);
             if (rm.stale) continue;  // its news first
