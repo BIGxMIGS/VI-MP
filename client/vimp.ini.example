@@ -124,6 +124,13 @@ stop_slide=0
 ; vimp_stand_turn_dps.
 stand_turn=1
 stand_turn_dps=540
+; stand_heading_deg=6 (0, default: off; a test, also in the launcher's settings, under Advanced): a standing copy (the stand
+; order, aim_face, stand_turn) is turned only when more than this many degrees off its target, and then until within 1,
+; not for every small difference (a heading set every frame also kept TASK_JUMP from taking).
+stand_heading_deg=0
+; jump_turn_pause_ms=300 (also in the launcher, under Advanced): no turning of a standing copy this long after its jump
+; began (aim_face, stand, stand_turn), so the heading set does not cut the standing jump short. 0: as before.
+jump_turn_pause_ms=300
 ; stand_hold=task (default): a copy whose player stopped, or that landed from a jump, is cleared and held with
 ; TASK_STAND_STILL, which also blocks TASK_JUMP (the standing jump, jump_mode=23, played 3-5 of 10).
 ; stand_hold=none (a test; also in the launcher's settings, under Advanced): no stand-still task: the go-straight order

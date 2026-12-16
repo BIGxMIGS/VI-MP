@@ -573,6 +573,17 @@ int main(int argc, char** argv) {
         std::printf("  %s stand converge: slow, dead band, finite\n", fine ? "ok  " : "FAIL");
         ok = ok && fine;
     }
+    {
+        bool turning = false;
+        bool fine = follow::headingGate(0.01f, 0.0f, turning);                          // off: always
+        fine = fine && !follow::headingGate(0.05f, 6.0f, turning);                      // 2.9 degrees: left alone
+        fine = fine && follow::headingGate(0.15f, 6.0f, turning) && turning;            // 8.6 degrees: it turns
+        fine = fine && follow::headingGate(0.05f, 6.0f, turning);                       // and goes on until within 1 degree
+        fine = fine && !follow::headingGate(0.01f, 6.0f, turning) && !turning;
+        fine = fine && follow::headingGate(6.2831853f - 0.2f, 6.0f, turning);          // the short way round
+        std::printf("  %s heading gate: dead band, hysteresis, wrap\n", fine ? "ok  " : "FAIL");
+        ok = ok && fine;
+    }
     std::printf("follow_test: %s\n", ok ? "all ok (blend and lead follow closer than task)" : "FAILED");
     return ok ? 0 : 1;
 }

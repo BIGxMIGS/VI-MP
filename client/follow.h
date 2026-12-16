@@ -393,6 +393,18 @@ inline bool standConverge(const float cur[3], const float pose[3], float dtS, fl
     return true;
 }
 
+// stand_heading_deg: a standing copy's heading is touched only when it is more than `minDeg` off its target, and then
+// until it is within 1 degree (a heading set every frame for any tiny difference also kept TASK_JUMP from taking, jump
+// way 23). `turning` is the copy's state. minDeg <= 0: always (as before). `diffRad` is target minus heading.
+inline bool headingGate(float diffRad, float minDeg, bool& turning) {
+    if (!(minDeg > 0.0f)) return true;
+    float d = std::fabs(std::remainder(diffRad, 6.2831853f)) * 57.29578f;
+    if (!std::isfinite(d)) return false;
+    if (d > minDeg) turning = true;
+    else if (d < 1.0f) turning = false;
+    return turning;
+}
+
 inline const char* name(Mode m) { return m == TASK ? "task" : (m == BLEND ? "blend" : (m == LEAD ? "lead" : "set")); }
 
 }  // namespace follow

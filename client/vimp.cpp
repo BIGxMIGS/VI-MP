@@ -213,6 +213,11 @@ struct Settings {
     // stand_hold=none: no stand-still task at all: the go-straight order to the stop spot just finishes and the copy is
     // left with no task (as sixm and GotTwoApples do); the small drift is closed gently (follow::standConverge).
     bool standHoldNone = false;
+    // stand_heading_deg: a standing copy (stand, aim_face) is turned only when more than this many degrees off, until it
+    // is within 1 (0, default: any difference, as before). jump_turn_pause_ms: no turning of a standing copy this long
+    // after its jump began (a heading set while it jumps kept the standing jump from playing); 0: as before.
+    float standHeadingDeg = 0.0f;
+    int jumpTurnPauseMs = 300;
     // path_aim=1: a go-straight order aims at a point on its player's path a horizon ahead. Server: vimp_path_aim.
     bool pathAim = true;
     // straight_turn_deg: a go-straight order is given again once the way to its target turns this much (20 before: a
@@ -961,6 +966,8 @@ void loadSettings() {
     g_cfg.stopSlide = std::max(0.0f, std::min(2.0f, static_cast<float>(std::atof(iniString("stop_slide", "0").c_str()))));
     g_cfg.standTurn = iniString("stand_turn", "1") != "0";
     g_cfg.standHoldNone = iniString("stand_hold", "task") == "none";
+    g_cfg.standHeadingDeg = std::max(0.0f, std::min(45.0f, static_cast<float>(std::atof(iniString("stand_heading_deg", "0").c_str()))));
+    g_cfg.jumpTurnPauseMs = std::max(0, std::min(2000, std::atoi(iniString("jump_turn_pause_ms", "300").c_str())));
     g_cfg.standTurnDps = std::max(30.0f, std::min(3600.0f, static_cast<float>(std::atof(iniString("stand_turn_dps", "540").c_str()))));
     g_cfg.pathAim = iniString("path_aim", "1") != "0";
     g_cfg.straightTurnDeg = std::max(2.0f, std::min(45.0f, static_cast<float>(std::atof(iniString("straight_turn_deg", "8").c_str()))));
@@ -1462,6 +1469,7 @@ struct Remote {
     float jumpSpeed = 0;
     float jumpRise = 0;
     int jumpRetries = 0;  // jump way 23: walk motion state + TASK_JUMP given again
+    bool faceTurning = false;   // stand_heading_deg: aim_face is turning the copy now
     bool standTurning = false;  // stand_turn: turning to its player's heading now
     bool jumpPlacedNow = false;  // jump way 23: placed at its take-off spot in the jump's frame
     uint64_t jumpForceAt = 0;  // jump way 23: when the walk motion state is forced (after a placing)
@@ -5507,6 +5515,8 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         }
     }
     if (o.heading && !o.stand) ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);  // a stand's heading: with the stand, below
+    // jump_turn_pause_ms: a standing copy is not turned while its jump begins (aim_face, stand, stand_turn).
+    const bool jumpTurnPause = g_cfg.jumpTurnPauseMs > 0 && rm.lastJump && now - rm.lastJump < static_cast<uint64_t>(g_cfg.jumpTurnPauseMs);
     {
         // Same target as aim_sync (wants + aim_extrap_ms): body faces it while standing; the weapon task aims too.
         aim::Input ain;
@@ -5516,7 +5526,9 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
             float want = std::atan2(-(faceAt[0] - c.x), faceAt[1] - c.y);
             float speedNow = std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]);
-            if (g_cfg.aimFace && speedNow < 0.5f) ENTITY::SET_ENTITY_HEADING(rm.ped, want < 0 ? want + 6.2831853f : want);
+            if (g_cfg.aimFace && speedNow < 0.5f && !jumpTurnPause &&
+                follow::headingGate(want - ENTITY::GET_ENTITY_HEADING(rm.ped), g_cfg.standHeadingDeg, rm.faceTurning))
+                ENTITY::SET_ENTITY_HEADING(rm.ped, want < 0 ? want + 6.2831853f : want);
             if (id == kMirrorId || (g_cfg.observe && rm.kind == ENTITY_PLAYER)) {
                 float d = std::fmod(std::fabs(ENTITY::GET_ENTITY_HEADING(rm.ped) - want) * 57.29578f + 720.0f, 360.0f);
                 if (d > 180.0f) d = 360.0f - d;
@@ -5671,7 +5683,9 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         if (rm.psAt) ++rm.psReset[2];
         rm.psAt = 0;
         bb(id, "stand", nullptr, static_cast<float>(holdWay));
-        if (!g_cfg.standTurn) ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);  // stand_turn: turned below, frame by frame
+        if (!g_cfg.standTurn && !jumpTurnPause &&
+            follow::headingGate(p.heading - ENTITY::GET_ENTITY_HEADING(rm.ped), g_cfg.standHeadingDeg, rm.faceTurning))
+            ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);  // stand_turn: turned below, frame by frame
         if (noHold) {
             if (orderRuns) {
                 float own = ENTITY::GET_ENTITY_SPEED(rm.ped);
@@ -5715,14 +5729,14 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     // stand_turn while it stands: its player turned on the spot (as one does before setting off): it turns too. A
     // standing copy kept its heading, so it turned only once the run had begun: a stall and a 40 m/s2 jerk 1 s into
     // the run, and up to 5 m behind (jumptest run 16-12).
-    if (g_cfg.standTurn && rm.follow.standing && !aimHolds && !stopping) {
+    if (g_cfg.standTurn && rm.follow.standing && !aimHolds && !stopping && !jumpTurnPause) {
         float h = ENTITY::GET_ENTITY_HEADING(rm.ped);
         float diff = std::remainder(p.heading - h, 6.2831853f);
         float dt = std::min(0.1f, static_cast<float>(now - rm.standTurnAt) / 1000.0f);
         float most = g_cfg.standTurnDps * 0.01745329252f * dt;
         // From 6 degrees off until within 0.5: a ped whose heading is set every frame no longer takes the standing jump
         // (jump way 23: 5 of 10 after this turned every frame for any tiny difference, jumptest 16-12).
-        if (std::fabs(diff) > 0.1f) rm.standTurning = true;
+        if (std::fabs(diff) > (g_cfg.standHeadingDeg > 0.0f ? g_cfg.standHeadingDeg * 0.01745329252f : 0.1f)) rm.standTurning = true;
         if (std::fabs(diff) < 0.01f) rm.standTurning = false;
         if (rm.standTurning) {
             if (std::fabs(diff) > 0.35f && now - rm.turnLogAt > 2000 && rm.turnLogs++ < 20 && (rm.turnLogAt = now))
