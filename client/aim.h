@@ -171,6 +171,22 @@ inline Action decide(State& s, bool want, const float at[3], bool moving, bool w
     return moving ? AIM_WALK : AIM_STAND;
 }
 
+// The walk-while-aiming task keeps its own pace (~2.2 m/s at rate 1 whatever the blend ratio, jumptest aim-walk 16-12),
+// so while a copy walks and aims ONE thing sets its speed: the move rate override, every frame (aimsync.h; vimp.cpp
+// leaves the rate alone then). The blend ratio only picks the gait class (walk or run) from the speed. The catch-up
+// for a copy behind its player's pose is applied once, here, in the rate: `behind` is metres behind along the way
+// (negative: ahead). It used to be applied twice (+0.6 behind in the blend ratio, +0.4 behind again after a 0.8
+// factor that was tuned before the rate worked), and a later frame set the rate to 1.0-1.15 over it: copies walked
+// ~20 % faster than their player.
+constexpr float kAimTaskMps = 2.2f;     // the walk-while-aiming task's own pace at rate 1
+constexpr float kAimRateMin = 0.6f, kAimRateMax = 1.25f;
+inline float walkAimRate(float speedMps, float behind) {
+    float catchup = 1.0f + 0.3f * behind;
+    catchup = catchup < 0.8f ? 0.8f : (catchup > 1.25f ? 1.25f : catchup);
+    float r = speedMps / kAimTaskMps * catchup;
+    return r < kAimRateMin ? kAimRateMin : (r > kAimRateMax ? kAimRateMax : r);
+}
+
 // Our own aim flag as it is sent. The game's "free aiming" drops for a frame or two several times a second while
 // the aim button is held (seen 2026-12-11: 50 ms off every 300 ms); sent as it is, every drop is a reliable node and
 // the copies lower and raise their weapon. It is held on until it has been off for kAimReleaseMs.

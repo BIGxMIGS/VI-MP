@@ -5524,7 +5524,9 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     float straightMbr = gait::pace(mbrForSpeed(std::fmin(spNow + 0.6f * std::fmax(o.behind, 0.0f), catchCap)),
                                    g_cfg.inputGait ? static_cast<uint8_t>(p.flags & GAIT_MASK) : 0);
     // aim_sync: an aiming copy keeps its weapon up; its walk and stand orders become aim orders.
-    bool aimHolds = aimsync::frame(id, rm, o, curA, p.pos, now, p.vel, straightMbr);
+    // The blend ratio it gets has no lag in it (aim.h walkAimRate: the catch-up is applied once, in the move rate).
+    float aimBaseMbr = gait::pace(mbrForSpeed(spNow), g_cfg.inputGait ? static_cast<uint8_t>(p.flags & GAIT_MASK) : 0);
+    bool aimHolds = aimsync::frame(id, rm, o, curA, p.pos, now, p.vel, aimBaseMbr);
     // stop_ahead: its player's newest pose has stopped (drawn ~0.1 s later here): one go-straight order to that spot,
     // which the copy slows down for, and no other walk order until it stands or its player moves again.
     bool stopping = false;
@@ -5669,7 +5671,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         ++rm.diagMove.blendN;
         rm.diagMove.blendSum += o.moveBlend;
     }
-    if (o.moveRate > 0 && !g_cfg.noRate) {
+    if (o.moveRate > 0 && !g_cfg.noRate && !aimHolds) {  // aimsync.h owns the rate (and the gait) of an aiming copy
         ++rm.diagMove.rateN;
         rm.diagMove.rateSum += o.moveRate;
         PED::SET_PED_MOVE_RATE_OVERRIDE(rm.ped, o.moveRate);

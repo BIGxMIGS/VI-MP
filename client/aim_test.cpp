@@ -131,6 +131,15 @@ int main() {
         a.drop();
         check(!a.out && !a.step(false, 501), "own aim: off at once with no weapon");
     }
+    // The rate of a copy that walks while it aims: its player's speed over the task's own pace, the catch-up once.
+    {
+        auto near = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
+        check(near(walkAimRate(1.5f, 0.0f), 1.5f / 2.2f), "walk-aim rate: slows the task's pace to the player's speed");
+        check(walkAimRate(1.5f, 1.0f) > walkAimRate(1.5f, 0.0f), "walk-aim rate: a copy behind goes faster");
+        check(walkAimRate(1.5f, -1.0f) < walkAimRate(1.5f, 0.0f), "walk-aim rate: a copy ahead goes slower");
+        check(near(walkAimRate(1.5f, 50.0f), 1.5f / 2.2f * 1.25f), "walk-aim rate: the catch-up is capped (x1.25)");
+        check(walkAimRate(0.1f, 0.0f) >= kAimRateMin && walkAimRate(9.0f, 5.0f) <= kAimRateMax, "walk-aim rate: stays in its range");
+    }
     printf(fails ? "\n%d FAILED\n" : "\nall passed\n", fails);
     return fails ? 1 : 0;
 }

@@ -195,15 +195,13 @@ bool frame(uint16_t id, Remote& rm, const follow::Step& o, const float cur[3], c
     float aimMbr = mbr;
     if (farGoal) {
         float dx = vel[0] / sp, dy = vel[1] / sp;
-        // Its pace: the walk-while-aiming task walks faster than a walk at the same blend ratio (132-140 % of its
-        // player, jumptest 16-12): 0.8 of it, more while behind its player's pose and less while ahead.
+        // The blend ratio only says walk or run (`mbr` comes from the speed alone, with no lag added: the catch-up is
+        // in the move rate, once). The task's own pace is slowed to its player's speed by that rate, every frame (and
+        // vimp.cpp leaves the rate alone while the copy aims), back to 1 when it stops aiming.
         float behind = (pose[0] - cur[0]) * dx + (pose[1] - cur[1]) * dy;
-        aimMbr = mbr * std::max(0.55f, std::min(1.2f, 0.8f + 0.4f * behind));
-        // The task keeps its own pace whatever the blend ratio (~2.2 m/s for a 1.5 m/s walk): its stride is slowed
-        // to its player's speed instead, every frame (SET_PED_MOVE_RATE_OVERRIDE, back to 1 when it stops aiming).
+        aimMbr = mbr;
         if (rm.aimState.on && rm.aimState.walking) {
-            float rate = sp / 2.2f * std::max(0.8f, std::min(1.25f, 1.0f + 0.3f * behind));
-            PED::SET_PED_MOVE_RATE_OVERRIDE(rm.ped, std::max(0.6f, std::min(1.15f, rate)));
+            PED::SET_PED_MOVE_RATE_OVERRIDE(rm.ped, aim::walkAimRate(sp, behind));
             rm.aimRateSet = true;
         }
         wgoal[0] = pose[0] + dx * 4.0f;
