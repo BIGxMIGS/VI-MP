@@ -27,4 +27,7 @@ Follow these steps in order:
 4. **Docs & verification:**
    - Document the wire format in `docs/PROTOCOL.md` and add the in-game test steps to `docs/SYNC-TEST-CHECKLIST.md`.
    - Move the situation's row in `docs/SYNC-STATUS.md` (state, notes, %): vimp.app/status is built from it.
+   - Put `Sync: <ID>[, <ID>]` (for example `Sync: F9, V5`) in the pull request description, so vimp.app/status lists
+     the pull request on those rows. Optional for a change that does not touch the sync; an ID that is not in the list
+     fails the `Sync tag` check (`tools/sync_tag.py`).
    - Run `cargo test -p vimp-proto -p vimp-server -p vimp-netbench` and `cmake --build build\client --config Release --target vimp`.
