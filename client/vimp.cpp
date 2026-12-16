@@ -207,6 +207,11 @@ struct Settings {
     // vimp_stand_turn_dps.
     bool standTurn = true;
     float standTurnDps = 540.0f;
+    // stand_hold=task (default): a copy whose player stopped (or that landed from a jump) is cleared and held with
+    // TASK_STAND_STILL(-1), which also blocks TASK_JUMP, so the standing jump (jump_mode=23) played only 3-5 of 10.
+    // stand_hold=none: no stand-still task at all: the go-straight order to the stop spot just finishes and the copy is
+    // left with no task (as sixm and GotTwoApples do); the small drift is closed gently (follow::standConverge).
+    bool standHoldNone = false;
     // path_aim=1: a go-straight order aims at a point on its player's path a horizon ahead. Server: vimp_path_aim.
     bool pathAim = true;
     // straight_turn_deg: a go-straight order is given again once the way to its target turns this much (20 before: a
@@ -952,6 +957,7 @@ void loadSettings() {
     g_cfg.stopAhead = iniString("stop_ahead", "1") != "0";
     g_cfg.stopSlide = std::max(0.0f, std::min(2.0f, static_cast<float>(std::atof(iniString("stop_slide", "0").c_str()))));
     g_cfg.standTurn = iniString("stand_turn", "1") != "0";
+    g_cfg.standHoldNone = iniString("stand_hold", "task") == "none";
     g_cfg.standTurnDps = std::max(30.0f, std::min(3600.0f, static_cast<float>(std::atof(iniString("stand_turn_dps", "540").c_str()))));
     g_cfg.pathAim = iniString("path_aim", "1") != "0";
     g_cfg.straightTurnDeg = std::max(2.0f, std::min(45.0f, static_cast<float>(std::atof(iniString("straight_turn_deg", "8").c_str()))));
@@ -1391,6 +1397,7 @@ struct Remote {
     int stopLogs = 0;
     uint64_t turnLogAt = 0;
     uint64_t standTurnAt = 0;    // stand_turn: when a standing copy was last told to turn to its player's heading
+    uint64_t standConvAt = 0;    // stand_hold=none: when a standing copy was last moved toward its player's pose
     uint64_t standRenewAt = 0;   // jump way 19: when its standing copy's TASK_STAND_STILL(2600) is given again
     int lastTaskStatus = -1, taskStatusLogs = 0, taskRedo = 0;
     bool haveInfo = false;
@@ -5330,7 +5337,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
                 rm.jumpLandedAt = now;
                 TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
                 vh::invoke<BOOL>(0xB0A8F2350D769A2Full, rm.ped, 0x9072A713u, FALSE, 0, FALSE);  // FORCE_PED_MOTION_STATE idle
-                TASK::TASK_STAND_STILL(rm.ped, -1);
+                if (!g_cfg.standHoldNone) TASK::TASK_STAND_STILL(rm.ped, -1);  // stand_hold=none: left with no task
                 // It stands now: no second stand order (CLEAR_PED_TASKS + TASK_STAND_STILL) once the hold ends. Given
                 // under 0.7 s before the next jump, that jump played no animation (jumptest 16-12, 3 of 5 after walks).
                 rm.follow.standing = true;
@@ -5608,15 +5615,28 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (o.stand && (aimHolds || stopping)) rm.standPending = !aimHolds;  // stop_ahead: not before it got there
     if (!rm.follow.standing) rm.standPending = false;
     bool standNow = !aimHolds && !stopping && (o.stand || rm.standPending);
+    // stand_hold=none (jump ways 19-22 keep their own holds): no CLEAR and no TASK_STAND_STILL.
+    const bool noHold = g_cfg.standHoldNone && holdWay == 0;
     if (standNow) {
+        // A go-straight order still running without stop_ahead having ended it: one short order to the stop spot
+        // (it arrives and ends), else the copy would walk on to the far end of the order with nothing to stop it.
+        const bool orderRuns = rm.psAt && !rm.psStopping;
         rm.standPending = false;
         rm.psStopping = false;
         if (rm.psAt) ++rm.psReset[2];
         rm.psAt = 0;
         bb(id, "stand", nullptr, static_cast<float>(holdWay));
         if (!g_cfg.standTurn) ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);  // stand_turn: turned below, frame by frame
-        if (holdWay != 21) TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
-        if (holdWay == 21 || holdWay == 22) {
+        if (noHold) {
+            if (orderRuns) {
+                float own = ENTITY::GET_ENTITY_SPEED(rm.ped);
+                goStraightCells(rm.ped, p.pos[0], p.pos[1], p.pos[2], std::fmax(mbrForSpeed(own), 0.5f), -1, g_cfg.stopSlide, 40000.0f);
+            }
+            rm.standRenewAt = 0;
+        } else if (holdWay != 21) {
+            TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+        }
+        if (noHold || holdWay == 21 || holdWay == 22) {
             rm.standRenewAt = 0;
         } else if (holdWay == 19) {
             TASK::TASK_STAND_STILL(rm.ped, 2600);
@@ -5634,6 +5654,18 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         rm.standRenewAt = now + 2000;
     } else if (!rm.follow.standing) {
         rm.standRenewAt = 0;
+    }
+    // stand_hold=none: with no stand-still task the copy drifts a little: closed gently while it stands and does not
+    // jump (a ped placed every frame plays no animation, so never within 1.5 s of a jump or while its order ends).
+    if (noHold && rm.follow.standing && !aimHolds && !stopping && !rm.psAt && now - rm.lastJump > 1500 && !rm.jumpAnim &&
+        ENTITY::GET_ENTITY_SPEED(rm.ped) < 0.3f) {
+        float dt = std::min(0.1f, static_cast<float>(now - rm.standConvAt) / 1000.0f);
+        float to[3];
+        if (rm.standConvAt && follow::standConverge(curA, p.pos, dt, to))
+            ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(to[0], to[1], curA[2]), FALSE, FALSE, FALSE, -1.0f);
+        rm.standConvAt = now;
+    } else {
+        rm.standConvAt = 0;
     }
     // stand_turn while it stands: its player turned on the spot (as one does before setting off): it turns too. A
     // standing copy kept its heading, so it turned only once the run had begun: a stall and a 40 m/s2 jerk 1 s into

@@ -374,6 +374,25 @@ inline Step step(Mode mode, const Params& k, State& s, const Target& t, const fl
     return o;
 }
 
+// stand_hold=none: a copy left with no stand-still task drifts a little (its go-straight order ends within ~0.5 m of
+// the spot). While it stands (no animation to break) it is moved a fraction of the way to its player's pose each
+// frame, slowly (sixm's soft_converge, mods/sixm/src/walk.rs, GPL-3.0-or-later): nothing inside `deadM`, at most
+// `maxMps` and never more than half the gap, so it never visibly slides. false: leave it where it is.
+inline bool standConverge(const float cur[3], const float pose[3], float dtS, float out[3], float deadM = 0.12f, float gain = 4.0f,
+                          float maxMps = 0.5f) {
+    float dx = pose[0] - cur[0], dy = pose[1] - cur[1];
+    float err = std::sqrt(dx * dx + dy * dy);
+    if (!std::isfinite(err) || err <= deadM || !(dtS > 0.0f)) return false;
+    if (dtS > 0.1f) dtS = 0.1f;
+    float step = std::fmin(std::fmin(err * gain * dtS, maxMps * dtS), err * 0.5f);
+    if (step <= 1e-4f) return false;
+    float f = step / err;
+    out[0] = cur[0] + dx * f;
+    out[1] = cur[1] + dy * f;
+    out[2] = cur[2];  // the height stays the game's (ground, slopes)
+    return true;
+}
+
 inline const char* name(Mode m) { return m == TASK ? "task" : (m == BLEND ? "blend" : (m == LEAD ? "lead" : "set")); }
 
 }  // namespace follow

@@ -124,6 +124,12 @@ stop_slide=0
 ; vimp_stand_turn_dps.
 stand_turn=1
 stand_turn_dps=540
+; stand_hold=task (default): a copy whose player stopped, or that landed from a jump, is cleared and held with
+; TASK_STAND_STILL, which also blocks TASK_JUMP (the standing jump, jump_mode=23, played 3-5 of 10).
+; stand_hold=none (a test; also in the launcher's settings, under Advanced): no stand-still task: the go-straight order
+; to the stop spot just finishes and the copy is left with no task (as sixm and GotTwoApples do); the little drift is
+; closed gently while it stands. Not with jump_mode 19-22 (they have their own holds).
+stand_hold=task
 ; path_aim=1: a go-straight order aims at a point of its player's path, not on the way from the copy to its goal (a
 ; copy a little off set off on a slant). straight_turn_deg: the order is given again once its way turns this much (20
 ; before: a copy 13-17 degrees off kept going 0.9 m off a 6 m walk). Server: setr vimp_path_aim / vimp_straight_turn_deg.

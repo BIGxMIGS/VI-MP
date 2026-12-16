@@ -560,6 +560,19 @@ int main(int argc, char** argv) {
     bool ok = catchupOk && blend.avg < task.avg && blend.avgRun < task.avgRun && blend.avg < 0.5 && blend.placed <= task.placed &&
               lead.avg < task.avg;
     ok = ok && trimBad == 0;
+    {
+        // stand_hold=none: the drift of a standing copy is closed gently.
+        float cur[3] = {0, 0, 5}, pose[3] = {0.5f, 0, 5}, out[3];
+        bool fine = follow::standConverge(cur, pose, 0.016f, out) && out[0] > 0 && out[0] < 0.01f && out[2] == 5.0f;
+        float near[3] = {0.05f, 0, 5};
+        fine = fine && !follow::standConverge(cur, near, 0.016f, out);        // inside the dead band: untouched
+        float far[3] = {40.0f, 0, 5};
+        fine = fine && follow::standConverge(cur, far, 0.016f, out) && out[0] < 0.01f;  // never a jump, however far
+        float nan[3] = {NAN, 0, 5};
+        fine = fine && !follow::standConverge(cur, nan, 0.016f, out) && !follow::standConverge(cur, pose, 0.0f, out);
+        std::printf("  %s stand converge: slow, dead band, finite\n", fine ? "ok  " : "FAIL");
+        ok = ok && fine;
+    }
     std::printf("follow_test: %s\n", ok ? "all ok (blend and lead follow closer than task)" : "FAILED");
     return ok ? 0 : 1;
 }
