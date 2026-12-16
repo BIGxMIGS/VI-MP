@@ -2794,6 +2794,17 @@ mod tests {
         assert!((80..=250).contains(&rto), "rto={rto}");
     }
 
+    /// An absolute quantized position is exact to 2 mm out to 8,388 m and clamped beyond (docs/PROTOCOL.md).
+    #[test]
+    fn quantized_positions_are_exact_to_the_edge_of_their_range_and_clamped_past_it() {
+        let at = |x: f32, y: f32| Moved { net: 1, t: 1, pose: Pose { pos: [x, y, 20.0], ..Pose::default() } };
+        for (x, y, ex, ey) in [(-2160.0, -5700.0, -2160.0, -5700.0), (8388.0, -8388.0, 8388.0, -8388.0), (9000.0, -12_000.0, 8388.607, -8388.607)] {
+            let chunks = Msg::encode_snapshot_quant(1, &[at(x, y)], None, None, SNAPSHOT_MAX_BYTES);
+            let (_, _, dec) = Msg::decode_snapshot_quant(&chunks[0], |_, _| None).unwrap();
+            assert!((dec[0].pose.pos[0] - ex).abs() <= 0.002 && (dec[0].pose.pos[1] - ey).abs() <= 0.002, "{x},{y} -> {:?}", dec[0].pose.pos);
+        }
+    }
+
     #[test]
     fn n12_session_token_wrap_round_trip() {
         let raw = Msg::Ping { t: 999 }.encode();

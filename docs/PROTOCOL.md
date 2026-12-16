@@ -33,6 +33,12 @@ A v1 client (HELLO with version 1) is answered REFUSE "protocol 1, server speaks
   and per client). The receiver hands items over once each and in order, and answers ACK. The sender
   sends again until an ACK covers the item: after twice the round trip the ACKs measure plus 30 ms, 60 to 200 ms (200
   before the first measure; it was always 200 ms before 0.2.7-beta.5).
+  The number is given when an item first goes out, not when it is queued; the wire format is the same. Two things
+  follow for the sender, neither needs the receiver's help: a NODE still waiting to go out is replaced by a newer
+  version of the same (entity, node) (newest wins; one already on the wire is never rewritten, only resent as the
+  newest version waiting), and the pieces of a big blob (a resource's files, a long event, 2 kB and up) go at
+  `vimp_bulk_kbps`, so entities, nodes and events queued meanwhile are numbered ahead of the rest of it. Blobs keep
+  their order and their pieces stay together, as the receiver's assembler requires (it starts over on a change of kind).
 
 ## Messages
 
@@ -505,6 +511,13 @@ All extensions below are negotiated via capability blobs or added as new node/ev
 | 22 | `REL_BATCH` | `u32 ack_upto`, `u32 ack_mask`, `u8 count`, `count × (u32 seq, item)` | `NET_BATCH` (bit 0) |
 | 23 | `TOKEN_WRAP` | `u32 session_token`, then inner message type byte + body | `NET_TOKEN` (bit 3) |
 | 24 | `SNAPSHOT_QUANT` | `u32 seq`, `u8 count`, `u8 flags` (bit 0: `u32 ack_upto, u32 ack_mask`; bit 1: `u32 base_seq`), then `count × (u16 net, u32 t, u8 mask, quantized/delta fields)` | `NET_QUANT` (bit 1) / `NET_DELTA` (bit 2) |
+
+**Range of `SNAPSHOT_QUANT` positions.** An absolute position is three `i24` in millimetres, so a coordinate is exact
+within +-8,388.607 m and clamped to it beyond (the entity is drawn at the edge). A delta entry (under 30 m from the
+baseline) has no such limit. `testdata/rec-larp1.csv`, the one real recording we have, runs from x -2,182 to -2,154 m and
+y -5,722 to -5,648 m: 68 % of the range on its largest axis. No map extent is known that comes near +-8.4 km, so the
+format stays; if the map turns out to be larger, a capability bit would switch to 2 mm steps (+-16.7 km), which a
+client would announce in `HELLO_NET`, with `SNAPSHOT` (full `f32` poses) as the fallback for any entity out of range.
 
 Optional `SNAPSHOT` tail `SNAP_ACK` (`u8 2`, `u32 upto`, `u32 mask`) rides after `SNAP_SPIN` (if any) when `NET_BATCH` is negotiated. `ACK` may carry an optional trailing `u32 snap_seq` when `NET_DELTA` is negotiated.
 
