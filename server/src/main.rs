@@ -37,7 +37,7 @@ fn usage() -> ! {
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
-         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage, vimp_vehicle_keep, vimp_state_scope, vimp_owner_proximity, vimp_world, vimp_global_blips, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys, vimp_js, vimp_js_node, vimp_csharp, vimp_dotnet, vimp_csharp_host and vimp_resources); resources come from
+         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage, vimp_vehicle_keep, vimp_world, vimp_global_blips, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys, vimp_js, vimp_js_node, vimp_csharp, vimp_dotnet, vimp_csharp_host and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to).
@@ -185,20 +185,12 @@ fn config() -> (String, Config, Opts) {
                     }
                 }
                 for (key, slot) in [
-                    ("vimp_net_batch", &mut c.net_batch),
-                    ("vimp_net_rto", &mut c.net_rto),
-                    ("vimp_net_fast_retransmit", &mut c.net_fast_retransmit),
-                    ("vimp_net_quant", &mut c.net_quant),
                     ("vimp_net_delta", &mut c.net_delta),
                     ("vimp_distance_rates", &mut c.distance_rates),
                     ("vimp_distance_rates_vehicles", &mut c.distance_rates_vehicles),
-                    ("vimp_priority_sync", &mut c.priority_sync),
                     ("vimp_congestion_control", &mut c.congestion_control),
-                    ("vimp_session_token", &mut c.session_token),
                     ("vimp_object_sync", &mut c.object_sync),
                     ("vimp_npc_handover", &mut c.npc_handover),
-                    ("vimp_state_scope", &mut c.state_scope),
-                    ("vimp_owner_proximity", &mut c.owner_proximity),
                     ("vimp_global_blips", &mut c.global_blips),
                     ("vimp_traffic_sync", &mut c.traffic_sync),
                     ("vimp_parked_sync", &mut c.parked_sync),
@@ -674,8 +666,8 @@ fn handle_in_batch(scripts: Option<&mut Scripts>, core: &mut Core, ins: Vec<Scri
                     core.send_blob(t, blob::KIND_CONVAR, &blob::convar(&n, &v));
                 }
                 for (bag, key, value) in rt.replicated_state() {
-                    // vimp_state_scope: an entity's bag comes when the entity comes into range (EntitySeen).
-                    if core.cfg.state_scope && bag.starts_with("entity:") {
+                    // An entity's bag comes when the entity comes into range (EntitySeen).
+                    if bag.starts_with("entity:") {
                         continue;
                     }
                     core.send_blob(t, blob::KIND_STATE, &blob::state(&bag, &key, &value));
@@ -971,15 +963,9 @@ fn main() {
     {
         let mut enabled: Vec<&str> = Vec::new();
         for (name, on) in [
-            ("net_batch", cfg.net_batch),
-            ("net_rto", cfg.net_rto),
-            ("net_fast_retransmit", cfg.net_fast_retransmit),
-            ("net_quant", cfg.net_quant),
             ("net_delta", cfg.net_delta),
             ("distance_rates_vehicles", cfg.distance_rates_vehicles),
-            ("priority_sync", cfg.priority_sync),
             ("congestion_control", cfg.congestion_control),
-            ("session_token", cfg.session_token),
             ("object_sync", cfg.object_sync),
             ("npc_handover", cfg.npc_handover),
             ("traffic_sync", cfg.traffic_sync),

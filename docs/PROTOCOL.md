@@ -193,7 +193,7 @@ blob, takes part; an older client or server ignores the blob and everything stay
   handed none.
 - Each hand-over raises the vehicle's epoch and is told with blob OWNER (11): u16 vehicle, u16 owner (0:
   the server), u16 epoch, u8 reason (1 new driver, 2 nearest after the driver got out, 3 owner left,
-  4 the last owner sent no pose, 5 its owner left it parked, 6 a player stayed near it while its owner was far (`vimp_owner_proximity`; a client that does not know a reason only logs it); 0 the state as it is, when the vehicle comes into range). A client that
+  4 the last owner sent no pose, 5 its owner left it parked, 6 a player stayed near it while its owner was far (owner proximity; a client that does not know a reason only logs it); 0 the state as it is, when the vehicle comes into range). A client that
   takes part puts the epoch after the pose of its vehicle MOVEs (u16; an older server does not read it),
   then the vehicle's spin (6 bytes, above; a server that does not know it does not read past the epoch),
   and the server drops a MOVE with another epoch. A new owner that sends no pose of it within 2 s loses

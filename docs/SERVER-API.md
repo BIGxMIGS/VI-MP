@@ -390,8 +390,6 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 | `vimp_npc_max` | `24` | peds (`1..64`) | Max NPCs one player may claim at once. |
 | `vimp_npc_damage` | `on` | `on` \| `off` | Route hits on remote NPC copies to their owner. |
 | `vimp_vehicle_keep` | `30` | **minutes** (`0` = until stop) | How long unoccupied synced vehicles persist (up to 256). |
-| `vimp_state_scope` | `off` | `on` \| `off` | An entity's replicated state bag (`entity:N`) goes only to its owner and the players who see the entity (and to a player when it comes into range), not to everyone. Deleting a bag (the entity is gone) always goes to everyone. |
-| `vimp_owner_proximity` | `off` | `on` \| `off` | A driverless vehicle whose owner is over 100 m away goes to a player who has stayed within 60 m of it for 5 s (checked every second); a vehicle the server holds (owner 0) goes to the first player who comes within 60 m. Shared people too with `vimp_npc_handover`. Reason 6 in OWNER. |
 | `vimp_object_sync` | `off` | `on` \| `off` | Experimental synced world objects (Phase 1). |
 | `vimp_npc_handover` | `off` | `on` \| `off` | Experimental NPC authority handover (Phase 3). |
 | `vimp_traffic_sync` | `off` | `on` \| `off` | Experimental shared AI traffic vehicles (Phase 4). |
@@ -451,16 +449,10 @@ The `jumptest` resource (`server-data/resources/jumptest`) goes through several 
 | `vimp_relay` | `instant` | `instant` \| `tick` | Relay player poses immediately (`instant`) or on snapshot ticks. |
 | `vimp_relay_batch_ms` | `10` | **ms** (`0..50`) | Relay coalescing window (`0` = no batching). |
 | `vimp_recv_batch` | `64` | datagrams (`1..1024`) | Max UDP datagrams drained per server loop pass. |
-| `vimp_net_batch` | `on` | `on` \| `off` | UDP packet batching (`HELLO_NET_V2`). |
-| `vimp_net_rto` | `on` | `on` \| `off` | Adaptive RTT-based retransmit timeout (RFC 6298). |
-| `vimp_net_fast_retransmit` | `on` | `on` \| `off` | Fast retransmit on duplicate ACKs. |
-| `vimp_net_quant` | `on` | `on` \| `off` | Quantized compact pose encoding. |
 | `vimp_net_delta` | `off` | `on` \| `off` | Baseline delta compression for snapshots. Off: it costs ~18 kbps of upload (snapshot confirmations) and more server CPU; it pays only with many stationary entities. |
-| `vimp_priority_sync` | `on` | `on` \| `off` | Distance/relevance priority scheduler. |
 | `vimp_congestion_control` | `off` | `on` \| `off` | Adaptive bandwidth congestion control. |
-| `vimp_net_budget_kbps` | `512` | **kbit/s** (`0` = uncapped) | Per-client outbound bandwidth cap when priority sync is on. |
+| `vimp_net_budget_kbps` | `512` | **kbit/s** (`0` = uncapped) | Per-client outbound bandwidth cap for entity poses (the priority scheduler). |
 | `vimp_max_dgram_bytes` | `1200` | **bytes** (`512..1400`) | Max UDP payload size per datagram. |
-| `vimp_session_token` | `on` | `on` \| `off` | Session cookie anti-spoofing handshake check. |
 | `vimp_flood_move` | `1000` | **MOVE/s** per player (`0` = no limit) | Anti-flood: all the poses one player sends (its own, its vehicle, the people it shares), burst 0.5 s. Excess is dropped; one log line per player every 10 s. A client sends at most 128 a second per entity. |
 | `vimp_flood_move_entity` | `150` | **MOVE/s** per entity (`0` = no limit) | Anti-flood: poses for one entity (burst 0.25 s). |
 | `vimp_flood_node` | `600` | **NODE/s** per player (`0` = no limit) | Anti-flood: node changes one player sends (burst 0.5 s). |

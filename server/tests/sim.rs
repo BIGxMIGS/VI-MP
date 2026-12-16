@@ -1479,10 +1479,8 @@ mod handover {
         assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb), "{:?}", w.core.log);
     }
 
-    fn proximity_world(on: bool, xs: &[f32]) -> (World, Vec<usize>, u16) {
-        let mut cfg = Config::default();
-        cfg.owner_proximity = on;
-        let mut w = World::with(cfg, Conditions::PERFECT, 7);
+    fn proximity_world(xs: &[f32]) -> (World, Vec<usize>, u16) {
+        let mut w = World::with(Config::default(), Conditions::PERFECT, 7);
         let ids: Vec<usize> = xs.iter().enumerate().map(|(i, _)| w.add(&format!("P{i}"))).collect();
         for &i in &ids {
             w.cl[i].hello_vehicles();
@@ -1500,32 +1498,26 @@ mod handover {
     #[test]
     fn a_driverless_car_goes_to_whoever_stays_near_it_while_its_owner_is_far() {
         // A leaves the car at x 1 and is 299 m away; B stands 19 m from it: after 5 s (not before) the car is B's.
-        for on in [false, true] {
-            let start = [0.0, 20.0];
-            let (mut w, ids, car) = proximity_world(on, &start);
-            let (a, b) = (ids[0], ids[1]);
-            let (ida, idb) = (w.id(a), w.id(b));
-            w.run(500, |w| tick(w, &ids, &start, car, 1.0, &[]));
-            w.cl[a].set_node(ida, NODE_VEHICLE, vehicle(0, 0));
-            let xs = [300.0, 20.0];
-            w.run(3000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
-            assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(ida), "not yet (on: {on}): {:?}", w.core.log);
-            w.run(5000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
-            if on {
-                assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb), "{:?}", w.core.log);
-                assert!(w.core.log.iter().any(|l| l.contains("another player is near it and its owner is far")));
-                assert!(w.cl[b].driving.contains_key(&car), "B was told it is its");
-            } else {
-                assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(ida), "off: no change");
-            }
-        }
+        let start = [0.0, 20.0];
+        let (mut w, ids, car) = proximity_world(&start);
+        let (a, b) = (ids[0], ids[1]);
+        let (ida, idb) = (w.id(a), w.id(b));
+        w.run(500, |w| tick(w, &ids, &start, car, 1.0, &[]));
+        w.cl[a].set_node(ida, NODE_VEHICLE, vehicle(0, 0));
+        let xs = [300.0, 20.0];
+        w.run(3000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(ida), "not yet: {:?}", w.core.log);
+        w.run(5000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb), "{:?}", w.core.log);
+        assert!(w.core.log.iter().any(|l| l.contains("another player is near it and its owner is far")));
+        assert!(w.cl[b].driving.contains_key(&car), "B was told it is its");
     }
 
     #[test]
     fn a_car_whose_owner_is_near_or_whose_new_neighbour_only_passes_by_stays_put() {
         // The owner 60 m away (inside AREA_LEAVE): B beside the car takes nothing. A driver is never replaced.
         let start = [0.0, 20.0];
-        let (mut w, ids, car) = proximity_world(true, &start);
+        let (mut w, ids, car) = proximity_world(&start);
         let (a, _b) = (ids[0], ids[1]);
         let ida = w.id(a);
         w.run(500, |w| tick(w, &ids, &start, car, 1.0, &[]));
@@ -1543,7 +1535,7 @@ mod handover {
     #[test]
     fn a_car_the_server_holds_goes_to_the_first_player_who_comes_near() {
         let start = [0.0, 200.0];
-        let (mut w, ids, car) = proximity_world(true, &start);
+        let (mut w, ids, car) = proximity_world(&start);
         let (a, b) = (ids[0], ids[1]);
         let idb = w.id(b);
         w.run(500, |w| tick(w, &ids, &start, car, 1.0, &[]));
@@ -1641,32 +1633,35 @@ mod handover {
         w.cl[a].send_blob(blob::KIND_PARK, &blob::park(car));
         w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
         assert_eq!(w.core.vehicle_owner(car), Some((ida, 0)));
-        // A gets out and walks off: it parks the car, and the server keeps it.
+        // A gets out and walks off (beyond the 60 m a stranger must stay within to take it): it parks the car, and
+        // the server keeps it.
+        let far = [300.0, 200.0];
         w.cl[a].set_node(ida, NODE_VEHICLE, vehicle(0, 0));
-        w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        w.run(500, |w| tick(w, &ids, &far, car, 1.0, &[]));
         w.cl[a].send_blob(blob::KIND_PARK, &blob::park(car));
-        w.run(1500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        w.run(1500, |w| tick(w, &ids, &far, car, 1.0, &[]));
         assert_eq!(w.core.vehicle_owner(car), Some((0, 1)), "{:?}", w.core.log);
         assert_eq!(w.cl[a].owners.get(&car), Some(&(0, 1)), "A is told");
         assert!(w.cl[b].remotes.contains_key(&car), "B still sees it");
         assert!(w.core.log.iter().any(|l| l.contains("left it parked")));
         // Much later (within vimp_vehicle_keep) it is still there; A takes the wheel again.
-        w.run(60_000, |w| tick(w, &ids, &xs, car, 1.0, &[a]));
+        w.run(60_000, |w| tick(w, &ids, &far, car, 1.0, &[a]));
         assert_eq!(w.core.vehicle_owner(car), Some((0, 1)));
         w.cl[a].request_seat(car, -1, true);
         w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
-        assert_eq!(w.core.vehicle_owner(car), Some((ida, 2)));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(ida));
 
         // Someone within reach: they take it.
         let xs = [0.0, 60.0];
+        let far = [300.0, 60.0];
         let (mut w, ids, car) = setup(Conditions::PERFECT, 22, &xs);
         let (a, b) = (ids[0], ids[1]);
         let (ida, idb) = (w.id(a), w.id(b));
         w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
         w.cl[a].set_node(ida, NODE_VEHICLE, vehicle(0, 0));
-        w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        w.run(500, |w| tick(w, &ids, &far, car, 1.0, &[]));
         w.cl[a].send_blob(blob::KIND_PARK, &blob::park(car));
-        w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        w.run(1000, |w| tick(w, &ids, &far, car, 1.0, &[]));
         assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb));
     }
 
@@ -1678,13 +1673,14 @@ mod handover {
         w.core.cfg.vehicle_keep_ms = 10_000;
         let (a, b) = (ids[0], ids[1]);
         let ida = w.id(a);
+        let far = [300.0, 200.0];
         w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
         w.cl[a].set_node(ida, NODE_VEHICLE, vehicle(0, 0));
-        w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        w.run(500, |w| tick(w, &ids, &far, car, 1.0, &[]));
         w.cl[a].send_blob(blob::KIND_PARK, &blob::park(car));
-        w.run(5_000, |w| tick(w, &ids, &xs, car, 1.0, &[a]));
+        w.run(5_000, |w| tick(w, &ids, &far, car, 1.0, &[a]));
         assert_eq!(w.core.vehicle_owner(car), Some((0, 1)));
-        w.run(7_000, |w| tick(w, &ids, &xs, car, 1.0, &[a]));
+        w.run(7_000, |w| tick(w, &ids, &far, car, 1.0, &[a]));
         assert_eq!(w.core.vehicle_owner(car), None, "{:?}", w.core.log);
         assert!(!w.cl[b].remotes.contains_key(&car), "gone for B too");
     }
@@ -1727,8 +1723,8 @@ mod handover {
 
             // The new session hears of vehicles and sees the car (whoever keeps it), then takes the wheel.
             w.cl[a2].hello_vehicles();
-            let drive = |w: &mut World, x: f32| {
-                w.walk(a2, at(0.0));
+            let drive = |w: &mut World, x: f32, ax: f32| {
+                w.walk(a2, at(ax));
                 w.walk(b, at(bx));
                 if w.now % 50 == 0 {
                     for i in [a2, b] {
@@ -1739,15 +1735,18 @@ mod handover {
                     }
                 }
             };
-            w.run(1500, |w| drive(w, 1.0));
+            // The new session stands 70 m from the car, outside the 60 m within which the server hands a car it holds to
+            // whoever is near it.
+            w.run(1500, |w| drive(w, 1.0, 70.0));
             assert!(w.cl[a2].vehicles, "seed {seed}");
             assert!(w.cl[a2].remotes.contains_key(&car), "seed {seed}: the new session sees its old car");
             assert_eq!(w.cl[a2].owners.get(&car), Some(&(keeper, 1)), "seed {seed}");
             assert!(w.cl[a2].mine.is_empty(), "the new session claims nothing by itself");
+            w.run(500, |w| drive(w, 1.0, 0.0));
             w.cl[a2].request_seat(car, -1, true);
-            w.run(2000, |w| drive(w, 7.0));
-            assert_eq!(w.core.vehicle_owner(car), Some((ida2, 2)), "seed {seed}: {:?}", w.core.log);
-            assert_eq!(w.cl[a2].driving.get(&car), Some(&2));
+            w.run(2000, |w| drive(w, 7.0, 0.0));
+            assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(ida2), "seed {seed}: {:?}", w.core.log);
+            assert!(w.cl[a2].driving.contains_key(&car));
             assert_eq!(w.core.seat_holder(car, -1), Some(ida2));
 
             // Late poses from the old session's port (with its epoch, or none) change nothing.
@@ -1757,10 +1756,10 @@ mod handover {
                 let stale = Msg::move_with_epoch(car, u32::MAX / 2, t, &at(999.0), ep);
                 w.core.on_datagram(addr(a + 1), &stale, now);
             }
-            w.run(1000, |w| drive(w, 8.0));
+            w.run(1000, |w| drive(w, 8.0, 0.0));
             let r = &w.cl[b].remotes[&car];
             assert_eq!(r.timeline.at(r.timeline.last_t().unwrap()).unwrap().pos[0], 8.0, "seed {seed}");
-            assert_eq!(w.core.vehicle_owner(car), Some((ida2, 2)));
+            assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(ida2));
         }
     }
 
@@ -3137,13 +3136,11 @@ fn client_state_writes_are_limited_and_a_removed_entity_is_told() {
     assert!(gone, "removing an entity is told to the scripts");
 }
 
-/// vimp_state_scope: an entity's state bag key goes to its owner and who sees it; a deletion to everyone.
+/// An entity's state bag key goes to its owner and who sees it; a deletion to everyone.
 #[test]
-fn entity_state_goes_only_to_who_sees_it_with_state_scope() {
+fn entity_state_goes_only_to_who_sees_it() {
     use vimp_proto::blob;
-    let mut cfg = Config::default();
-    cfg.state_scope = true;
-    let mut w = World::with(cfg, Conditions::PERFECT, 52);
+    let mut w = World::with(Config::default(), Conditions::PERFECT, 52);
     let (a, b, c) = (w.add("Ana"), w.add("Bea"), w.add("Cai"));
     for &i in &[a, b, c] {
         w.cl[i].send_blob(blob::KIND_HELLO_SCRIPTS, &[]);
@@ -3545,11 +3542,6 @@ fn clock_scale_changes_reach_both_capable_clients() {
 fn phase0_hello_net_batch_quant_and_session_token_spoof_protection() {
     use vimp_proto::{blob, Msg};
     let mut w = World::new(Conditions::PERFECT, 40);
-    w.core.cfg.net_batch = true;
-    w.core.cfg.net_rto = true;
-    w.core.cfg.net_fast_retransmit = true;
-    w.core.cfg.net_quant = true;
-    w.core.cfg.session_token = true;
     let a = w.add("Ana");
     let b = w.add("Bea");
     w.cl[a].set_rto(true, true);
@@ -3575,14 +3567,13 @@ fn phase0_hello_net_batch_quant_and_session_token_spoof_protection() {
     assert_eq!(w.core.spoof_dropped, before + 1);
 }
 
-/// Phase 0 is on by default, and a client that never says HELLO_NET (0.3.0 and older) is served as before,
+/// Phase 0 is always on, and a client that never says HELLO_NET (0.3.0 and older) is served as before,
 /// beside one that does.
 #[test]
 fn phase0_defaults_keep_old_clients_working() {
     use vimp_proto::blob;
     let c = vimp_server::Config::default();
-    assert!(c.net_batch && c.net_rto && c.net_fast_retransmit && c.net_quant && c.session_token && c.priority_sync);
-    assert!(!c.net_delta && !c.congestion_control);
+    assert!(!c.net_delta);
     assert_eq!(c.net_budget_kbps, 512);
     let mut w = World::new(Conditions::PERFECT, 42);
     let old = w.add("Old");
@@ -3905,11 +3896,6 @@ fn traffic_and_crime_sync_end_to_end() {
 fn soak_one_hour_keeps_counters_bounded() {
     use vimp_proto::blob;
     let mut w = World::new(Conditions::PERFECT, 44);
-    w.core.cfg.net_batch = true;
-    w.core.cfg.net_rto = true;
-    w.core.cfg.net_fast_retransmit = true;
-    w.core.cfg.net_quant = true;
-    w.core.cfg.priority_sync = true;
     w.core.cfg.object_sync = true;
     w.core.cfg.crime_sync = true;
     let a = w.add("Ana");

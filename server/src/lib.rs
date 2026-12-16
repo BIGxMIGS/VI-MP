@@ -107,7 +107,7 @@ pub const KEPT_MS: u64 = 300_000;
 pub const DEFAULT_VEHICLE_KEEP_MS: u64 = 30 * 60_000;
 /// The most vehicles the server keeps at once: past it the one kept longest goes.
 pub const MAX_KEPT: usize = 256;
-/// vimp_owner_proximity: a driverless vehicle (or shared person) whose owner is farther than AREA_LEAVE goes to a
+/// A driverless vehicle (or shared person) whose owner is farther than AREA_LEAVE goes to a
 /// capable player who has stayed within AREA_JOIN of it for AREA_DWELL_MS (the hysteresis keeps it from changing
 /// hands at the edge); a vehicle the server holds (owner 0) goes to the first capable player within AREA_JOIN.
 /// Checked every AREA_EVERY_MS.
@@ -217,23 +217,15 @@ pub struct Config {
     pub bulk_kbps: u32,
     /// vimp_bulk_window (default 256 pieces, about 50 kB): how many pieces of big blobs may be on the wire unacked.
     pub bulk_window: usize,
-    /// N1 (vimp_net_batch, on by default): multi-item REL_BATCH datagrams and piggybacked ACKs for peers that
-    /// announce `NET_BATCH` in `HELLO_NET`.
-    pub net_batch: bool,
-    /// N2 (vimp_net_rto, on by default): Jacobson/Karels SRTT + 4*RTTVAR retransmission timeout.
-    pub net_rto: bool,
-    /// N2 (vimp_net_fast_retransmit, on by default): immediate resend when an ACK mask reports a hole.
-    pub net_fast_retransmit: bool,
+    // Always on, each negotiated with the client in `HELLO_NET` (a client that never says it is served as before):
+    // N1 multi-item REL_BATCH datagrams and piggybacked ACKs (`NET_BATCH`), N2 Jacobson/Karels SRTT + 4*RTTVAR
+    // retransmission timeout and immediate resend when an ACK mask reports a hole, N3 quantized poses (~18 bytes,
+    // `NET_QUANT`), N5 the distance/speed/kind priority accumulator for entity pose updates, N12 a per-datagram 32-bit
+    // session token against IP spoofing (`NET_TOKEN`).
     /// N11 (vimp_max_dgram_bytes, default 1200): largest snapshot / batch datagram the server emits.
     pub max_dgram_bytes: usize,
-    /// N12 (vimp_session_token, on by default): per-datagram 32-bit session token against IP spoofing.
-    pub session_token: bool,
-    /// N3 (vimp_net_quant, on by default): quantized poses (~18 bytes) for peers announcing `NET_QUANT`.
-    pub net_quant: bool,
     /// N4 (vimp_net_delta, off by default): delta-encoded quantized poses against last confirmed baseline.
     pub net_delta: bool,
-    /// N5 (vimp_priority_sync, on by default): distance/speed/kind priority accumulator for entity pose updates.
-    pub priority_sync: bool,
     /// N5 (vimp_net_budget_kbps, 512 by default, 0 = unlimited): per-client snapshot byte budget in kbit/s.
     pub net_budget_kbps: u32,
     /// N10 (vimp_congestion_control, off by default): throttle far entity poses when client loss or RTT rises.
@@ -251,12 +243,6 @@ pub struct Config {
     pub parked_max: usize,
     /// S17–S21 (vimp_crime_sync, off by default): wanted/robbery/register/safe/alarm sync.
     pub crime_sync: bool,
-    /// vimp_state_scope (off by default): an entity's replicated state bag (`entity:N`) goes only to its owner and the
-    /// players who see the entity (and to a player when the entity comes into its range), not to everyone. Off: to
-    /// everyone, as before. Deleting a bag (the entity is gone) always goes to everyone.
-    pub state_scope: bool,
-    /// vimp_owner_proximity (off by default): see AREA_JOIN. Shared people are included with vimp_npc_handover.
-    pub owner_proximity: bool,
 }
 
 /// A death is put down to the last player who hurt the victim this long before it, at most.
@@ -299,14 +285,8 @@ impl Default for Config {
             flood: ratelimit::FloodConfig::default(),
             bulk_kbps: 8192,
             bulk_window: 256,
-            net_batch: true,
-            net_rto: true,
-            net_fast_retransmit: true,
             max_dgram_bytes: vimp_proto::SNAPSHOT_MAX_BYTES,
-            session_token: true,
-            net_quant: true,
             net_delta: false,
-            priority_sync: true,
             net_budget_kbps: 512,
             congestion_control: false,
             object_sync: false,
@@ -317,8 +297,6 @@ impl Default for Config {
             traffic_max: traffic::DEFAULT_TRAFFIC_MAX,
             parked_max: traffic::DEFAULT_PARKED_MAX,
             crime_sync: false,
-            state_scope: false,
-            owner_proximity: false,
         }
     }
 }
@@ -507,7 +485,7 @@ pub enum ScriptIn {
     Life { id: u16, dead: bool, killer: Option<u16>, weapon: u64 },
     /// An entity was removed: its state bag goes (its network id will be reused).
     EntityRemoved { net: u16 },
-    /// With vimp_state_scope: `for_player` came to see entity `net`: it is sent the entity's replicated state.
+    /// `for_player` came to see entity `net`: it is sent the entity's replicated state.
     EntitySeen { for_player: u16, net: u16 },
 }
 
@@ -800,7 +778,7 @@ pub struct Core {
     pub traffic: traffic::TrafficState,
     /// S17-S21: robberies, registers, safes and alarms state.
     pub crime: crime::CrimeState,
-    /// vimp_owner_proximity: the last check, and per entity who has been near it since when.
+    /// The last owner-proximity check, and per entity who has been near it since when.
     area_at: u64,
     area_wait: HashMap<u16, (u16, u64)>,
 }
@@ -1142,18 +1120,9 @@ impl Core {
     }
 
     fn server_net_caps(&self) -> u8 {
-        let mut f = 0u8;
-        if self.cfg.net_batch {
-            f |= blob::NET_BATCH;
-        }
-        if self.cfg.net_quant || self.cfg.net_delta {
-            f |= blob::NET_QUANT;
-        }
+        let mut f = blob::NET_BATCH | blob::NET_QUANT | blob::NET_TOKEN;
         if self.cfg.net_delta {
             f |= blob::NET_DELTA;
-        }
-        if self.cfg.session_token {
-            f |= blob::NET_TOKEN;
         }
         f
     }
@@ -1283,11 +1252,11 @@ impl Core {
     }
 
     /// A replicated state bag key to the clients. An `entity:N` bag goes only to the entity's owner and the players who
-    /// see it with `Config::state_scope`; a deletion (nil), and every other bag, to everyone.
+    /// see it (and to a player when the entity comes into its range); a deletion (nil), and every other bag, to everyone.
     pub fn send_state(&mut self, bag: &str, key: &str, value: &[u8]) {
         let body = blob::state(bag, key, value);
         let net = bag.strip_prefix("entity:").and_then(|n| n.parse::<u16>().ok());
-        let (Some(net), true) = (net, self.cfg.state_scope && value != [0xc0]) else {
+        let (Some(net), true) = (net, value != [0xc0]) else {
             return self.send_blob(-1, blob::KIND_STATE, &body);
         };
         let owner = self.entities.get(&net).map(|e| e.owner);
@@ -2052,8 +2021,8 @@ impl Core {
         nodes.insert(NODE_IDENTITY, (1, name.as_bytes().to_vec()));
         self.entities.insert(id, Entity::new(id, ENTITY_PLAYER, nodes));
         let mut tx = RelSend::default();
-        tx.rto_mode = self.cfg.net_rto;
-        tx.fast_retransmit = self.cfg.net_fast_retransmit;
+        tx.rto_mode = true;
+        tx.fast_retransmit = true;
         tx.bulk_bps = u64::from(self.cfg.bulk_kbps) * 125;
         tx.bulk_window = self.cfg.bulk_window.max(8);
         self.players.insert(
@@ -3425,10 +3394,10 @@ impl Core {
         }
     }
 
-    /// vimp_owner_proximity, once a second: driverless vehicles (and shared people) go to whoever is near them when their
+    /// Owner proximity, once a second: driverless vehicles (and shared people) go to whoever is near them when their
     /// owner is far, and what the server holds goes to the first capable player who comes near.
     fn area_step(&mut self, now: u64) {
-        if !self.cfg.owner_proximity || now.saturating_sub(self.area_at) < AREA_EVERY_MS {
+        if now.saturating_sub(self.area_at) < AREA_EVERY_MS {
             return;
         }
         self.area_at = now;
@@ -3634,7 +3603,6 @@ impl Core {
             prio_range.clear();
             let mut sees = std::mem::take(&mut p.sees_spare);
             sees.clear();
-            let use_prio = self.cfg.priority_sync || self.cfg.congestion_control || self.cfg.net_budget_kbps > 0;
             // Who could be in range: from the grid cells around it (the same ones, in the same order, as all of them
             // would give), or all of them (no pose yet: it sees everyone; or too few for a grid to pay).
             cand.clear();
@@ -3660,36 +3628,25 @@ impl Core {
                 let dist_sq = me.map(|m| m.dist2(&pose)).unwrap_or(0.0);
                 // relay_instant: this tick's newest pose already reached the players who saw the entity.
                 let relayed = e.relayed && e.fresh_since_tick && p.sees.contains(&net);
-                if use_prio {
-                    if !relayed {
-                        let speed = (pose.vel[0] * pose.vel[0] + pose.vel[1] * pose.vel[1] + pose.vel[2] * pose.vel[2]).sqrt();
-                        let parked = e.kind == ENTITY_VEHICLE && (e.owner == 0 || self.traffic.is_parked(net));
-                        prio_cands.push((net, e.kind, dist_sq, speed, parked));
-                        let start = prio_flat.len();
-                        for &(ft, fpose) in &e.fresh {
-                            prio_flat.push(Moved { net, t: ft, pose: fpose });
-                        }
-                        prio_flat.push(Moved { net, t, pose });
-                        prio_range.insert(net, (start, prio_flat.len()));
+                // The poses that came since the last tick before the newest, oldest first (the receiver puts each in
+                // time order and ignores a repeat; an older client does the same); which go now is the priority
+                // accumulator's call, below.
+                if !relayed {
+                    let speed = (pose.vel[0] * pose.vel[0] + pose.vel[1] * pose.vel[1] + pose.vel[2] * pose.vel[2]).sqrt();
+                    let parked = e.kind == ENTITY_VEHICLE && (e.owner == 0 || self.traffic.is_parked(net));
+                    prio_cands.push((net, e.kind, dist_sq, speed, parked));
+                    let start = prio_flat.len();
+                    for &(ft, fpose) in &e.fresh {
+                        prio_flat.push(Moved { net, t: ft, pose: fpose });
                     }
-                } else {
-                    let lod_skip = p.sees.contains(&net) && entities::pose_lod_skip(self.tick as u64, net, dist_sq);
-                    // The poses that came since the last tick before the newest, oldest first (the receiver puts each in
-                    // time order and ignores a repeat; an older client does the same).
-                    if !relayed && !lod_skip {
-                        for &(ft, fpose) in &e.fresh {
-                            moved.push(Moved { net, t: ft, pose: fpose });
-                        }
-                        moved.push(Moved { net, t, pose });
-                    }
+                    prio_flat.push(Moved { net, t, pose });
+                    prio_range.insert(net, (start, prio_flat.len()));
                 }
                 if !p.sees.contains(&net) {
                     if e.kind == ENTITY_PLAYER && net != id {
                         scope_in.push(net);
                     }
-                    if self.cfg.state_scope {
-                        self.script_in.push(ScriptIn::EntitySeen { for_player: id, net });
-                    }
+                    self.script_in.push(ScriptIn::EntitySeen { for_player: id, net });
                     // Coming into range: the entity and everything known of it, in that order.
                     p.tx.push(Item::Entity { net, owner: e.owner, kind: e.kind, local: 0 });
                     for (&node, (version, data)) in &e.nodes {
@@ -3718,7 +3675,7 @@ impl Core {
                 }
             }
             p.sees_spare = std::mem::replace(&mut p.sees, sees);
-            if use_prio && !prio_cands.is_empty() {
+            if !prio_cands.is_empty() {
                 let cong = if self.cfg.congestion_control {
                     let loss_c = ((p.tx.loss_ema - 0.02) * 5.0).clamp(0.0, 1.0) as f32;
                     let rtt_c = p.tx.srtt.map_or(0.0, |r| ((r - 150.0) / 250.0).clamp(0.0, 1.0) as f32);

@@ -525,8 +525,6 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     "empty_world",
     "vimp_world_sweep_new",
     // Phase 0 (client-side transport tuning)
-    "vimp_net_rto",
-    "vimp_net_fast_retransmit",
     "vimp_max_dgram_bytes",
     // Phase 1 (cheap & visible)
     "vimp_npc_outfit_ref",
