@@ -1430,6 +1430,9 @@ struct Remote {
     uint64_t aimAtWhen = 0;
     float aimPrev[3] = {};     // the aim point before the last (for aim_extrap_ms)
     uint64_t aimPrevWhen = 0;
+    float aimWalkGoal[2] = {}, aimWalkDir[2] = {}, aimWalkMbr = 0;  // aim_sync: the last walk-while-aiming order
+    uint64_t aimWalkAt = 0;
+    bool aimRateSet = false;  // aim_sync: its stride slowed while it walks aiming
     uint64_t weaponTried = 0;  // the weapon last put in the ped's hand
     arm::State arm;            // weapon_give: what its ped was given and holds (weaponsync.h), for ped armPed
     Ped armPed;
@@ -5512,8 +5515,6 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             rm.follow.lastIssued = 0;  // the next frame gives the real order
         }
     }
-    // aim_sync: an aiming copy keeps its weapon up; its walk and stand orders become aim orders.
-    bool aimHolds = aimsync::frame(id, rm, o, curA, p.pos[2], now);
     bool straightNow = g_cfg.walkStraight && g_cfg.move == follow::LEAD;
     // walk_order=straight: the blend ratio for the speed the copy must make, a little more while behind (v + 0.6 x the
     // gap along the way, at most 1.4 v + 1), worked out every frame: given with each order and held between them.
@@ -5522,6 +5523,8 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (spNow < 2.4f) catchCap = std::fmin(catchCap, g_cfg.walkCatchup * spNow);  // walk_catchup: a walk stays a walk
     float straightMbr = gait::pace(mbrForSpeed(std::fmin(spNow + 0.6f * std::fmax(o.behind, 0.0f), catchCap)),
                                    g_cfg.inputGait ? static_cast<uint8_t>(p.flags & GAIT_MASK) : 0);
+    // aim_sync: an aiming copy keeps its weapon up; its walk and stand orders become aim orders.
+    bool aimHolds = aimsync::frame(id, rm, o, curA, p.pos, now, p.vel, straightMbr);
     // stop_ahead: its player's newest pose has stopped (drawn ~0.1 s later here): one go-straight order to that spot,
     // which the copy slows down for, and no other walk order until it stands or its player moves again.
     bool stopping = false;

@@ -122,6 +122,8 @@ pub struct JumpTest {
     counts: Vec<(Kind, u32)>,
     sent_motion: u8,
     sent_weapon: (u64, bool),
+    /// When the weapon node went last.
+    weapon_at: u64,
     last: Option<u64>,
     /// The player to jump in front of (the server's id), from `jumptest:go`.
     pub tester: Option<u16>,
@@ -153,6 +155,7 @@ impl JumpTest {
             counts: Vec::new(),
             sent_motion: 255,
             sent_weapon: (u64::MAX, false),
+            weapon_at: 0,
             last: None,
             tester: None,
         }
@@ -314,15 +317,20 @@ impl JumpTest {
         // An aim plan holds the pistol the whole round (out between parts, up while a part aims).
         let armed = self.busy() && plan(self.plan).iter().any(|k| k.aims());
         let want = (if armed { PISTOL } else { 0 }, aiming);
-        if want != self.sent_weapon || (aiming && now % 1000 < 50) {
+        // While aiming, 5 times a second as a player's client sends it (the copy drops an aim point older than 1 s).
+        if want != self.sent_weapon || (aiming && now.saturating_sub(self.weapon_at) >= 200) {
             let mut w = weapon(want.0, want.1);
             if aiming {
-                for v in [self.player[0], self.player[1], self.player[2] + 0.5] {
+                // A millimetre up and down each time: the client library sends a node only when its bytes change, and
+                // a player's client sends it 5 times a second whether the point moved or not.
+                let wiggle = if (now / 200) % 2 == 0 { 0.0 } else { 0.001 };
+                for v in [self.player[0], self.player[1], self.player[2] + 0.5 + wiggle] {
                     w.extend_from_slice(&v.to_le_bytes());
                 }
             }
             cl.set_node(id, NODE_WEAPON, w);
             self.sent_weapon = want;
+            self.weapon_at = now;
         }
         let mut flags = gait;
         let mut state = gait;
