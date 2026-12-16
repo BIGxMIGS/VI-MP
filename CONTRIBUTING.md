@@ -76,8 +76,9 @@ cargo test --release
 ```
 
 The submodule (`server-data`) comes first: the server's tests read it and fail without it. The Rust crates
-(`proto`, `server`, `bot`) also test on Linux; the client (`client/`, C++) and the launcher need Windows. Pull
-requests have no CI yet, so write in the pull request what you ran.
+(`proto`, `server`, `bot`) also test on Linux; the client (`client/`, C++) and the launcher need Windows. A pull
+request runs the Linux tests and the launcher's on Windows by itself; nothing runs the game, so write in the pull
+request what you tested there.
 
 ## New options and switches
 
