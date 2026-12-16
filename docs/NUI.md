@@ -148,6 +148,12 @@ WebView2 cannot render off-screen the way CEF's OSR does, so:
    pages, or in a small layered window in the overlay. A game that reads the mouse on a thread of its own (SDL 3, as
    larp does) leaves its window without `WM_INPUT`: the steps then come from a low-level mouse hook, set only while
    VI:MP's own cursor is the page's.
+6. Display scaling (Windows at 125%, 150%, 200%...): the page and its picture are sized in real pixels of the
+   game's client area. A game that is not per-monitor DPI aware gets its mouse messages and its client area in
+   logical pixels (the real ones over the scale), so vimp.asi carries each mouse point from the game window's own
+   pixels to real ones before it goes to the page, works in real pixels on its own thread (the overlay's windows,
+   `SetCursorLocation`), and gives `GetNuiCursorPosition` back in the game window's pixels, as the window mode did.
+   VI:MP's own cursor is drawn at the monitor's scale.
 
 Falling back, frame -> overlay -> window, never back up within a session, each step with one line in vimp.log
 saying why. The frame drawing gives way to the overlay window when:
@@ -196,8 +202,8 @@ Not tried in a game yet: whether larp lets raw mouse input be held back this way
 menu, a resource can disable the look controls itself; a game that reads raw input with `GetRawInputBuffer` is not
 held back), whether Windows.Graphics.Capture gives pictures of a window kept off every monitor on every driver
 (the 10 s fallback covers it if not), and how the capture's cost (one GPU-to-CPU copy and compare per change, in
-the helper, and one `UpdateLayeredWindow` of the changed rectangle in the game) feels on a busy HUD. It assumes a
-game that is DPI-aware (its client area in real pixels).
+the helper, and one `UpdateLayeredWindow` of the changed rectangle in the game) feels on a busy HUD, and display
+scaling above 100% (point 6 above, built from Windows' rules and not yet seen on such a monitor).
 
 Not checked anywhere, as nobody can run the game here (vimp.asi is not even built without the ViceHook SDK): that
 larp's and VIctory's output is a DXGI flip-model swap chain on Direct3D 12 at all (nothing in ViceHook or VI:MP
