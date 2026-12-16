@@ -563,6 +563,23 @@ std::string iniString(const char* key, const std::string& def) {
     return buf;
 }
 
+// Text a player typed (the name, the server's password), in UTF-8 as the wire and the game's text want it. The
+// launcher hands it over as VIMP_<KEY>, which the ANSI call above gives in the Windows code page: "Dómasosoy" left
+// as Windows-1252 bytes, the server could not read that HELLO and the player waited on FETCHING SERVER for ever.
+// vimp.ini, which the launcher writes in UTF-8, comes through the ANSI call unchanged. Paths keep iniString: the
+// file calls that open them are the ANSI ones.
+std::string iniText(const char* key, const std::string& def) {
+    std::wstring env = L"VIMP_";
+    for (const char* c = key; *c; ++c) env += static_cast<wchar_t>(*c >= 'a' && *c <= 'z' ? *c - 32 : *c);
+    wchar_t buf[256];
+    DWORD got = GetEnvironmentVariableW(env.c_str(), buf, 256);
+    if (got == 0 || got >= 256) return iniString(key, def);
+    int n = WideCharToMultiByte(CP_UTF8, 0, buf, static_cast<int>(got), nullptr, 0, nullptr, nullptr);
+    std::string s(static_cast<size_t>(n > 0 ? n : 0), '\0');
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, buf, static_cast<int>(got), s.data(), n, nullptr, nullptr);
+    return s;
+}
+
 // The install's key, said in HELLO: the server makes this player's `license:` identifier of it (FiveM
 // scripts save and ban by that). Made once and kept in %LOCALAPPDATA%\VIMP\license.key, so that it
 // outlives a reinstall of the mod; VIMP_LICENSE_KEY sets another one (tests). Empty: none is sent.
@@ -785,7 +802,7 @@ void loadSettings() {
     DWORD n = sizeof pc;
     GetComputerNameA(pc, &n);
     g_cfg.server = iniString("server", g_cfg.server);
-    g_cfg.name = iniString("name", pc);
+    g_cfg.name = iniText("name", pc);
     // Each player's own log unless log= says otherwise: two games of one folder no longer share vimp.log.
     {
         std::string who;
@@ -794,7 +811,7 @@ void loadSettings() {
         g_logName = iniString("log", who.empty() ? "vimp.log" : "vimp-" + who + ".log");
     }
     keepPreviousLog();  // before the first line opens the log anew
-    g_cfg.password = iniString("password", "");
+    g_cfg.password = iniText("password", "");
     // model = auto (our own ped's model, the default) or a key; fallback_model = what to show when a model can't be made.
     std::string model = iniString("model", "auto");
     g_cfg.sendRealModel = model == "auto" || model.empty();
