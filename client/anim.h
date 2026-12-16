@@ -268,7 +268,9 @@ constexpr uint8_t EVENT_MELEE = 5;
 
 // MB_CHUTE_OPEN (with M_PARACHUTE): the chute is open; without it, free fall. A receiver that does not know it reads
 // any parachute motion as free fall.
-enum : uint8_t { MB_DUCK = 1, MB_ENTERING = 2, MB_INJURED = 4, MB_CHUTE_OPEN = 8 };
+// MB_LADDER (after 0.3.3-beta.10): on a ladder (_IS_PED_CLIMBING_LADDER). A receiver that does not know it plays the
+// motion alone (a climb or a walk).
+enum : uint8_t { MB_DUCK = 1, MB_ENTERING = 2, MB_INJURED = 4, MB_CHUTE_OPEN = 8, MB_LADDER = 16 };
 
 struct MotionNode {
     uint8_t motion = 0, bits = 0;
