@@ -541,7 +541,7 @@ std::vector<uint8_t> streamRevision() {
     // one byte 0 tells the server why this game does not have its files.
     using SyncFn = int (*)();
     HMODULE m = GetModuleHandleA("vimp_stream.dll");
-    SyncFn sync = m ? reinterpret_cast<SyncFn>(GetProcAddress(m, "vimp_stream_sync")) : nullptr;
+    SyncFn sync = m ? reinterpret_cast<SyncFn>(GetProcAddress(m, "vimp_stream_state")) : nullptr;
     if (!sync || sync() != 2) return {0};
     auto nib = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
     for (int i = 0; i < 64; i += 2) {

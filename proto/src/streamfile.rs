@@ -26,8 +26,16 @@ pub const EXTENSIONS: &[&str] = &[
 pub const MAX_PATH: usize = 160;
 pub const MAX_NAME: usize = 96;
 
+/// Names Windows keeps for devices, whatever follows the first dot (`nul.zdr` is the device, not a file).
+fn device_name(s: &str) -> bool {
+    let stem = s.split('.').next().unwrap_or(s).to_ascii_lowercase();
+    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || (stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem.as_bytes()[3].is_ascii_digit())
+}
+
 fn ok_part(s: &str) -> bool {
     !s.is_empty()
+        && !device_name(s)
         && s != "."
         && s != ".."
         && !s.ends_with('.')
@@ -71,6 +79,8 @@ mod tests {
     #[test]
     fn paths() {
         assert!(path_allowed("bench.zdr"));
+        assert!(!path_allowed("nul.zdr") && !path_allowed("COM1.ztd") && !path_allowed("aux/bench.zdr"));
+        assert!(path_allowed("console.zdr") && path_allowed("com10.zdr"));
         assert!(path_allowed("props/plaza_bench-01.ZTYP"));
         assert!(path_allowed("cars/adder+hi.ztd"));
         assert!(path_allowed("anim@heists.zcd"));

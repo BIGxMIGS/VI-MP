@@ -1115,8 +1115,9 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     // they are downloaded now (streamcache.rs).
     if !dry {
         if let Some(addr) = resolve(&server) {
+            let can_stream = !rt.loader && ctx.stream_dll().is_some();
             let mut shown = String::new();
-            let r = streamcache::fetch(&addr, &server, password.as_deref(), &streamcache::base(), |done, total, file| {
+            let r = streamcache::fetch(&addr, &server, password.as_deref(), &streamcache::base(), can_stream, |done, total, file| {
                 if !file.is_empty() && file != shown {
                     shown = file.to_string();
                     println!("  streamed files: {file} ({:.1} of {:.1} MB)", done as f64 / 1048576.0, total as f64 / 1048576.0);

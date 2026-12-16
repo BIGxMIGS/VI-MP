@@ -102,7 +102,8 @@ void start() {
     if (dir.empty()) return;
     const std::filesystem::path root(dir);
     std::error_code ec;
-    g_logPath = (root.parent_path().parent_path() / L"vimp_stream.log").wstring();
+    // ...\cache\stream\servers\<server>\<revision>: the log goes beside `servers`.
+    g_logPath = (root.parent_path().parent_path().parent_path() / L"vimp_stream.log").wstring();
     if (!std::filesystem::is_directory(root, ec)) {
         logLine("stream: VIMP_STREAM_DIR is not a folder");
         return;
@@ -138,6 +139,9 @@ extern "C" __declspec(dllexport) int vimp_stream_sync() {
     }
     return 2;
 }
+
+// The same four states and nothing else: safe from any thread (vimp.asi asks as it says HELLO_STREAM).
+extern "C" __declspec(dllexport) int vimp_stream_state() { return g_state.load(); }
 
 // The last line this DLL logged, for vimp.log.
 extern "C" __declspec(dllexport) const char* vimp_stream_status() { return g_last; }

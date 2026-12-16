@@ -4,7 +4,7 @@
 //! The server lists them at `/vimp/stream.json` (a revision and, per file, resource, path, SHA-256 and size) and
 //! sends each at `/vimp/stream/<sha256>`. Files are kept once by their hash in
 //! `%LOCALAPPDATA%\ViMP\cache\stream\blobs\<two hex digits>\<sha256>`, and each server gets a folder of its own,
-//! `...\stream\servers\<server key>\<file name>`, laid out flat with the files' real names (the game knows an
+//! `...\stream\servers\<server key>\<revision>\<file name>`, laid out flat with the files' real names (the game knows an
 //! asset by its file name, and its path buffer is short), with a `.revision` file. `vimp play` hands that folder and the revision to the game
 //! (VIMP_STREAM_DIR, VIMP_STREAM_REV); the game says the revision to the server (HELLO_STREAM).
 //!
@@ -130,7 +130,7 @@ fn have(base: &Path, f: &Listed) -> bool {
 /// Lays out the server's folder from the blobs: each file under its own name, flat (names are unique in a list),
 /// then `.revision` last (a folder without it is half made and is made again).
 fn lay_out(base: &Path, dir: &Path, list: &List) -> std::io::Result<()> {
-    if std::fs::read_to_string(dir.join(".revision")).ok().as_deref() == Some(sha256::hex(&list.revision).as_str()) {
+    if laid_out(dir, list) {
         return Ok(());
     }
     if dir.exists() {
@@ -151,9 +151,29 @@ fn lay_out(base: &Path, dir: &Path, list: &List) -> std::io::Result<()> {
     std::fs::write(dir.join(".revision"), sha256::hex(&list.revision))
 }
 
-/// Downloads what the server streams and lays out its folder. `progress` gets bytes done, bytes to fetch and the
+/// Whether `dir` already holds this list: its `.revision`, and every file with its size.
+fn laid_out(dir: &Path, list: &List) -> bool {
+    std::fs::read_to_string(dir.join(".revision")).ok().as_deref() == Some(sha256::hex(&list.revision).as_str())
+        && list.files.iter().all(|f| std::fs::metadata(dir.join(asset_name(&f.path))).is_ok_and(|m| m.is_file() && m.len() == f.size))
+}
+
+/// Removes what else a server's folder holds (older revisions), as far as it can: a game that still runs with one
+/// keeps its files, and they go at a later start.
+fn drop_others(server_dir: &Path, keep: &Path) {
+    let Ok(rd) = std::fs::read_dir(server_dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p == keep {
+            continue;
+        }
+        let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+    }
+}
+
+/// Downloads what the server streams and lays out its folder. `can_load`: this game will load them (vimp_stream.dll
+/// goes into its mods); when not, a server that streams is an error and nothing is downloaded. `progress` gets bytes done, bytes to fetch and the
 /// file (resource/path) before each file, and an empty name at the end.
-pub fn fetch(a: &SocketAddr, server: &str, password: Option<&str>, base: &Path, mut progress: impl FnMut(u64, u64, &str)) -> Result<Done, String> {
+pub fn fetch(a: &SocketAddr, server: &str, password: Option<&str>, base: &Path, can_load: bool, mut progress: impl FnMut(u64, u64, &str)) -> Result<Done, String> {
     let dir = dir_for(base, server);
     // A server that does not answer at all is not ours to refuse here: the game starts without streamed files and
     // says itself that it cannot connect (a server that streams puts out a game that started without its files).
@@ -176,7 +196,20 @@ pub fn fetch(a: &SocketAddr, server: &str, password: Option<&str>, base: &Path, 
         let _ = std::fs::remove_dir_all(&dir);
         return Ok(Done::default());
     }
+    // Said before gigabytes are downloaded: the server would put this game out as it joins.
+    if !can_load {
+        return Err(format!("{a} streams custom models and maps, and this game build cannot load them (vimp_stream.dll is missing, or the game layer loads no mods DLL)"));
+    }
+    // One folder per revision: a game still running with the last one keeps its files open, and they stay.
+    let server_dir = dir;
+    let dir = server_dir.join(&sha256::hex(&list.revision)[..12]);
     let mut done = Done { files: list.files.len(), ..Default::default() };
+    if laid_out(&dir, &list) {
+        // As the last game left it: nothing is read or hashed again (gigabytes, at every start).
+        drop_others(&server_dir, &dir);
+        done.ready = Some((dir, list.revision));
+        return Ok(done);
+    }
     let mut todo: Vec<&Listed> = Vec::new();
     for f in &list.files {
         if !todo.iter().any(|t| t.sha == f.sha) && !have(base, f) {
@@ -214,6 +247,7 @@ pub fn fetch(a: &SocketAddr, server: &str, password: Option<&str>, base: &Path, 
     }
     progress(done.bytes, total, "");
     lay_out(base, &dir, &list).map_err(|e| format!("cannot lay out the streamed files ({}): {e}", dir.display()))?;
+    drop_others(&server_dir, &dir);
     rescache::trim(&base.join("blobs"), KEEP_BYTES);
     done.ready = Some((dir, list.revision));
     Ok(done)
@@ -287,7 +321,7 @@ mod tests {
             (404, vec![])
         };
         let a = serve(3, answer.clone());
-        let d = fetch(&a, "1.2.3.4:7788", None, &base, |_, _, _| {}).unwrap();
+        let d = fetch(&a, "1.2.3.4:7788", None, &base, true, |_, _, _| {}).unwrap();
         assert_eq!((d.files, d.fetched, d.bytes), (2, 2, 18));
         let (dir, r) = d.ready.clone().unwrap();
         assert_eq!(r, rev);
@@ -296,10 +330,18 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join(".revision")).unwrap(), sha256::hex(&rev));
         // Again: only the list.
         let a = serve(1, answer);
-        assert_eq!(fetch(&a, "1.2.3.4:7788", None, &base, |_, _, _| {}).unwrap().fetched, 0);
+        assert_eq!(fetch(&a, "1.2.3.4:7788", None, &base, true, |_, _, _| {}).unwrap().fetched, 0);
+        // Another revision: a folder of its own, and the last one goes.
+        let rev2 = [6u8; 32];
+        let l2 = format!(r#"{{"revision":"{}","files":[{{"resource":"plaza","path":"bench.zdr","sha256":"{}","size":9}}]}}"#, sha256::hex(&rev2), sha256::hex(&sha256::sha256(&zdr)));
+        let a = serve(1, move |_| (200, l2.clone().into_bytes()));
+        let d2 = fetch(&a, "1.2.3.4:7788", None, &base, true, |_, _, _| {}).unwrap();
+        let (dir2, _) = d2.ready.clone().unwrap();
+        assert!(dir2 != dir && dir2.join("bench.zdr").is_file() && !dir.exists() && d2.fetched == 0);
+        let dir = dir2;
         // The server stops streaming: the folder goes.
         let a = serve(1, |_| (404, vec![]));
-        assert!(fetch(&a, "1.2.3.4:7788", None, &base, |_, _, _| {}).unwrap().ready.is_none());
+        assert!(fetch(&a, "1.2.3.4:7788", None, &base, true, |_, _, _| {}).unwrap().ready.is_none());
         assert!(!dir.exists());
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -313,7 +355,7 @@ mod tests {
             sha256::hex(&sha256::sha256(b"good")),
         );
         let a = serve(1 + TRIES as usize, move |p| if p == "/vimp/stream.json" { (200, list.clone().into_bytes()) } else { (200, b"evil".to_vec()) });
-        assert!(fetch(&a, "s", None, &base, |_, _, _| {}).unwrap_err().contains("other bytes"));
+        assert!(fetch(&a, "s", None, &base, true, |_, _, _| {}).unwrap_err().contains("other bytes"));
         assert!(!dir_for(&base, "s").join(".revision").exists());
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -325,8 +367,21 @@ mod tests {
         let a = l.local_addr().unwrap();
         drop(l);
         let base = std::env::temp_dir().join(format!("vimp-stream-none-{}", std::process::id()));
-        let d = fetch(&a, "nobody", None, &base, |_, _, _| {}).unwrap();
+        let d = fetch(&a, "nobody", None, &base, true, |_, _, _| {}).unwrap();
         assert!(d.unreachable.is_some() && d.ready.is_none() && d.fetched == 0);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A game that cannot load streamed files downloads none: the server that streams is refused with the reason.
+    #[test]
+    fn a_game_that_cannot_load_them_downloads_nothing() {
+        let base = tmp("cannot");
+        let h = sha256::hex(&[7; 32]);
+        let list = format!(r#"{{"revision":"{h}","files":[{{"resource":"r","path":"a.zdr","sha256":"{h}","size":9}}]}}"#);
+        let a = serve(1, move |_| (200, list.clone().into_bytes()));
+        assert!(fetch(&a, "s", None, &base, false, |_, _, _| {}).unwrap_err().contains("cannot load"));
+        let a = serve(1, |_| (404, vec![]));
+        assert!(fetch(&a, "s", None, &base, false, |_, _, _| {}).is_ok());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

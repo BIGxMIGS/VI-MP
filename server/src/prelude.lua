@@ -803,6 +803,12 @@ if not IS_SERVER then
 		if type(model) == 'string' and not model:match('^%-?%d+$') and not model:match('^0[xX]%x+$') then
 			return host.model_key(model)
 		end
+		if type(model) == 'string' and model:match('^%d+$') then
+			-- A key as map tools write it: unsigned decimal, past what a Lua integer literal holds. Wraps to the same 64 bits.
+			local n = 0
+			for d in model:gmatch('%d') do n = n * 10 + math.tointeger(d) end
+			return n
+		end
 		return math.tointeger(tonumber(model)) or 0
 	end
 	function CreateObjectNoOffset(model, x, y, z, isNetwork, netMissionEntity, dynamic)
