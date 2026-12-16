@@ -372,10 +372,11 @@ jump_hold_ms=800
 ; down_sync (ragdoll or a fall over 1 s: knocked out until it gets up), duck_sync (ducking while still),
 ; climb_sync (TASK_CLIMB when it climbs). duck_sync is now on by default (duck_sync=0: off). [stance:]
 stance_sync=0
-; duck_detect: how your game tells the others you crouch. ducking (default, as before): IS_PED_DUCKING. crouch:
-; also GET_PED_CROUCH_MOVEMENT. height: on foot and lower than duck_height metres above the ground. Every change
-; of all three goes to the log either way, to see which one works in this build. [crouch:]
-duck_detect=ducking
+; duck_detect: how your game tells the others you crouch. input (default): the crouch button turns it on and off,
+; checked by the head's height when the head bone can be read. head: the head's height alone. isped: IS_PED_DUCKING
+; (never answers in this build; "ducking", the old value here, now means input). height: lower than duck_height
+; metres above the ground. [crouch:]
+duck_detect=input
 duck_height=0.70
 ; duck_moving=slide: a crouched player moving (under 3 m/s) is shown ducked too, slid along its way (this build names
 ; no native for a crouched walk). 0 (default): ducked only while still, walking upright as before.

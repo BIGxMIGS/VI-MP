@@ -80,6 +80,26 @@ int main() {
         t += 200;
         check(h.step(0.50f, true, t, 0.15f), "duck_drop_m sets how far below counts");
     }
+    {
+        using crouch::Toggle;
+        Toggle c;
+        uint64_t t = 1000;
+        check(!c.step(false, true, false, 0, t), "no tap: up");
+        check(c.step(true, true, false, 0, t += 16), "a tap on foot: crouched");
+        check(c.step(false, true, false, 1.0f, t += 500), "stays crouched while walking");
+        check(!c.step(true, true, false, 0.5f, t += 16), "a second tap: up");
+        c.step(true, true, false, 0, t += 16);
+        check(!c.step(false, true, true, 4.0f, t += 16), "sprinting off stands it up");
+        c.step(true, true, false, 0, t += 16);
+        check(!c.step(false, false, false, 0, t += 16), "a jump (not on foot) ends it");
+        check(!c.step(false, true, false, 0, t += 16), "and it stays up after landing");
+        c.step(true, true, false, 0, t += 16);
+        check(c.step(false, true, false, 0, t += 300, true, false), "head known, not low yet: still crouched before the check");
+        check(!c.step(false, true, false, 0, t += 700, true, false), "head never went low: dropped");
+        check(c.dropped == 1, "dropped once");
+        check(c.step(false, true, false, 0, t += 16, true, true), "the head low counts on its own");
+        check(c.taps == 5, "taps counted");
+    }
     std::printf("crouch_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }
