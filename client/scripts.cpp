@@ -2499,9 +2499,12 @@ void tick() {
             if (g_env.sendBlob) g_env.sendBlob(KIND_LATENT, piece);
     if (g_vms.empty()) return;
     // In-game mode the game stays in front: keys count unless a page holds the keyboard (without keepInput).
-    bool focused = (nui::ingame() ? gameFocused() && !nui::keyboardTaken()
-                                  : gameFocused() || (nui::focused() && nui::keepingInput() && nui::helperFocused())) &&
-                   !(g_env.keysTaken && g_env.keysTaken());
+    static bool wasFocused = false;
+    const bool focused =
+        keyheld::steady((nui::ingame() ? gameFocused() && !nui::keyboardTaken()
+                                       : gameFocused() || (nui::focused() && nui::keepingInput() && nui::helperFocused())) &&
+                            !(g_env.keysTaken && g_env.keysTaken()),
+                        wasFocused);
     for (size_t i = 0; i < g_keys.size(); ++i) {
         KeyMap k = g_keys[i];
         bool down = keyheld::down((GetAsyncKeyState(k.vk) & 0x8000) != 0, focused, g_keys[i].stale);
