@@ -39,6 +39,19 @@ jobs:
       - name: cargo test
         run: cargo test --release --locked -p vimp-proto -p vimp-server -p vimp-bot
 
+      # The release's Linux server archive (tools/package-server.sh), packed and started for a few seconds with its own
+      # start.sh and server.cfg. The C# host is a stand-in here: the release builds the real one.
+      - name: The Linux server archive starts
+        run: |
+          cargo build --release --locked -p vimp-server
+          mkdir -p "$RUNNER_TEMP/cs" && touch "$RUNNER_TEMP/cs/CitizenFX.Core.Server.dll"
+          bash tools/package-server.sh 0.0.0-test x64 target/release/vimp-server "$RUNNER_TEMP/cs" "$RUNNER_TEMP/dist"
+          tar xzf "$RUNNER_TEMP/dist/VI-MP-server-v0.0.0-test-linux-x64.tar.gz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/VI-MP-server-v0.0.0-test-linux-x64"
+          timeout 8 ./start.sh < /dev/null > out.txt 2>&1 || true
+          cat out.txt
+          grep -q 'VI:MP server' out.txt && grep -q 'started admin' out.txt
+
       # client/integrity.h is plain C++ above its Windows part: where each layer's files are placed in the report.
       - name: The client's report of the game's files
         run: |
