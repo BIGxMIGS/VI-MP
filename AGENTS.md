@@ -21,6 +21,8 @@ exports). It is a fan project: never add game files, dumped game code or Rocksta
 - **Before testing:** `git submodule update --init` (the server's tests read `server-data/`).
 - **No loose `vimp.ini` keys:** every client option is settable in the launcher's Settings
   ([Client options](#client-options)).
+- **A resource's settings live in that resource:** in a config file inside its folder (`config.lua`), never in a
+  `vimp_*` convar of the core ([Resource options](#resource-options)).
 - **Old clients and servers keep working:** new wire messages go behind a `HELLO_<feature>` handshake (section 4).
 - **Never guess** a game native, hash or address. Check it.
 - **Docs move with the code**, and a new document gets a row in `docs/README.md`.
@@ -102,6 +104,20 @@ Add as few as possible, and never one that only turns a feature on or off (see s
 good default to an option, and prefer a server convar (`setr`, which the server sends to its players) when the
 server should decide a real setting. An existing on/off switch is debt: when you touch its feature, make the
 feature always on and remove the switch, its launcher row and its docs in the same change.
+
+### Resource options
+
+Everything that belongs to one resource (chat, playerblips, voice, a game mode...) is set in a config file inside
+that resource's folder: `config.lua` with a `Config` table, loaded with `shared_script 'config.lua'` (see
+`server-data/resources/playerblips` and `vimp-speedometer`). Not in `server.cfg`, not in a `vimp_*` convar, not in
+`vimp.ini`. A server owner turns the feature off by not starting the resource, and changes it by editing that file
+and `restart <resource>`.
+
+When the core has to act on such a setting (the server or the client does the work), the core exposes a function
+and the resource's script hands its `Config` value to it at start, like `VimpSetGlobalBlips(Config.Global)` in
+`playerblips/server.lua`. Guard the call (`if VimpSetGlobalBlips then ... end`) so the resource still loads on an
+older server. A `vimp_*` convar that only configures what one resource does is debt: when you touch it, move it into
+that resource's config file and make the server ignore the old convar with a log line.
 
 ### Commits and pull requests
 
