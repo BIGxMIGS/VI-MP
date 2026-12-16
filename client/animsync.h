@@ -507,9 +507,21 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         clearTo(1, m == anim::M_RAGDOLL ? "goes down (ragdoll): TASK_KNOCKED_OUT" : "goes down (falling over 1 s): TASK_KNOCKED_OUT");
         return true;
     }
-    // Climbing: TASK_CLIMB on its start, then left alone 1.5 s.
+    // Climbing (a wall climbed or jumped over): TASK_CLIMB on its start, facing the way its player went. climb_follow=1
+    // (default): put at its pose every frame while its player climbs (at least 0.6 s, at most 3 s), so it goes over
+    // the wall on its player's path whether or not the task climbs it here, instead of walking into the wall and
+    // being placed past it. climb_follow=0: left alone 1.5 s, as before.
     if (rm.stance == 3) {
-        if (now - rm.stanceAt < 1500) return true;
+        uint64_t held = now - rm.stanceAt;
+        if (g_cfg.climbFollow) {
+            if ((m == anim::M_CLIMB || held < 600) && held < 3000) {
+                ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+                ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
+                return true;
+            }
+        } else if (held < 1500) {
+            return true;
+        }
         clearTo(0, "climb done");
         return false;
     }
@@ -517,8 +529,9 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         rm.prevMotion = m;
         if (!pedOrdersOk(rm.ped)) return false;
         bb(id, "climb");
+        ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
         TASK::TASK_CLIMB(rm.ped, FALSE);
-        clearTo(3, "climbs: TASK_CLIMB");
+        clearTo(3, g_cfg.climbFollow ? "climbs: TASK_CLIMB, put at its pose while it climbs" : "climbs: TASK_CLIMB");
         return true;
     }
     rm.prevMotion = m;
