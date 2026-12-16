@@ -32,7 +32,8 @@ communication is not covered.
 | S2/S3 | `set vimp_world on` | `on` | `world:` | Already in develop; verify `worldtime` and `worldweather` sync |
 | S4 | always on | on | `objects:` | Break a street object; second player joins late and sees it broken |
 | S5 | always on | on | `activity:` | A resource starts a scenario on the player (`TaskStartScenarioInPlaceHash`); the copy plays it where it stands and stops when the player leaves it |
-| S6 | always on | on | `veh polish:` | Honk, toggle indicators, engine, siren audio on remote car copy |
+| S6 | always on | on | `veh polish:` | Honk, toggle indicators, engine on remote car copy |
+| D7 | always on | on | `veh polish:` | In a police car: siren on, then lights alone (sound off), then off. The others see and hear the copy's siren the same (`siren on with sound`, `on, lights alone`, `off`) |
 | S7 | always on | on | `veh polish:` | Switch radio station as driver; verify station synced |
 | S8 | always on | on | `veh polish:` | Lock/unlock doors, open hood/trunk; verify copy matches |
 
