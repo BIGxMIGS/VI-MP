@@ -1126,10 +1126,12 @@ void loadSettings() {
     g_cfg.passengerStay = iniString("passenger_stay", "1") != "0";
     g_cfg.passengerFlag = std::max(0, std::min(1000, std::atoi(iniString("passenger_flag", "184").c_str())));
     {
-        std::string dd = iniString("duck_detect", "head");
-        // "ducking" was the value vimp.ini.example wrote before 0.3.3-beta.11; IS_PED_DUCKING never answers in this build,
-        // so it now means the default too (duck_detect=isped keeps the native alone).
-        g_cfg.duckDetect = dd == "crouch" || dd == "1" ? 1 : dd == "height" || dd == "2" ? 2 : dd == "isped" || dd == "0" ? 0 : dd == "head" || dd == "3" ? 3 : 4;
+        // input (default): the crouch button, checked by the head. 0.3.3-beta.12 still read a missing key as "head" (the
+        // default before it), so the button was never used: 12-16 test, "duck_detect head" on both games and no crouch
+        // seen. "ducking" and "head" were what vimp.ini.example wrote before; both mean the default now. headonly (or 3)
+        // keeps the head alone, isped (or 0) IS_PED_DUCKING alone.
+        std::string dd = iniString("duck_detect", "input");
+        g_cfg.duckDetect = dd == "crouch" || dd == "1" ? 1 : dd == "height" || dd == "2" ? 2 : dd == "isped" || dd == "0" ? 0 : dd == "headonly" || dd == "3" ? 3 : 4;
         g_cfg.crouchProbe = iniString("crouch_probe", "1") != "0";
         g_cfg.inputGait = iniString("input_gait", "1") != "0";
         g_cfg.vaultDetect = iniString("vault_detect", "1") != "0";
@@ -1301,7 +1303,7 @@ void loadSettings() {
          g_cfg.carControls == 1 ? "1" : g_cfg.carControls == 2 ? "bias" : "0", (int)g_cfg.jackGuard);
     logf("jack options: jack_sync %d, jacked_leave %d", (int)g_cfg.jackSync, g_cfg.jackedLeave);
     logf("duck options: duck_detect %s, duck_height %.2f, duck_drop_m %.2f",
-         g_cfg.duckDetect == 1 ? "crouch" : g_cfg.duckDetect == 2 ? "height" : g_cfg.duckDetect == 3 ? "head" : g_cfg.duckDetect == 4 ? "input" : "isped", g_cfg.duckHeight,
+         g_cfg.duckDetect == 1 ? "crouch" : g_cfg.duckDetect == 2 ? "height" : g_cfg.duckDetect == 3 ? "headonly" : g_cfg.duckDetect == 4 ? "input" : "isped", g_cfg.duckHeight,
          g_cfg.duckDropM);
     logf("port options: pending_guard %s, veh_state %d, veh_look %d, veh_parts %d, veh_burnout %d, veh_lights %d, veh_paint %d, veh_siren %d, car_controls_send %d, "
          "weapon_give %d, weapon_give_internal %d, outfit_sync %d, outfit_body %d, outfit_allow %d, outfit_mode %d",
