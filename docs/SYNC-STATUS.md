@@ -111,7 +111,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | D3 | Doors locked and unlocked | Untested | | 75 |
 | D4 | Headlights, high beams | Done | | 100 |
 | D5 | Indicators, hazard lights | Untested | | 75 |
-| D6 | Horn | Partial | The copy does not sound it yet | 25 |
+| D6 | Horn | Untested | The copy sounds its horn while its driver presses it | 70 |
 | D7 | Siren lights and sound | Untested | The copy's siren as its driver's: off, lights alone, lights and sound | 75 |
 | D8 | Engine on and off | Untested | | 75 |
 | D9 | Radio station | Untested | | 75 |
@@ -120,9 +120,9 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | D12 | Burst tyres, broken windows | Done | | 100 |
 | D13 | The car blows up | Done | | 100 |
 | D14 | A car on fire | Partial | | 50 |
-| D15 | Convertible roof up or down | Missing | | 0 |
+| D15 | Convertible roof up or down | Untested | The copy lowers and raises its roof with its driver | 70 |
 | D16 | Car alarm | Untested | | 75 |
-| D17 | Dirt, a washed car | Missing | | 0 |
+| D17 | Dirt, a washed car | Untested | The copy takes its driver's dirt, in 16 steps | 75 |
 | D18 | Fuel, battery (if the game has them) | Missing | | 0 |
 
 ## Kinds of vehicle
