@@ -45,6 +45,8 @@ pub struct List {
 /// What `fetch` did.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Done {
+    /// The server did not answer the list request (why): nothing was fetched and its folder was left as it was.
+    pub unreachable: Option<String>,
     /// The server's folder and revision; None when it streams nothing.
     pub ready: Option<(PathBuf, [u8; 32])>,
     pub files: usize,
@@ -153,7 +155,12 @@ fn lay_out(base: &Path, dir: &Path, list: &List) -> std::io::Result<()> {
 /// file (resource/path) before each file, and an empty name at the end.
 pub fn fetch(a: &SocketAddr, server: &str, password: Option<&str>, base: &Path, mut progress: impl FnMut(u64, u64, &str)) -> Result<Done, String> {
     let dir = dir_for(base, server);
-    let (status, body) = rescache::get(a, "/vimp/stream.json", password, 8 << 20)?;
+    // A server that does not answer at all is not ours to refuse here: the game starts without streamed files and
+    // says itself that it cannot connect (a server that streams puts out a game that started without its files).
+    let (status, body) = match rescache::get(a, "/vimp/stream.json", password, 8 << 20) {
+        Ok(r) => r,
+        Err(e) => return Ok(Done { unreachable: Some(e), ..Done::default() }),
+    };
     if status == 404 {
         let _ = std::fs::remove_dir_all(&dir);
         return Ok(Done::default());
@@ -308,6 +315,18 @@ mod tests {
         let a = serve(1 + TRIES as usize, move |p| if p == "/vimp/stream.json" { (200, list.clone().into_bytes()) } else { (200, b"evil".to_vec()) });
         assert!(fetch(&a, "s", None, &base, |_, _, _| {}).unwrap_err().contains("other bytes"));
         assert!(!dir_for(&base, "s").join(".revision").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A server that does not answer does not stop the game: nothing is fetched, and it is said why.
+    #[test]
+    fn a_server_that_does_not_answer_streams_nothing() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let a = l.local_addr().unwrap();
+        drop(l);
+        let base = std::env::temp_dir().join(format!("vimp-stream-none-{}", std::process::id()));
+        let d = fetch(&a, "nobody", None, &base, |_, _, _| {}).unwrap();
+        assert!(d.unreachable.is_some() && d.ready.is_none() && d.fetched == 0);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -1106,6 +1106,9 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
             });
             match r {
                 Ok(d) => {
+                    if let Some(why) = &d.unreachable {
+                        println!("  streamed files: none, the server did not answer ({why})");
+                    }
                     if let Some((dir, rev)) = d.ready {
                         println!("  streamed files: {} ready ({} downloaded now)", d.files, d.fetched);
                         env.insert("VIMP_STREAM_DIR".into(), dir.display().to_string());
