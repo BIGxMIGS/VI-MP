@@ -51,6 +51,7 @@
 #include "concore.h"
 #include "native_prompts.h"
 #include "scripts.h"
+#include "mapper.h"
 #include "nui.h"
 #include "personal.h"
 #include "voice.h"
@@ -5931,6 +5932,208 @@ void scriptCarStep() {
     while (g_scriptCarsDone.size() > 32) g_scriptCarsDone.erase(g_scriptCarsDone.begin());  // never asked for
 }
 
+// ---- props: CreateObject from resources, and the map files of resources (mapper.h) -----------------------------
+// spawnObject waits frames, as spawnVehicle does, so props are made on fibers of their own: a resource's
+// CreateObject on spawnWorker's (in the order asked, the script waiting for its ticket), a map's on mapWorker's.
+// Angles are radians for SET_ENTITY_ROTATION in this build (order 2), as IMZ Map Editor found; map files keep degrees.
+constexpr uint64_t kCreateModelHideExcludingScriptObjects = 0x65554E822EC9F6F5ull;  // (pos, radius, model, bool)
+constexpr uint64_t kRemoveModelHide = 0x8909DEC5C0C7567Aull;                         // (pos, radius, model, bool)
+
+bool guardedModelValid(uint64_t model, bool& out) {
+    __try {
+        out = vh::invoke<BOOL>(0xF848F103C6D37271ull, model) != 0;  // IS_MODEL_VALID
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool guardedSpawnObject(uint64_t model, Vector3 pos, Object* out) {
+    __try {
+        return spawnObject(model, pos, out) && out->valid();
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool guardedModelHide(uint64_t native, Vector3 pos, float radius, uint64_t model) {
+    __try {
+        if (native == kCreateModelHideExcludingScriptObjects) vh::invoke<void>(native, pos, radius, model, TRUE);
+        else vh::invoke<void>(native, pos, radius, model, FALSE);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// How a prop is left once made: where it should be, turned, frozen or not, and kept until we delete it.
+void settleProp(Object o, const mapper::Item& it) {
+    constexpr float kRad = 3.14159265f / 180.0f;
+    ENTITY::SET_ENTITY_AS_MISSION_ENTITY(o, TRUE, TRUE);
+    ENTITY::SET_ENTITY_ROTATION(o, vec(it.rot[0] * kRad, it.rot[1] * kRad, it.rot[2] * kRad), 2, TRUE);
+    ENTITY::FREEZE_ENTITY_POSITION(o, it.frozen ? TRUE : FALSE);
+    ENTITY::SET_ENTITY_COLLISION(o, it.collision ? TRUE : FALSE, it.collision ? TRUE : FALSE, FALSE);
+    if (it.collision) ENTITY::SET_ENTITY_LOAD_COLLISION_FLAG(o, TRUE);
+    ENTITY::SET_ENTITY_INVINCIBLE(o, it.invincible ? TRUE : FALSE);
+    ENTITY::SET_ENTITY_CAN_BE_DAMAGED(o, it.invincible ? FALSE : TRUE);
+    if (!it.visible) ENTITY::SET_ENTITY_VISIBLE(o, FALSE);
+    if (it.lod > 0) ENTITY::SET_ENTITY_LOD_DIST(o, it.lod);
+}
+
+void deleteProp(Object o) {
+    if (!o.valid() || !ENTITY::DOES_ENTITY_EXIST(o)) return;
+    ENTITY::SET_ENTITY_AS_MISSION_ENTITY(o, TRUE, TRUE);
+    Entity ref = o;
+    OBJECT::DELETE_OBJECT(reinterpret_cast<Any>(&ref));
+    if (ENTITY::DOES_ENTITY_EXIST(o)) {
+        ref = o;
+        ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&ref));
+    }
+}
+
+// A model asked for and not in yet: 1 in, 0 still loading (asked again), -1 no such model or the natives failed.
+int propModelState(uint64_t model) {
+    bool valid = false, in = false;
+    if (!guardedModelValid(model, valid)) return -1;
+    if (!valid) return -1;
+    if (!guardedHasModel(model, in)) return -1;
+    if (in) return 1;
+    guardedRequestModel(model);
+    return 0;
+}
+
+struct ScriptProp {
+    int ticket = 0;
+    mapper::Item item;
+    int state = 0;  // 0 asked, 1 made, -1 refused
+    Object out{};
+    uint64_t since = 0;
+};
+std::deque<ScriptProp> g_scriptProps;
+std::map<int, ScriptProp> g_scriptPropsDone;
+int g_scriptPropTicket = 0, g_scriptPropMaking = 0;
+
+int askScriptProp(uint64_t model, float x, float y, float z, bool dynamic) {
+    if (g_scriptProps.size() > 32 || !model) return 0;
+    ScriptProp p;
+    p.ticket = ++g_scriptPropTicket;
+    p.item.model = model;
+    p.item.pos[0] = x;
+    p.item.pos[1] = y;
+    p.item.pos[2] = z;
+    p.item.frozen = !dynamic;
+    p.item.invincible = false;
+    g_scriptProps.push_back(p);
+    return p.ticket;
+}
+
+int scriptPropResult(int ticket, Entity* out) {
+    auto f = g_scriptPropsDone.find(ticket);
+    if (f == g_scriptPropsDone.end()) {
+        if (ticket == g_scriptPropMaking) return 0;
+        for (auto& p : g_scriptProps)
+            if (p.ticket == ticket) return 0;
+        return -1;
+    }
+    *out = f->second.out;
+    int st = f->second.state;
+    g_scriptPropsDone.erase(f);
+    return st;
+}
+
+void scriptPropStep() {
+    if (g_scriptProps.empty()) return;
+    ScriptProp p = g_scriptProps.front();
+    g_scriptProps.pop_front();
+    g_scriptPropMaking = p.ticket;
+    const uint64_t t0 = nowMs();
+    int m = propModelState(p.item.model);
+    while (m == 0 && nowMs() - t0 < 10000) {
+        WAIT(0);
+        m = propModelState(p.item.model);
+    }
+    if (m <= 0) {
+        logf("script prop %d: model 0x%016llX %s", p.ticket, (unsigned long long)p.item.model, m < 0 ? "is no model" : "did not load in 10 s");
+        p.state = -1;
+    } else if (guardedSpawnObject(p.item.model, vec(p.item.pos[0], p.item.pos[1], p.item.pos[2]), &p.out)) {
+        settleProp(p.out, p.item);
+        p.state = 1;
+        logf("script prop %d: 0x%016llX made in %llu ms", p.ticket, (unsigned long long)p.item.model, (unsigned long long)(nowMs() - t0));
+    } else {
+        logf("script prop %d: spawnObject 0x%016llX refused", p.ticket, (unsigned long long)p.item.model);
+        p.state = -1;
+    }
+    g_scriptPropsDone[p.ticket] = p;
+    g_scriptPropMaking = 0;
+    while (g_scriptPropsDone.size() > 64) g_scriptPropsDone.erase(g_scriptPropsDone.begin());
+}
+
+// The maps of resources: loaded when a resource starts (scripts.cpp), placed by distance on mapWorker's fiber.
+mapper::Runtime g_maps;
+
+struct MapGame {
+    int create(const mapper::Item& it, mapper::Handle& h) {
+        int m = propModelState(it.model);
+        if (m <= 0) return m;
+        Object o{};
+        if (!guardedSpawnObject(it.model, vec(it.pos[0], it.pos[1], it.pos[2]), &o)) return -1;
+        settleProp(o, it);
+        h.a = o.a;
+        h.b = o.b;
+        return 1;
+    }
+    void remove(mapper::Handle& h) {
+        Object o;
+        o.a = h.a;
+        o.b = h.b;
+        deleteProp(o);
+        h = {};
+    }
+    bool exists(const mapper::Handle& h) {
+        Object o;
+        o.a = h.a;
+        o.b = h.b;
+        return ENTITY::DOES_ENTITY_EXIST(o) != 0;
+    }
+    void hide(const mapper::Hide& x) {
+        guardedModelHide(kCreateModelHideExcludingScriptObjects, vec(x.pos[0], x.pos[1], x.pos[2]), x.radius, x.model);
+    }
+    void restore(const mapper::Hide& x) { guardedModelHide(kRemoveModelHide, vec(x.pos[0], x.pos[1], x.pos[2]), x.radius, x.model); }
+};
+
+bool loadMap(const std::string& res, const std::string& path, const std::string& text, std::string* why) {
+    if (text.size() > mapper::kMaxFileBytes) {
+        if (why) *why = "over " + std::to_string(mapper::kMaxFileBytes >> 20) + " MB";
+        return false;
+    }
+    mapper::Map m = mapper::parse(path, text);
+    const size_t items = m.items.size(), hides = m.hides.size(), vehicles = m.vehicles;
+    const std::string err = m.error;
+    if (!g_maps.load(res, path, std::move(m), why)) return false;
+    logf("maps: %s/%s: %zu props, %zu hides%s%s%s", res.c_str(), path.c_str(), items, hides,
+         vehicles ? (", " + std::to_string(vehicles) + " vehicles or people left out").c_str() : "", err.empty() ? "" : "; ",
+         err.c_str());
+    return true;
+}
+
+void mapWorker() {
+    MapGame game;
+    uint64_t said = 0;
+    mapper::Counters last{};
+    while (true) {
+        if (g_maps.maps() || g_maps.live() || g_maps.waiting()) {
+            Ped me = PLAYER::PLAYER_PED_ID();
+            if (me.valid()) {
+                Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+                const float pos[3] = {at.x, at.y, at.z};
+                g_maps.tick(game, pos, ui::s.maps);
+            }
+            const uint64_t now = nowMs();
+            const auto& c = g_maps.count;
+            if (now - said >= 60000 && (c.made != last.made || c.removed != last.removed || c.failed != last.failed)) {
+                said = now;
+                last = c;
+                logf("maps: %zu maps, %zu props, %zu made now%s; %llu made, %llu removed, %llu refused, %llu displaced",
+                     g_maps.maps(), g_maps.items(), g_maps.live(), ui::s.maps ? "" : " (maps=0: off)", (unsigned long long)c.made,
+                     (unsigned long long)c.removed, (unsigned long long)c.failed, (unsigned long long)c.displaced);
+            }
+        }
+        WAIT(0);
+    }
+}
+
 // ---- SetPlayerModel (scripts): the player's own body becomes another model -------------------------------
 // GTA VI's SET_PLAYER_MODEL only queues a request that nothing in free roam applies, so the body cannot change
 // model in place. What works, as Kerosene's model changer found and documents (ACDevkit/Kerosene, src/game.cpp,
@@ -6099,6 +6302,7 @@ void spawnWorker() {
     while (true) {
         if (g_carAsk && g_carMe.valid()) carStep(g_carMe);
         scriptCarStep();
+        scriptPropStep();
         spawnJobStep();
         playerModelStep();
         WAIT(0);
@@ -8563,6 +8767,10 @@ void scriptMain() {
         };
         env.askVehicle = askScriptCar;
         env.vehicleResult = scriptCarResult;
+        env.askObject = askScriptProp;
+        env.objectResult = scriptPropResult;
+        env.mapLoad = loadMap;
+        env.mapUnload = [](const std::string& res) { g_maps.unload(res); };
         env.modelNameHash = [](Entity e) { return modelNameHashOf(e); };
         env.loadedVehicleModels = []() {
             int used = 0, valid = 0;
@@ -8677,6 +8885,7 @@ void scriptMain() {
         }
     }).detach();
     scriptRegister(g_self, spawnWorker);  // the test car, the scripts' cars and the remotes' copies, on a fiber of their own
+    scriptRegister(g_self, mapWorker);    // the props of resources' map files (mapper.h)
     while (true) {
         tick();
         WAIT(0);

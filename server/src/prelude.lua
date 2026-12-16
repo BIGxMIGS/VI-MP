@@ -789,6 +789,30 @@ if not IS_SERVER then
 			Wait(0)
 		end
 	end
+	-- A prop, frozen where it is asked unless `dynamic` (FiveM's 7th argument of CreateObject is doorFlag and is
+	-- ignored). The model is the game's 64-bit key, or the model's name ('prop_bench_01a'), turned into its key here.
+	-- Waits as CreateVehicle does; 0 if the game would not make it. Props are local to this game: isNetwork is ignored.
+	function GetModelKey(name) return host.model_key(tostring(name)) end
+	local function propKey(model)
+		if type(model) == 'string' and not model:match('^%-?%d+$') and not model:match('^0[xX]%x+$') then
+			return host.model_key(model)
+		end
+		return math.tointeger(tonumber(model)) or 0
+	end
+	function CreateObjectNoOffset(model, x, y, z, isNetwork, netMissionEntity, dynamic)
+		if type(x) == 'table' or type(x) == 'vector3' then
+			x, y, z, isNetwork, netMissionEntity, dynamic = x.x, x.y, x.z, y, z, isNetwork
+		end
+		if not host.spawn_object then return 0 end
+		local ticket = host.spawn_object(propKey(model), x + 0.0, y + 0.0, z + 0.0, dynamic and true or false)
+		if not ticket then return 0 end
+		while true do
+			local r = host.object_result(ticket)
+			if r ~= nil then return r or 0 end
+			Wait(0)
+		end
+	end
+	CreateObject = CreateObjectNoOffset
 	-- GTA VI keeps weapons as inventory items: `weapon` is the item's hash (joaat of its WEAPONSPEC_* name, or
 	-- that name), not a GTA V weapon hash. Only the player's own ped can be given one; the others see it once
 	-- it is in the hand, as any weapon. Returns true, or false and why ("unknown weapon", "refused", "not allowed").

@@ -3,6 +3,7 @@
 #include "mapper.h"
 
 #include <cstdio>
+#include <functional>
 #include <set>
 
 static int g_fail = 0;
@@ -20,13 +21,21 @@ struct FakeGame {
     std::set<uint64_t> refuse;
     std::multiset<uint64_t> hidden;
     int creates = 0;
-    bool create(const mapper::Item& it, mapper::Handle& h) {
+    std::set<uint64_t> loading;               // models that answer "not yet" once
+    std::function<void()> during;             // runs inside create, as another fiber would while the game waits
+    int create(const mapper::Item& it, mapper::Handle& h) {
         ++creates;
-        if (refuse.count(it.model)) return false;
+        if (during) {
+            auto f = std::move(during);
+            during = nullptr;
+            f();
+        }
+        if (refuse.count(it.model)) return -1;
+        if (loading.erase(it.model)) return 0;
         h.a = next++;
         h.b = it.model;
         alive.insert(h.a);
-        return true;
+        return 1;
     }
     void remove(mapper::Handle& h) {
         alive.erase(h.a);
@@ -182,8 +191,27 @@ int main() {
         float p[3] = {0, 0, 0};
         run(r4, g4, p, 30);
         check(g4.creates == 1, "a refused model is not asked again every tick");
-        run(r4, g4, p, 40);
+        run(r4, g4, p, 600);
         check(g4.creates == 2, "it is asked again later");
+        // A model still loading is asked again soon, and is no failure.
+        Runtime r5;
+        FakeGame g5;
+        Map two;
+        it.model = 11;
+        two.items.push_back(it);
+        g5.loading.insert(11);
+        r5.load("r", "f", two);
+        run(r5, g5, p, 15);
+        check(g5.alive.size() == 1 && r5.count.failed == 0 && r5.count.loading == 1, "a loading model is made a few ticks later");
+        // A resource stopped while the game is making one of its props: done at the next tick, nothing left.
+        Runtime r6;
+        FakeGame g6;
+        r6.load("r", "f", line);
+        g6.during = [&] { r6.unload("r"); };
+        run(r6, g6, p, 1);
+        check(r6.maps() == 1 && r6.waiting() == 1, "the unload waits for the tick to end");
+        run(r6, g6, p, 20);
+        check(r6.maps() == 0 && g6.alive.empty(), "then everything goes");
     }
 
     // Unload and off: everything goes, the hide comes back.

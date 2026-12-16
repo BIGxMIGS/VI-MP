@@ -318,12 +318,15 @@ struct Settings {
 };
 
 struct Counters {
-    uint64_t made = 0, removed = 0, failed = 0, hidden = 0, restored = 0, displaced = 0;
+    uint64_t made = 0, removed = 0, failed = 0, loading = 0, hidden = 0, restored = 0, displaced = 0;
 };
 
 // The maps loaded, and which of their props are in the game now. `Game` gives:
-//   bool create(const Item&, Handle&)  (false: try again later), void remove(Handle&), bool exists(const Handle&),
-//   void hide(const Hide&), void restore(const Hide&).
+//   int create(const Item&, Handle&)  (1 made; 0 not yet, the model is loading: asked again soon; -1 refused: asked
+//   again much later), void remove(Handle&), bool exists(const Handle&), void hide(const Hide&),
+//   void restore(const Hide&).
+// The game's create waits frames on its fiber, and other fibers run meanwhile: a load or unload that comes during a
+// tick is kept and done at the start of the next one.
 class Runtime {
 public:
     Settings set;
@@ -331,6 +334,14 @@ public:
 
     // Loads (or loads again) a resource's map file. False, with `why`, if it holds nothing to place.
     bool load(const std::string& res, const std::string& file, Map map, std::string* why = nullptr) {
+        if (inTick_) {
+            if (map.items.empty() && map.hides.empty()) {
+                if (why) *why = map.error.empty() ? "nothing to place" : map.error;
+                return false;
+            }
+            later_.push_back({true, res, file, std::move(map)});
+            return true;
+        }
         unload(res, file);
         if (map.items.empty() && map.hides.empty()) {
             if (why) *why = map.error.empty() ? "nothing to place" : map.error;
@@ -353,6 +364,10 @@ public:
 
     // Takes a resource's maps out (all of them when `file` is empty): their props go over the next ticks.
     void unload(const std::string& res, const std::string& file = {}) {
+        if (inTick_) {
+            later_.push_back({false, res, file, {}});
+            return;
+        }
         for (auto it = sets_.begin(); it != sets_.end();) {
             if (it->res == res && (file.empty() || it->file == file)) {
                 for (auto& l : it->items)
@@ -382,6 +397,24 @@ public:
     // One step, from where the player is. `on` false: everything goes (and nothing is made).
     template <class Game>
     void tick(Game& g, const float me[3], bool on = true) {
+        if (inTick_) return;
+        auto later = std::move(later_);
+        later_.clear();
+        for (auto& op : later) {
+            if (op.load) load(op.res, op.file, std::move(op.map));
+            else unload(op.res, op.file);
+        }
+        inTick_ = true;
+        step(g, me, on);
+        inTick_ = false;
+    }
+
+    // Loads and unloads kept for the next tick.
+    size_t waiting() const { return later_.size(); }
+
+private:
+    template <class Game>
+    void step(Game& g, const float me[3], bool on) {
         ++cycle_;
         unsigned ops = 0;
         // What was unloaded goes first.
@@ -467,18 +500,21 @@ public:
             }
             Handle h;
             ++ops;
-            if (g.create(c.l->item, h) && h.valid()) {
+            const int r = g.create(c.l->item, h);
+            if (r > 0 && h.valid()) {
                 c.l->made = h;
                 ++live;
                 ++count.made;
+            } else if (r == 0) {
+                c.l->retryAt = cycle_ + 10;
+                ++count.loading;
             } else {
-                c.l->retryAt = cycle_ + 60;
+                c.l->retryAt = cycle_ + 600;
                 ++count.failed;
             }
         }
     }
 
-private:
     struct Live {
         Item item;
         Handle made;
@@ -501,7 +537,14 @@ private:
         const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
         return x * x + y * y + z * z;
     }
+    struct Later {
+        bool load;
+        std::string res, file;
+        Map map;
+    };
     std::vector<Set> sets_;
+    std::vector<Later> later_;
+    bool inTick_ = false;
     std::vector<Handle> gone_;
     std::vector<Hide> unhide_;
     uint64_t cycle_ = 0;
