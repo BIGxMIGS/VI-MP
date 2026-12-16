@@ -193,6 +193,10 @@ pub struct Config {
     /// vimp_server_keys (on by default): a HELLO that ends with a per-server key is known by it, and a license
     /// linked to one comes in only with it (keys.rs, docs/SERVER-KEYS.md). Off: the key at the end is not read.
     pub server_keys: bool,
+    /// Anti-flood: MOVE and NODE token buckets and the budget for replies to addresses outside a session
+    /// (`vimp_flood_move`, `vimp_flood_move_entity`, `vimp_flood_node`, `vimp_flood_node_key`,
+    /// `vimp_unauth_reply_bps`, `vimp_unauth_reply_total_bps`; 0 = no limit).
+    pub flood: ratelimit::FloodConfig,
     /// N1 (vimp_net_batch, on by default): multi-item REL_BATCH datagrams and piggybacked ACKs for peers that
     /// announce `NET_BATCH` in `HELLO_NET`.
     pub net_batch: bool,
@@ -266,6 +270,7 @@ impl Default for Config {
             world: true,
             global_blips: false,
             world_settings: Vec::new(),
+            flood: ratelimit::FloodConfig::default(),
             net_batch: true,
             net_rto: true,
             net_fast_retransmit: true,
@@ -664,6 +669,8 @@ pub struct Core {
     key_states: HashMap<SocketAddr, u8>,
     /// How many events each client may send.
     pub limits: ratelimit::EventLimits,
+    /// MOVE / NODE / unauthenticated-reply limits (see `Config::flood`).
+    pub flood: ratelimit::Flood,
     kicked: HashMap<SocketAddr, Kicked>,
     /// New players are asked about before they join (see `deferral`).
     ask: bool,
@@ -744,6 +751,7 @@ pub fn file_safe(name: &str) -> String {
 impl Core {
     pub fn new(cfg: Config) -> Core {
         let cfg_pvp = cfg.pvp;
+        let cfg_flood = cfg.flood;
         Core {
             cfg,
             players: BTreeMap::new(),
@@ -772,6 +780,7 @@ impl Core {
             links: keys::Links::default(),
             key_states: HashMap::new(),
             limits: ratelimit::EventLimits::default(),
+            flood: ratelimit::Flood::new(cfg_flood),
             kicked: HashMap::new(),
             ask: false,
             pending: BTreeMap::new(),
@@ -1323,6 +1332,7 @@ impl Core {
     pub fn on_datagram(&mut self, from: SocketAddr, b: &[u8], now: u64) {
         self.now = now;
         self.poll(now);
+        self.flood.set(self.cfg.flood);
         // The server list and freeroam ask what we are, outside any session.
         if let Some(t) = read_info_request(b) {
             let info = ServerInfo {
@@ -1334,7 +1344,11 @@ impl Core {
                 spawn: self.cfg.spawn,
                 locked: self.cfg.locked(),
             };
-            self.out.push((from, info.encode()));
+            let reply = info.encode();
+            // A source address can be forged: a reply bigger than the request, to one that is no player, is paid for.
+            if self.by_addr.contains_key(&from) || self.flood.unauth(from.ip(), b.len(), reply.len(), now) {
+                self.out.push((from, reply));
+            }
             return;
         }
         let unwrapped;
@@ -1374,6 +1388,9 @@ impl Core {
                     _ => false,
                 };
                 if again {
+                    if !self.flood.unauth(from.ip(), b.len(), k.refuse.len(), now) {
+                        return;
+                    }
                     self.out.push((from, k.refuse.clone()));
                     if matches!(m, Msg::Hello { .. }) {
                         return;
@@ -1444,11 +1461,20 @@ impl Core {
             }
             // Our WELCOME was lost, or a repeated HELLO of this start came late: say it again.
             (Msg::Hello { .. }, Some(id)) => self.welcome(from, id, now),
-            (Msg::Ping { t }, _) => self.send(from, &Msg::Pong { t, server_ms: now }),
+            (Msg::Ping { t }, _) => {
+                let pong = Msg::Pong { t, server_ms: now }.encode();
+                if id.is_some() || self.flood.unauth(from.ip(), b.len(), pong.len(), now) {
+                    self.out.push((from, pong));
+                }
+            }
             (Msg::Move { net, seq, t, pose }, Some(id)) => {
                 let epoch = Msg::move_epoch(b);
                 let Some(e) = self.entities.get_mut(&net) else { return };
                 if e.owner != id {
+                    return;
+                }
+                // Only the owner's flood counts against the entity (not one aimed at someone else's).
+                if !self.flood.mov(id, net, now) {
                     return;
                 }
                 // From an earlier time this player had it (an older client sends no epoch: its MOVE stands).
@@ -2007,11 +2033,15 @@ impl Core {
         }
         match it {
             Item::Node { net, node, version, data } => {
-                let Some(e) = self.entities.get_mut(&net) else { return };
+                let Some(e) = self.entities.get(&net) else { return };
                 // A player's name is the server's: it is what HELLO said.
                 if e.owner != id || (node == NODE_IDENTITY && e.kind == ENTITY_PLAYER) {
                     return;
                 }
+                if !self.flood.node(id, net, node, self.now) {
+                    return;
+                }
+                let Some(e) = self.entities.get_mut(&net) else { return };
                 if e.nodes.get(&node).is_some_and(|(v, _)| !newer16(version, *v)) {
                     return;
                 }
@@ -2808,6 +2838,7 @@ impl Core {
         self.pvp.leave(&key, self.now);
         self.by_addr.remove(&p.addr);
         self.limits.forget(id);
+        self.flood.forget(id);
         self.sync.forget(id);
         self.drops.forget(id);
         self.world_objects.forget(id);
@@ -3277,6 +3308,18 @@ impl Core {
         }
         self.kicked.retain(|_, k| now < k.until);
         self.connecting_step(now);
+        if let Some((players, unauth)) = self.flood.report(now) {
+            for (id, moves, nodes) in players {
+                let name = self.players.get(&id).map_or_else(|| "?".to_string(), |p| p.name.clone());
+                self.log.push(format!(
+                    "flood: {name} (id {id}) over the limits in the last {} s: {moves} MOVE and {nodes} NODE dropped",
+                    ratelimit::FLOOD_LOG_MS / 1000
+                ));
+            }
+            if unauth > 0 {
+                self.log.push(format!("flood: {unauth} replies to addresses outside a session refused in the last {} s", ratelimit::FLOOD_LOG_MS / 1000));
+            }
+        }
         self.vehicles_step(now);
         self.combat_log(now);
         self.drops_step(now);

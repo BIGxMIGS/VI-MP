@@ -3393,6 +3393,91 @@ fn phase0_defaults_keep_old_clients_working() {
     assert_eq!(before, 0, "an old client's datagrams are not taken for spoofed ones");
 }
 
+/// Anti-flood: a player's MOVE and NODE datagrams over the limits are dropped (and logged once a window), a client at
+/// its normal pace loses nothing, and one flooding does not take another's place.
+#[test]
+fn move_and_node_floods_are_dropped_and_normal_play_is_not() {
+    let mut w = World::new(Conditions::PERFECT, 43);
+    let a = w.add("Ana");
+    let b = w.add("Bea");
+    w.run(3000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(10.0));
+    });
+    assert_eq!(w.core.flood.moves_dropped, 0, "20 poses a second are well within the limits");
+    assert_eq!(w.core.flood.nodes_dropped, 0);
+    let (ia, aa) = (w.id(a), addr(a + 1));
+    // 2000 poses in one instant, as a hacked client would.
+    let base = w.now;
+    for i in 0..2000u32 {
+        let m = Msg::Move { net: ia, seq: 100_000 + i, t: i, pose: at(1.0) }.encode();
+        w.core.on_datagram(aa, &m, base);
+    }
+    assert!(w.core.flood.moves_dropped > 1500, "{}", w.core.flood.moves_dropped);
+    // 500 changes of one node, as a client would send them.
+    for v in 0..500u16 {
+        w.cl[a].set_node(ia, vimp_proto::NODE_VEHSTATE, vec![v as u8, 1, 2]);
+    }
+    w.run(1000, |w| {
+        w.walk(b, at(10.0));
+    });
+    assert!(w.core.flood.nodes_dropped > 300, "{}", w.core.flood.nodes_dropped);
+    // The log says it once, not once per datagram.
+    w.run(12_000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(10.0));
+    });
+    let logs: Vec<String> = std::mem::take(&mut w.core.log).into_iter().filter(|l| l.starts_with("flood:")).collect();
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    assert!(logs[0].contains("Ana"), "{logs:?}");
+    // Bea was not touched by Ana's flood, and Ana, back to its pace, is let in again.
+    w.run(2000, |w| {
+        w.walk(a, at(3.0));
+        w.walk(b, at(10.0));
+    });
+    let before = w.core.flood.moves_dropped;
+    w.run(2000, |w| w.walk(a, at(4.0)));
+    assert_eq!(w.core.flood.moves_dropped, before);
+}
+
+/// A PING or INFO from an address that is no player is answered only within a byte budget: a forged source cannot
+/// have a flood of replies sent to its victim. Players in a session are not held to it.
+#[test]
+fn unknown_peers_get_a_bounded_number_of_replies() {
+    let mut w = World::new(Conditions::PERFECT, 44);
+    let a = w.add("Ana");
+    let stranger = SocketAddr::from(([203, 0, 113, 9], 4000));
+    w.core.take_out();
+    let req = vimp_proto::info_request(7);
+    let mut bytes = 0usize;
+    for _ in 0..1000 {
+        w.core.on_datagram(stranger, &req, w.now);
+    }
+    let out = w.core.take_out();
+    for (to, b) in &out {
+        assert_eq!(*to, stranger);
+        bytes += b.len();
+    }
+    assert!(!out.is_empty(), "a server list still gets its answer");
+    assert!(bytes <= 4096 + 128, "{bytes} bytes of replies to 1000 requests");
+    assert!(out.len() < 200);
+    for _ in 0..1000 {
+        w.core.on_datagram(stranger, &Msg::Ping { t: 1 }.encode(), w.now);
+    }
+    assert!(w.core.take_out().len() < 250);
+    // Another address has its own budget; a player is not limited.
+    let other = SocketAddr::from(([203, 0, 113, 10], 4000));
+    w.core.on_datagram(other, &req, w.now);
+    assert_eq!(w.core.take_out().len(), 1);
+    for _ in 0..1000 {
+        w.core.on_datagram(addr(a + 1), &Msg::Ping { t: 2 }.encode(), w.now);
+    }
+    assert_eq!(w.core.take_out().len(), 1000);
+    // The budget fills again with time.
+    w.core.on_datagram(stranger, &req, w.now + 2000);
+    assert_eq!(w.core.take_out().len(), 1);
+}
+
 /// S4: broken and looted world objects are relayed and persisted for late joiners.
 #[test]
 fn broken_world_objects_persist_for_late_joiners() {
