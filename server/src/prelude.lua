@@ -525,6 +525,15 @@ if IS_SERVER then
 		if not actor or actor < 0 or actor > 65535 then return false, 'invalid actor id' end
 		return chat_mute(id, m, actor)
 	end
+	function VimpAllowTeleport(id, ms)
+		local n = (type(id) == 'number' or type(id) == 'string') and tonumber(id)
+		id = n and math.tointeger(n)
+		if not id or id < 1 or id > 65535 then return false, 'invalid player id' end
+		local duration = (type(ms) == 'number' or type(ms) == 'string') and tonumber(ms)
+		duration = duration and math.tointeger(duration)
+		if not duration or duration < 1 or duration > 60000 then return false, 'ms must be from 1 to 60000' end
+		return host.allow_teleport(id, duration)
+	end
 end
 
 -- ---- players, voice, keys, NUI (client) ----------------------------------------------------------

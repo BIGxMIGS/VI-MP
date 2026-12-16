@@ -107,6 +107,8 @@ pub enum Out {
     GlobalBlips { on: bool },
     /// SetPlayerRoutingBucket.
     PlayerBucket { id: u16, bucket: i32 },
+    /// VimpAllowTeleport.
+    AllowTeleport { id: u16, ms: u64 },
     /// SetEntityRoutingBucket (network id).
     EntityBucket { net: u16, bucket: i32 },
     /// `start`, `stop`, `restart`, `ensure` or `refresh` (`name` is None for refresh), already
@@ -764,6 +766,21 @@ impl Runtime {
                 }
                 h.out.push(Out::ChatMuted { id, muted, actor });
                 Ok(true)
+            })?,
+        )?;
+        let h = host.clone();
+        t.set(
+            "allow_teleport",
+            lua.create_function(move |_, (id, ms): (u16, u64)| {
+                if !(1..=crate::MAX_MOVE_GRACE_MS).contains(&ms) {
+                    return Ok((false, Some(format!("ms must be from 1 to {}", crate::MAX_MOVE_GRACE_MS))));
+                }
+                let mut h = h.lock().unwrap();
+                if !h.players.contains_key(&id) {
+                    return Ok((false, Some("player is not connected".to_string())));
+                }
+                h.out.push(Out::AllowTeleport { id, ms });
+                Ok((true, None::<String>))
             })?,
         )?;
         let h = host.clone();
@@ -1561,6 +1578,12 @@ impl Runtime {
         Self::dispatch(&self.host, &self.vms, if dead { "playerDied" } else { "playerRevived" }, &args, Some(id), false, None);
     }
 
+    /// VI:MP: a player's accepted pose exceeded the server-side movement speed threshold.
+    pub fn player_move_suspicious(&mut self, id: u16, speed: f64, from: [f32; 3], to: [f32; 3]) {
+        let args = move_suspicious_args(id, speed, from, to);
+        Self::dispatch(&self.host, &self.vms, "playerMoveSuspicious", &args, Some(id), false, None);
+    }
+
     /// FiveM: entityCreated (the entity). Then who claimed it and its kind (2: a vehicle, 3: a person), which
     /// FiveM's does not give. `source` is the owner.
     pub fn entity_created(&mut self, net: u16, owner: u16, kind: u8) {
@@ -1776,6 +1799,22 @@ fn luaval_two_u16(a: u16, b: u16) -> Vec<u8> {
     v
 }
 
+fn move_suspicious_args(id: u16, speed: f64, from: [f32; 3], to: [f32; 3]) -> Vec<u8> {
+    fn vec3(out: &mut Vec<u8>, p: [f32; 3]) {
+        out.extend_from_slice(&[0xc7, 12, 21]); // msgpack ext8, CfxLua vector3
+        for n in p {
+            out.extend_from_slice(&n.to_le_bytes());
+        }
+    }
+    let mut out = vec![0x94, 0xcd];
+    out.extend_from_slice(&id.to_be_bytes());
+    out.push(0xcb);
+    out.extend_from_slice(&speed.to_be_bytes());
+    vec3(&mut out, from);
+    vec3(&mut out, to);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1803,6 +1842,44 @@ mod tests {
         let d = std::env::temp_dir().join(format!("vimp-script-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn movement_event_and_teleport_api_are_resource_visible() {
+        let root = tmp("movement-api");
+        let resource = res(&root, "movement", &[
+            ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
+            ("s.lua", r#"
+                AddEventHandler('playerMoveSuspicious', function(id, speed, from, to)
+                    SetConvar('test_move_event', table.concat({
+                        tostring(id), tostring(speed), type(from), tostring(from.x),
+                        tostring(from.y), tostring(from.z), type(to), tostring(to.x)
+                    }, ':'))
+                end)
+                RegisterCommand('allowmove', function()
+                    local ok, err = VimpAllowTeleport(7, 2500)
+                    SetConvar('test_move_allow', tostring(ok) .. ':' .. tostring(err))
+                    local bad, why = VimpAllowTeleport(7, 60001)
+                    SetConvar('test_move_bad_allow', tostring(bad) .. ':' .. tostring(why))
+                end, false)
+            "#),
+        ]);
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&resource).unwrap();
+        rt.player_joined(7, "Ana", "127.0.0.1:10007", None);
+
+        rt.player_move_suspicious(7, 300.0, [0.0, 1.0, 2.0], [10.0, 11.0, 12.0]);
+        let event = rt.convar("test_move_event").unwrap();
+        assert!(event.starts_with("7:") && event.contains(":vector3:0.0:1.0:2.0:vector3:10.0"), "{event}");
+
+        assert!(rt.command("allowmove", 0));
+        assert_eq!(rt.convar("test_move_allow").as_deref(), Some("true:nil"));
+        assert_eq!(
+            rt.convar("test_move_bad_allow").as_deref(),
+            Some("false:ms must be from 1 to 60000")
+        );
+        assert!(rt.take_out().contains(&Out::AllowTeleport { id: 7, ms: 2500 }));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// The oxmysql resource that comes with the server, copied into `root`.

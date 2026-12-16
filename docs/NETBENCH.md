@@ -24,6 +24,15 @@ cargo run --release -p vimp-netbench -- --profile all --players 16 --secs 60
   --no-grid                                 the server scans every entity for every player (no spatial grid)
 ```
 
+The benchmark runs the always-on server movement detector at its default 150 m/s threshold. `server_ms_s` is the
+primary cost measure. A comparison to an earlier build with the detector disabled is a historical build-to-build
+comparison, not an on/off option in the current benchmark; keep profile, player count, duration and seed identical.
+
+On Windows, `--profile normal --players 64 --secs 15 --seed 145` measured 52.1 `server_ms_s` in one earlier run
+with detection disabled. The current always-on build measured 51.5, 52.1 and 51.8 `server_ms_s` in three runs
+(51.8 average). The earlier baseline has only one sample, so this build-to-build comparison does not establish a
+performance improvement or prove zero overhead.
+
 ## What it simulates
 
 - **Players.** A quarter replay `testdata/rec-larp1.csv` (a real recording, mostly on foot), forward then back so it

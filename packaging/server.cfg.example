@@ -110,6 +110,9 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 # Metres within which players see each other. 50 to 1000. Default: 300.
 #set vimp_range 300
 # Every player on everyone's map (not only those in range) is Config.Global in resources/playerblips/config.lua.
+# Report player movement faster than this server-side threshold to resources and the server log.
+# Always on, detection only: suspicious poses are still relayed. Default threshold: 150 m/s.
+#set vimp_move_max_speed 150
 # How poses and events go on: instant (as they come, the least delay) or tick (with the next snapshot, up to
 # 50 ms later at 20 Hz; as before 0.2.7). Default: instant.
 #set vimp_relay "instant"

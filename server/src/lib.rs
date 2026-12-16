@@ -186,6 +186,8 @@ pub struct Config {
     /// vimp_world (on by default): the server's clock and weather go to every game that takes them
     /// (KIND_HELLO_WORLD), so all show the same time and sky. Off: each game keeps its own, as before.
     pub world: bool,
+    /// vimp_move_max_speed: report player movement over this speed in metres per second (default 150).
+    pub move_max_speed: f32,
     /// server.cfg's world convars (`world::CONVARS`: vimp_time, vimp_weather, ...), in order, applied at the start.
     pub world_settings: Vec<(String, String)>,
     /// vimp_recv_batch: datagrams read in one pass of the server's loop, those already waiting after the first
@@ -241,6 +243,12 @@ pub struct Config {
 
 /// A death is put down to the last player who hurt the victim this long before it, at most.
 pub const KILL_CREDIT_MS: u64 = 10_000;
+/// Player movement is compared over windows of at least this much server time.
+pub const MOVE_SAMPLE_INTERVAL_MS: u64 = 1_000;
+/// A revive is allowed this long to settle before movement is reported.
+pub const MOVE_REVIVE_GRACE_MS: u64 = 5_000;
+/// The longest explicit teleport allowance a resource may request.
+pub const MAX_MOVE_GRACE_MS: u64 = 60_000;
 
 impl Default for Config {
     fn default() -> Self {
@@ -273,6 +281,7 @@ impl Default for Config {
             npc_damage: true,
             vehicle_keep_ms: DEFAULT_VEHICLE_KEEP_MS,
             world: true,
+            move_max_speed: 150.0,
             world_settings: Vec::new(),
             flood: ratelimit::FloodConfig::default(),
             bulk_kbps: 8192,
@@ -344,6 +353,10 @@ struct Player {
     /// The name a script gave it to be shown by (SetPlayerDisplayName); None: `name`, what HELLO said.
     shown: Option<String>,
     last_seen: u64,
+    /// Last player pose used by the movement check, measured with the server clock.
+    move_sample: Option<([f32; 3], u64)>,
+    /// Player poses are not reported as suspicious before this server time.
+    move_grace_until: u64,
     tx: RelSend,
     rx: RelRecv,
     /// The entities this player has been told about and still sees.
@@ -438,6 +451,33 @@ struct Player {
     crime: bool,
 }
 
+impl Player {
+    fn sample_move(&mut self, now: u64, pos: [f32; 3], max_speed: f64) -> Option<(f64, [f32; 3], [f32; 3])> {
+        if !pos.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        if self.move_grace_until > now {
+            self.move_sample = Some((pos, now));
+            return None;
+        }
+        let Some((from, sampled_at)) = self.move_sample else {
+            self.move_sample = Some((pos, now));
+            return None;
+        };
+        let elapsed_ms = now.saturating_sub(sampled_at);
+        if elapsed_ms < MOVE_SAMPLE_INTERVAL_MS {
+            return None;
+        }
+        self.move_sample = Some((pos, now));
+        let distance = (0..3)
+            .map(|axis| (f64::from(pos[axis]) - f64::from(from[axis])).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        let speed = distance * 1000.0 / elapsed_ms as f64;
+        (speed.is_finite() && speed > max_speed).then_some((speed, from, pos))
+    }
+}
+
 /// What happened, for the script runtime to take (`Core::take_script_in`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScriptIn {
@@ -483,6 +523,8 @@ pub enum ScriptIn {
     /// A player's HEALTH node said they died (`killer`: who the kill is credited to, if anyone) or that they
     /// are alive again, for the scripts' playerDied and playerRevived.
     Life { id: u16, dead: bool, killer: Option<u16>, weapon: u64 },
+    /// An accepted player pose exceeded the configured movement speed, for playerMoveSuspicious.
+    MoveSuspicious { id: u16, speed: f64, from: [f32; 3], to: [f32; 3] },
     /// An entity was removed: its state bag goes (its network id will be reused).
     EntityRemoved { net: u16 },
     /// `for_player` came to see entity `net`: it is sent the entity's replicated state.
@@ -1448,6 +1490,17 @@ impl Core {
         self.entities.get(&id).and_then(|e| e.pose).map(|(_, p)| p.pos)
     }
 
+    /// Allow a connected player's next movement to settle without reporting it as suspicious.
+    pub fn allow_player_teleport(&mut self, id: u16, ms: u64) -> bool {
+        if !(1..=MAX_MOVE_GRACE_MS).contains(&ms) {
+            return false;
+        }
+        let Some(player) = self.players.get_mut(&id) else { return false };
+        player.move_sample = None;
+        player.move_grace_until = self.now.saturating_add(ms);
+        true
+    }
+
     /// A player's measured round-trip time in whole milliseconds (GetPlayerPing on the server):
     /// the smoothed RTT the reliability layer already keeps. 0 while nothing has been measured
     /// yet, and for a player who is not connected.
@@ -1713,6 +1766,18 @@ impl Core {
                 if first {
                     let name = self.players[&id].name.clone();
                     self.log.push(format!("{name} (id {id}) first pose {:.1} {:.1} {:.1}", pose.pos[0], pose.pos[1], pose.pos[2]));
+                }
+                if net == id && kind == ENTITY_PLAYER {
+                    let max_speed = f64::from(self.cfg.move_max_speed);
+                    let suspicious = self.players.get_mut(&id).and_then(|player| player.sample_move(now, pose.pos, max_speed));
+                    if let Some((speed, from, to)) = suspicious {
+                        let name = self.players[&id].name.clone();
+                        self.log.push(format!(
+                            "suspicious movement: {name} (id {id}) {speed:.1} m/s from {:.1} {:.1} {:.1} to {:.1} {:.1} {:.1}",
+                            from[0], from[1], from[2], to[0], to[1], to[2]
+                        ));
+                        self.script_in.push(ScriptIn::MoveSuspicious { id, speed, from, to });
+                    }
                 }
                 if instant {
                     // On to everyone who sees it (a player who does not yet gets it, with the entity, at the tick):
@@ -2148,6 +2213,8 @@ impl Core {
                 name: name.clone(),
                 shown: None,
                 last_seen: now,
+                move_sample: None,
+                move_grace_until: 0,
                 tx,
                 rx: RelRecv::default(),
                 sees: HashSet::new(),
@@ -2880,6 +2947,8 @@ impl Core {
         if !dead {
             if was {
                 p.last_hurt = None;  // alive again: an old hit kills no one
+                p.move_sample = None;
+                p.move_grace_until = now.saturating_add(MOVE_REVIVE_GRACE_MS);
                 self.script_in.push(ScriptIn::Life { id, dead: false, killer: None, weapon: 0 });
             }
             return;

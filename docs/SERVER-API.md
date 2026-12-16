@@ -161,6 +161,7 @@ export 'openMenu'
 | `MumbleIsPlayerMuted(id)` | `id` | `boolean` | True if server-muted. |
 | `SetPlayerChatMuted(id, muted)` | `id: integer`, `muted: boolean` | `boolean, error?` | VI:MP: queues a mute of ordinary chat until unmuted or disconnect. Returns false and an error for an invalid or disconnected player or invalid boolean. A queued request may later fail if the player leaves; the server logs that failure. Does not affect voice or custom resource communication. |
 | `VimpModeratePlayerChat(actor, id, muted)` | `actor: integer`, `id: integer`, `muted: boolean` | `boolean, error?` | VI:MP: queues the same operation with admin feedback and logging when it is applied; actor 0 is the console. The bundled admin resource uses this. |
+| `VimpAllowTeleport(playerId, ms)` | `playerId: integer`, `ms: integer` (1–60000) | `boolean, error?` | VI:MP: queues a grace period for movement reports and resets the player's sample. Call before requesting a resource-initiated teleport. A queued request may later fail if the player leaves; the server logs that failure. |
 
 ### Commands, ACE & convars
 
@@ -455,6 +456,7 @@ The `jumptest` resource (`server-data/resources/jumptest`) goes through several 
 | `vimp_recv_batch` | `64` | datagrams (`1..1024`) | Max UDP datagrams drained per server loop pass. |
 | `vimp_net_budget_kbps` | `512` | **kbit/s** (`0` = uncapped) | Per-client outbound bandwidth cap for entity poses (the priority scheduler). |
 | `vimp_max_dgram_bytes` | `1200` | **bytes** (`512..1400`) | Max UDP payload size per datagram. |
+| `vimp_move_max_speed` | `150` | **m/s** (`>0`) | Always-on, detection-only player movement report threshold. Accepted poses are sampled using server time over windows of at least one second; exceeding the threshold logs and emits `playerMoveSuspicious` without changing the relay. |
 | `vimp_flood_move` | `1000` | **MOVE/s** per player (`0` = no limit) | Anti-flood: all the poses one player sends (its own, its vehicle, the people it shares), burst 0.5 s. Excess is dropped; one log line per player every 10 s. A client sends at most 128 a second per entity. |
 | `vimp_flood_move_entity` | `150` | **MOVE/s** per entity (`0` = no limit) | Anti-flood: poses for one entity (burst 0.25 s). |
 | `vimp_flood_node` | `600` | **NODE/s** per player (`0` = no limit) | Anti-flood: node changes one player sends (burst 0.5 s). |
