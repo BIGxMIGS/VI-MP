@@ -389,8 +389,8 @@ jump_hold_ms=800
 down_sync=1
 stance_sync=0
 ; duck_detect: how your game tells the others you crouch. input (default): the crouch button turns it on and off,
-; checked by the head's height when the head bone can be read. head: the head's height alone. isped: IS_PED_DUCKING
-; (never answers in this build; "ducking", the old value here, now means input). height: lower than duck_height
+; checked by the head's height when the head bone can be read. headonly: the head's height alone. isped: IS_PED_DUCKING
+; (never answers in this build). "ducking" and "head", old values here, now mean input. height: lower than duck_height
 ; metres above the ground. [crouch:]
 duck_detect=input
 duck_height=0.70
