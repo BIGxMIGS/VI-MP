@@ -29,9 +29,9 @@ primary cost measure. A comparison to an earlier build with the detector disable
 comparison, not an on/off option in the current benchmark; keep profile, player count, duration and seed identical.
 
 On Windows, `--profile normal --players 64 --secs 15 --seed 145` measured 52.1 `server_ms_s` in one earlier run
-with detection disabled. The current always-on build measured 51.5, 52.1 and 51.8 `server_ms_s` in three runs
-(51.8 average). The earlier baseline has only one sample, so this build-to-build comparison does not establish a
-performance improvement or prove zero overhead.
+with detection disabled on the older `develop` base `a82164a`. The detector-always-on build on the later `develop`
+base `45bdd8b` measured 62.4, 53.0, 55.5 and 53.6 `server_ms_s`. The baseline has only one sample and the base also
+changed, so this comparison does not isolate detector overhead or establish a performance improvement.
 
 ## What it simulates
 
