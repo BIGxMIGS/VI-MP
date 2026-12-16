@@ -372,7 +372,6 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 | `vimp_ui_players` | `setr` | `on` | `on` \| `off` | Built-in player list (F3). |
 | `vimp_ui_notices` | `setr` | `on` | `on` \| `off` | Built-in corner notices. |
 | `vimp_ui_chat` | `setr` | `on` | `on` \| `off` | Built-in chat box. |
-| `vimp_ui_voice` | `setr` | `on` | `on` \| `off` | Built-in voice HUD chip. |
 | `vimp_ui_badge` | `setr` | `on` | `on` \| `off` | Built-in connection badge. |
 | `vimp_ui_drops` | `setr` | `on` | `on` \| `off` | Built-in ground weapon drop labels. |
 | `vimp_game_hud` | `setr` | `on` | `on` \| `off` | `off`: GTA's own player vitals, wanted stars, alerts, money, vehicle, weapon, ammo, threat and damage displays are hidden. The player's Interface settings read Off on this server and come back when they leave. Game build 1.0.2.1 only. |
@@ -480,6 +479,7 @@ The example server ships optional resources in `resources/`. None of them are bu
 | `admin` | Example ACE-restricted admin chat commands (`/players`, `/tp`, `/bring`, `/announce`). |
 | `chat` | The text chat for everyone while it runs; says who joins, leaves and dies (Lua). |
 | `playerlist`, `playernames`, `playerblips` | Manifest only: the client's native player list, name tags and player blips are on for everyone while each runs. |
+| `voice` | Voice chat for everyone: proximity voice (`voice_range`, 15 m) and its HUD, in client.lua through the Mumble natives. VI:MP only carries voice: without a voice resource (this one, pma-voice...) no microphone opens. |
 | `pvp` | `/passive`, `/pvp`, `/team`. |
 | `sessionmanager` | Example session state (`exports.sessionmanager:getSession()`, `GlobalState.sessionPlayers`). |
 | `spawnmanager` | FiveM-compatible `addSpawnPoint` / `spawnPlayer` / `setAutoSpawn` exports. |

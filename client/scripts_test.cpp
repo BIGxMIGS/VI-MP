@@ -182,13 +182,6 @@ int drawingTest() {
         if (std::strstr(line, "script error")) ++g_errors;
     };
     env.measureResourceText = [](const std::string& text, float size) { return static_cast<float>(text.size()) * size; };
-    scripts::init(env, ".");
-    scripts::beginDrawFrame();
-    startTestResource("disabled", "assert(not pcall(DrawVimpRect, 0, 0, 10, 10, 0, 1))");
-    if (!scripts::drawCommands().empty()) ++g_errors;
-    scripts::reset();
-
-    env.resourceDrawing = true;
     env.enabled = false;
     scripts::init(env, ".");
     startTestResource("scripts_off", "DrawVimpRect(0, 0, 1, 1, 0, 1)");

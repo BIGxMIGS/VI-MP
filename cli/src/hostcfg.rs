@@ -234,6 +234,43 @@ pub fn words(line: &str) -> Vec<String> {
     out
 }
 
+/// Parts of VI:MP that moved out of the core into a resource of the example server: (resource, the release that
+/// moved it, other resources that do the same job). A server.cfg from before has no `ensure` for it, so the
+/// part would go off after an update; [`add_moved`] adds the line once (main.rs, migrate_server_cfg).
+pub const MOVED_TO_RESOURCES: &[(&str, &str, &[&str])] =
+    &[("voice", "voice chat", &["pma-voice", "mumble-voip", "tokovoip", "toko-voip"])];
+
+/// `text` with an `ensure <name>` line added for each `(name, what, alternatives)` it never mentions, or None
+/// when nothing was added. Mentioned: `ensure`, `start` or `stop` of the name or of an alternative, also behind
+/// a `#` (whoever wrote `#ensure voice` chose to have it off).
+pub fn add_moved(text: &str, moved: &[(&str, &str, &[&str])]) -> Option<String> {
+    let mentioned = |name: &str| {
+        text.lines().any(|raw| {
+            let line = raw.trim().trim_start_matches(['#', '/']).trim();
+            let w = words(line);
+            w.len() >= 2
+                && ["ensure", "start", "stop"].contains(&w[0].to_ascii_lowercase().as_str())
+                && w[1].eq_ignore_ascii_case(name)
+        })
+    };
+    let mut out = text.to_string();
+    let mut added = false;
+    for (name, what, others) in moved {
+        if mentioned(name) || others.iter().any(|o| mentioned(o)) {
+            continue;
+        }
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&format!(
+            "\n# Added by VI:MP: {what} is the {name} resource now (docs/RESOURCES.md). Put a # before the next line\n\
+             # to turn it off for every player.\nensure {name}\n"
+        ));
+        added = true;
+    }
+    added.then_some(out)
+}
+
 /// The resources in a folder: folders with an fxmanifest.lua (or __resource.lua), also inside
 /// `[category]` folders, sorted by name.
 pub fn available(root: &Path) -> Vec<String> {
@@ -264,6 +301,23 @@ pub fn available(root: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_server_cfg_gets_the_parts_that_became_resources_once() {
+        let old = "sv_hostname \"Mine\"\nensure chat\nensure pvp";
+        let new = add_moved(old, MOVED_TO_RESOURCES).unwrap();
+        assert!(new.starts_with("sv_hostname \"Mine\"\nensure chat\nensure pvp\n\n# Added by VI:MP"), "{new}");
+        assert!(new.ends_with("ensure voice\n"), "{new}");
+        assert_eq!(HostCfg::parse(&new, HostCfg::new("x")).ensure, vec!["chat", "pvp", "voice"]);
+        // Once: it is there now.
+        assert_eq!(add_moved(&new, MOVED_TO_RESOURCES), None);
+        // Off on purpose, or another voice resource: left alone.
+        assert_eq!(add_moved("ensure chat\n#ensure voice\n", MOVED_TO_RESOURCES), None);
+        assert_eq!(add_moved("ensure chat\n# ensure voice\n", MOVED_TO_RESOURCES), None);
+        assert_eq!(add_moved("stop voice\n", MOVED_TO_RESOURCES), None);
+        assert_eq!(add_moved("ensure pma-voice\n", MOVED_TO_RESOURCES), None);
+        assert_eq!(add_moved("ensure voice-extra\n", MOVED_TO_RESOURCES).map(|t| t.ends_with("ensure voice\n")), Some(true));
+    }
 
     #[test]
     fn round_trips_through_server_cfg() {

@@ -232,6 +232,10 @@
 
   const pingClass = (p) => (p == null ? '' : p < 80 ? 'p-ok' : p < 160 ? 'p-warn' : 'p-bad');
   const alive = (s) => s.ping != null;
+  // Not asked yet (the list comes first, the ping a moment later): not drawn as a server that does not answer.
+  const waiting = (s) => !alive(s) && !!s.pending;
+  // Answering first, then the ones still being asked, then the ones that do not answer.
+  const rank = (s) => (alive(s) ? 2 : waiting(s) ? 1 : 0);
   const inSource = (k) => SOURCES.find((x) => x[0] === k)[1];
   // The list the current view or tab shows, before the mode filter and the search.
   const inView = (s) => inSource(st.src || 'public')(s);
@@ -258,7 +262,7 @@
       .filter(byMode(st.filter))
       .filter(byToggles)
       .filter((s) => !q || [s.name, s.sub, s.addr, ...(s.resources || [])].join(' ').toLowerCase().includes(q))
-      .sort((a, b) => alive(b) - alive(a) || bySort(a, b) || !!b.official - !!a.official || !!b.fav - !!a.fav || b.players - a.players);
+      .sort((a, b) => rank(b) - rank(a) || bySort(a, b) || !!b.official - !!a.official || !!b.fav - !!a.fav || b.players - a.players);
   }
   // A click on Players or Ping sorts by it (players most first, ping lowest first), a second click turns it round,
   // a third goes back to the usual order. Servers that do not answer stay at the bottom either way.
@@ -277,7 +281,7 @@
     const rows = visible();
     if (!rows.some((s) => s.id === st.sel)) st.sel = rows.length ? rows[0].id : null;
     const inAdded = st.view === 'all' && st.src === 'added';
-    const firstDead = rows.findIndex((s) => !alive(s));
+    const firstDead = rows.findIndex((s) => !alive(s) && !waiting(s));
     const dead = firstDead < 0 ? 0 : rows.length - firstDead;
     $('#rows').innerHTML = rows.map((s, i) => {
       const m = modeOf(s.mode);
@@ -286,13 +290,13 @@
       const gap = i === firstDead && i > 0 ? `<tr class="gap"><td colspan="7">${esc(t('list.noanswer', { n: dead }))}</td></tr>` : '';
       const play = alive(s) && !full ? `<span class="play" data-play title="${esc(t('detail.connect'))}">${esc(t('list.play'))}</span>` : '';
       const rm = removable(s) ? `<span class="rm" data-rm title="${esc(t(inRecent() ? 'list.rm.recent' : 'list.rm.added'))}">✕</span>` : '';
-      return `${gap}<tr data-id="${esc(s.id)}" class="${s.id === st.sel ? 'sel' : ''} ${alive(s) ? '' : 'offline'} ${s.photo ? 'hasbg' : ''}"${s.banner && !s.photo ? ' data-banner' : ''}>
+      return `${gap}<tr data-id="${esc(s.id)}" class="${s.id === st.sel ? 'sel' : ''} ${alive(s) || waiting(s) ? '' : 'offline'} ${s.photo ? 'hasbg' : ''}"${s.banner && !s.photo ? ' data-banner' : ''}>
         <td>${s.photo ? `<i class="rbg" style="--bg:url('${esc(s.photo)}')"></i>` : ''}<span class="fav ${s.fav ? 'on' : ''}" data-fav title="${esc(t(s.fav ? 'list.fav.off' : 'list.fav.on'))}">${s.fav ? '★' : '☆'}</span></td>
         <td class="name"><div class="nrow">${icon(s)}<div class="ntext"><div class="nl"><b title="${esc(s.name)}">${esc(s.name)}</b>${s.official ? `<span class="tag official" title="${esc(t('tag.official.title'))}">${esc(t('tag.official'))}</span>` : ''}${s.locked ? `<span class="lock" title="${esc(t('tag.locked'))}">${LOCK}</span>` : ''}${s.manual && !inAdded ? `<span class="tag" title="${esc(t('tag.added.title'))}">${esc(t('tag.added'))}</span>` : ''}</div><small>${esc(s.sub || s.addr)}</small></div></div></td>
         <td class="mode"><i class="mdot ${m[1]}"></i>${esc(m[0])}</td>
-        <td><div class="players ${full ? 'full' : ''}"><span class="num">${alive(s) ? `${s.players}<em>/${s.slots}</em>` : '–'}</span>${full ? `<span class="fulltag">${esc(t('list.full'))}</span>` : ''}</div></td>
+        <td><div class="players ${full ? 'full' : ''}"><span class="num">${alive(s) || (waiting(s) && s.slots) ? `${s.players}<em>/${s.slots}</em>` : '–'}</span>${full ? `<span class="fulltag">${esc(t('list.full'))}</span>` : ''}</div></td>
         <td class="reg">${flag(s)}</td>
-        <td class="r"><span class="ping ${pingClass(s.ping)}">${alive(s) ? `${s.ping}<small>${esc(t('unit.ms'))}</small>` : '–'}</span></td>
+        <td class="r"><span class="ping ${pingClass(s.ping)}${waiting(s) ? ' wait' : ''}">${alive(s) ? `${s.ping}<small>${esc(t('unit.ms'))}</small>` : waiting(s) ? '<i></i><i></i><i></i>' : '–'}</span></td>
         <td class="x">${play}${rm}</td></tr>`;
     }).join('');
     watchBanners();

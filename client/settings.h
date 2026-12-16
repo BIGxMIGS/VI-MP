@@ -315,9 +315,16 @@ std::vector<Opt>& opts() {
                        &g_phoneOff));
     o.push_back(number("ui_scale", "Interface", "Interface size", "Everything VI:MP draws, bigger or smaller.", &ui::s.scale,
                        numbers({0.75f, 0.9f, 1, 1.1f, 1.25f, 1.5f}, percent)));
-    o.push_back(toggle("voice", "Voice", "Voice chat", "Off: you neither hear nor are heard.", &g_cfg.voice, [](bool on) {
-        if (on && !g_voiceOn) voiceStart();
-    }));
+    {
+        // The player's own switch; voiceFollowResources opens the microphone within a second, if a resource uses voice.
+        Opt v = toggle("voice", "Voice", "Voice chat", "Off: you neither hear nor are heard.", &g_cfg.voice);
+        v.refresh = [](Opt& self) {
+            bool here = g_myId < 0 || voice::scripted().active;
+            self.hint = here ? "Off: you neither hear nor are heard."
+                             : "No resource on this server uses voice chat (voice, pma-voice...). Your settings stay for the next.";
+        };
+        o.push_back(v);
+    }
     {
         Opt m{"voice_mode", "Voice", "Talk", "", {{"ptt", "Push to talk"}, {"open", "Open microphone"}}, false, false};
         static std::string hint = "Push to talk: hold " + keyName(g_cfg.voiceKey) + ". Open: whenever the microphone hears you.";
