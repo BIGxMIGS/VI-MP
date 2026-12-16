@@ -272,7 +272,10 @@ void hookGame(HWND game) {
     const DWORD tid = GetWindowThreadProcessId(game, nullptr);
     if (!tid || tid == g_hookThread) return;
     unhook();
-    g_hook = SetWindowsHookExW(WH_GETMESSAGE, getMessageHook, selfModule(), tid);
+    // No module: the thread is this process's and so is the hook procedure. Naming our module would make Windows
+    // hold a reference to it, so when ViceHook reloads its plugins the old vimp.asi never unloads (no
+    // DLL_PROCESS_DETACH): two copies would stay connected to the server and keep taking turns.
+    g_hook = SetWindowsHookExW(WH_GETMESSAGE, getMessageHook, nullptr, tid);
     if (g_hook) {
         g_hookThread = tid;
         say("in-game pages: the game window's input goes to the page while it has the focus");
