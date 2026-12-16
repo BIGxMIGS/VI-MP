@@ -1141,7 +1141,7 @@ fn main() {
             h.poll(|| vimp_server::http::Info {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 max,
-                players: core.player_ids().into_iter().map(|id| (id, core.player_shown_name(id).unwrap_or("").to_string())).collect(),
+                players: core.player_ids().into_iter().map(|id| (id, core.player_shown_name(id).unwrap_or("").to_string(), core.player_ping(id))).collect(),
                 resources: rt.as_ref().map(|s| s.rt.resource_names()).unwrap_or_default(),
                 vars: public.clone(),
                 icon: icon.clone(),
@@ -1214,6 +1214,7 @@ fn main() {
             if let Some(s) = rt.as_mut() {
                 for id in core.player_ids() {
                     s.rt.set_player_pos(id, core.player_pos(id));
+                    s.rt.set_player_ping(id, core.player_ping(id));
                 }
                 s.rt.sync_entities(core.entity_views());
                 s.rt.tick();
