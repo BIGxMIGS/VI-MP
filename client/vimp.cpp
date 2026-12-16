@@ -359,6 +359,7 @@ struct Settings {
     int mapLift = 200;                       // map_lift: how far the badge and the chat go up meanwhile (0: as before)
     bool mapLiftVehicle = true;              // map_lift_vehicle=0: not lifted in a vehicle (the minimap is up there)
     int passengerKey = 'G';                  // passenger_key: into the nearest car's free passenger seat (none: off)
+    int carFallbackAfter = 3;                // car_fallback_after: the failed try that makes car_fallback's model instead (0: never, retry the car's own with a longer wait)
     int carCopiesMax = 0;                    // car_copies_max: the most car copies made at once (0: no cap); the farthest stay uncreated
     bool carPark = true;                     // car_park=0: a car of ours left behind goes from the others' games, as before
     bool explosionSync = true;               // explosion_sync=0: explosions are neither told nor shown, as before (boom.h)
@@ -1013,6 +1014,7 @@ void loadSettings() {
     g_cfg.meleeReact = iniString("melee_react", "1") == "0" ? 0 : 1;
     g_cfg.weaponDropSync = iniString("weapon_drop_sync", "1") != "0";
     g_cfg.carPark = iniString("car_park", "1") != "0";
+    g_cfg.carFallbackAfter = std::clamp(std::atoi(iniString("car_fallback_after", "3").c_str()), 0, 10);
     g_cfg.carCopiesMax = std::clamp(std::atoi(iniString("car_copies_max", "0").c_str()), 0, 500);
     g_cfg.explosionSync = iniString("explosion_sync", "1") != "0";
     g_cfg.explosionDamage = std::max(0.0f, std::min(1.0f, static_cast<float>(std::atof(iniString("explosion_damage", "0").c_str()))));
@@ -4163,7 +4165,8 @@ bool trySpawnVehicle(uint16_t id, Remote& rm, uint64_t now) {
         }
         uint64_t other = g_cfg.carFallback && g_cfg.carFallback != rm.model ? g_cfg.carFallback
                        : rm.model != 0xC90B5928E300DA7Full ? 0xC90B5928E300DA7Full : 0xAB8A9425D879B1C4ull;
-        bool fallback = rm.spawnFails % 3 == 2;
+        // Every car_fallback_after-th try (the third, by default) makes the fallback model; 0: never, the car's own again.
+        bool fallback = g_cfg.carFallbackAfter > 0 && rm.spawnFails % g_cfg.carFallbackAfter == g_cfg.carFallbackAfter - 1;
         uint64_t model = fallback ? other : rm.model;
         if (!newcars::room("a player's car copy")) {
             rm.nextSpawnTry = now + 500;
@@ -4186,10 +4189,11 @@ bool trySpawnVehicle(uint16_t id, Remote& rm, uint64_t now) {
     uint64_t after = got.done;
     if (!ok || !v.valid()) {
         ++rm.spawnFails;
-        rm.nextSpawnTry = after + (rm.spawnFails >= 4 ? 10000 : 3000);
+        // With no fallback model to fall back to, the waits grow: the same model is not worth asking for every 3 s.
+        rm.nextSpawnTry = after + (rm.spawnFails >= 8 && !g_cfg.carFallbackAfter ? 30000 : rm.spawnFails >= 4 ? 10000 : 3000);
         logf("vehicle %u: spawnVehicle 0x%016llX%s failed after %llu ms (try %d); trying again in %d s, its driver hidden meanwhile",
              id, (unsigned long long)model, fallback ? " (fallback)" : "", (unsigned long long)(after - now), rm.spawnTries,
-             rm.spawnFails >= 4 ? 10 : 3);
+             rm.spawnFails >= 8 && !g_cfg.carFallbackAfter ? 30 : rm.spawnFails >= 4 ? 10 : 3);
         snprintf(st, sizeof st, "failed %d times (%llu ms)", rm.spawnFails, (unsigned long long)(after - now));
         setState(id, rm, st, after);
         return true;

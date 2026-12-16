@@ -475,6 +475,10 @@ car_park=1
 ; the nearest to you first (always, whatever this says); with a cap, once that many exist the farthest cars stay
 ; uncreated until one goes (also in the launcher's settings, under Advanced, and in the F2 menu). 1 to 500.
 car_copies_max=0
+; car_fallback_after=3: a car copy whose model will not load is made as car_fallback's model on the 3rd failed try (and
+; every 3rd after). 0: never; the car's own model is asked for again, the waits growing to 30 s, and no other car
+; stands in its place (also in the launcher's settings, under Advanced, and in the F2 menu). 0 to 10.
+car_fallback_after=3
 
 ; weapon_give=1: the weapon another player holds is given to their copy here (into its inventory, 120 rounds, with
 ; the game's own function, checked against the dump first), drawn, and put away when they hold none; a weapon this

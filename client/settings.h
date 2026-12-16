@@ -254,6 +254,8 @@ void debugRows(std::vector<Opt>& o) {
     o.push_back(keyRow("passenger_key", V, "Passenger key", "Gets you into the nearest car's free passenger seat.", &g_cfg.passengerKey));
     o.push_back(dtoggle("veh_wreck", V, "Wrecks", "A car that blows up in its driver's game blows up in yours.", &g_cfg.vehWreck));
     o.push_back(dtoggle("car_park", V, "Parked cars stay", "A car you leave behind stays in everyone's game.", &g_cfg.carPark));
+    o.push_back(modes("car_fallback_after", V, "Car fallback model", "After how many failed tries a car that will not load is made as the fallback model. Never: only its own, with longer waits.", &g_cfg.carFallbackAfter,
+                      {{"3", "3rd try"}, {"2", "2nd try"}, {"5", "5th try"}, {"0", "Never"}}));
     o.push_back(modes("car_copies_max", V, "Car copies at most", "The most cars of other players made at once; the farthest wait. 0: no cap.", &g_cfg.carCopiesMax,
                       {{"0", "No cap"}, {"16", "16"}, {"32", "32"}, {"64", "64"}, {"96", "96"}, {"128", "128"}}));
     o.push_back(dtoggle("veh_siren", V, "Sirens", "Send the siren and fit police parts on copies.", &g_cfg.vehSiren));
