@@ -445,8 +445,6 @@ The `jumptest` resource (`server-data/resources/jumptest`) goes through several 
 | `vimp_relay` | `instant` | `instant` \| `tick` | Relay player poses immediately (`instant`) or on snapshot ticks. |
 | `vimp_relay_batch_ms` | `10` | **ms** (`0..50`) | Relay coalescing window (`0` = no batching). |
 | `vimp_recv_batch` | `64` | datagrams (`1..1024`) | Max UDP datagrams drained per server loop pass. |
-| `vimp_net_delta` | `off` | `on` \| `off` | Baseline delta compression for snapshots. Off: it costs ~18 kbps of upload (snapshot confirmations) and more server CPU; it pays only with many stationary entities. |
-| `vimp_congestion_control` | `off` | `on` \| `off` | Adaptive bandwidth congestion control. |
 | `vimp_net_budget_kbps` | `512` | **kbit/s** (`0` = uncapped) | Per-client outbound bandwidth cap for entity poses (the priority scheduler). |
 | `vimp_max_dgram_bytes` | `1200` | **bytes** (`512..1400`) | Max UDP payload size per datagram. |
 | `vimp_flood_move` | `1000` | **MOVE/s** per player (`0` = no limit) | Anti-flood: all the poses one player sends (its own, its vehicle, the people it shares), burst 0.5 s. Excess is dropped; one log line per player every 10 s. A client sends at most 128 a second per entity. |

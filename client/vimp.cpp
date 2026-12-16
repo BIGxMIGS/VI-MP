@@ -390,7 +390,6 @@ struct Settings {
     // Phase 0 network transport switches (HELLO_NET bits server-gated off by default; RTO/fast-retransmit replicate from server.cfg).
     bool netBatch = true;                    // N1: net_batch=1 (server gate: vimp_net_batch)
     bool netQuant = true;                    // N3: net_quant=1 (server gate: vimp_net_quant)
-    bool netDelta = true;                    // N4: net_delta=1 (server gate: vimp_net_delta)
     bool netSessionToken = true;             // N12: net_session_token=1 (server gate: vimp_session_token)
     int maxDgramBytes = 1200;                // N11: max_dgram_bytes (512..1200)
 } g_cfg;
@@ -1015,7 +1014,6 @@ void loadSettings() {
     // bits to enable (old 0.3.0 servers ignore HELLO_NET; net_*=0 in vimp.ini still opts out locally).
     g_cfg.netBatch = iniString("net_batch", "1") != "0";
     g_cfg.netQuant = iniString("net_quant", "1") != "0";
-    g_cfg.netDelta = iniString("net_delta", "1") != "0";
     g_cfg.netSessionToken = iniString("net_session_token", "1") != "0";
     g_cfg.maxDgramBytes = std::max(512, std::min(1200, std::atoi(iniString("max_dgram_bytes", "1200").c_str())));
     g_cfg.logUpload = iniString("log_upload", "1") != "0";
@@ -3185,8 +3183,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             g_relSend.fastRetransmit = true;
             g_netWant = 0;
             if (g_cfg.netBatch) g_netWant |= NET_BATCH;
-            if (g_cfg.netQuant || g_cfg.netDelta) g_netWant |= NET_QUANT;
-            if (g_cfg.netDelta) g_netWant |= NET_DELTA;
+            if (g_cfg.netQuant) g_netWant |= NET_QUANT;
             if (g_cfg.netSessionToken) g_netWant |= NET_TOKEN;
             if (g_netWant != 0) sendBlob(41, {g_netWant});
             if (g_cfg.scripts) {

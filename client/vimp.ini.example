@@ -702,6 +702,5 @@ net_batch=1
 net_rto=0
 net_fast_retransmit=0
 net_quant=1
-net_delta=1
 net_session_token=1
 max_dgram_bytes=1200

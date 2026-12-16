@@ -170,9 +170,7 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 # Phase 0 — Network transport, quantization, priority budget and anti-spoofing. Batching, adaptive retransmit,
 # quantized poses, the priority scheduler and the session token are always on (each is negotiated with the player's
 # game, so older games are served as before). What can be tuned:
-#set vimp_net_delta "on"
 #set vimp_net_budget_kbps 512
-#set vimp_congestion_control "on"
 #set vimp_max_dgram_bytes 1200
 #set vimp_delay_max_ms 700
 #

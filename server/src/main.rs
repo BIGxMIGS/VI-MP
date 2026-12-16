@@ -185,8 +185,6 @@ fn config() -> (String, Config, Opts) {
                     }
                 }
                 for (key, slot) in [
-                    ("vimp_net_delta", &mut c.net_delta),
-                    ("vimp_congestion_control", &mut c.congestion_control),
                     ("vimp_global_blips", &mut c.global_blips),
                 ] {
                     if let Some(d) = cfg.var(key).filter(|s| !s.trim().is_empty()) {
@@ -955,8 +953,7 @@ fn main() {
     {
         let mut enabled: Vec<&str> = Vec::new();
         for (name, on) in [
-            ("net_delta", cfg.net_delta),
-            ("congestion_control", cfg.congestion_control),
+            ("global_blips", cfg.global_blips),
         ] {
             if on {
                 enabled.push(name);

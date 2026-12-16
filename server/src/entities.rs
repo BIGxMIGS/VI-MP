@@ -9,10 +9,9 @@ use vimp_proto::{ENTITY_PED, ENTITY_PLAYER, ENTITY_VEHICLE};
 
 pub const DEFAULT_BUCKET: i32 = 0;
 
-/// N5 / N10: Per-client priority accumulator scheduler for entity poses under a byte budget.
+/// N5: Per-client priority accumulator scheduler for entity poses under a byte budget.
 /// Near / fast / player entities accumulate priority every tick and get 20–60 Hz; far / stationary / parked
-/// entities accumulate slower (~3–5 Hz). When N10 congestion control sees elevated loss or RTT, far entities
-/// (> 50 m) are throttled further to protect near entities and reliable traffic.
+/// entities accumulate slower (~3–5 Hz).
 #[derive(Debug, Default)]
 pub struct PriorityScheduler {
     acc: HashMap<u16, f32>,
@@ -20,18 +19,16 @@ pub struct PriorityScheduler {
 
 impl PriorityScheduler {
     /// Selects which entities from `candidates` (`(net, kind, dist_sq, speed, parked)`) should be sent this tick,
-    /// respecting `budget_bytes` (0 = unlimited) and `congestion` (0.0 = healthy .. 1.0 = severe loss/RTT).
+    /// respecting `budget_bytes` (0 = unlimited).
     pub fn pick(
         &mut self,
         candidates: &[(u16, u8, f32, f32, bool)],
         entry_bytes: usize,
         budget_bytes: usize,
-        congestion: f32,
     ) -> Vec<u16> {
-        let cong = congestion.clamp(0.0, 1.0);
         let mut scored: Vec<(f32, u16)> = Vec::with_capacity(candidates.len());
         for &(net, kind, dist_sq, speed, parked) in candidates {
-            let base = if parked {
+            let base: f32 = if parked {
                 0.20
             } else {
                 match kind {
@@ -57,9 +54,7 @@ impl PriorityScheduler {
             } else {
                 0.5
             };
-            // N10: under congestion, throttle far entities (> 50 m) first.
-            let cong_f = if cong > 0.0 && dist_sq > 50.0 * 50.0 { 1.0 - 0.65 * cong } else { 1.0 };
-            let delta = (base * dist_f * speed_f * cong_f).max(0.05);
+            let delta: f32 = (base * dist_f * speed_f).max(0.05);
             let e = self.acc.entry(net).or_insert(1.0);
             *e = (*e + delta).min(10.0);
             if *e >= 1.0 {
