@@ -8630,6 +8630,10 @@ void scriptMain() {
             for (const outfit::Item& it : osync::mine()) v.push_back({it.hash, it.variant, it.cat});
             return v;
         };
+        env.quit = []() {
+            logf("scripts: quit (ExecuteCommand): the game closes");
+            TerminateProcess(GetCurrentProcess(), 0);
+        };
         // Resource pages (nui.h): the vimp.exe that started the game says where it is (VIMP_NUI_HOST).
         env.nuiHost = iniString("nui_host", "");
         env.pauseMenu = []() { return pausekeep::menuUp(); };

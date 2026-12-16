@@ -64,6 +64,7 @@ struct Env {
     // GetPlayerOutfit: what the player's own ped wears as last read (outfitsync.h, once a second): the item's hash,
     // its variant and its category, each.
     std::vector<std::array<uint32_t, 3>> (*myOutfit)() = nullptr;
+    void (*quit)() = nullptr;
     // The vimp.exe that shows resource pages (nui.h); empty: none.
     std::string nuiHost;
     // A convar the client itself sets (vimp_client_*, what it does on its own, e.g. player blips); "": not one.
