@@ -109,9 +109,7 @@
 set vimp_spawn "-2283.9,-5936.5,2.9,0"
 # Metres within which players see each other. 50 to 1000. Default: 300.
 #set vimp_range 300
-# Global map blips: send fresh player positions to all clients while the playerblips resource is running.
-# This deliberately reveals positions server-wide; off by default. Up to 255 players, refreshed once a second.
-#set vimp_global_blips "on"
+# Every player on everyone's map (not only those in range) is Config.Global in resources/playerblips/config.lua.
 # How poses and events go on: instant (as they come, the least delay) or tick (with the next snapshot, up to
 # 50 ms later at 20 Hz; as before 0.2.7). Default: instant.
 #set vimp_relay "instant"

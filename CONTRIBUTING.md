@@ -86,10 +86,14 @@ Everything new goes in **on by default**, even while it is still a test, with **
 off. It is tried in the game on `develop`: if it works it stays; if it does not, it is fixed or removed. The only
 options accepted are real settings that tune something (a range, a rate, a key, a volume). Where one is needed:
 
-- **Server:** a `vimp_*` convar, documented in [packaging/server.cfg.example](packaging/server.cfg.example).
+- **Server:** a `vimp_*` convar for what the core itself does, documented in [packaging/server.cfg.example](packaging/server.cfg.example).
 - **Client:** an option the player can set **in the launcher's Settings**. A key that exists only in `vimp.ini`
   is not accepted: players should never have to edit a file by hand. Everyday options go in the *In game* list,
   the rest under *Advanced*. [AGENTS.md](AGENTS.md#client-options) lists the four places to touch.
+- **Resource:** anything that belongs to one resource (chat, player blips, voice, a game mode...) goes in a config
+  file inside that resource's folder (`config.lua`), never in a `vimp_*` convar or `vimp.ini`. If the core has to
+  act on it, the resource's script hands the value to a function of the core at start
+  ([AGENTS.md](AGENTS.md#resource-options)).
 
 Fewer options is better. Before adding one, ask whether the right default would do. An on/off switch for a feature
 is not accepted; an old one is removed (feature always on) the next time its feature is touched.

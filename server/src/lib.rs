@@ -233,10 +233,6 @@ pub struct Config {
     pub traffic_sync: bool,
     pub parked_sync: bool,
     pub traffic_handover: bool,
-    /// vimp_global_blips (off by default, a server's rule like vimp_pvp: it shows every player's position to
-    /// everyone): send fresh positions of up to 255 players to clients that negotiated global map blips while the
-    /// playerblips resource is running.
-    pub global_blips: bool,
     /// vimp_traffic_max: shared traffic cars a player may own on top of its own vehicles.
     pub traffic_max: usize,
     /// vimp_parked_max: shared parked cars a player may own on top of its own vehicles.
@@ -289,7 +285,6 @@ impl Default for Config {
             traffic_handover: false,
             traffic_max: traffic::DEFAULT_TRAFFIC_MAX,
             parked_max: traffic::DEFAULT_PARKED_MAX,
-            global_blips: false,
         }
     }
 }
@@ -691,6 +686,9 @@ pub struct Core {
     entities: BTreeMap<u16, Entity>,
     next_id: u16,
     tick: u32,
+    /// The playerblips resource's `Config.Global` (VimpSetGlobalBlips): every player on everyone's map, not only
+    /// those in range. Off until a running resource turns it on; off again when playerblips stops.
+    global_blips: bool,
     global_blips_seq: u32,
     global_blips_sent_at: Option<u64>,
     out: Vec<(SocketAddr, Vec<u8>)>,
@@ -832,6 +830,7 @@ impl Core {
             entities: BTreeMap::new(),
             next_id: 0,
             tick: 0,
+            global_blips: false,
             global_blips_seq: 0,
             global_blips_sent_at: None,
             out: Vec::new(),
@@ -1797,7 +1796,7 @@ impl Core {
         const EVERY_MS: u64 = 1000;
         const MAX_POSE_AGE_MS: u64 = 2000;
 
-        if !self.cfg.global_blips || !self.features.playerblips {
+        if !self.global_blips || !self.features.playerblips {
             self.global_blips_sent_at = None;
             return;
         }
@@ -2420,7 +2419,7 @@ impl Core {
                         let body = self.roster();
                         self.blob_to(id, blob::KIND_PLAYERS, &body);
                     }
-                    blob::KIND_HELLO_GLOBAL_BLIPS if self.cfg.global_blips && !p.global_blips => {
+                    blob::KIND_HELLO_GLOBAL_BLIPS if !p.global_blips => {
                         p.global_blips = true;
                         self.blob_to(id, blob::KIND_HELLO_GLOBAL_BLIPS, &[]);
                     }
@@ -2983,7 +2982,23 @@ impl Core {
 
     /// The optional parts the started resources turn on (features.rs). True if that changed.
     pub fn set_features(&mut self, f: features::Features) -> bool {
+        if !f.playerblips {
+            self.global_blips = false;
+        }
         std::mem::replace(&mut self.features, f) != f
+    }
+
+    /// VimpSetGlobalBlips, from the playerblips resource's config: every player on everyone's map (it shows where
+    /// everyone is), or only those in range (vimp_range).
+    pub fn set_global_blips(&mut self, on: bool) {
+        if self.global_blips != on {
+            self.global_blips = on;
+            self.log.push(format!("blips: every player on everyone's map: {}", if on { "on" } else { "off" }));
+        }
+    }
+
+    pub fn global_blips(&self) -> bool {
+        self.global_blips
     }
 
     pub fn features(&self) -> features::Features {

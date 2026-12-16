@@ -549,12 +549,13 @@ fn the_player_list_has_everyone_far_or_near_and_follows_joins_and_leaves() {
     assert_eq!(last(&w.cl[a]), Some(vec![(ida, "Ana".into()), (idc, "Carla".into())]));
 }
 
-/// Global map blips are an opt-in stream: the server switch, playerblips resource and client capability all matter.
+/// Global map blips are an opt-in stream: the playerblips resource's Config.Global, the resource running and the
+/// client capability all matter.
 #[test]
 fn global_blips_are_gated_and_follow_far_players_life_and_disconnects() {
     use vimp_proto::blob;
-    let cfg = Config { global_blips: true, ..Config::default() };
-    let mut w = World::with(cfg, Conditions::PERFECT, 47);
+    let mut w = World::new(Conditions::PERFECT, 47);
+    w.core.set_global_blips(true);
     let (a, b) = (w.add("Ana"), w.add("Beto"));
     w.cl[a].send_blob(blob::KIND_HELLO_GLOBAL_BLIPS, &[]);
     let walk = |w: &mut World| {
@@ -599,15 +600,20 @@ fn global_blips_send_no_positions_when_disabled_or_resource_is_absent() {
     use vimp_proto::blob;
 
     let mut disabled = World::new(Conditions::PERFECT, 49);
-    let a = disabled.add("Ana");
+    let (a, b) = (disabled.add("Ana"), disabled.add("Beto"));
     disabled.cl[a].send_blob(blob::KIND_HELLO_GLOBAL_BLIPS, &[]);
-    disabled.run(1500, |_| {});
-    assert!(!disabled.cl[a].global_blips, "the default server switch is off");
-    assert!(disabled.cl[a].global_blip_packets.is_empty());
+    disabled.run(1500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(4000.0));
+    });
+    assert!(disabled.cl[a].global_blips, "the capability is acknowledged: the resource may turn it on later");
+    assert!(disabled.cl[a].global_blip_packets.is_empty(), "off until playerblips' Config.Global turns it on");
 
-    let cfg = Config { global_blips: true, ..Config::default() };
-    let mut no_resource = World::with(cfg, Conditions::PERFECT, 51);
+    let mut no_resource = World::new(Conditions::PERFECT, 51);
+    no_resource.core.set_global_blips(true);
     no_resource.core.set_features(vimp_server::features::Features::NONE);
+    assert!(!no_resource.core.global_blips(), "stopping playerblips turns global blips off");
+    no_resource.core.set_global_blips(true);
     let (a, b) = (no_resource.add("Ana"), no_resource.add("Beto"));
     no_resource.cl[a].send_blob(blob::KIND_HELLO_GLOBAL_BLIPS, &[]);
     no_resource.run(2000, |w| {

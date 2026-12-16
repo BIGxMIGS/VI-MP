@@ -129,7 +129,6 @@ The settings most servers touch (all of them, with defaults, are in
 | `vimp_world_mode` | `empty` | `empty`: players only; `local`: each game keeps its own people and traffic |
 | `vimp_spawn` | the game's start | Where players start: `x,y,z[,heading]` |
 | `vimp_range` | `300` | Metres within which players see each other (50 to 1000) |
-| `vimp_global_blips` | `off` | `on`: clients with the `playerblips` resource enabled see coordinate blips for every live player, refreshed once a second. This shares positions server-wide, including beyond `vimp_range`; keep it off unless that disclosure is intended. |
 | `vimp_tick_hz` | `20` | Snapshots a second (10 to 128) |
 | `setr vimp_pose_hz` | `20` | Only for clients before 0.3.3: poses a second they send. Newer clients always send 30 |
 | `setr vimp_error_blend_ms` | `200` | A late pose's step is eased out over this many ms instead of being followed at once; `0` follows it at once, as before ([sync rates](SERVER-API.md#sync-rates)) |
