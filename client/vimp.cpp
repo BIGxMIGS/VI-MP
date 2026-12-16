@@ -251,6 +251,7 @@ struct Settings {
     int duckMoving = 2;                      // duck_moving: 2 motion (default: crouched motion states, animsync.h), 1 slide, 0 off
     bool copyHitGuard = true;
     bool meleeAtUs = false;
+    bool meleeGuarded = false;               // melee_guarded / vimp_melee_guarded: a copy fighting us gets the fighting AI, guarded (animsync.h)
     bool meleeNpc = true;                    // melee_npc=0: a fight with a shared person is sent with no target, as before
     int copyHealthFloor = 100;               // copy_health_floor: with death_sync, a living player's copy has this much at least
     int respawnMs = 400;                     // respawn_ms: a respawned player's dead copy is made again this soon                  // melee_at_us=1: a copy fighting us gets the game's fighting AI (it killed)
@@ -1004,6 +1005,7 @@ void loadSettings() {
     g_cfg.meleeSync = iniString("melee_sync", "1") == "1";
     g_cfg.copyHitGuard = iniString("copy_hit_guard", "1") != "0";
     g_cfg.meleeAtUs = iniString("melee_at_us", "0") == "1";
+    g_cfg.meleeGuarded = iniString("melee_guarded", "0") == "1";
     g_cfg.meleeNpc = iniString("melee_npc", "1") != "0";
     g_cfg.respawnMs = std::clamp(std::atoi(iniString("respawn_ms", "400").c_str()), 0, 1500);
     g_cfg.copyHealthFloor = std::clamp(std::atoi(iniString("copy_health_floor", "100").c_str()), 0, 200);
@@ -1560,6 +1562,7 @@ struct Remote {
     bool meleeFacedSaid = false;       // melee_at_us=0: "faces us" logged for this fight
     bool meleeOn = false;
     uint64_t meleeAt = 0, meleeTasked = 0;
+    uint64_t meleeHoldUntil = 0;       // melee_guarded: no fighting AI on this copy until then (it grabbed us)
     anim::Controls controls;           // a vehicle: its driver's controls (NODE_CONTROLS)
     uint64_t controlsAt = 0;
     // Network sync (jitter.h): how far behind the shared clock it is drawn (adaptive_delay), and the news it had.
@@ -1885,6 +1888,7 @@ struct ServerSyncIni {
     int vehDamageSync = -1, pedPropsSync = -1, injuredWalkSync = -1, projectileSync = -1, parachuteSync = -1;
     int lookSync = -1;
     int syncScoreboard = -1;
+    int meleeGuarded = -1;
     int jumpStyle = -1;
     float walkCatchup = -1.0f;
     float standTurnDps = -1.0f;
@@ -2073,6 +2077,7 @@ void applyServerSync(uint64_t now) {
     serverBool("vimp_robbery_sync", g_cfg.robberySync, g_srvIni.robberySync);
     serverBool("vimp_alarm_sync", g_cfg.alarmSync, g_srvIni.alarmSync);
     serverBool("vimp_reload_sync", g_cfg.reloadSync, g_srvIni.reloadSync);
+    serverBool("vimp_melee_guarded", g_cfg.meleeGuarded, g_srvIni.meleeGuarded);
     // On by default after 0.3.3-beta.6: a server can turn each off for everyone, without a release.
     serverBool("vimp_loadout_sync", g_cfg.loadoutSync, g_srvIni.loadoutSync);
     serverBool("vimp_gadget_sync", g_cfg.gadgetSync, g_srvIni.gadgetSync);
@@ -8752,6 +8757,7 @@ void tickBody() {
         probe(me, now);
         pedGuardInit(me);
         meleeOurs(me, now);
+        meleeGuard(me, now);
         carControlsOurs(me, now);
     }
     // The reliable lane: items due (new, or not acked in time), and our ack of what came in.
