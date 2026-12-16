@@ -238,13 +238,14 @@ struct Settings {
     float jumpVz = 2.5f;                     // jump_vz: rising faster than this on foot is a jump (0: IS_PED_JUMPING only)
     int jumpHoldMs = 800;                    // jump_hold_ms: jump_mode=15 leaves the jump alone this long
     bool downSync = false, duckSync = false, climbSync = false;  // stance_sync=1 (all) or down_sync, duck_sync, climb_sync
-    int duckDetect = 3;                      // duck_detect: how we tell we crouch: 3 head (default, crouch.h), 0 ducking (IS_PED_DUCKING), 1 crouch, 2 height
+    int duckDetect = 4;                      // duck_detect: how we tell we crouch: 4 input (default: the crouch button, checked by the head; crouch.h), 3 head, 0 ducking (IS_PED_DUCKING), 1 crouch, 2 height
     float duckDropM = 0.28f;                 // duck_drop_m: duck_detect=head, crouched with the head this far below standing
     bool bodyPointsAll = true;               // body_points_all: every attach point is shown on a copy (0: the 7 the scripts show)
     bool inputGait = true;                   // input_gait: the sprint button and the speed raise the gait we send (gait.h)
     bool vaultDetect = true;                 // vault_detect: IS_PED_VAULTING counts as climbing (a wall jumped over)
     bool runHorizon = true;                  // run_horizon: a running copy's go-straight order looks 3 s ahead (gait.h)
-    bool climbFollow = true;                 // climb_follow: a climbing copy is put at its pose every frame while it lasts
+    bool taskProbe = true;                   // task_probe: the first crouch tap and climb start the task probe for 20 s
+    int climbFollow = 2;                     // climb_follow: anim (2, its animation plays), pose (1), 0 (animsync.h)
     bool crouchProbe = true;                 // crouch_probe: config flags that change on foot go to the log (nothing changed)
     float duckHeight = 0.70f;                // duck_height: duck_detect=height, crouched below this height above the ground
     bool meleeSync = true;                   // melee_sync: a remote's punches are played (TASK_COMBAT_PED: real AI); 0 off
@@ -1106,12 +1107,20 @@ void loadSettings() {
     g_cfg.passengerFlag = std::max(0, std::min(1000, std::atoi(iniString("passenger_flag", "184").c_str())));
     {
         std::string dd = iniString("duck_detect", "head");
-        g_cfg.duckDetect = dd == "crouch" || dd == "1" ? 1 : dd == "height" || dd == "2" ? 2 : dd == "ducking" || dd == "0" ? 0 : 3;
+        // "ducking" was the value vimp.ini.example wrote before 0.3.3-beta.11; IS_PED_DUCKING never answers in this build,
+        // so it now means the default too (duck_detect=isped keeps the native alone).
+        g_cfg.duckDetect = dd == "crouch" || dd == "1" ? 1 : dd == "height" || dd == "2" ? 2 : dd == "isped" || dd == "0" ? 0 : dd == "head" || dd == "3" ? 3 : 4;
         g_cfg.crouchProbe = iniString("crouch_probe", "1") != "0";
         g_cfg.inputGait = iniString("input_gait", "1") != "0";
         g_cfg.vaultDetect = iniString("vault_detect", "1") != "0";
         g_cfg.runHorizon = iniString("run_horizon", "1") != "0";
-        g_cfg.climbFollow = iniString("climb_follow", "1") != "0";
+        {
+            // climb_follow: anim (default; 2): the climb's animation plays, placed only at take-off and, if needed, at
+            // the end; pose (1, 0.3.3-beta.8): put at its pose every frame; 0: left alone 1.5 s.
+            std::string cf = iniString("climb_follow", "anim");
+            g_cfg.climbFollow = cf == "0" ? 0 : cf == "pose" || cf == "1" ? 1 : 2;
+        }
+        g_cfg.taskProbe = iniString("task_probe", "1") != "0";
         g_cfg.bodyPointsAll = iniString("body_points_all", "1") != "0";
         g_cfg.duckDropM = std::clamp(static_cast<float>(std::atof(iniString("duck_drop_m", "0.28").c_str())), 0.10f, 0.80f);
         g_cfg.duckHeight = static_cast<float>(std::atof(iniString("duck_height", "0.70").c_str()));
@@ -1271,7 +1280,7 @@ void loadSettings() {
          g_cfg.carControls == 1 ? "1" : g_cfg.carControls == 2 ? "bias" : "0", (int)g_cfg.jackGuard);
     logf("jack options: jack_sync %d, jacked_leave %d", (int)g_cfg.jackSync, g_cfg.jackedLeave);
     logf("duck options: duck_detect %s, duck_height %.2f, duck_drop_m %.2f",
-         g_cfg.duckDetect == 1 ? "crouch" : g_cfg.duckDetect == 2 ? "height" : g_cfg.duckDetect == 3 ? "head" : "ducking", g_cfg.duckHeight,
+         g_cfg.duckDetect == 1 ? "crouch" : g_cfg.duckDetect == 2 ? "height" : g_cfg.duckDetect == 3 ? "head" : g_cfg.duckDetect == 4 ? "input" : "isped", g_cfg.duckHeight,
          g_cfg.duckDropM);
     logf("port options: pending_guard %s, veh_state %d, veh_look %d, veh_parts %d, veh_burnout %d, veh_lights %d, veh_paint %d, veh_siren %d, car_controls_send %d, "
          "weapon_give %d, weapon_give_internal %d, outfit_sync %d, outfit_body %d, outfit_allow %d, outfit_mode %d",
@@ -1530,6 +1539,7 @@ struct Remote {
     uint8_t chute = 0;                 // stance 4: 1 free fall, 2 chute open
     uint32_t scenario = 0;             // stance 5: the scenario it plays
     uint64_t stanceAt = 0, fallSince = 0, duckRenew = 0;
+    int8_t climbTook = -1;  // climb_follow=anim: -1 not checked yet, 1 the copy plays the climb, 0 it does not (followed)
     float duckHeadBefore = 0;  // the copy's head over it just before TASK_DUCK (0: not measured)
     uint64_t duckCheckAt = 0;  // when to see whether TASK_DUCK lowered it (0: done)
     uint8_t prevMotion = 0;
@@ -1684,6 +1694,11 @@ struct OwnShots { uint32_t sent = 0, sentNew = 0, capped = 0; } g_ownShots;  // 
 int32_t g_sentHealth = INT32_MIN;  // health | dead << 16
 uint64_t g_lastHealthSent = 0, g_lastShotSent = 0;
 uint8_t g_lastLocalFlags = 0;
+// Our buttons, read every frame (inputFrame): a crouch tap lasts ~30 ms, shorter than a pose's interval.
+int g_duckTaps = 0;           // crouch button taps since the last pose
+bool g_sprintHeld = false;    // the sprint button, this frame
+bool g_duckOnByInput = false; // duck_detect=input says crouched
+float g_mySpeed = 0;          // our ped's speed, this frame
 // Our last poses sent (time, position), newest last: the velocity is taken over at least VEL_SPAN_MS, not only since
 // the last pose. At 128 Hz a pose is 7.8 ms after the last; 1 ms of rounding on the clock was 13 % of the speed.
 struct SentAt { uint64_t t; float pos[3]; };
@@ -3627,17 +3642,58 @@ bool guardedHeightAboveGround(Ped me, float& out) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 // The head bone's height over the ped's own position (crouch.h): false if this build or ped gives no head bone.
-bool guardedHeadOffset(Ped p, float& out) {
+// The head bone. 0.3.3-beta.8 logs: GET_PED_BONE_INDEX(ped, 31086) (V's SKEL_Head tag) and
+// GET_ENTITY_BONE_INDEX_BY_NAME(ped, "SKEL_Head") gave none (the table takes an int there, not a string). Tried in
+// turn: the tags 31086 and 21030 (RDR2's SKEL_Head), the name's joaat, and else every bone index 0-199, keeping the
+// highest one 0.4-1.0 m over the ped's position (the head, standing). Found once, standing still on foot.
+bool guardedBoneOffset(Ped p, int bone, float& out) {
     __try {
-        int bone = PED::GET_PED_BONE_INDEX(p, 31086);  // SKEL_Head
-        if (bone < 0) bone = vh::invoke<int>(0x3893EDB145357016ull, p, "SKEL_Head");  // GET_ENTITY_BONE_INDEX_BY_NAME
-        if (bone < 0) return false;
-        Vector3 head = ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE(p, bone);
+        Vector3 b = ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE(p, bone);
         Vector3 at = ENTITY::GET_ENTITY_COORDS(p, FALSE);
-        if (head.x == 0 && head.y == 0 && head.z == 0) return false;
-        out = head.z - at.z;
+        if ((b.x == 0 && b.y == 0 && b.z == 0) || !std::isfinite(b.z)) return false;
+        if (std::hypot(b.x - at.x, b.y - at.y) > 0.6f) return false;
+        out = b.z - at.z;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool guardedBoneIndex(Ped p, int how, int nameHash, int& out) {
+    __try {
+        if (how == 0) out = PED::GET_PED_BONE_INDEX(p, 31086);
+        else if (how == 1) out = PED::GET_PED_BONE_INDEX(p, 21030);
+        else out = ENTITY::GET_ENTITY_BONE_INDEX_BY_NAME(p, nameHash);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+int g_headBone = -2;  // -2 not looked for yet, -1 none found
+bool findHeadBone(Ped p) {
+    static const char* kHow[] = {"GET_PED_BONE_INDEX 31086", "GET_PED_BONE_INDEX 21030", "bone name joaat SKEL_Head",
+                                 "bone name joaat skel_head"};
+    for (int how = 0; how < 4; ++how) {
+        int b = -1;
+        float off = 0;
+        int name = static_cast<int>(joaatName(how == 2 ? "SKEL_Head" : "skel_head"));
+        if (guardedBoneIndex(p, how, name, b) && b >= 0 && guardedBoneOffset(p, b, off) && off > 0.4f && off < 1.0f) {
+            g_headBone = b;
+            logf("crouch: head bone %d (%s), %.2f m over the ped standing", b, kHow[how], off);
+            return true;
+        }
+    }
+    int best = -1, found = 0;
+    float bestOff = 0;
+    for (int b = 0; b < 200; ++b) {
+        float off = 0;
+        if (!guardedBoneOffset(p, b, off)) continue;
+        ++found;
+        if (off > 0.4f && off < 1.0f && off > bestOff) { best = b; bestOff = off; }
+    }
+    g_headBone = best;
+    if (best >= 0) logf("crouch: head bone %d (highest of %d bone indices read), %.2f m over the ped standing", best, found, bestOff);
+    else logf("crouch: no head bone (%d bone indices read, none 0.4-1.0 m over the ped): the crouch button alone tells it", found);
+    return best >= 0;
+}
+bool guardedHeadOffset(Ped p, float& out) {
+    if (g_headBone < 0) return false;
+    return guardedBoneOffset(p, g_headBone, out);
 }
 bool guardedConfigFlag(Ped p, int i, bool& out) {
     __try {
@@ -3677,16 +3733,19 @@ void crouchProbe(Ped me, bool onFoot, float drop, uint64_t now) {
 // before. Every change of the head's drop past 0.15 m and of the result goes to the log ("crouch: ...").
 uint8_t duckWatch(Ped me, uint8_t f, uint64_t now) {
     static crouch::Head head;
+    static crouch::Toggle toggle;
     static bool headBroken = false, heightBroken = false, headSaid = false;
     static int lastDuck = -1, lines = 0;
     static float lastDrop = -1;
     static uint64_t lastLine = 0;
     bool onFoot = !(f & (F_VEHICLE | F_JUMP | F_FALL | F_CLIMB | F_SWIM));
     float off = 0;
+    // The head bone is looked for once, standing still on foot (its highest bone is the head then).
+    if (g_headBone == -2 && onFoot && (f & GAIT_MASK) == 0 && !g_duckOnByInput) findHeadBone(me);
     bool haveHead = !headBroken && guardedHeadOffset(me, off);
-    if (!haveHead && !headSaid) {
+    if (!haveHead && !headSaid && g_headBone != -2) {
         headSaid = true;
-        logf("crouch: no head bone to read (SKEL_Head): duck_detect=head cannot tell a crouch");
+        logf("crouch: no head to read: %s", g_cfg.duckDetect == 4 ? "the crouch button alone tells it" : "duck_detect=head cannot tell a crouch");
     }
     bool headDuck = haveHead && head.step(off, onFoot, now, g_cfg.duckDropM);
     float drop = haveHead && head.have ? head.stand - off : 0;
@@ -3698,6 +3757,22 @@ uint8_t duckWatch(Ped me, uint8_t f, uint64_t now) {
     }
     crouchProbe(me, onFoot, drop, now);
     if (onFoot && g_cfg.duckDetect == 3 && headDuck) f |= F_DUCK;
+    {
+        // duck_detect=input (default): the crouch button's taps (inputFrame reads them every frame), the head checking.
+        int taps = g_duckTaps;
+        g_duckTaps = 0;
+        bool by = false;
+        for (int i = 0; i < (taps ? taps : 1); ++i)
+            by = toggle.step(i < taps, onFoot, g_sprintHeld, g_mySpeed, now, haveHead && head.have, headDuck);
+        g_duckOnByInput = by;
+        if (onFoot && g_cfg.duckDetect == 4 && by) f |= F_DUCK;
+        static int droppedSaid = 0;
+        if (toggle.dropped != droppedSaid) {
+            droppedSaid = toggle.dropped;
+            logf("crouch: the crouch button said crouched but the head stayed up %d ms: taken as up (%d so far)",
+                 static_cast<int>(crouch::kHeadCheckMs), toggle.dropped);
+        }
+    }
     if (onFoot && g_cfg.duckDetect == 2 && h > 0.05f && h < g_cfg.duckHeight) f |= F_DUCK;
     bool duck = (f & F_DUCK) != 0;
     bool changed = static_cast<int>(duck) != lastDuck || (onFoot && std::fabs(drop - lastDrop) > 0.15f);
@@ -8337,6 +8412,39 @@ void personalStep(Ped me, uint64_t now) {
 
 void tickBody();
 // A pass of ours over 500 ms: the game stood still for it (a copy being made waits up to 300 ticks).
+// Every frame: the crouch button's taps (IS_CONTROL_JUST_PRESSED, INPUT_DUCK) and the sprint button, for duckWatch.
+// The first crouch tap and the first climb of the session also start the task probe for 20 s ("tasks:" in the log,
+// actionprobe.h; task_probe=0: not), so a game shows which of the game's tasks a crouch and a climb are.
+bool guardedJustPressed(Hash action, bool& out) {
+    __try {
+        out = PAD::IS_CONTROL_JUST_PRESSED(0, action) != 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+void inputFrame(Ped me, uint64_t now) {
+    static const Hash kDuck = static_cast<Hash>(joaatName("INPUT_DUCK")), kSprint = static_cast<Hash>(joaatName("INPUT_SPRINT"));
+    static bool broken = false, probedDuck = false, probedClimb = false;
+    if (broken || !ENTITY::DOES_ENTITY_EXIST(me)) return;
+    bool tap = false, sprint = false;
+    if (!guardedJustPressed(kDuck, tap) || !guardedControl(kSprint, sprint)) {
+        broken = true;
+        logf("input: the buttons could not be read every frame (guarded): the crouch button is not used");
+        return;
+    }
+    g_sprintHeld = sprint;
+    g_mySpeed = ENTITY::GET_ENTITY_SPEED(me);
+    if (tap) ++g_duckTaps;
+    if (!g_cfg.taskProbe || actionprobe::g.until) return;
+    if (tap && !probedDuck) {
+        probedDuck = true;
+        actionprobe::start(20, "the first crouch tap", false);
+    } else if ((g_lastLocalFlags & F_CLIMB) && !probedClimb) {
+        probedClimb = true;
+        actionprobe::start(20, "the first climb", false);
+    }
+    (void)now;
+}
+
 void tick() {
     uint64_t t0 = nowMs();
     static uint64_t lastStart = 0;
@@ -8376,6 +8484,7 @@ void tickBody() {
     carry::step(me, now);
     gearsync::step(me, g_heldItem, now);
     slowmo::step(me, now);
+    inputFrame(me, now);
     actionprobe::step(me, now);
     gamescripts::step(me, now);
     g_carMe = me;  // spawnWorker makes the car

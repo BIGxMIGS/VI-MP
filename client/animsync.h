@@ -507,21 +507,48 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         clearTo(1, m == anim::M_RAGDOLL ? "goes down (ragdoll): TASK_KNOCKED_OUT" : "goes down (falling over 1 s): TASK_KNOCKED_OUT");
         return true;
     }
-    // Climbing (a wall climbed or jumped over): TASK_CLIMB on its start, facing the way its player went. climb_follow=1
-    // (default): put at its pose every frame while its player climbs (at least 0.6 s, at most 3 s), so it goes over
-    // the wall on its player's path whether or not the task climbs it here, instead of walking into the wall and
-    // being placed past it. climb_follow=0: left alone 1.5 s, as before.
+    // Climbing (a wall climbed or jumped over): TASK_CLIMB on its start, facing the way its player went.
+    // - climb_follow=anim (default): placed at its player's take-off spot (the drawn pose as the climb starts) first, so
+    //   the wall is in front of it. 250 ms on, if the copy climbs or vaults (IS_PED_CLIMBING / IS_PED_VAULTING) its
+    //   animation is left to play (0.3.3-beta.8 put it at its pose every frame, which stopped the animation: players saw
+    //   it slide up the wall); at the end it is placed at its pose only if more than 1 m off. If it does not climb, it
+    //   is put at its pose every frame while its player climbs, as climb_follow=pose.
+    // - climb_follow=pose: put at its pose every frame while its player climbs (0.6 to 3 s).
+    // - climb_follow=0: left alone 1.5 s.
     if (rm.stance == 3) {
         uint64_t held = now - rm.stanceAt;
-        if (g_cfg.climbFollow) {
-            if ((m == anim::M_CLIMB || held < 600) && held < 3000) {
-                ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
-                ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
-                return true;
+        bool climbing = (m == anim::M_CLIMB || held < 600) && held < 3000;
+        if (g_cfg.climbFollow == 2 && rm.climbTook < 0 && held >= 250) {
+            bool c = PED::IS_PED_CLIMBING(rm.ped) || PED::IS_PED_VAULTING(rm.ped);
+            rm.climbTook = c ? 1 : 0;
+            static int lines = 0;
+            if (lines < 40) {
+                ++lines;
+                logf("climb: player %u (%s): the copy %s%s", id, rm.name.c_str(),
+                     c ? "climbs (TASK_CLIMB took): its animation plays" : "does not climb: put at its pose while its player climbs",
+                     lines == 40 ? " (last climb line)" : "");
             }
-        } else if (held < 1500) {
+        }
+        bool follow = g_cfg.climbFollow == 1 || (g_cfg.climbFollow == 2 && rm.climbTook == 0);
+        if (follow && climbing) {
+            ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+            ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
             return true;
         }
+        if (g_cfg.climbFollow == 2 && rm.climbTook != 0) {
+            // Its own animation: until its player is over and the copy no longer climbs (3 s at most).
+            bool still = PED::IS_PED_CLIMBING(rm.ped) || PED::IS_PED_VAULTING(rm.ped);
+            if ((climbing || still) && held < 3000) return true;
+            Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+            float off = std::sqrt((c.x - p.pos[0]) * (c.x - p.pos[0]) + (c.y - p.pos[1]) * (c.y - p.pos[1]) + (c.z - p.pos[2]) * (c.z - p.pos[2]));
+            if (off > 1.0f) ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+            char why[80];
+            std::snprintf(why, sizeof why, "climb done, %.1f m off its pose%s", off, off > 1.0f ? ": placed" : "");
+            clearTo(0, why);
+            return false;
+        }
+        if (g_cfg.climbFollow == 0 && held < 1500) return true;
+        if (climbing && g_cfg.climbFollow == 2) return true;
         clearTo(0, "climb done");
         return false;
     }
@@ -529,9 +556,16 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         rm.prevMotion = m;
         if (!pedOrdersOk(rm.ped)) return false;
         bb(id, "climb");
+        if (g_cfg.climbFollow == 2) {
+            // At its player's take-off spot, facing the wall.
+            ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+            ENTITY::SET_ENTITY_VELOCITY(rm.ped, vec(0, 0, 0));
+        }
         ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
         TASK::TASK_CLIMB(rm.ped, FALSE);
-        clearTo(3, g_cfg.climbFollow ? "climbs: TASK_CLIMB, put at its pose while it climbs" : "climbs: TASK_CLIMB");
+        rm.climbTook = -1;
+        clearTo(3, g_cfg.climbFollow == 2 ? "climbs: placed at take-off, TASK_CLIMB" :
+                   g_cfg.climbFollow == 1 ? "climbs: TASK_CLIMB, put at its pose while it climbs" : "climbs: TASK_CLIMB");
         return true;
     }
     rm.prevMotion = m;
