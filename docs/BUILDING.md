@@ -74,8 +74,14 @@ cargo test --release
 - On Linux, test the crates that build there: `cargo test --release -p vimp-proto -p vimp-server -p vimp-bot`.
 - The wire format exists twice, in `proto/` (Rust) and `client/wire.h` (C++). A change to one needs the other, and
   both have tests (`cargo test -p vimp-proto`, and `wire_test` in the client's CMake project).
-- Pull requests have no CI yet: run the tests yourself and say in the pull request what you ran. The release
-  workflow runs `cargo test` on Windows before it publishes.
+- A pull request runs `.github/workflows/test.yml`: the Linux tests above, `client/integrity_test.cpp` built with
+  g++ (the report of the game's files, which has one row per game layer), and the launcher's tests on Windows
+  (`cargo test -p vimp`, how it finds each layer). The release workflow runs `cargo test` on Windows before it
+  publishes. Nothing runs the game: say in the pull request what you tested there.
+- **A game layer (larp, VODKA, VIctory...) is tested in three places**, one row per build in each: how the launcher
+  finds it (`cli/src/runtime.rs`, `finds_each_layout` and `names_each_build`), where the client places its files
+  (`client/integrity_test.cpp`) and what the server makes of its report (`server/src/integrity.rs`, `BUILDS`). A
+  new build gets a row in each.
 - Launcher translations: `node tools/i18n-check.mjs` ([TRANSLATING.md](TRANSLATING.md)).
 - Network changes are measured with `tools/netbench` ([NETBENCH.md](NETBENCH.md)).
 

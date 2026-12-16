@@ -335,6 +335,8 @@ struct Player {
     joined_at: u64,
     /// It said HELLO_INTEGRITY.
     integrity_hello: bool,
+    /// Its report tells the layer's own folders from elsewhere (`blob::INTEGRITY_LAYER`); a 0.3.3 client's does not.
+    integrity_layer: bool,
     /// Its last file report (KIND_INTEGRITY), and whether it is judged yet (not while its release is looked up).
     integrity_report: Option<Vec<blob::IntegrityFile>>,
     integrity_judged: bool,
@@ -1051,6 +1053,7 @@ impl Core {
         let Some(p) = self.players.get(&id) else { return };
         let Some(files) = p.integrity_report.as_ref() else { return };
         let name = p.name.clone();
+        let layer = p.integrity_layer;
         let version = p.client_version.clone().filter(|v| integrity::valid_version(v));
         let official = match &version {
             None => integrity::Official::NotARelease,
@@ -1070,7 +1073,7 @@ impl Core {
             },
         };
         let shown = version.as_deref().unwrap_or("of no version");
-        let verdict = integrity::judge(files, shown, &official, &self.cfg.integrity);
+        let verdict = integrity::judge(files, shown, &official, &self.cfg.integrity, layer);
         if let Some(p) = self.players.get_mut(&id) {
             p.integrity_judged = true;
         }
@@ -2134,6 +2137,7 @@ impl Core {
                 client_version: self.client_versions.remove(&from),
                 joined_at: now,
                 integrity_hello: false,
+                integrity_layer: false,
                 integrity_report: None,
                 integrity_judged: false,
                 integrity_spared: false,
@@ -2451,6 +2455,7 @@ impl Core {
                     }
                     blob::KIND_HELLO_INTEGRITY if !p.integrity_hello => {
                         p.integrity_hello = true;
+                        p.integrity_layer = blob::read_hello_integrity(&body) & blob::INTEGRITY_LAYER != 0;
                         self.blob_to(id, blob::KIND_HELLO_INTEGRITY, &[]);
                     }
                     blob::KIND_INTEGRITY if p.integrity_hello => match blob::read_integrity(&body) {
