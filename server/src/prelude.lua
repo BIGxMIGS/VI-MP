@@ -840,6 +840,11 @@ if not IS_SERVER then
 	GetGroundZFor3dCoord = GetGroundZFor_3dCoord
 	-- A model is a 64-bit key in GTA VI; the plain native keeps 32 bits of it.
 	function GetEntityModel(e) return host.entity_model(e) end
+	-- The joaat of the model's name (the game keeps it beside the 64-bit key), or nil: matches name lists such as
+	-- GetHashKey('dinghy'). Read-only.
+	function GetEntityModelNameHash(e) return host.entity_model_name_hash(e) end
+	-- The vehicle models loaded now, each once: { { key = <64-bit key>, nameHash = <joaat>, count = n }, ... }.
+	function GetLoadedVehicleModels() return host.loaded_vehicle_models() end
 	function GetVehiclePedIsIn(ped, last)
 		if last then
 			local f = nat('GetPlayersLastVehicle')
