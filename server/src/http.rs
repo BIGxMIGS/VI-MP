@@ -29,7 +29,7 @@ pub struct Info {
     pub version: String,
     pub max: usize,
     /// (id, name)
-    pub players: Vec<(u16, String)>,
+    pub players: Vec<(u16, String, i64)>,
     pub resources: Vec<String>,
     /// The convars set with `sets` (public by definition), in order.
     pub vars: Vec<(String, String)>,
@@ -187,9 +187,9 @@ impl Info {
                 let p: Vec<String> = self
                     .players
                     .iter()
-                    .map(|(id, name)| {
+                    .map(|(id, name, ping)| {
                         format!(
-                            "{{\"endpoint\":\"127.0.0.1\",\"id\":{id},\"identifiers\":[{}],\"name\":{},\"ping\":0}}",
+                            "{{\"endpoint\":\"127.0.0.1\",\"id\":{id},\"identifiers\":[{}],\"name\":{},\"ping\":{ping}}}",
                             esc(&format!("vimp:{name}")),
                             esc(name)
                         )
@@ -474,7 +474,7 @@ mod tests {
         let i = Info {
             version: "0.1.0".into(),
             max: 32,
-            players: vec![(1, "Ana".into()), (2, "Eva \"the boss\"".into())],
+            players: vec![(1, "Ana".into(), 42), (2, "Eva \"the boss\"".into(), 0)],
             resources: vec!["pma-voice".into(), "hello".into()],
             vars: vec![("sv_hostname".into(), "My server".into()), ("tags".into(), "rp, en".into())],
             chat_commands: vec!["passive".into(), "kick".into(), "car".into()],
@@ -486,7 +486,7 @@ mod tests {
         );
         assert_eq!(
             i.respond("/players.json?x=1").unwrap(),
-            r#"[{"endpoint":"127.0.0.1","id":1,"identifiers":["vimp:Ana"],"name":"Ana","ping":0},{"endpoint":"127.0.0.1","id":2,"identifiers":["vimp:Eva \"the boss\""],"name":"Eva \"the boss\"","ping":0}]"#
+            r#"[{"endpoint":"127.0.0.1","id":1,"identifiers":["vimp:Ana"],"name":"Ana","ping":42},{"endpoint":"127.0.0.1","id":2,"identifiers":["vimp:Eva \"the boss\""],"name":"Eva \"the boss\"","ping":0}]"#
         );
         assert_eq!(
             i.respond("/dynamic.json").unwrap(),
@@ -662,7 +662,7 @@ mod tests {
             out
         });
         for _ in 0..400 {
-            h.poll(|| Info { max: 8, players: vec![(1, "Ana".into())], ..Default::default() });
+            h.poll(|| Info { max: 8, players: vec![(1, "Ana".into(), 0)], ..Default::default() });
             if t.is_finished() {
                 return t.join().unwrap();
             }

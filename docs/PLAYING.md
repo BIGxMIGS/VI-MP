@@ -1,0 +1,133 @@
+# Playing VI:MP
+
+How to install VI:MP, join a server and keep it up to date. For hosting a server see [HOSTING.md](HOSTING.md); for
+what VI:MP does on your PC see [SECURITY.md](SECURITY.md).
+
+- [What you need](#what-you-need)
+- [Install](#install)
+- [Join a server](#join-a-server)
+- [In the game](#in-the-game)
+- [How you start: freeroam, base save, your save](#how-you-start-freeroam-base-save-your-save)
+- [Updates: Stable and Beta](#updates-stable-and-beta)
+- [Play from a terminal with `vimp`](#play-from-a-terminal-with-vimp)
+- [Remove VI:MP](#remove-vimp)
+
+## What you need
+
+- Windows 10 or 11, 64-bit, with the Microsoft Edge WebView2 Runtime (already part of Windows 10/11).
+- A game layer that already starts GTA VI 1.0.2.1 on your PC: larp (larpcity/larp) or a fork of it (larp-amd,
+  GIMZZY's...), VIctory or a fork of it (Raptor...), or Darner. larp is the one VI:MP is tested on; the others
+  should work, untested. See [RUNTIMES.md](RUNTIMES.md). VI:MP includes none of them, nor the game.
+
+## Install
+
+Pick one, from [Releases](https://github.com/VI-MP/VI-MP/releases):
+
+- **Installer (easiest):** `VI-MP-Setup-v<version>-windows-x64.exe`. It needs no administrator rights, adds a Start
+  menu shortcut and registers `vimp://` links, so a Join button on vimp.app opens the launcher
+  ([INSTALLER.md](INSTALLER.md)).
+- **Zip:** `VI-MP-v<version>-windows-x64.zip`. Unzip it anywhere, for example `C:\Games\VI-MP`, keep the files
+  together and double-click `vimp.exe`.
+
+VI:MP is not code-signed yet, so Windows SmartScreen may say "Windows protected your PC": More info > Run anyway.
+[SECURITY.md](SECURITY.md) says why, and how to check that a download is the real one.
+
+## Join a server
+
+1. Open VI:MP. The first time, a quick setup asks which build you play with (larp, VIctory or Darner), its folder,
+   the game exe if the build does not know it, and your player name. Later: Settings > Run quick setup.
+2. The window puts `ViceHook.dll` and `vimp.asi` into the layer's `mods\` folder (and `vimp.ini` the first time),
+   and does it again before each Connect when they are missing or another version. The footer shows their state. If
+   it cannot (an open game holds an older copy, for example), it says why before the game starts.
+3. Pick a server in the list (public servers, the ones you added, the ones on this PC and on your local network,
+   with players and ping), or type `IP:port` in "Direct connect". If it is locked, type its password.
+4. Press Connect (or Enter, or double click): you land in freeroam.
+
+The client is in the game only while that game runs. When it closes, VI:MP takes `ViceHook.dll` and `vimp.asi` out
+again, so the layer opened on its own starts without VI:MP. Your in-game settings (`vimp.ini`) stay.
+
+## In the game
+
+| Key | What it does |
+|---|---|
+| `Enter` | Text chat (Enter sends, Esc closes). `/help` lists the chat commands: yours and the server's |
+| `N` | Hold to talk (or "Open microphone" in F2) |
+| `G` | Get in a car as a passenger |
+| `F2` | Settings menu: interface, chat, voice. Changes are saved at once |
+| `F3` | Show or hide the player list |
+| `F8` | The console ([CONSOLE.md](CONSOLE.md)) |
+| `F11` | Debug panel, once "Debug panel" is on in F2 |
+
+The same settings are in the launcher's Settings, which a running game picks up. They are stored in
+`<larp>\mods\vimp.ini`; every option, with its default and what it does, is in
+[client/vimp.ini.example](../client/vimp.ini.example). Graphics and controls are the game layer's own (larp's F10
+menu): VI:MP does not set them.
+
+## How you start: freeroam, base save, your save
+
+By default you start in online freeroam from a new game with its prologue ended: no story, so no texts, calls or
+objectives, the same for everyone, at the server's spawn point (the prologue locks the pause map, though). VI:MP uses
+a data folder of its own (`<larp>\vimp\<name>\data`, or `%LOCALAPPDATA%\ViMP\<layer>\<name>\data` for VIctory,
+Darner and a layer built from its source), cleared of saves before each start, so your story save is never
+touched. Settings > "Start from" > Base save (or `--base-save`) starts from VI:MP's base save instead (`base-save`
+beside `vimp.exe`, past the prologue: the map opens, but the story's texts and objectives come with it); `--save`
+starts from your own save.
+The world has only players by default; `players_only=0` in `vimp.ini` brings back the game's own people and
+traffic.
+
+## Updates: Stable and Beta
+
+| Channel | Built from | GitHub release | Who gets it |
+|---|---|---|---|
+| Stable (default) | `main` | a normal release, `vX.Y.Z` | everyone |
+| Beta | `develop` | a pre-release, `vX.Y.Z-beta.1`, `-beta.2`... | testers who pick Beta |
+
+A release of VI:MP updates itself from this repo's [GitHub releases](https://github.com/VI-MP/VI-MP/releases).
+When the window opens it asks for the latest release of its channel; if it is newer, it downloads its
+`*-windows-x64.zip` (checking its SHA-256 against GitHub's digest and the release's `SHA256SUMS.txt`), puts the new
+files beside `vimp.exe` and restarts. Your `config.ini`, the client's `vimp.ini` and the files already in the
+`server` folder (`server.cfg`, resources) are never replaced.
+
+- **Channel:** Settings > Updates > Channel, or `vimp config update_channel beta` (`stable` to go back);
+  `vimp update --beta` / `--stable` uses a channel for one run. Changing the channel alone does not downgrade: you
+  stay on the beta until a newer stable release is out.
+- **Mode:** `vimp config auto_update auto|notify|off` installs on its own, only tells you, or never checks.
+  "Check for updates" in the footer asks at any time; `vimp update --check` and `vimp update` do the same from a
+  terminal.
+- **Version to play:** to join a server that runs another version, or to leave a beta at once: Settings > Updates >
+  Version to play (or press the version in the footer), "Play vX.Y.Z" in a server's details, or
+  `vimp update --list` and `vimp update --to stable|staging|X.Y.Z`.
+
+A `vimp.exe` built from the repo (`target\release`) does not update itself. It downloads with Windows' own
+`curl.exe` (HTTPS, only from this repo's releases) and unzips with `tar.exe`; it checks the SHA-256 itself and
+installs nothing that does not match. More in [UPDATES.md](UPDATES.md).
+
+## Play from a terminal with `vimp`
+
+```
+vimp config larp C:\larp
+vimp config name YourName
+vimp servers add Home 192.168.1.10
+vimp servers                       (name, players and ping of each)
+vimp play Home
+vimp play 203.0.113.10:7788 --password P
+```
+
+`vimp play` copies the client into `<larp>\mods` when it changed, then starts larp with the
+server, your name and freeroam. Graphics and controls are larp's own (its F10 menu and settings.ini): VI:MP does
+not set them. Intro movies are always skipped (the game's own `-skipToIIS`). The client is there only while that game runs: when it closes, a small
+`vimp mods-guard` takes `ViceHook.dll` and `vimp.asi` out again (and puts back another mod's `ViceHook.dll` it set
+aside), so larp or VODKA opened on their own start without VI:MP. `vimp.ini`, your in-game settings, stays.
+Freeroam ends the prologue and puts you at the server's spawn point. `--save` starts freeroam from your save,
+`--story` plays your save as it is. A launcher can call it with `--wait` and its own `LARP_*` variables, which are
+kept. If larp has no `game-dir.txt`, tell it where the game is: `vimp config game <game_scarlett_master.exe>`.
+`vimp remove` takes the client out of the layer.
+
+`vimp help` lists every command.
+
+## Remove VI:MP
+
+- Installed with the Setup: Settings > Apps > VI:MP.
+- From a zip: `vimp remove` takes the client out of the game layer; then delete the folder.
+
+Your `config.ini` is in `%APPDATA%\VI:MP`; delete it too for a clean slate.

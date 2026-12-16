@@ -78,8 +78,6 @@ struct Env {
     std::string (*clientConvar)(const std::string& name) = nullptr;
     // IsPauseMenuActive: the game's pause menu is up (pausekeep.h sees the game ask to pause); null: never.
     bool (*pauseMenu)() = nullptr;
-    // Resource drawing is experimental and disabled unless explicitly enabled by the player.
-    bool resourceDrawing = false;
     float (*measureResourceText)(const std::string& text, float size) = nullptr;
     // scripts=0 in vimp.ini: onBlob takes nothing.
     bool enabled = true;

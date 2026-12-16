@@ -97,7 +97,7 @@ foreach ($f in $copied) { Write-Crlf $f.FullName "$dir\licenses\$($f.Name)" }
 $cfg = [IO.File]::ReadAllText("$root\server-data\server.cfg") -replace "`r`n", "`n"
 $cfg = $cfg -replace '(?m)^# Example: .*$', '# Example: vimp-server --cfg server\server.cfg --bind 0.0.0.0:7788'
 [IO.File]::WriteAllText("$dir\server\server.cfg", ($cfg -replace "`n", "`r`n"), (New-Object Text.UTF8Encoding $false))
-foreach ($resource in 'hello', 'sessionmanager', 'spawnmanager', 'basic-gamemode', 'hardcap', 'chat', 'playerlist', 'playernames', 'playerblips', 'pvp', 'admin', 'oxmysql', 'mysql-async', 'vimp-speedometer') {
+foreach ($resource in 'hello', 'sessionmanager', 'spawnmanager', 'basic-gamemode', 'hardcap', 'chat', 'playerlist', 'playernames', 'playerblips', 'voice', 'pvp', 'admin', 'oxmysql', 'mysql-async', 'vimp-speedometer') {
   $from = "$root\server-data\resources\$resource"
   Get-ChildItem $from -Recurse -File | ForEach-Object {
     $rel = $_.FullName.Substring($from.Length + 1)

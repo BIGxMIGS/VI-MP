@@ -1,17 +1,38 @@
 # AGENTS.md
 
-How work on VI:MP is done today. Read this before you change anything here, whether you are a person or an AI
-agent (Claude, Codex, Cursor, Antigravity or any other).
+The rules of this repository for AI coding agents (Claude Code, Codex, Cursor, Antigravity or any other). People
+start at [CONTRIBUTING.md](CONTRIBUTING.md), which says the same in fewer words; when the two differ, this file
+wins and the other one has a bug.
 
 VI:MP is a community multiplayer for GTA VI on PC: a dedicated server, a client plugin in each game (`vimp.asi`),
-and a launcher (`vimp.exe`). Scripts are Lua resources in FiveM's model (`fxmanifest.lua`, `server.cfg`, events,
+and a launcher (`vimp.exe`). Scripts are resources in FiveM's model (`fxmanifest.lua`, `server.cfg`, events,
 exports). It is a fan project: never add game files, dumped game code or Rockstar / Take-Two assets.
 
-## 1. Where the code lives
+## The rules in one screen
+
+- **English everywhere:** code, comments, commits, docs, pull requests, release notes.
+- **Branch from `develop`, pull request into `develop`.** Never from or into `main`.
+- **Never bump the version** unless you were asked to cut a release: a version change on `develop` or `main`
+  publishes a release.
+- **[Conventional Commits](https://www.conventionalcommits.org/):** `feat(client): ...`, `fix(server): ...`,
+  `docs: ...`, `chore: ...`.
+- **Commit with a GitHub noreply address** (`<id>+<login>@users.noreply.github.com`), never a personal email.
+  Check `git config user.email` before the first commit.
+- **Before testing:** `git submodule update --init` (the server's tests read `server-data/`).
+- **No loose `vimp.ini` keys:** every client option is settable in the launcher's Settings
+  ([Client options](#client-options)).
+- **Old clients and servers keep working:** new wire messages go behind a `HELLO_<feature>` handshake (section 4).
+- **Never guess** a game native, hash or address. Check it.
+- **Docs move with the code**, and a new document gets a row in `docs/README.md`.
+- **Report what you really tested.** If you could not run something (the game, Windows), say so in the pull
+  request instead of implying it passed.
+
+## 1. Where things live
 
 | Repo | What it holds |
 |---|---|
-| `VI-MP/VI-MP` (this one) | The core. `cli/`: the launcher and `vimp` CLI, with the auto-updater. `launcher/`: the launcher's HTML screens. `server/`: `vimp-server`. `proto/`: the wire protocol. `bot/`: test bots. `client/`: `vimp.asi`, in C++ |
+| `VI-MP/VI-MP` (this one) | The core, below |
+| `VI-MP/server-data` | The example server and the default resources (chat, playerlist, playernames, playerblips, pvp, admin...). A git submodule here, at `server-data/` |
 | `VI-MP/web` | vimp.app |
 | `VI-MP/masterlist` | The public server list the launcher reads |
 | `VI-MP/resources` | resources.vimp.app, the resource hub |
@@ -19,46 +40,94 @@ exports). It is a fan project: never add game files, dumped game code or Rocksta
 `web`, `masterlist` and `resources` are Cloudflare Workers. Each one deploys itself on a push to its `main`
 branch, so a merge there is live for players within minutes.
 
-Docs worth opening before you work in an area:
+| Folder | What it is |
+|---|---|
+| `client/` | `vimp.asi`, the in-game client: a ViceHook plugin in C++ (MSVC). Windows only |
+| `server/` | `vimp-server` (Rust): players, culling, snapshots, the Lua / JS / C# hosts |
+| `proto/` | The wire protocol (Rust). `client/wire.h` is the same protocol in C++: they change together |
+| `cli/` | `vimp.exe` (Rust): the launcher window, the `vimp` command line, the updater. Windows only |
+| `launcher/` | The launcher's page (HTML, CSS, JS, `locales/`), shown by `vimp.exe` in WebView2 |
+| `bot/` | `vimp-bot`, fake players for tests |
+| `dotnet/` | The C# API for resources |
+| `server-data/` | Submodule. To change a default resource: commit in `VI-MP/server-data`, then move the pointer here |
+| `packaging/` | What a release adds: `server.cfg.example`, `README-RELEASE.txt`, `installer.iss` |
+| `tools/` | Build, install, fetch dependencies, package a release, netbench, test scripts, doc generators |
+| `testdata/`, `examples/` | Test servers and recordings; other ways to run the server (Pterodactyl) |
+| `docs/` | Documentation, indexed in `docs/README.md`. `docs/releases/` holds the notes of every release |
+| `.agents/` | Deeper rules (`rules/`) and step-by-step runbooks (`skills/`) for agents |
 
-- `docs/HOSTING.md`: running a server (also published as vimp.app/host).
-- `docs/CONSOLE.md`: the F8 console and its commands.
+Docs to open before you work in an area:
+
+- `docs/BUILDING.md`: build, test, what runs on Linux and what needs Windows.
 - `docs/PROTOCOL.md`: every message on the wire. Read it before touching `proto/`, `server/` or `client/` networking.
-- `docs/NETBENCH.md`: the network benchmark in `tools/netbench/`.
-- `docs/TRANSLATING.md`: adding or fixing a launcher language.
-- `docs/UPDATES.md`: how releases and the updater work.
+- `docs/HOSTING.md`: running a server (also published as vimp.app/host).
 - `docs/SECURITY.md`: what the launcher and the client trust, and why.
+- `docs/UPDATES.md`: how releases and the updater work.
+- `docs/ENGINE-ADDRESSES.md`: every game address the client uses. Nothing in `client/` may use one that is not there.
+- `docs/NETBENCH.md`, `docs/TRANSLATING.md`, `docs/CONSOLE.md`: the network benchmark, launcher languages, the F8 console.
+
+Runbooks in `.agents/skills/`: `vimp-build-test`, `vimp-add-sync-feature`, `vimp-netbench`, `vimp-release`.
 
 ## 2. How a change gets in
 
 1. Branch from `develop`. Never from `main`, never straight to `main`.
-2. Make the change with tests where the code has them (`cargo test --release` for the Rust crates).
-3. Anything new, large or risky in the game goes behind a switch: a key in `vimp.ini` for the client, or a
-   convar in `server.cfg` for the server. It stays off by default until it has been tested in game. Say in the
-   PR which switch it is and how to turn it on.
-4. Open a pull request into `develop`.
+2. Make the change with tests where the code has them. `git submodule update --init`, then
+   `cargo test --release`. On Linux only `proto`, `server` and `bot` build
+   (`cargo test --release -p vimp-proto -p vimp-server -p vimp-bot`); the client and the launcher need Windows.
+   Pull requests have no CI: the tests you run are the only ones.
+3. Anything new, large or risky in the game goes behind a switch, off by default until it has been tested in the
+   game: a `vimp_*` convar for the server (documented in `packaging/server.cfg.example`), a launcher setting for
+   the client (below). Say in the pull request which switch it is and how to turn it on.
+4. Update the docs the change touches, in the same change.
+5. Open a pull request into `develop`, without changing any `version`. Fill in the template.
 
-That is all an outside contributor has to do. Once a change is merged into `develop`, the VI-MP team builds it,
-tests it in game and puts it in a release.
+Once a change is merged into `develop`, the VI-MP team builds it, tests it in the game and puts it in a release.
 
-To build the core yourself on Windows (Rust, Visual Studio 2022 Build Tools, CMake): `tools\fetch-vicehook.ps1`,
-`tools\fetch-opus.ps1`, then `tools\build.cmd <ViceHook folder>`. `tools\test-bots.cmd` starts a local server
-with a few bots. The Rust crates also build and test on Linux; the client and the launcher need Windows.
+### Client options
+
+Players never edit `vimp.ini` by hand, so a key that exists only there is not accepted. A client option needs all
+four:
+
+1. The key, read in `client/vimp.cpp` (`g_cfg`), and described in `client/vimp.ini.example`.
+2. A row in `GAME_SETTINGS` in `cli/src/window.rs` (the key and its default), so the launcher reads and writes it.
+3. A row in `GAME()` (everyday options) or `ADVANCED()` (everything else, including experiments) in
+   `launcher/app.js`.
+4. Its label `game.<key>`, and `game.<key>.hint` when it needs one, in `launcher/locales/en.json`. Other languages
+   fall back to English (`docs/TRANSLATING.md`).
+
+Add as few as possible. Prefer a good default to an option, and prefer a server convar (`setr`, which the server
+sends to its players) when the server should decide. When an experiment is settled, remove its switch: do not
+leave dead options behind.
+
+### Commits and pull requests
+
+- Conventional Commits, one logical change per commit. Scopes are the folders (`client`, `server`, `proto`, `cli`,
+  `launcher`, `bot`, `tools`).
+- The author's email is a GitHub noreply address. Never commit with, or write anywhere in the repository, a
+  maintainer's or contributor's personal email.
+- Do not rewrite the history of `develop` or `main`, and do not push to either directly unless a maintainer asked
+  for exactly that.
+- A pull request says what changed, why, what was tested and how, and what was not tested.
 
 ## 3. How a release comes out
 
-Releases are made by the VI-MP team, from `develop`. Contributors do not bump versions.
+Releases are made by the VI-MP team. Contributors and agents do not bump versions unless a maintainer asks for a
+release. The runbook is `.agents/skills/vimp-release`.
 
 1. Set the same `version` in `cli/Cargo.toml`, `server/Cargo.toml`, `bot/Cargo.toml` and `proto/Cargo.toml`,
    and update `Cargo.lock` to match.
 2. Add the notes as `docs/releases/v<version>.md`, in English.
 3. Push. `.github/workflows/release.yml` runs when `version` in `cli/Cargo.toml` changes on `develop` or `main`.
-   It makes the tag `v<version>`, builds, and publishes the zip, the installer
+   It runs the tests, makes the tag `v<version>`, builds, and publishes the zip, the installer
    (`VI-MP-Setup-v<version>-windows-x64.exe`) and `SHA256SUMS.txt` as a GitHub release.
 
-A version with a `-` suffix (`0.3.1-beta.1`) is published as a pre-release, for the Beta channel. A version with
-no suffix (`0.3.1`) is a normal release, marked latest, for the Stable channel. Betas come from `develop`; a
-stable release is `develop` brought into `main` with the version bumped.
+| | Version | Pushed to | Published as | Who gets it |
+|---|---|---|---|---|
+| **Beta** | `0.4.0-beta.1` (any `-` suffix) | `develop` | a pre-release | players on the Beta channel |
+| **Stable** | `0.4.0` | `main` first, then `main` is merged back into `develop` | the latest release | everyone |
+
+A stable release is `develop` (or the beta that was tested) brought into `main` with the version bumped. Push it
+to `main` first so the workflow tags that commit, then merge `main` into `develop`.
 
 ## 4. Rules that must not be broken
 
@@ -89,8 +158,8 @@ version in HELLO is raised only for a change old clients cannot survive, and the
 message telling them to update.
 
 **Other rules.** The code is GPL-3.0-or-later; code ported from elsewhere is credited in `THIRD_PARTY.md` in the
-same change. Secrets (tokens, Cloudflare ids, client secrets) never go into a file, a commit or a PR. Code,
-commits, docs and release notes are in English.
+same change. Secrets (tokens, Cloudflare ids, client secrets) never go into a file, a commit or a PR. Never add
+game files, dumped game code or Rockstar / Take-Two assets.
 
 ## 5. Pending work
 

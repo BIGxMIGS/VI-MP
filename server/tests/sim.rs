@@ -1396,6 +1396,37 @@ mod handover {
     }
 
     #[test]
+    fn a_player_who_says_it_sits_at_a_held_wheel_does_not_take_the_car() {
+        // A derby: B's game mistook A's car (the same model, a crash away) for a parked one of its own and asks
+        // for A's wheel, then says it sits there. The seat is refused as taken, and the car stays A's.
+        let xs = [0.0, 3.0];
+        let (mut w, ids, car) = setup(Conditions::PERFECT, 1, &xs);
+        let (a, b) = (ids[0], ids[1]);
+        let (ida, idb) = (w.id(a), w.id(b));
+        w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car), Some((ida, 0)));
+        assert_eq!(w.core.seat_holder(car, -1), Some(ida));
+        w.cl[b].request_seat(car, -1, true);
+        w.cl[b].set_node(idb, NODE_VEHICLE, vehicle(car, -1));
+        w.run(2000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car), Some((ida, 0)), "{:?}", w.core.log);
+        assert_eq!(w.core.seat_holder(car, -1), Some(ida));
+        assert!(!w.cl[b].driving.contains_key(&car), "B was never handed A's car");
+        assert!(w.core.log.iter().any(|l| l.contains("refused") && l.contains("taken")));
+        assert!(w.core.log.iter().any(|l| l.contains("held by") && l.contains("ignored")));
+        assert!(!w.core.log.iter().any(|l| l.contains("its new driver")), "{:?}", w.core.log);
+        // A gets out: the wheel is free, and B's word for it counts again.
+        w.cl[a].set_node(ida, NODE_VEHICLE, vehicle(0, 0));
+        w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        w.cl[b].set_node(idb, NODE_VEHICLE, vehicle(0, 0));
+        w.run(200, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        w.cl[b].set_node(idb, NODE_VEHICLE, vehicle(car, -1));
+        w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.seat_holder(car, -1), Some(idb));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb), "{:?}", w.core.log);
+    }
+
+    #[test]
     fn a_new_owner_that_sends_nothing_for_2_s_loses_the_car() {
         let xs = [0.0, 4.0, 30.0];
         let (mut w, ids, car) = setup(Conditions::PERFECT, 1, &xs);

@@ -243,7 +243,7 @@ UiPromptRegisterEnd(p)
   label of its own.
 - `prompt_debug=1` in `vimp.ini` writes to `vimp.log` the state of the scripts' prompts (`ui=0` is drawn, any other
   number is why not) and the label (hash and text) of every game prompt you come near, to find label hashes.
-- The game draws its prompts in the bottom right corner; VI:MP's voice chip sits above them.
+- The game draws its prompts in the bottom right corner; the `voice` resource's HUD sits above them.
 - Test resource: `vimp-server --cfg testdata\prompts\server.cfg` (resource `native-prompt`).
 
 **The real state.** Of 273 natives heavily used by resources, 169 exist (158 under the same name and 11 provided by

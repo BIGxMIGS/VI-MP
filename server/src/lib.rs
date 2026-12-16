@@ -1294,6 +1294,13 @@ impl Core {
         self.entities.get(&id).and_then(|e| e.pose).map(|(_, p)| p.pos)
     }
 
+    /// A player's measured round-trip time in whole milliseconds (GetPlayerPing on the server):
+    /// the smoothed RTT the reliability layer already keeps. 0 while nothing has been measured
+    /// yet, and for a player who is not connected.
+    pub fn player_ping(&self, id: u16) -> i64 {
+        self.players.get(&id).and_then(|p| p.tx.srtt).map_or(0, |r| r.round() as i64)
+    }
+
     pub fn entity_count(&self) -> usize {
         self.entities.len()
     }
@@ -3090,6 +3097,17 @@ impl Core {
             if e.jacked.get(&seat).is_some_and(|j| j.0 == id) {
                 vnet = 0;
             }
+        }
+        // A seat another player holds (as a seat request would refuse it: taken) is not this player's, and neither
+        // is the vehicle: its game may have mistaken that vehicle for one of its own (a parked car of the same model
+        // close by), and taking it would hand the car over and wreck it for the one who drives it.
+        let held = self.entities.get(&vnet).and_then(|e| e.seats.get(&seat)).and_then(|&(h, since, said)| {
+            (h != id && self.players.contains_key(&h) && (said || now.saturating_sub(since) < SEAT_HOLD_MS)).then_some(h)
+        });
+        if let Some(h) = held {
+            let (who, holder) = (self.who(id), self.who(h));
+            self.log.push(format!("vehicle {vnet}: {who} says it sits in seat {seat}, held by {holder}: ignored"));
+            vnet = 0;
         }
         let mut news = Vec::new();
         let mut left_driving = Vec::new();

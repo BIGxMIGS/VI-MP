@@ -110,6 +110,25 @@ catchup_mode=snap
 ; guesses along the last velocity, and a copy aiming there overshot each stop and turn). 0: as in 0.2.9.
 ; Server: setr vimp_ahead_cap 1|0.
 ahead_cap=1
+; How a walking or running copy moves (jumptest walk plan, 16-12: no snaps, stops within 0.1-0.5 m, no sudden turns).
+; walk_catchup: a walking copy behind its player goes at most this many times its player's speed (it broke into a run
+; to catch up before). Server: setr vimp_walk_catchup.
+walk_catchup=1.25
+; stop_ahead=1: once its player's newest pose has stopped, the copy is sent to that spot and slows down there (it
+; walked 0.5-0.9 m past, or stood 0.6 m short and walked back). stop_slide: metres that order slides at its end (0).
+; Server: setr vimp_stop_ahead / vimp_stop_slide.
+stop_ahead=1
+stop_slide=0
+; stand_turn=1: a standing copy turns to its player's heading at most stand_turn_dps degrees a second instead of being
+; set to it in one frame (TASK_ACHIEVE_HEADING turned ~70 deg/s, too slow). Server: setr vimp_stand_turn,
+; vimp_stand_turn_dps.
+stand_turn=1
+stand_turn_dps=540
+; path_aim=1: a go-straight order aims at a point of its player's path, not on the way from the copy to its goal (a
+; copy a little off set off on a slant). straight_turn_deg: the order is given again once its way turns this much (20
+; before: a copy 13-17 degrees off kept going 0.9 m off a 6 m walk). Server: setr vimp_path_aim / vimp_straight_turn_deg.
+path_aim=1
+straight_turn_deg=8
 ; place_offset=0: a remote ped placed (far off, or part of the way when it lags 3 m) is put at its pose's height
 ; (SET_ENTITY_COORDS_NO_OFFSET); 1: SET_ENTITY_COORDS, which lifts it ~1 m (it flew, then fell), as before.
 place_offset=0
@@ -167,8 +186,6 @@ native_tags=0
 players_key=F3
 ; Everything bigger or smaller (0.5 to 3).
 ui_scale=1
-; Experimental client resource drawing API (DrawVimpText / MeasureVimpText / DrawVimpRect); restart to apply.
-resource_drawing=0
 ; The settings menu (a letter or F1-F24). It and the launcher's Settings write the keys above and below here,
 ; and a running game applies a change to this file within a second. Tab (or Page Up/Down, or the pad's shoulder
 ; buttons) in the menu shows its DEBUG · TESTS page: the sync, combat, weapon, vehicle, outfit and connection keys
@@ -343,9 +360,11 @@ enter_lock_door=1
 enter_keep=1
 leave_flags=1
 ; Jumps: rising faster than jump_vz m/s on foot counts as a jump too (IS_PED_JUMPING misses some; 0: only it).
-; jump_mode=18 (default): a remote jumps with TASK_JUMP and is left alone jump_hold_ms; with no jump animation after
-; 400 ms it follows its player's height instead (16: after 150 ms; 5: only the height, the old default; 15: only
-; TASK_JUMP). A copy standing still seldom takes TASK_JUMP (1 of 3 in game): it rises without the animation.
+; jump_mode=23 (default): a remote jumps with TASK_JUMP and is left alone jump_hold_ms; with no jump animation after
+; 400 ms it follows its player's height instead. TASK_JUMP on a ped standing still never plays the jump, so a standing
+; copy is put in the walk motion state a frame before; the ~0.5 m that jump carries it forward is slid back once it
+; lands (jumptest 16-12: 10 of 10 with the animation). 18: the same without that (standing: no animation, it only
+; rises); 16: after 150 ms; 5: only the height, the old default; 15: only TASK_JUMP.
 ; The server can set it for everyone (vimp_jump_style). [jump:] [jump test:]
 jump_vz=2.5
 jump_hold_ms=800
@@ -598,25 +617,19 @@ copy_health_floor=100
 personal_pages=1
 theme=
 
-; Voice chat (docs/VOICE.md). voice=0 turns it off. voice_key: push to talk (a letter, F1..F12,
+; Voice (docs/VOICE.md): the microphone opens only on a server whose resources use voice (voice, pma-voice...). voice=0 turns it off for you, on every server. voice_key: push to talk (a letter, F1..F12,
 ; CAPSLOCK, LALT or a virtual-key number). voice_mode=open talks whenever the microphone is louder
-; than voice_vad (0..1). voice_range: metres you are heard at, until a resource (pma-voice) says.
+; than voice_vad (0..1).
 voice=1
 voice_key=N
 voice_mode=ptt
 voice_vad=0.02
-voice_range=15
 voice_volume=1
 mic_gain=1
 ; The microphone and the speakers: Windows endpoint ids, empty for Windows' default. Pick them in the F2 menu
-; or the launcher's Settings rather than by hand. voice_hud=0 hides the voice chip (bottom right).
+; or the launcher's Settings rather than by hand.
 voice_input_device=
 voice_output_device=
-voice_hud=1
-; voice_hud_style: icon (default): a loudspeaker in the bottom right corner, lit while you talk, with the others
-; talking beside it; chip: the old chip with the push-to-talk key and the talkers above it (it sat under a
-; speedometer). [voice: the corner]
-voice_hud_style=icon
 
 ; ---- Developer tools (need dev=1, or VIMP_DEV=1) ----
 ; Without dev=1 every key below is ignored (vimp.log names what it skipped). Leave dev=0 for a normal game.

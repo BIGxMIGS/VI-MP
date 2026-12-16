@@ -206,7 +206,7 @@ pub const EVENT_LEAVE_VEHICLE: u8 = 3;
 pub const EVENT_SHOOT: u8 = 4;
 /// u8 phase (1 fights, 0 stops), u16 target net id (0: no one), u64 weapon, f32 x y z.
 pub const EVENT_MELEE: u8 = 5;
-/// Reserved: scenario / emote hash replay on copies (design: docs/EMOTES-SYNC.md). Not sent by clients yet.
+/// Reserved: scenario / emote hash replay on copies (design: docs/notes/EMOTES-SYNC.md). Not sent by clients yet.
 pub const EVENT_SCENARIO: u8 = 6;
 /// On a player, from its owner: an explosion its game had near it (see `explosion`). The others' games show it (fire,
 /// sound, shake) where it was. An older client ignores the kind; an older server passes it on as any event.

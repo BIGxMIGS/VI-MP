@@ -307,7 +307,7 @@ Releases are built by GitHub Actions from this repository (`.github/workflows/re
 
 Everything shipped is built from this repository plus ViceHook (at the commit pinned in
 `.github/workflows/release.yml`, with `third_party/vicehook-patches`) and libopus 1.5.2 (`tools/fetch-opus.ps1`
-checks its SHA-256). See the README's "Build and install": `tools\build.cmd <ViceHook folder>`, then
+checks its SHA-256). See [BUILDING.md](BUILDING.md): `tools\build.cmd <ViceHook folder>`, then
 `tools\package-release.ps1 -Version <version> -ViceHook <ViceHook folder>` makes the same zip, its
 `SHA256SUMS.txt`, and `client.sha256`. A `vimp.exe` built from the repository (`target\release`) never updates
 itself and does not require `client.sha256` while you develop.

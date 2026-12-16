@@ -29,11 +29,11 @@ int main() {
         bool all = true;
         for (bool p : o.part) all = all && p;
         check(all, "vimp_builtin_ui off turns every part off");
-        check(o.list() == "name tags, player list, notices, chat, voice chip, badge, weapon tags, player blips", "the list for the log");
+        check(o.list() == "name tags, player list, notices, chat, badge, weapon tags, player blips", "the list for the log");
     }
     {
         Off o = with({{"vimp_ui_chat", "off"}});
-        check(o.part[kChat] && !o.part[kTags] && !o.part[kPlayers] && !o.part[kNotices] && !o.part[kVoice] && !o.part[kBadge] &&
+        check(o.part[kChat] && !o.part[kTags] && !o.part[kPlayers] && !o.part[kNotices] && !o.part[kBadge] &&
                   !o.part[kDrops],
               "one part's convar turns off that part only");
     }
@@ -51,7 +51,7 @@ int main() {
     {
         Off o = with({{"vimp_features", "chat,playerblips"}});
         check(!o.part[kChat] && !o.part[kBlips] && o.part[kTags] && o.part[kPlayers], "only the parts whose resource runs are on");
-        check(!o.part[kNotices] && !o.part[kVoice] && !o.part[kBadge] && !o.part[kDrops], "parts with no resource stay on");
+        check(!o.part[kNotices] && !o.part[kBadge] && !o.part[kDrops], "parts with no resource stay on");
         check(o.list() == "name tags, player list", "the list for the log names what is off");
     }
     {
