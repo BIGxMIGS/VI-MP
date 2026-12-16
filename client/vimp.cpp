@@ -35,6 +35,7 @@
 #include "follow.h"
 #include "interp.h"
 #include "blend.h"
+#include "crouch.h"
 #include "netlost.h"
 #include "roster.h"
 #include "gamehud.h"
@@ -214,7 +215,10 @@ struct Settings {
     float jumpVz = 2.5f;                     // jump_vz: rising faster than this on foot is a jump (0: IS_PED_JUMPING only)
     int jumpHoldMs = 800;                    // jump_hold_ms: jump_mode=15 leaves the jump alone this long
     bool downSync = false, duckSync = false, climbSync = false;  // stance_sync=1 (all) or down_sync, duck_sync, climb_sync
-    int duckDetect = 0;                      // duck_detect: how we tell we crouch: 0 ducking (IS_PED_DUCKING), 1 crouch, 2 height
+    int duckDetect = 3;                      // duck_detect: how we tell we crouch: 3 head (default, crouch.h), 0 ducking (IS_PED_DUCKING), 1 crouch, 2 height
+    float duckDropM = 0.28f;                 // duck_drop_m: duck_detect=head, crouched with the head this far below standing
+    bool bodyPointsAll = true;               // body_points_all: every attach point is shown on a copy (0: the 7 the scripts show)
+    bool crouchProbe = true;                 // crouch_probe: config flags that change on foot go to the log (nothing changed)
     float duckHeight = 0.70f;                // duck_height: duck_detect=height, crouched below this height above the ground
     bool meleeSync = true;                   // melee_sync: a remote's punches are played (TASK_COMBAT_PED: real AI); 0 off
     bool duckMoving = false;                 // duck_moving=slide: a crouched copy stays ducked moving too, slid along
@@ -1067,8 +1071,11 @@ void loadSettings() {
     g_cfg.passengerStay = iniString("passenger_stay", "1") != "0";
     g_cfg.passengerFlag = std::max(0, std::min(1000, std::atoi(iniString("passenger_flag", "184").c_str())));
     {
-        std::string dd = iniString("duck_detect", "ducking");
-        g_cfg.duckDetect = dd == "crouch" || dd == "1" ? 1 : dd == "height" || dd == "2" ? 2 : 0;
+        std::string dd = iniString("duck_detect", "head");
+        g_cfg.duckDetect = dd == "crouch" || dd == "1" ? 1 : dd == "height" || dd == "2" ? 2 : dd == "ducking" || dd == "0" ? 0 : 3;
+        g_cfg.crouchProbe = iniString("crouch_probe", "1") != "0";
+        g_cfg.bodyPointsAll = iniString("body_points_all", "1") != "0";
+        g_cfg.duckDropM = std::clamp(static_cast<float>(std::atof(iniString("duck_drop_m", "0.28").c_str())), 0.10f, 0.80f);
         g_cfg.duckHeight = static_cast<float>(std::atof(iniString("duck_height", "0.70").c_str()));
     }
     {
@@ -1224,8 +1231,9 @@ void loadSettings() {
          (int)g_cfg.downSync, (int)g_cfg.duckSync, (int)g_cfg.climbSync, (int)g_cfg.meleeSync,
          g_cfg.carControls == 1 ? "1" : g_cfg.carControls == 2 ? "bias" : "0", (int)g_cfg.jackGuard);
     logf("jack options: jack_sync %d, jacked_leave %d", (int)g_cfg.jackSync, g_cfg.jackedLeave);
-    logf("duck options: duck_detect %s, duck_height %.2f",
-         g_cfg.duckDetect == 1 ? "crouch" : g_cfg.duckDetect == 2 ? "height" : "ducking", g_cfg.duckHeight);
+    logf("duck options: duck_detect %s, duck_height %.2f, duck_drop_m %.2f",
+         g_cfg.duckDetect == 1 ? "crouch" : g_cfg.duckDetect == 2 ? "height" : g_cfg.duckDetect == 3 ? "head" : "ducking", g_cfg.duckHeight,
+         g_cfg.duckDropM);
     logf("port options: pending_guard %s, veh_state %d, veh_look %d, veh_parts %d, veh_burnout %d, veh_lights %d, veh_paint %d, veh_siren %d, car_controls_send %d, "
          "weapon_give %d, weapon_give_internal %d, outfit_sync %d, outfit_body %d, outfit_allow %d, outfit_mode %d",
          g_cfg.pendingGuard == 2 ? "watch" : g_cfg.pendingGuard ? "1" : "0", (int)g_cfg.vehState, (int)g_cfg.vehLook,
@@ -1464,6 +1472,8 @@ struct Remote {
     uint8_t chute = 0;                 // stance 4: 1 free fall, 2 chute open
     uint32_t scenario = 0;             // stance 5: the scenario it plays
     uint64_t stanceAt = 0, fallSince = 0, duckRenew = 0;
+    float duckHeadBefore = 0;  // the copy's head over it just before TASK_DUCK (0: not measured)
+    uint64_t duckCheckAt = 0;  // when to see whether TASK_DUCK lowered it (0: done)
     uint8_t prevMotion = 0;
     anim::Melee melee;                 // its last EVENT_MELEE
     bool meleeFacedSaid = false;       // melee_at_us=0: "faces us" logged for this fight
@@ -3524,58 +3534,100 @@ std::string flagText(uint8_t f) {
     return s;
 }
 
-// ---- crouching: which native tells it in this build ------------------------------------------------------------
-// IS_PED_DUCKING's name is only inferred in the native table, and in a session (23:08) it never said we crouched.
-// Every change of it, of GET_PED_CROUCH_MOVEMENT (also inferred) and of our height above the ground goes to the log
-// ("crouch: ..."), so one crouch in a game shows which one moves. duck_detect picks what sets the ducking flag:
-// ducking (default, as before), crouch (also GET_PED_CROUCH_MOVEMENT not 0) or height (on foot, below duck_height).
-bool guardedCrouchMove(Ped me, int& out) {
-    __try {
-        out = vh::invoke<int>(0x294D59B6750719B8ull, me, 0);  // GET_PED_CROUCH_MOVEMENT
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
-}
+// ---- crouching: how we tell it in this build -------------------------------------------------------------------
+// Neither native the table names for it tells it (crouch.h says what their handlers really do): IS_PED_DUCKING never
+// said we crouched in a game, and GET_PED_CROUCH_MOVEMENT is a vehicle seat index, so duck_detect=crouch is gone (it
+// now sets nothing). duck_detect picks what sets the ducking flag: head (default: the head bone's drop, crouch.h),
+// ducking (IS_PED_DUCKING only, as before 0.3.3-beta.8) or height (on foot, below duck_height).
 bool guardedHeightAboveGround(Ped me, float& out) {
     __try {
         out = vh::invoke<float>(0x5F709C16F2C4A451ull, me, FALSE);  // GET_ENTITY_HEIGHT_ABOVE_GROUND
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
-uint8_t duckWatch(Ped me, uint8_t f, uint64_t now) {
-    static bool crouchBroken = false, heightBroken = false;
-    static int lastDuck = -1, lastCrouch = -12345, lines = 0;
-    static float lastH = -1;
-    static uint64_t lastLine = 0;
-    int crouch = 0;
-    bool haveCrouch = false;
-    if (!crouchBroken) {
-        haveCrouch = guardedCrouchMove(me, crouch);
-        if (!haveCrouch) {
-            crouchBroken = true;
-            logf("crouch: GET_PED_CROUCH_MOVEMENT failed (guarded): not read again");
+// The head bone's height over the ped's own position (crouch.h): false if this build or ped gives no head bone.
+bool guardedHeadOffset(Ped p, float& out) {
+    __try {
+        int bone = PED::GET_PED_BONE_INDEX(p, 31086);  // SKEL_Head
+        if (bone < 0) bone = vh::invoke<int>(0x3893EDB145357016ull, p, "SKEL_Head");  // GET_ENTITY_BONE_INDEX_BY_NAME
+        if (bone < 0) return false;
+        Vector3 head = ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE(p, bone);
+        Vector3 at = ENTITY::GET_ENTITY_COORDS(p, FALSE);
+        if (head.x == 0 && head.y == 0 && head.z == 0) return false;
+        out = head.z - at.z;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool guardedConfigFlag(Ped p, int i, bool& out) {
+    __try {
+        out = vh::invoke<BOOL>(0x376D4AEC811ACEE7ull, p, i) != 0;  // GET_PED_CONFIG_FLAG
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// crouch_probe (on by default): the ped config flags (0..511, a part each frame) that change while on foot go to the
+// log with the head's drop, so one crouch in a game shows whether the game keeps a flag for it ("crouch probe:").
+// 120 lines at most; nothing is changed.
+void crouchProbe(Ped me, bool onFoot, float drop, uint64_t now) {
+    static bool broken = false;
+    static uint8_t seen[512] = {};  // 0 unknown, 1 off, 2 on
+    static int next = 0, lines = 0;
+    static uint64_t started = 0;
+    if (!g_cfg.crouchProbe || broken || lines >= 120) return;
+    if (!started) started = now;
+    for (int k = 0; k < 64; ++k, next = (next + 1) % 512) {
+        bool v = false;
+        if (!guardedConfigFlag(me, next, v)) {
+            broken = true;
+            logf("crouch probe: GET_PED_CONFIG_FLAG failed (guarded): off");
+            return;
         }
+        uint8_t now2 = v ? 2 : 1;
+        if (seen[next] && seen[next] != now2 && onFoot && now - started > 5000 && lines < 120) {
+            ++lines;
+            logf("crouch probe: config flag %d %d -> %d, head %.2f m below standing%s", next, seen[next] - 1, now2 - 1, drop,
+                 lines == 120 ? " (last probe line)" : "");
+        }
+        seen[next] = now2;
     }
+}
+
+// How we tell we crouch: duck_detect=head (default) by the head's height (crouch.h); ducking, crouch and height as
+// before. Every change of the head's drop past 0.15 m and of the result goes to the log ("crouch: ...").
+uint8_t duckWatch(Ped me, uint8_t f, uint64_t now) {
+    static crouch::Head head;
+    static bool headBroken = false, heightBroken = false, headSaid = false;
+    static int lastDuck = -1, lines = 0;
+    static float lastDrop = -1;
+    static uint64_t lastLine = 0;
+    bool onFoot = !(f & (F_VEHICLE | F_JUMP | F_FALL | F_CLIMB | F_SWIM));
+    float off = 0;
+    bool haveHead = !headBroken && guardedHeadOffset(me, off);
+    if (!haveHead && !headSaid) {
+        headSaid = true;
+        logf("crouch: no head bone to read (SKEL_Head): duck_detect=head cannot tell a crouch");
+    }
+    bool headDuck = haveHead && head.step(off, onFoot, now, g_cfg.duckDropM);
+    float drop = haveHead && head.have ? head.stand - off : 0;
     float h = -1;
-    if (!heightBroken && !guardedHeightAboveGround(me, h)) {
+    if (g_cfg.duckDetect == 2 && !heightBroken && !guardedHeightAboveGround(me, h)) {
         heightBroken = true;
         h = -1;
         logf("crouch: GET_ENTITY_HEIGHT_ABOVE_GROUND failed (guarded): not read again");
     }
-    bool onFoot = !(f & (F_VEHICLE | F_JUMP | F_FALL | F_CLIMB | F_SWIM));
+    crouchProbe(me, onFoot, drop, now);
+    if (onFoot && g_cfg.duckDetect == 3 && headDuck) f |= F_DUCK;
+    if (onFoot && g_cfg.duckDetect == 2 && h > 0.05f && h < g_cfg.duckHeight) f |= F_DUCK;
     bool duck = (f & F_DUCK) != 0;
-    bool changed = static_cast<int>(duck) != lastDuck || (haveCrouch && crouch != lastCrouch) ||
-                   (onFoot && h > 0 && std::fabs(h - lastH) > 0.15f);
+    bool changed = static_cast<int>(duck) != lastDuck || (onFoot && std::fabs(drop - lastDrop) > 0.15f);
     if (changed && lines < 80 && now - lastLine >= 200) {
         ++lines;
         lastLine = now;
-        logf("crouch: IS_PED_DUCKING %d, GET_PED_CROUCH_MOVEMENT %d%s, height above ground %.2f m, %s%s", (int)duck, crouch,
-             haveCrouch ? "" : " (not read)", h, flagText(f).c_str(), lines == 80 ? " (last crouch line)" : "");
+        logf("crouch: %s, head %.2f m over the ped (%.2f m below standing %.2f), %s%s", duck ? "CROUCHED" : "up", off, drop,
+             head.stand, flagText(f).c_str(), lines == 80 ? " (last crouch line)" : "");
         lastDuck = duck;
-        lastCrouch = crouch;
-        lastH = h;
+        lastDrop = drop;
     }
-    if (onFoot && g_cfg.duckDetect == 1 && haveCrouch && crouch != 0) f |= F_DUCK;
-    if (onFoot && g_cfg.duckDetect == 2 && h > 0.05f && h < g_cfg.duckHeight) f |= F_DUCK;
     return f;
 }
 

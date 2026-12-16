@@ -210,6 +210,10 @@ target_compile_options(syncrates_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(anim_test anim_test.cpp)
 target_compile_options(anim_test PRIVATE /W4 /EHsc /utf-8)
 
+# crouch_test: crouching told by the head's height (crouch.h), no game.
+add_executable(crouch_test crouch_test.cpp)
+target_compile_options(crouch_test PRIVATE /W4 /EHsc /utf-8)
+
 # blend_test: blend.h (the error blend of a copy's followed point, the teleport mark), no game.
 add_executable(blend_test blend_test.cpp)
 target_compile_options(blend_test PRIVATE /W4 /EHsc /utf-8)

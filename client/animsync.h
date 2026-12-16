@@ -539,6 +539,17 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
             TASK::TASK_DUCK(rm.ped, 2600);
             rm.duckRenew = now + 2000;
         }
+        // Whether TASK_DUCK crouches a copy in this build: its head, 800 ms after the first one, against before.
+        if (rm.duckCheckAt && now >= rm.duckCheckAt) {
+            rm.duckCheckAt = 0;
+            float after = 0;
+            if (rm.duckHeadBefore > 0 && guardedHeadOffset(rm.ped, after)) {
+                static int said = 0;
+                if (said++ < 20)
+                    logf("duck: player %u (%s): TASK_DUCK %s its copy's head (%.2f m over it before, %.2f after)", id,
+                         rm.name.c_str(), rm.duckHeadBefore - after >= 0.2f ? "lowered" : "did NOT lower", rm.duckHeadBefore, after);
+            }
+        }
         if (g_cfg.duckMoving && speed >= 0.3f) {
             ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
             ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
@@ -548,6 +559,9 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
     if (g_cfg.duckSync && duckStill) {
         if (!pedOrdersOk(rm.ped)) return false;
         bb(id, "duck");
+        rm.duckHeadBefore = 0;
+        guardedHeadOffset(rm.ped, rm.duckHeadBefore);
+        rm.duckCheckAt = now + 800;
         TASK::TASK_DUCK(rm.ped, 2600);
         rm.duckRenew = now + 2000;
         clearTo(2, "ducks: TASK_DUCK 2600 ms");
