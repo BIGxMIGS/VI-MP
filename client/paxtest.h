@@ -22,7 +22,7 @@ struct Run {
     passenger::EnterOpts o;
     bool lock = true, stay = true, phone = true;
     int guard = 7;
-    int copy = 0;
+    int copy = 8;
     int holdMs = 10000;  // OK: this long in our seat with the copy at the wheel
 };
 
