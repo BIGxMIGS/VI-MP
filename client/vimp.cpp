@@ -284,8 +284,6 @@ struct Settings {
     bool vehBurnout = true;                  // veh_burnout=0: a copy does not burn out
     bool vehPaint = true;                    // veh_paint=0: custom paint item hashes are not synced (Kerosene)
     // The weapon in a copy's hand (weaponsync.h).
-    bool weaponGive = true;                  // weapon_give=0: a copy is only told SET_CURRENT_PED_WEAPON
-    bool weaponGiveInternal = true;          // weapon_give_internal=0: no second way of giving (the game's give steps)
     // What a player carries and does with their hands (gear.h, gearsync.h); off until tested in game.
     bool bodyWeapons = true;                 // body_weapons=0 (with loadout_sync): carried weapons not shown on the body
     bool lookSync = true;                    // look_sync: a copy turns its head where its player looks (lookat.h)
@@ -359,8 +357,6 @@ struct Settings {
     int npcRate = 10;                        // npc_rate: poses a second of each
     int npcShowMax = 64;                     // npc_show_max: the most copies of others' people we show
     float npcDensity = 0.5f;                 // npc_density: with players_only=1 and sharing, this share of the game's usual people
-    bool weaponDropSync = true;              // weapon_drop_sync=0: no weapons dropped or picked up between players
-    bool weaponDropOnDeath = true;           // weapon_drop_on_death=0: dying drops nothing
     int weaponDropKey = 0;                   // weapon_drop_key: lets the weapon in hand go (none by default)
     int weaponPickupKey = 'E';               // weapon_pickup_key: picks up the weapon at our feet (none: off)
     int mapKey = VK_DOWN;                    // map_key: the game's key for its minimap (none: the badge never moves)
@@ -997,7 +993,6 @@ void loadSettings() {
     g_cfg.connLostQuit = iniString("conn_lost_quit", "0") == "1";
     g_cfg.meleeBlame = iniString("melee_blame", "1") != "0";
     g_cfg.meleeReact = iniString("melee_react", "1") == "0" ? 0 : 1;
-    g_cfg.weaponDropSync = iniString("weapon_drop_sync", "1") != "0";
     g_cfg.carPark = iniString("car_park", "1") != "0";
     g_cfg.carCopiesMax = std::clamp(std::atoi(iniString("car_copies_max", "96").c_str()), 1, 500);
     g_cfg.explosionSync = iniString("explosion_sync", "1") != "0";
@@ -1040,7 +1035,6 @@ void loadSettings() {
     g_cfg.pauseHideHud = iniString("pause_hide_hud", "1") != "0";
     g_cfg.worldSweep = std::max(0, std::atoi(iniString("world_sweep", "2").c_str()));
     g_cfg.worldSweepRadius = std::max(50.0f, std::min(1000.0f, static_cast<float>(std::atof(iniString("world_sweep_radius", "300").c_str()))));
-    g_cfg.weaponDropOnDeath = iniString("weapon_drop_on_death", "1") != "0";
     g_cfg.weaponDropKey = keyByName(iniString("weapon_drop_key", "none"));
     g_cfg.weaponPickupKey = keyByName(iniString("weapon_pickup_key", "E"));
     g_cfg.passengerKey = keyByName(iniString("passenger_key", "G"));
@@ -1098,8 +1092,6 @@ void loadSettings() {
     g_cfg.vehBurnout = iniString("veh_burnout", "1") != "0";
     g_cfg.vehLights = iniString("veh_lights", "1") != "0";
     g_cfg.vehPaint = iniString("veh_paint", "1") != "0";
-    g_cfg.weaponGive = iniString("weapon_give", "1") != "0";
-    g_cfg.weaponGiveInternal = iniString("weapon_give_internal", "1") != "0";
     g_cfg.bodyWeapons = iniString("body_weapons", "1") != "0";
     g_cfg.lookSync = iniString("look_sync", "1") != "0";
     g_cfg.pointKey = keyByName(iniString("point_key", "B"));
@@ -1232,11 +1224,10 @@ void loadSettings() {
          g_cfg.duckDetect == 1 ? "crouch" : g_cfg.duckDetect == 2 ? "height" : g_cfg.duckDetect == 3 ? "headonly" : g_cfg.duckDetect == 4 ? "input" : "isped", g_cfg.duckHeight,
          g_cfg.duckDropM);
     logf("port options: pending_guard %s, veh_state %d, veh_look %d, veh_parts %d, veh_burnout %d, veh_lights %d, veh_paint %d, car_controls_send %d, "
-         "weapon_give %d, weapon_give_internal %d, outfit_sync %d, outfit_body %d, outfit_allow %d, outfit_mode %d",
+         "outfit_sync %d, outfit_body %d, outfit_allow %d, outfit_mode %d",
          g_cfg.pendingGuard == 2 ? "watch" : g_cfg.pendingGuard ? "1" : "0", (int)g_cfg.vehState, (int)g_cfg.vehLook,
          (int)g_cfg.vehParts, (int)g_cfg.vehBurnout, (int)g_cfg.vehLights, (int)g_cfg.vehPaint,
-         (int)g_cfg.carControlsSend, (int)g_cfg.weaponGive,
-         (int)g_cfg.weaponGiveInternal,
+         (int)g_cfg.carControlsSend,
          (int)g_cfg.outfitSync, g_cfg.outfitBody, (int)g_cfg.outfitAllow, g_cfg.outfitMode);
     logf("pvp options: copy_target %d, damage_sync %d, damage_by_me %d, hurt_apply %d, shot_sync %d, death_sync %d, aim_sync %d, shot_task %d",
          (int)g_cfg.copyTarget, (int)g_cfg.damageSync, g_cfg.damageByMe, g_cfg.hurtApply, (int)g_cfg.shotSync, (int)g_cfg.deathSync, (int)g_cfg.aimSync, (int)g_cfg.shotTask);
@@ -1401,7 +1392,7 @@ struct Remote {
     uint64_t aimWalkAt = 0;
     uint8_t aimWalkClass = 0;  // the movement class of the last walking aim order
     uint64_t weaponTried = 0;  // the weapon last put in the ped's hand
-    arm::State arm;            // weapon_give: what its ped was given and holds (weaponsync.h), for ped armPed
+    arm::State arm;            // weaponsync.h: what its ped was given and holds (weaponsync.h), for ped armPed
     Ped armPed;
     int16_t health = 0;
     bool dead = false, haveHealth = false;
@@ -4639,8 +4630,8 @@ bool seatPed(uint16_t id, Remote& rm, uint64_t now) {
     return true;
 }
 
-// The weapon a remote holds: this build has no GIVE_WEAPON_TO_PED native, so with weapon_give=0 it is only put
-// in hand (works if the ped has it; weaponsync.h gives it first); guarded, as the arguments are a guess.
+// The weapon a remote holds: this build has no GIVE_WEAPON_TO_PED native, so where weaponsync.h cannot give it it is
+// only put in hand (works if the ped has it; weaponsync.h gives it first); guarded, as the arguments are a guess.
 bool guardedSetWeapon(Ped ped, uint64_t weapon) {
     __try {
         vh::invoke<void>(0xAB6883F352096D4Dull, ped, weapon, TRUE, 0, FALSE, FALSE, 0);  // SET_CURRENT_PED_WEAPON
@@ -4833,7 +4824,7 @@ void bb(uint16_t id, const char* what, const float* at = nullptr, float extra = 
 namespace wsync { bool apply(uint16_t id, Remote& rm, uint64_t now); }  // weaponsync.h
 
 void applyWeapon(uint16_t id, Remote& rm) {
-    if (wsync::apply(id, rm, nowMs())) return;  // weapon_give: given, drawn and put away there
+    if (wsync::apply(id, rm, nowMs())) return;  // weaponsync.h: given, drawn and put away there
     if (rm.weapon == rm.weaponTried) return;
     rm.weaponTried = rm.weapon;
     bool ok = guardedSetWeapon(rm.ped, rm.weapon);
@@ -7290,7 +7281,7 @@ void sendStage2(Ped me, uint64_t now) {
     }
 
     // Weapon in hand, aiming.
-    uint64_t weapon = wsync::sendable(me, currentWeapon(me));  // its item hash (weapon_give), 0 for none
+    uint64_t weapon = wsync::sendable(me, currentWeapon(me));  // its item hash (weaponsync.h), 0 for none
     g_heldItem = weapon;
     int player = vh::invoke<int>(0x26A8372BB81C7A4Full);                   // GET_PLAYER_INDEX
     // IS_PLAYER_FREE_AIMING, held through its drops of a frame or two (aim.h, OwnAim). Binoculars at the eyes count

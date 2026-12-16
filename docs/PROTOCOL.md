@@ -80,7 +80,7 @@ Nodes:
 |---|---|---|---|
 | 1 | IDENTITY | the name (UTF-8) | the server, from HELLO (a client cannot change it) |
 | 2 | APPEARANCE | u64 model key, u64 outfit (0: unknown) | the owner, when it changes |
-| 3 | WEAPON | u64 weapon (0: unarmed), u8 flags (bit 0 aiming); while aiming also f32 x, y, z (where it aims) | the owner, when it changes; the weapon is the game's item hash (low 32 bits; `weapon_give` maps an info hash back to its item and sends empty hands as 0) |
+| 3 | WEAPON | u64 weapon (0: unarmed), u8 flags (bit 0 aiming); while aiming also f32 x, y, z (where it aims) | the owner, when it changes; the weapon is the game's item hash (low 32 bits; client/weaponsync.h maps an info hash back to its item and sends empty hands as 0) |
 | 4 | VEHICLE | u16 vehicle net (0: on foot), i8 seat (-1 driver) | the owner, when it changes |
 | 5 | HEALTH | i16 health, u8 dead | the owner, when it changes (at most 4 times a second; a death or a respawn at once) |
 | 6 | MOTION | u8 motion, u8 bits, u16 vehicle net, i8 seat; then (0.2.8) u32 t | the owner, when it changes (at most 10 times a second) |
@@ -120,9 +120,9 @@ changes (health only by 8 or more), and again every 15 s while the car is not wh
 differs from what it last applied; a broken part that is whole again is the game's own repair; its doors are left
 alone while someone gets in or out and for 3 s after.
 
-A copy is given the weapon in WEAPON (`weapon_give`, client/weaponsync.h): into its inventory with 120 rounds, drawn once it is
+A copy is given the weapon in WEAPON (always, client/weaponsync.h): into its inventory with 120 rounds, drawn once it is
 there (or given up after 5 s), and put away for 0 or WEAPON_UNARMED; a weapon the receiver's game does not define is
-logged and left alone. When the inventory refuses it or it does not show up, `weapon_give_internal` gives it once more
+logged and left alone. When the inventory refuses it or it does not show up, it is given once more
 with the inner steps of the game's give-weapon function (the same item hash: joaat of its `WEAPONSPEC_*` name). Nothing changes on the wire: an older client still only calls SET_CURRENT_PED_WEAPON with it.
 
 OUTFIT (client/outfit.h, client/outfitsync.h) is what a player wears: the item and variant pairs of the game's outfit
@@ -354,7 +354,7 @@ Weapons dropped by players (`server/src/drops.rs`, `client/drops.h`). A client s
 a server with `vimp_weapon_drops on` (the default) answers the same and sends a DROPPED for each weapon on the
 ground, so a player who joins late sees them. An older client or server ignores the five blobs.
 
-- A client sends DROP when its player dies with a weapon (`weapon_drop_on_death`) or lets one go
+- A client sends DROP when its player dies with a weapon or lets one go
   (`weapon_drop_key`). The server keeps it (a finite place within 10 m of the player's last pose; 2 a second,
   burst 4; at most 8 per player, the oldest goes; at most 128 in all) and tells everyone who said HELLO_DROPS:
   DROPPED, and PICKED with 0 for one that made room.

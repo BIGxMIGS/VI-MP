@@ -233,12 +233,6 @@ void debugRows(std::vector<Opt>& o) {
     o.push_back(dtoggle("death_sync", C, "Death sync", "A player's death kills their copy here.", &g_cfg.deathSync));
 
     const char* W = "Weapons";
-    o.push_back(dtoggle("weapon_give", W, "Weapon give", "The weapon another player holds is given to their copy.", &g_cfg.weaponGive));
-    o.push_back(dtoggle("weapon_give_internal", W, "Weapon give, second way",
-                        "When the inventory refuses a weapon, it is given another way.", &g_cfg.weaponGiveInternal));
-    o.push_back(dtoggle("weapon_drop_sync", W, "Weapon drops", "Dropped weapons lie on the ground for everyone.", &g_cfg.weaponDropSync,
-                        [] { if (g_cfg.weaponDropSync) drops::hello(); else drops::reset(); }));
-    o.push_back(dtoggle("weapon_drop_on_death", W, "Drop on death", "When you die, the weapon you held is dropped.", &g_cfg.weaponDropOnDeath));
     o.push_back(keyRow("weapon_drop_key", W, "Drop key", "Lets the weapon in hand go.", &g_cfg.weaponDropKey));
     o.push_back(keyRow("weapon_pickup_key", W, "Pick up key", "Picks up a weapon on the ground near you.", &g_cfg.weaponPickupKey));
     o.push_back(dtoggle("body_weapons", W, "Weapons on the body", "Carried weapons show on the copy's back and hips.", &g_cfg.bodyWeapons));
