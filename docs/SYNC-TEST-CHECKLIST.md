@@ -70,6 +70,7 @@ communication is not covered.
 | F15 | `set vimp_teleport_mark off` to turn it off | `on` (`teleport_mark`) | `teleport:` | Teleport (script, respawn): the copy appears there without sliding the way |
 | F16 | `set vimp_block_slowmo off` to allow it | `on` (`block_slowmo`) | `slowmo:` | Shift (or the special ability) never slows the game down in a session |
 | S24–S26 | `set vimp_veh_bikes on`, `set vimp_veh_boats on`, `set vimp_veh_aircraft on` | `off` | `polish:` | Ride bike, boat, heli/plane with 2 players |
+| F10 | `set vimp_down_sync off` to turn it off | `on` (`down_sync`) | `stance:` | Get knocked down (a car, a fall, a blow): the copy falls too and gets up when you do, where you are (`goes down (ragdoll)`, `is down`, `gets up`) |
 | S27 | `set vimp_veh_damage_sync on` | `off` | `polish:` | Crash car; deformation/detached parts synced |
 | S28 | `set vimp_ped_props_sync on` | `off` | `polish:` | Held props / hair / overlays synced |
 | S29 | `set vimp_injured_walk_sync off` to turn it off | `on` (`injured_walk_sync`) | `polish:` | Drop under 30 % health; the copy walks injured (native unchecked: a fault turns it off and logs it) |

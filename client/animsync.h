@@ -424,7 +424,14 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
     } else {
         rm.fallSince = 0;
     }
-    bool downNow = m == anim::M_RAGDOLL || (rm.fallSince && now - rm.fallSince > 1000);
+    // down_sync: a ragdoll of 250 ms or more (a stumble is shorter; of 47 timed in 12-15/16 logs, 2 were), or a fall
+    // over 1 s.
+    if (m == anim::M_RAGDOLL) {
+        if (!rm.ragdollSince) rm.ragdollSince = now;
+    } else {
+        rm.ragdollSince = 0;
+    }
+    bool downNow = (rm.ragdollSince && now - rm.ragdollSince >= 250) || (rm.fallSince && now - rm.fallSince > 1000);
     auto clearTo = [&](uint8_t st, const char* why) {
         logf("stance: player %u (%s) %s", id, rm.name.c_str(), why);
         rm.stance = st;
@@ -489,7 +496,26 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
     }
     // Down.
     if (rm.stance == 1) {
-        if (downNow) return true;
+        // Down: 400 ms on, whether the copy went down (the log); while down, put at its pose when 2.5 m off (its player
+        // rolled or was thrown), at most once a second; 30 s at most.
+        if (downNow && now - rm.stanceAt < 30000) {
+            if (rm.downTook < 0 && now - rm.stanceAt >= 400) {
+                rm.downTook = PED::IS_PED_RAGDOLL(rm.ped) ? 1 : 0;
+                static int lines = 0;
+                if (lines < 30)
+                    logf("stance: player %u (%s): its copy %s%s", id, rm.name.c_str(),
+                         rm.downTook ? "is down (ragdoll)" : "is not in a ragdoll 400 ms after TASK_KNOCKED_OUT", ++lines == 30 ? " (last such line)" : "");
+            }
+            Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+            float off = std::hypot(c.x - p.pos[0], c.y - p.pos[1]);
+            if (off > 2.5f && now - rm.upAt >= 1000) {
+                rm.upAt = now;
+                ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+            }
+            return true;
+        }
+        rm.downTook = -1;
+        rm.upAt = now;
         if (pedOrdersOk(rm.ped)) {
             bb(id, "get-up");
             vh::invoke<void>(0x1E908484004ADF5Cull, rm.ped, 0);  // _TASK_KNOCKED_OUT_SET_DURATION
@@ -498,6 +524,14 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         }
         clearTo(0, "gets up (knocked out ended, ragdoll back as ragdoll= says)");
         return false;
+    }
+    // Got up 1.5 s ago and still in a ragdoll (the get-up did not take): stood up at once.
+    if (rm.stance == 0 && rm.upAt && !downNow && now - rm.upAt >= 1500) {
+        if (now - rm.upAt < 5000 && PED::IS_PED_RAGDOLL(rm.ped) && pedOrdersOk(rm.ped)) {
+            TASK::CLEAR_PED_TASKS_IMMEDIATELY(rm.ped, FALSE, FALSE);
+            logf("stance: player %u (%s): its copy still lay 1.5 s after getting up: stood up at once", id, rm.name.c_str());
+        }
+        rm.upAt = 0;
     }
     if (g_cfg.downSync && downNow && rm.stance == 0) {
         if (!pedOrdersOk(rm.ped)) return false;
