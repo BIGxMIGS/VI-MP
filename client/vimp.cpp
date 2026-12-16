@@ -261,6 +261,7 @@ struct Settings {
     int pointKey = 'B';                      // point_key: the key held to point (none: off)
     // What a player wears, between games (outfitsync.h).
     bool outfitPiece = false;
+    bool bodyShape = false;                  // SetPedBodyShape (bodyshape.h), experimental
     bool outfitEdit = false;                 // experimental local wardrobe edits
     bool outfitSync = true;                  // outfit_sync=0: our clothes are not sent, copies not dressed
     int outfitBody = 1;                      // outfit_body: 1 the copy's body first, items with a slot; 2 also fit; 0 all
@@ -1116,6 +1117,7 @@ void loadSettings() {
     g_cfg.pointSync = iniString("point_sync", "1") != "0";
     g_cfg.pointKey = keyByName(iniString("point_key", "B"));
     g_cfg.outfitPiece = iniString("outfit_piece", "0") == "1";
+    g_cfg.bodyShape = iniString("body_shape", "0") == "1";
     g_cfg.outfitEdit = iniString("outfit_edit", "0") == "1";
     g_cfg.outfitSync = iniString("outfit_sync", "1") != "0";
     g_cfg.outfitBody = std::clamp(std::atoi(iniString("outfit_body", "1").c_str()), 0, 2);
@@ -4942,6 +4944,7 @@ namespace {
 #include "vehsync.h"
 #include "weaponsync.h"
 #include "outfitsync.h"
+#include "bodyshape.h"
 #include "aimsync.h"
 #include "combatsync.h"
 #include "blips.h"
@@ -8455,6 +8458,7 @@ void tickBody() {
         f4Down = down;
     }
     osync::step(me, now);
+    bshape::step(now);
     csync::step(me, now);
     drops::step(me, now);
     logsend::step(now);
@@ -8584,6 +8588,13 @@ void scriptMain() {
             bool ok = inv && wsync::addWeaponItem(inv, item, ammo);
             logf("weapon: a resource gave us 0x%08X with %u rounds: %s", item, ammo, ok ? "asked" : inv ? "refused" : "no inventory");
             return ok ? 1 : 0;
+        };
+        // SetPedBodyShape: body and size of a ped (yours or a remote copy), held every frame (bodyshape.h). Needs body_shape=1.
+        env.setBodyShape = [](uint64_t a, uint64_t b, const std::vector<float>& v) {
+            Ped p{};
+            p.a = a;
+            p.b = b;
+            return bshape::set(p, v.data(), static_cast<int>(v.size()));
         };
         // SetPlayerOutfit: our own ped, dressed with the function that dresses the copies (outfit_metaped.h). What we
         // wear after is read within a second and sent to the others (osync::readMine), as any change of clothes.

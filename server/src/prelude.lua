@@ -828,6 +828,14 @@ if not IS_SERVER then
 	function GetPlayerOutfit()
 		return host.get_player_outfit and host.get_player_outfit() or {}
 	end
+	-- SetPedBodyShape(ped, { c1..c36, size }): body (-100..100 per control) and size (100..125) of a ped, your own or the
+	-- copy of another player; the client holds the values. An empty or zeroed table gives the character's own body back.
+	-- true if accepted. Needs body_shape=1 in the client's vimp.ini.
+	function SetPedBodyShape(ped, values)
+		if not host.set_body_shape then return false end
+		return host.set_body_shape(ped, values or {})
+	end
+	function SupportsBodyShape() return host.set_body_shape ~= nil end
 	function DeleteEntity(e) host.delete_entity(e) end
 	DeleteVehicle = DeleteEntity
 	DeletePed = DeleteEntity

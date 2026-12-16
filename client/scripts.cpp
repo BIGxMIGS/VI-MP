@@ -1774,6 +1774,21 @@ int h_set_player_outfit(lua_State* L) {
     lua_pushstring(L, r == 0 ? "refused" : "not available");
     return 2;
 }
+// SetPedBodyShape(ped, { body[1..36], size }): -100..100 percent per control, and the size from 100 to 125.
+int h_set_body_shape(lua_State* L) {
+    Entity e = entityOf(luaL_checkinteger(L, 1));
+    luaL_checktype(L, 2, LUA_TTABLE);
+    std::vector<float> v;
+    const lua_Integer n = static_cast<lua_Integer>(lua_rawlen(L, 2));
+    for (lua_Integer i = 1; i <= n && i <= 40; ++i) {
+        lua_rawgeti(L, 2, i);
+        v.push_back(lua_isnumber(L, -1) ? static_cast<float>(lua_tonumber(L, -1)) : 0.f);
+        lua_pop(L, 1);
+    }
+    const int r = e.valid() && g_env.setBodyShape ? g_env.setBodyShape(e.a, e.b, v) : -1;
+    lua_pushboolean(L, r == 1);
+    return 1;
+}
 // GetPlayerOutfit(): { { hash = , variant = , category = }, ... }, empty before the first read.
 int h_get_player_outfit(lua_State* L) {
     lua_newtable(L);
@@ -2016,7 +2031,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"nui_cursor_pos", h_nui_cursor_pos}, {"nui_set_cursor", h_nui_set_cursor}, {"nui_reply", h_nui_reply},
         {"set_outfit_piece", h_set_outfit_piece},
         {"replace_outfit_item", h_replace_outfit_item},
-        {"nui_has_page", h_nui_has_page}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"set_player_outfit", h_set_player_outfit}, {"get_player_outfit", h_get_player_outfit}, {"spawn_result", h_spawn_result},
+        {"nui_has_page", h_nui_has_page}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"set_player_outfit", h_set_player_outfit}, {"get_player_outfit", h_get_player_outfit}, {"set_body_shape", h_set_body_shape}, {"spawn_result", h_spawn_result},
         {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model}, {"entity_model_name_hash", h_entity_model_name_hash},
         {"loaded_vehicle_models", h_loaded_vehicle_models},
         {"set_player_model", h_set_player_model}, {"player_model_state", h_player_model_state}, {"rt_ref", h_rt_ref},
