@@ -603,6 +603,11 @@ aim_extrap_ms=80
 ; shot_task=1: an aiming, standing copy fires its own weapon with the weapon task (the game's firing animation and
 ; recoil) instead of our bullet. Its bullet is the game's, so it may hurt here on top of damage_sync. 0 (default).
 shot_task=0
+; aim_run=1 (a test; also in the launcher's settings, under Advanced): a copy that walks or runs while its player aims is
+; ordered as GotTwoApples does it: three movement classes (still under 0.35 m/s, walk under 2.4, run), the walk-while-
+; aiming order's blend ratio 1 or 2, the wanted blend ratio held every frame and no move rate override, and a new order
+; only after 6 frames and a 20 degree turn of the aim or 25 of the way (0: 3 and 8 degrees, every 300 ms).
+aim_run=0
 ; death_sync=1: when a player dies, their copy here is killed and lies where it fell (no orders, not moved); when they
 ; are alive again, or their copy died here of something else (a car, an explosion) while they live, it is made again
 ; 1.5 s later where they are. 0: copies are left to the game.

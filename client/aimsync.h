@@ -8,6 +8,8 @@
 // Ported from gecko-vimp (https://github.com/Geckomacabre/vimp, commit c4a47fe), crates/vimp-asi/src/game.rs
 // (`weapon_task`, `ped_aim`, `muzzle`, `copy_bullet`, `fire_shot`) and crates/vimp-asi/src/shoot.rs, GPL-3.0-or-later,
 // Copyright (c) the vimp contributors.
+// aim_run=1: the movement classes and re-order rules of GotTwoApples (https://github.com/TideOPL/GotTwoApples, GPL-3.0-or-later,
+// Based on GotTwoApples by TideOPL and contributors), crates/gottwoapples-game/src/ped/state.rs; see aim.h.
 // Changed: written in C++ for VI:MP's client; every call is guarded; a walking copy takes the walk-while-aiming task
 // with the walk order's own goal and gait, so follow.h keeps deciding where it goes.
 #pragma once
@@ -191,8 +193,9 @@ bool frame(uint16_t id, Remote& rm, const follow::Step& o, const float cur[3], c
     float sp = std::hypot(vel[0], vel[1]);
     bool walkOrder = o.task;
     float wgoal[3] = {};
-    bool farGoal = moving && sp > 0.3f;
+    bool farGoal = moving && sp > (g_cfg.aimRun ? aim::kRunStillMps : 0.3f);
     float aimMbr = mbr;
+    uint8_t cls = 0;  // aim_run: its movement class
     if (farGoal) {
         float dx = vel[0] / sp, dy = vel[1] / sp;
         // The blend ratio only says walk or run (`mbr` comes from the speed alone, with no lag added: the catch-up is
@@ -200,7 +203,18 @@ bool frame(uint16_t id, Remote& rm, const follow::Step& o, const float cur[3], c
         // vimp.cpp leaves the rate alone while the copy aims), back to 1 when it stops aiming.
         float behind = (pose[0] - cur[0]) * dx + (pose[1] - cur[1]) * dy;
         aimMbr = mbr;
-        if (rm.aimState.on && rm.aimState.walking) {
+        if (g_cfg.aimRun) {
+            // aim_run=1 (aim.h): the order's blend ratio is its class's, the wanted one is held every frame, no rate.
+            cls = aim::moveClass(sp);
+            aimMbr = aim::classBlend(cls);
+            if (rm.aimState.on && rm.aimState.walking) {
+                TASK::SET_PED_DESIRED_MOVE_BLEND_RATIO(rm.ped, aim::heldBlend(mbr));
+                if (rm.aimRateSet) {
+                    PED::SET_PED_MOVE_RATE_OVERRIDE(rm.ped, 1.0f);
+                    rm.aimRateSet = false;
+                }
+            }
+        } else if (rm.aimState.on && rm.aimState.walking) {
             PED::SET_PED_MOVE_RATE_OVERRIDE(rm.ped, aim::walkAimRate(sp, behind));
             rm.aimRateSet = true;
         }
@@ -213,14 +227,20 @@ bool frame(uint16_t id, Remote& rm, const follow::Step& o, const float cur[3], c
         // again when it still stands 300 ms after one (the first one after the standing aim seldom takes).
         uint64_t since = now - rm.aimWalkAt;
         bool stuck = since > 300 && ENTITY::GET_ENTITY_SPEED(rm.ped) < 0.3f;
-        walkOrder = !rm.aimWalkAt || stuck ||
-                    (since > 300 && (cosA < 0.990268f || since > 2500 || left < 2.0f || std::fabs(aimMbr - rm.aimWalkMbr) > 0.15f));
+        if (g_cfg.aimRun)
+            walkOrder = !rm.aimWalkAt || stuck || aim::runOrderDue(cls, rm.aimWalkClass, cosA, left < 2.0f, since);
+        else
+            walkOrder = !rm.aimWalkAt || stuck ||
+                        (since > 300 && (cosA < 0.990268f || since > 2500 || left < 2.0f || std::fabs(aimMbr - rm.aimWalkMbr) > 0.15f));
     } else if (rm.aimRateSet) {
         PED::SET_PED_MOVE_RATE_OVERRIDE(rm.ped, 1.0f);
         rm.aimRateSet = false;
     }
     bool wasOn = rm.aimState.on;
-    switch (aim::decide(rm.aimState, want, at, moving, walkOrder, cur, now)) {
+    // aim_run=1: a walking aim order is renewed for a 20 degree turn of the aim (not 3) after 6 frames (not 300 ms).
+    const bool runTune = g_cfg.aimRun && moving;
+    switch (aim::decide(rm.aimState, want, at, moving, walkOrder, cur, now, runTune ? aim::kRunAimTurn : aim::kRetaskTurn,
+                        runTune ? aim::kRunMinMs : aim::kRetaskMinMs)) {
     case aim::AIM_STAND: {
         rm.aimWalkAt = 0;
         bb(id, "aim-stand", at);
@@ -251,6 +271,7 @@ bool frame(uint16_t id, Remote& rm, const follow::Step& o, const float cur[3], c
             rm.aimWalkDir[0] = vel[0] / sp;
             rm.aimWalkDir[1] = vel[1] / sp;
             rm.aimWalkMbr = aimMbr;
+            rm.aimWalkClass = cls;
             rm.aimWalkAt = now;
         } else if (!o.task && !rm.follow.lastIssued) {  // no walk goal yet: the next frame's walk order brings one
             rm.aimState.given = 0;

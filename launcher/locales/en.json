@@ -156,6 +156,8 @@
   "game.stand_hold.hint": "How another player's copy is held when it stops. No hold lets the standing jump play more often; the copy may drift a little.",
   "opt.stand_hold.task": "Stand still (default)",
   "opt.stand_hold.none": "No hold (test)",
+  "game.aim_run": "Aiming while running (test)",
+  "game.aim_run.hint": "A copy that moves while its player aims is ordered like GotTwoApples does it: fewer new orders, run and walk classes.",
   "opt.auto.dev": "Auto (on in developer mode)",
   "opt.auto.debug": "Auto (2 per second with the debug panel)",
   "opt.auto.vista": "Auto (on with the top camera test)",

@@ -55,8 +55,9 @@ inline void params(uint8_t b[kBlockSize], uint32_t mode, const float at[3], int3
 
 // Whether an aiming copy's order is given again: its aim turned by kRetaskTurn seen from `from` (the copy), or
 // kRetaskEveryMs passed; never within kRetaskMinMs.
-inline bool retaskDue(const float was[3], const float at[3], const float from[3], uint64_t sinceMs) {
-    if (sinceMs < kRetaskMinMs) return false;
+inline bool retaskDue(const float was[3], const float at[3], const float from[3], uint64_t sinceMs, float turnRad = kRetaskTurn,
+                      uint64_t minMs = kRetaskMinMs) {
+    if (sinceMs < minMs) return false;
     if (sinceMs >= kRetaskEveryMs) return true;
     float a[3], b[3], la = 0, lb = 0, dot = 0;
     for (int i = 0; i < 3; ++i) {
@@ -71,7 +72,27 @@ inline bool retaskDue(const float was[3], const float at[3], const float from[3]
     if (la < 0.01f || lb < 0.01f) return true;
     float c = dot / (la * lb);
     c = c > 1.0f ? 1.0f : (c < -1.0f ? -1.0f : c);
-    return std::acos(c) > kRetaskTurn;
+    return std::acos(c) > turnRad;
+}
+
+// aim_run=1: a copy that walks or runs while it aims is re-ordered as GotTwoApples does (crates/gottwoapples-game/src/ped/
+// state.rs, AimStateMachine, GPL-3.0-or-later, https://github.com/TideOPL/GotTwoApples): three movement classes (still,
+// walk, run), the order's blend ratio 1 (walk) or 2 (run), the wanted blend ratio held every frame (clamped 0..2) with no
+// move rate override, and a new order only after 6 frames and a turn of ~20 degrees of the aim or ~25 of the way (or a
+// change of class), not 3 and 8 degrees every 300 ms: every order restarts the walk-while-aiming task's stride.
+constexpr float kRunStillMps = 0.35f;    // under this: still
+constexpr float kRunWalkMps = 2.4f;      // under this: a walk, above: a run
+constexpr uint64_t kRunMinMs = 100;      // 6 frames at 60 fps
+constexpr float kRunAimTurn = 0.349066f; // 20 degrees
+constexpr float kRunMoveCos = 0.906308f; // cos 25 degrees
+inline uint8_t moveClass(float speedMps) { return speedMps < kRunStillMps ? 0 : (speedMps < kRunWalkMps ? 1 : 2); }
+inline float classBlend(uint8_t cls) { return cls == 0 ? 0.0f : (cls == 1 ? 1.0f : 2.0f); }
+inline float heldBlend(float mbr) { return mbr < 0.0f ? 0.0f : (mbr > 2.0f ? 2.0f : mbr); }
+// Whether the walking aim order is given again: after kRunMinMs, when the class changed, the way turned 25 degrees
+// (`cosMove` is the cosine between the last order's way and now), its end is near, or 2.5 s passed.
+inline bool runOrderDue(uint8_t cls, uint8_t lastCls, float cosMove, bool endNear, uint64_t sinceMs) {
+    if (sinceMs < kRunMinMs) return false;
+    return cls != lastCls || cosMove < kRunMoveCos || endNear || sinceMs > 2500;
 }
 
 // Where a bullet starts when the muzzle bone is not found: `back` m from the weapon's origin toward the target.
@@ -151,7 +172,8 @@ enum Action {
 
 // One frame of a copy on foot. `want`/`at` from wants(); `moving`: the copy follows walk orders now (not standing);
 // `walkOrder`: this frame would give a walk order (it must become the walking aim order, or the weapon comes down).
-inline Action decide(State& s, bool want, const float at[3], bool moving, bool walkOrder, const float from[3], uint64_t now) {
+inline Action decide(State& s, bool want, const float at[3], bool moving, bool walkOrder, const float from[3], uint64_t now,
+                     float aimTurn = kRetaskTurn, uint64_t minMs = kRetaskMinMs) {
     if (!want) {
         if (!s.on) return NONE;
         s = State{};
@@ -162,7 +184,7 @@ inline Action decide(State& s, bool want, const float at[3], bool moving, bool w
         s.fired = 0;
         s.given = 0;  // the fire task replaced the aim: given again now
     }
-    bool give = !s.on || s.walking != moving || !s.given || (moving && walkOrder) || retaskDue(s.was, at, from, now - s.given);
+    bool give = !s.on || s.walking != moving || !s.given || (moving && walkOrder) || retaskDue(s.was, at, from, now - s.given, aimTurn, minMs);
     if (!give) return NONE;
     s.on = true;
     s.walking = moving;

@@ -303,6 +303,7 @@ struct Settings {
     bool shotSync = true;                    // shot_sync=0: the others' shots are only logged, not fired from their copy
     bool deathSync = true;                   // death_sync=0: a copy neither dies with its player nor is made again
     // Copies that aim (aimsync.h).
+    bool aimRun = false;                     // aim_run=1: a copy aiming while it runs is ordered like GotTwoApples (aim.h)
     bool aimSync = true;                     // aim_sync=0: an aiming copy is only turned to the aim, its weapon stays down
     bool shotTask = false;                   // shot_task=1: an aiming copy fires its own weapon (weapon task), not our bullet
     int aimExtrapMs = 80;                    // aim_extrap_ms: ahead along the last two aim points (0: as received)
@@ -1164,6 +1165,7 @@ void loadSettings() {
     g_cfg.shotVehicle = iniString("shot_vehicle", "1") != "0";
     g_cfg.deathSync = iniString("death_sync", "1") != "0";
     g_cfg.aimSync = iniString("aim_sync", "1") != "0";
+    g_cfg.aimRun = iniString("aim_run", "0") == "1";
     g_cfg.aimExtrapMs = std::clamp(std::atoi(iniString("aim_extrap_ms", "80").c_str()), 0, 250);
     g_cfg.shotTask = iniString("shot_task", "0") == "1";
     g_cfg.tagHeight = static_cast<float>(std::atof(iniString("tag_height", "1.0").c_str()));
@@ -1439,6 +1441,7 @@ struct Remote {
     uint64_t aimPrevWhen = 0;
     float aimWalkGoal[2] = {}, aimWalkDir[2] = {}, aimWalkMbr = 0;  // aim_sync: the last walk-while-aiming order
     uint64_t aimWalkAt = 0;
+    uint8_t aimWalkClass = 0;  // aim_run: the movement class of the last walking aim order
     bool aimRateSet = false;  // aim_sync: its stride slowed while it walks aiming
     uint64_t weaponTried = 0;  // the weapon last put in the ped's hand
     arm::State arm;            // weapon_give: what its ped was given and holds (weaponsync.h), for ped armPed

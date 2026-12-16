@@ -156,6 +156,8 @@
   "game.stand_hold.hint": "Wie die Kopie eines anderen Spielers beim Anhalten gehalten wird. Ohne Halten gelingt der Sprung aus dem Stand öfter; die Kopie kann leicht abdriften.",
   "opt.stand_hold.task": "Stehen bleiben (Standard)",
   "opt.stand_hold.none": "Kein Halten (Test)",
+  "game.aim_run": "Zielen im Laufen (Test)",
+  "game.aim_run.hint": "Eine Kopie, die sich bewegt, während ihr Spieler zielt, bekommt ihre Befehle wie in GotTwoApples: weniger neue Befehle, Geh- und Laufklassen.",
   "opt.auto.dev": "Auto (an im Entwicklermodus)",
   "opt.auto.debug": "Auto (2 pro Sekunde mit der Debug-Anzeige)",
   "opt.auto.vista": "Auto (an mit dem Draufsicht-Kameratest)",

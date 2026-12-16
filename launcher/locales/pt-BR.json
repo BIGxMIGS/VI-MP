@@ -156,6 +156,8 @@
   "game.stand_hold.hint": "Como a cópia de outro jogador é mantida ao parar. Sem manter, o pulo parado sai com mais frequência; a cópia pode desviar um pouco.",
   "opt.stand_hold.task": "Parada (padrão)",
   "opt.stand_hold.none": "Sem manter (teste)",
+  "game.aim_run": "Mirar correndo (teste)",
+  "game.aim_run.hint": "Uma cópia que se move enquanto seu jogador mira recebe as ordens como no GotTwoApples: menos ordens novas, classes de andar e correr.",
   "opt.auto.dev": "Auto (ligado no modo desenvolvedor)",
   "opt.auto.debug": "Auto (2 por segundo com o painel de depuração)",
   "opt.auto.vista": "Auto (ligado com o teste de câmera de cima)",

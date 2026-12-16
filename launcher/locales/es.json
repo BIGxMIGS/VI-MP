@@ -156,6 +156,8 @@
   "game.stand_hold.hint": "Cómo se sujeta la copia de otro jugador al detenerse. Sin sujeción, el salto desde parado sale más a menudo; la copia puede desviarse un poco.",
   "opt.stand_hold.task": "Quieta (por defecto)",
   "opt.stand_hold.none": "Sin sujeción (prueba)",
+  "game.aim_run": "Apuntar corriendo (prueba)",
+  "game.aim_run.hint": "Una copia que se mueve mientras su jugador apunta recibe las órdenes como en GotTwoApples: menos órdenes nuevas, clases de caminar y correr.",
   "opt.auto.dev": "Auto (activo en modo desarrollador)",
   "opt.auto.debug": "Auto (2 por segundo con el panel de depuración)",
   "opt.auto.vista": "Auto (activo con la prueba de cámara cenital)",
