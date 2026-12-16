@@ -119,9 +119,11 @@ walk_catchup=1.25
 ; Server: setr vimp_stop_ahead / vimp_stop_slide.
 stop_ahead=1
 stop_slide=0
-; stand_turn=1: a copy whose player stopped facing another way turns there instead of being set to that heading in one
-; frame. Server: setr vimp_stand_turn.
+; stand_turn=1: a standing copy turns to its player's heading at most stand_turn_dps degrees a second instead of being
+; set to it in one frame (TASK_ACHIEVE_HEADING turned ~70 deg/s, too slow). Server: setr vimp_stand_turn,
+; vimp_stand_turn_dps.
 stand_turn=1
+stand_turn_dps=540
 ; path_aim=1: a go-straight order aims at a point of its player's path, not on the way from the copy to its goal (a
 ; copy a little off set off on a slant). straight_turn_deg: the order is given again once its way turns this much (20
 ; before: a copy 13-17 degrees off kept going 0.9 m off a 6 m walk). Server: setr vimp_path_aim / vimp_straight_turn_deg.

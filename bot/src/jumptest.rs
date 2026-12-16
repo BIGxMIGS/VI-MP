@@ -25,6 +25,8 @@ const SIDE_WALK_M: f32 = 3.0;
 const SIDE_RUN_M: f32 = 6.0;
 /// Standing still before and after each part.
 const PAUSE_MS: u64 = 1_500;
+/// The end of a pause in which the bot already faces the way it sets off.
+const TURN_MS: u64 = 800;
 /// Aiming standing still.
 const AIM_STAND_MS: u64 = 4_000;
 /// The pistol (as the showcase bots hold it).
@@ -258,6 +260,14 @@ impl JumpTest {
         match self.step {
             Step::Idle => {}
             Step::Pause { until } => {
+                // The last TURN_MS of a pause before a crossing it faces its way, as a player turns before setting off
+                // (sent at once, the copy had to turn on the spot after the start: a stall and a jerk 1 s into a run).
+                if let Some(k) = self.todo.last() {
+                    if k.speed() > 0.0 && now + TURN_MS >= until {
+                        let dir = if self.side_m > 0.0 { -1.0 } else { 1.0 };
+                        heading = heading_of(self.side[0] * dir, self.side[1] * dir);
+                    }
+                }
                 if now >= until {
                     self.next(cl, id, now);
                 }

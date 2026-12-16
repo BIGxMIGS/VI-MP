@@ -201,9 +201,12 @@ struct Settings {
     // 0 (default): jumptest walks on 16-12 stopped within 0.4 m in 8 of 12 (the rest 0.5-0.9 m past); 0.6 was not
     // measured better. Server: vimp_stop_slide.
     float stopSlide = 0.0f;
-    // stand_turn=1: a copy whose player stopped facing another way turns there (TASK_ACHIEVE_HEADING) instead of being
-    // set to that heading at once (a quarter turn in one frame). Server: vimp_stand_turn.
+    // stand_turn=1: a standing copy turns to its player's heading at most stand_turn_dps degrees a second (every frame),
+    // instead of being set to it at once (a quarter turn in one frame when its player stopped facing another way).
+    // TASK_ACHIEVE_HEADING turned a copy ~70 deg/s, too slow for a player turning before a run. Server: vimp_stand_turn,
+    // vimp_stand_turn_dps.
     bool standTurn = true;
+    float standTurnDps = 540.0f;
     // path_aim=1: a go-straight order aims at a point on its player's path a horizon ahead. Server: vimp_path_aim.
     bool pathAim = true;
     // straight_turn_deg: a go-straight order is given again once the way to its target turns this much (20 before: a
@@ -949,6 +952,7 @@ void loadSettings() {
     g_cfg.stopAhead = iniString("stop_ahead", "1") != "0";
     g_cfg.stopSlide = std::max(0.0f, std::min(2.0f, static_cast<float>(std::atof(iniString("stop_slide", "0").c_str()))));
     g_cfg.standTurn = iniString("stand_turn", "1") != "0";
+    g_cfg.standTurnDps = std::max(30.0f, std::min(3600.0f, static_cast<float>(std::atof(iniString("stand_turn_dps", "540").c_str()))));
     g_cfg.pathAim = iniString("path_aim", "1") != "0";
     g_cfg.straightTurnDeg = std::max(2.0f, std::min(45.0f, static_cast<float>(std::atof(iniString("straight_turn_deg", "8").c_str()))));
     // catchup_rate 1.5 by default (12-12 test, 0.2.7): without it a running copy fell 0.9-1.3 m behind and was placed half
@@ -1384,6 +1388,9 @@ struct Remote {
     uint64_t farLogAt = 0;  // placings from far: when the last log line went, and how many since
     int farPlaced = 0;
     uint64_t delayedJumpAt = 0;  // jump ways 10-12: when the jump order goes
+    int stopLogs = 0;
+    uint64_t turnLogAt = 0;
+    uint64_t standTurnAt = 0;    // stand_turn: when a standing copy was last told to turn to its player's heading
     uint64_t standRenewAt = 0;   // jump way 19: when its standing copy's TASK_STAND_STILL(2600) is given again
     int lastTaskStatus = -1, taskStatusLogs = 0, taskRedo = 0;
     bool haveInfo = false;
@@ -1438,6 +1445,10 @@ struct Remote {
     int jumpWay = -1;          // the way of the jump playing now
     float jumpSpeed = 0;
     float jumpRise = 0;
+    int jumpRetries = 0;  // jump way 23: walk motion state + TASK_JUMP given again
+    bool standTurning = false;  // stand_turn: turning to its player's heading now
+    bool jumpPlacedNow = false;  // jump way 23: placed at its take-off spot in the jump's frame
+    uint64_t jumpForceAt = 0;  // jump way 23: when the walk motion state is forced (after a placing)
     bool jumpLanded = false;  // jump way 23: its standing jump landed and it was stopped there
     uint64_t jumpLandedAt = 0;
     bool jumpFollowing = false;  // jump way 16: no jump animation came, so it follows its player's height        // the most its copy rose over jumpZ (the jump test line)       // its player's speed on the ground when the jump came (the jump test line)
@@ -1844,6 +1855,7 @@ struct ServerSyncIni {
     int syncScoreboard = -1;
     int jumpStyle = -1;
     float walkCatchup = -1.0f;
+    float standTurnDps = -1.0f;
     int stopAhead = -1;
     float stopSlide = -1.0f;
     int standTurn = -1;
@@ -1987,6 +1999,7 @@ void applyServerSync(uint64_t now) {
     // server (the jumptest resource goes through them; 0-20); empty: vimp.ini's jump_mode.
     serverInt("vimp_jump_style", 0, 23, g_cfg.jumpMode, g_srvIni.jumpStyle);
     serverFloat("vimp_walk_catchup", 1.0f, 3.0f, g_cfg.walkCatchup, g_srvIni.walkCatchup);
+    serverFloat("vimp_stand_turn_dps", 30.0f, 3600.0f, g_cfg.standTurnDps, g_srvIni.standTurnDps);
     serverBool("vimp_stop_ahead", g_cfg.stopAhead, g_srvIni.stopAhead);
     serverFloat("vimp_stop_slide", 0.0f, 2.0f, g_cfg.stopSlide, g_srvIni.stopSlide);
     serverBool("vimp_stand_turn", g_cfg.standTurn, g_srvIni.standTurn);
@@ -4863,6 +4876,7 @@ const char* kJumpWays[kJumpWayCount] = {"TASK_JUMP(ped,0)", "TASK_JUMP(ped,1)", 
                                         "18; standing: FORCE_PED_MOTION_STATE walk, TASK_JUMP the next frame"};
 struct JumpStats { int tried = 0, jumped = 0, anim = 0; } g_jumps[kJumpWayCount];
 uint32_t g_jumpTurn = 0;
+int g_jumpRetries = 0;  // jump way 23's retries (the jump test line)
 
 void doJump(Ped ped, int way, const Pose& p) {
     if (way == 4) {
@@ -5129,12 +5143,12 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             ++js.tried;
             if (rm.jumpSeen) ++js.jumped;
             if (rm.jumpAnim) ++js.anim;
-            logf("jump test: player %u (%s) %s at %.1f m/s: way %d (%s) %s, rose %.2f m | so far:%s", id, rm.name.c_str(),
+            logf("jump test: player %u (%s) %s at %.1f m/s: way %d (%s) %s, rose %.2f m, retries %d | so far:%s", id, rm.name.c_str(),
                  rm.jumpSpeed < 0.5f ? "standing" : (rm.jumpSpeed < 2.5f ? "walking" : "running"), rm.jumpSpeed,
                  rm.jumpVariant, kJumpWays[rm.jumpVariant],
                  rm.jumpAnim ? (rm.jumpSeen ? "JUMPED with the jump animation" : "jump animation, no height")
                              : (rm.jumpSeen ? "rose (no jump animation)" : "did not jump"),
-                 rm.jumpRise, jumpSummary().c_str());
+                 rm.jumpRise, rm.jumpRetries, jumpSummary().c_str());
             if (rm.jumpWay == 16 || rm.jumpWay >= 18)
                 logf("jump: player %u (%s) way %d %s", id, rm.name.c_str(), rm.jumpWay,
                      rm.jumpFollowing ? "followed the height (no jump animation in time)" : "played TASK_JUMP");
@@ -5193,6 +5207,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
                 // 23: only when it is off by more than 10 cm, and at its own height (its player's pose is ~0.2 m lower
                 // than the copy's coordinates: a height snap at every take-off, jumptest 16-12).
                 float off = std::hypot(p.pos[0] - cur.x, p.pos[1] - cur.y);
+                rm.jumpPlacedNow = way == 23 && off > 0.1f;
                 if (way != 23 || off > 0.1f)
                     ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], way == 23 ? cur.z : p.pos[2]), FALSE,
                                                         FALSE, FALSE, -1.0f);
@@ -5203,8 +5218,13 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
                 // 23: TASK_JUMP on a standing ped starts only its outer task (GET_IS_TASK_ACTIVE 439) and never the jump
                 // (437), on a copy or on our own ped; with the ped put in the walk motion state a frame before, the
                 // jump plays from where it stands (jt_probe 16-12: 0.36 m, jump animation from the first frame).
-                vh::invoke<BOOL>(0xB0A8F2350D769A2Full, rm.ped, 0xD827C3DBu, FALSE, 0, FALSE);  // FORCE_PED_MOTION_STATE
-                rm.delayedJumpAt = now + 1;
+                // Placed in this frame, the jump would not start (as a placing during it ends it): 50 ms later then.
+                if (rm.jumpPlacedNow) {
+                    rm.jumpForceAt = now + 50;
+                } else {
+                    vh::invoke<BOOL>(0xB0A8F2350D769A2Full, rm.ped, 0xD827C3DBu, FALSE, 0, FALSE);  // FORCE_PED_MOTION_STATE
+                    rm.delayedJumpAt = now + 1;
+                }
             } else {
                 jumpWay15(id, rm);
             }
@@ -5231,6 +5251,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         rm.jumpRise = 0;
         rm.jumpFollowing = false;
         rm.jumpLanded = false;
+        rm.jumpRetries = 0;
         rm.jumpSpeed = speed;
         rm.jumpSeen = false;
         rm.jumpAnim = false;
@@ -5238,7 +5259,11 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         rm.follow.lastTask = now;
         rm.follow.standing = false;
     }
-    if (rm.delayedJumpAt && now >= rm.delayedJumpAt) {
+    if (rm.jumpForceAt && now >= rm.jumpForceAt) {
+        rm.jumpForceAt = 0;
+        vh::invoke<BOOL>(0xB0A8F2350D769A2Full, rm.ped, 0xD827C3DBu, FALSE, 0, FALSE);  // FORCE_PED_MOTION_STATE walk
+        rm.delayedJumpAt = now + 1;
+    } else if (rm.delayedJumpAt && now >= rm.delayedJumpAt) {
         rm.delayedJumpAt = 0;
         bb(id, "jump-order", p.pos, static_cast<float>(rm.jumpWay));
         if (rm.jumpWay == 23) jumpWay15(id, rm);
@@ -5252,14 +5277,26 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     // 23 standing, landed: the ~0.3 m the jump carried it forward is taken back, sliding up to 0.9 m/s over 300 ms,
     // before it is left to stand (else the next jump's take-off placing snaps it back: jumptest 16-12, 38 m/s2).
     float back23 = std::hypot(p.pos[0] - cur.x, p.pos[1] - cur.y);
-    if (rm.jumpWay == 23 && rm.jumpLanded && speed < 0.5f && back23 > 0.03f && now - rm.lastJump < 2300) {
+    if (rm.jumpWay == 23 && rm.jumpLanded && rm.jumpSpeed < 0.5f && speed < 0.5f && back23 > 0.03f && now - rm.lastJump < 2300) {
         float ramp = std::min(1.0f, static_cast<float>(now - rm.jumpLandedAt) / 300.0f);
         float k = std::min(1.0f, 0.015f * ramp / back23);
         ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(cur.x + (p.pos[0] - cur.x) * k, cur.y + (p.pos[1] - cur.y) * k, cur.z),
                                             FALSE, FALSE, FALSE, -1.0f);
         return;
     }
-    if (now - rm.lastJump < (rm.jumpWay >= 15 ? static_cast<uint64_t>(g_cfg.jumpHoldMs) : 1200ull)) {  // let the jump play
+    // A moving copy's jump landed (it played the animation and is no longer jumping): the hold ends there and a new
+    // walk order goes at once. Held the whole jump_hold_ms it stood after landing and ended a run up to 1.8 m short
+    // (jumptest runjump 16-12).
+    if (rm.jumpWay >= 15 && rm.jumpSpeed >= 0.5f && rm.jumpAnim && !rm.jumpLanded &&
+        now - rm.lastJump < static_cast<uint64_t>(g_cfg.jumpHoldMs) && !PED::IS_PED_JUMPING(rm.ped) &&
+        !PED::IS_PED_CLIMBING(rm.ped)) {
+        rm.jumpLanded = true;
+        rm.jumpLandedAt = now;
+        rm.psAt = 0;
+        rm.follow.lastIssued = 0;
+    }
+    bool movingLanded = rm.jumpLanded && rm.jumpSpeed >= 0.5f;
+    if (!movingLanded && now - rm.lastJump < (rm.jumpWay >= 15 ? static_cast<uint64_t>(g_cfg.jumpHoldMs) : 1200ull)) {  // let the jump play
         // 16: TASK_JUMP (15), which plays the jump animation when it takes (jumptest 12-15: 6 of 9 jumps), but a copy
         // standing still often does not move at all (2 of 3); then, from 150 ms on with no jump animation, it is put on
         // its player's arc as 5 does (5: 0.23-0.31 m of 0.55 risen, never an animation).
@@ -5273,7 +5310,17 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         // 23 standing: the jump forced from the walk motion state carries the copy ~3.5 m forward (jumptest 16-12):
         // it is held on its player's arc, where it jumped, while the jump plays.
         // Placing it ends the jump (no animation, jumptest 16-12): its sideways speed is taken away instead, every frame.
-        if (rm.jumpWay == 23 && rm.jumpSpeed < 0.5f && !rm.jumpFollowing) {
+        // 23 standing, no jump yet 120 ms after the order (after walks it took 3-5 of 10, jumptest 16-12): the walk motion
+        // state and TASK_JUMP again, twice at most, 120 ms apart, before it follows the height at 400 ms.
+        if (rm.jumpWay == 23 && rm.jumpSpeed < 0.5f && !rm.jumpAnim && !rm.jumpFollowing && rm.jumpRetries < 2 &&
+            !rm.jumpForceAt && !rm.delayedJumpAt && now - rm.lastJump >= 120u * (rm.jumpRetries + 1u)) {
+            ++rm.jumpRetries;
+            ++g_jumpRetries;
+            TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+            vh::invoke<BOOL>(0xB0A8F2350D769A2Full, rm.ped, 0xD827C3DBu, FALSE, 0, FALSE);  // FORCE_PED_MOTION_STATE walk
+            rm.delayedJumpAt = now + 1;
+        }
+        if (rm.jumpWay == 23 && rm.jumpSpeed < 0.5f && !rm.jumpFollowing && rm.jumpAnim) {
             // Landed, it would walk on in the walk motion state: stopped where it is, back to standing still.
             if (rm.jumpAnim && !rm.jumpLanded && !PED::IS_PED_JUMPING(rm.ped)) {
                 rm.jumpLanded = true;
@@ -5281,6 +5328,9 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
                 TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
                 vh::invoke<BOOL>(0xB0A8F2350D769A2Full, rm.ped, 0x9072A713u, FALSE, 0, FALSE);  // FORCE_PED_MOTION_STATE idle
                 TASK::TASK_STAND_STILL(rm.ped, -1);
+                // It stands now: no second stand order (CLEAR_PED_TASKS + TASK_STAND_STILL) once the hold ends. Given
+                // under 0.7 s before the next jump, that jump played no animation (jumptest 16-12, 3 of 5 after walks).
+                rm.follow.standing = true;
             }
             vh::invoke<void>(0x91692E90E3664484ull, rm.ped, vec(0.0f, 0.0f, p.vel[2]));  // SET_ENTITY_VELOCITY, its player's up speed
         }
@@ -5479,7 +5529,10 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         const Pose& last = rm.samples.back().second;
         float lastSp = std::hypot(last.vel[0], last.vel[1]);
         float d = std::hypot(last.pos[0] - curA[0], last.pos[1] - curA[1]);
-        if (lastSp < 0.3f && (spNow > 0.5f || rm.psStopping) && d < 4.0f) {
+        // Also when the drawn pose stops in the same frame as the newest (a short delay): the copy under a go-straight
+        // order still moving (else the go-to took it to the spot and it ran 1.5 m past and walked back, jumptest 16-12).
+        bool stillGoing = rm.psAt && ENTITY::GET_ENTITY_SPEED(rm.ped) > 1.0f;
+        if (lastSp < 0.3f && (spNow > 0.5f || rm.psStopping || stillGoing) && d < 4.0f) {
             if (!rm.psStopping) {
                 rm.psStopping = true;
                 rm.psStopAt = now;
@@ -5524,6 +5577,12 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             }
         } else {
             // Its player stopped (or walk_order=anymeans): to the very spot, where the go-to arrives and stops.
+            if (rm.psAt && !rm.samples.empty() && rm.stopLogs++ < 12) {
+                const Pose& last = rm.samples.back().second;
+                logf("stop: player %u (%s) go-to the spot: newest pose %.2f m/s, %.2f m from the copy; drawn %.2f m/s; stop_ahead %s",
+                     id, rm.name.c_str(), std::hypot(last.vel[0], last.vel[1]),
+                     std::hypot(last.pos[0] - curA[0], last.pos[1] - curA[1]), sp, rm.psStopping ? "on" : "off");
+            }
             if (rm.psAt) ++rm.psReset[0];
             rm.psAt = 0;
             bb(id, "goto", o.goal, b);
@@ -5550,16 +5609,9 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         if (rm.psAt) ++rm.psReset[2];
         rm.psAt = 0;
         bb(id, "stand", nullptr, static_cast<float>(holdWay));
-        float turnBy = std::fabs(std::remainder(ENTITY::GET_ENTITY_HEADING(rm.ped) - p.heading, 6.2831853f));
-        bool turn = g_cfg.standTurn && turnBy > 0.35f;
-        if (!turn) ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
-        if (holdWay != 21 || turn) TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
-        if (turn) {
-            // stand_turn: it turns there, then stands with no task (as jump way 21).
-            TASK::TASK_ACHIEVE_HEADING(rm.ped, p.heading, 1500);
-            rm.standRenewAt = 0;
-            if (rm.turnLogs++ < 10) logf("stand: player %u (%s) turns %.0f deg to its player's heading", id, rm.name.c_str(), turnBy * 57.29578f);
-        } else if (holdWay == 21 || holdWay == 22) {
+        if (!g_cfg.standTurn) ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);  // stand_turn: turned below, frame by frame
+        if (holdWay != 21) TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+        if (holdWay == 21 || holdWay == 22) {
             rm.standRenewAt = 0;
         } else if (holdWay == 19) {
             TASK::TASK_STAND_STILL(rm.ped, 2600);
@@ -5577,6 +5629,25 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         rm.standRenewAt = now + 2000;
     } else if (!rm.follow.standing) {
         rm.standRenewAt = 0;
+    }
+    // stand_turn while it stands: its player turned on the spot (as one does before setting off): it turns too. A
+    // standing copy kept its heading, so it turned only once the run had begun: a stall and a 40 m/s2 jerk 1 s into
+    // the run, and up to 5 m behind (jumptest run 16-12).
+    if (g_cfg.standTurn && rm.follow.standing && !aimHolds && !stopping) {
+        float h = ENTITY::GET_ENTITY_HEADING(rm.ped);
+        float diff = std::remainder(p.heading - h, 6.2831853f);
+        float dt = std::min(0.1f, static_cast<float>(now - rm.standTurnAt) / 1000.0f);
+        float most = g_cfg.standTurnDps * 0.01745329252f * dt;
+        // From 6 degrees off until within 0.5: a ped whose heading is set every frame no longer takes the standing jump
+        // (jump way 23: 5 of 10 after this turned every frame for any tiny difference, jumptest 16-12).
+        if (std::fabs(diff) > 0.1f) rm.standTurning = true;
+        if (std::fabs(diff) < 0.01f) rm.standTurning = false;
+        if (rm.standTurning) {
+            if (std::fabs(diff) > 0.35f && now - rm.turnLogAt > 2000 && rm.turnLogs++ < 20 && (rm.turnLogAt = now))
+                logf("stand: player %u (%s) turns %.0f deg on the spot", id, rm.name.c_str(), std::fabs(diff) * 57.29578f);
+            ENTITY::SET_ENTITY_HEADING(rm.ped, h + std::max(-most, std::min(most, diff)));
+        }
+        rm.standTurnAt = now;
     }
     // walk_order=straight: under a running go-straight order, its blend ratio held every frame (as VI-MP by elaaabozak
     // does): a copy that falls behind a runner speeds up at once, with no new order and no restarted stride. 13-12 logs
