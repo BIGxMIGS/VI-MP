@@ -466,6 +466,21 @@ void hurts() {
     check(h.due(100, true, 5400) == -1, "nothing on the dead");
 }
 
+void hitReacts() {
+    combat::HitReact r;
+    check(r.update(200, false, 0, 1000) == 0, "the first health seen: nothing");
+    check(r.update(180, false, 0, 1100) == 20, "a drop of 20 is felt");
+    check(r.update(178, false, 0, 3000) == 0, "a drop of 2: nothing");
+    check(r.update(150, false, 0, 3500) == 28, "a drop after the gap is felt (from the last seen health)");
+    check(r.update(130, false, 0, 4000) == 0, "within the gap: nothing");
+    check(r.update(100, false, 4500, 5000) == 0, "a drop of ours here: nothing");
+    check(r.update(70, false, 4500, 6600) == 30, "ours long ago: felt");
+    check(r.update(0, true, 0, 9000) == 0, "its death: nothing");
+    check(r.update(200, false, 0, 12000) == 0, "alive again: the first health seen");
+    check(r.update(260, false, 0, 13000) == 0, "health going up: nothing");
+    check(r.update(0, false, 0, 14000) == 0 && r.update(200, false, 0, 15000) == 0, "health not known: starts over");
+}
+
 }  // namespace
 
 int main() {
@@ -479,6 +494,7 @@ int main() {
     byMeFilter();
     meleeFights();
     hurts();
+    hitReacts();
     if (fails) {
         printf("%d FAILED\n", fails);
         return 1;

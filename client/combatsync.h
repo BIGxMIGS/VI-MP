@@ -55,12 +55,14 @@ struct Track {
     uint64_t lastShot = 0;
     Ped killedPed;       // the copy last killed for its player's death (logged once)
     bool noPartSaid = false;  // a shared person's copy without a health part: counted once
+    float shotAt[3] = {0, 0, 0};  // where its player's last shot went (lastShot): who a hit came from (C5)
+    combat::HitReact react;
 };
 std::map<uint16_t, Track> g_tracks;
 
 Track& track(uint16_t id, Ped ped) {
     Track& t = g_tracks[id];
-    if (t.ped != ped) t = Track{ped, {}, -1, 0, {}, false};
+    if (t.ped != ped) t = Track{ped, {}, -1, 0, {}, false, {0, 0, 0}, {}};
     return t;
 }
 combat::Blame g_blame;
@@ -69,7 +71,7 @@ combat::HurtCheck g_hurt;
 // attacker: that loss is real and stays).
 int g_hurtSinceGuard = 0;
 struct Counts { uint32_t hits = 0, damage = 0, hurts = 0, hurtSet = 0, noPart = 0, unheld = 0, tamed = 0, killed = 0, respawned = 0, underMin = 0, unconfirmed = 0,
-                copyHitsUndone = 0, npcHits = 0, npcDamage = 0, npcNoPart = 0; } g_n;
+                copyHitsUndone = 0, npcHits = 0, npcDamage = 0, npcNoPart = 0, reacts = 0; } g_n;
 std::map<uint16_t, uint64_t> g_npcHitAt;  // a shared person's copy we hit last, and when (npcsync.h: it reacted here already)
 constexpr uint64_t kRespawnMs = 1500;  // a copy dead here while its player lives is made again after this (gecko-vimp)
 bool g_deathSaid = false;
@@ -252,6 +254,86 @@ bool onBlob(uint8_t kind, const std::vector<uint8_t>& b, uint64_t now) {
 
 void forget(uint16_t id) { g_tracks.erase(id); }
 
+// ---- C5: a copy feels its player's hits ---------------------------------------------------------------------------
+// Its player's health dropping (not by us) plays on the copy what melee_react plays on our own ped: PLAY_PAIN, and a
+// push away from where the hit came from, when that is known: another player's copy whose last shot (within
+// kReactShotMs) went within kReactShotM of it, or one within kReactReachM (a blow). A seated, climbing, swimming or
+// fallen copy only cries. Both natives looked up and guarded as blowFelt does.
+constexpr uint64_t kReactShotMs = 800;
+constexpr float kReactShotM = 2.5f, kReactReachM = 2.2f;
+
+// Who a hit on `victim` (at `v`) came from: another copy (its position in `from`), or false when not known.
+bool hitFrom(uint16_t victim, const Vector3& v, uint64_t now, Vector3& from) {
+    float best = 1e9f;
+    bool found = false;
+    for (auto& [id, rm] : g_remotes) {
+        if (id == victim || id == kMirrorId || rm.kind != ENTITY_PLAYER || !rm.spawned || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) continue;
+        Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+        float dist = std::hypot(c.x - v.x, c.y - v.y);
+        auto t = g_tracks.find(id);
+        bool shot = t != g_tracks.end() && t->second.lastShot && now - t->second.lastShot < kReactShotMs &&
+                    std::hypot(t->second.shotAt[0] - v.x, t->second.shotAt[1] - v.y) < kReactShotM &&
+                    std::fabs(t->second.shotAt[2] - v.z) < kReactShotM;
+        float score = shot ? 0.0f : (dist < kReactReachM ? dist : 1e9f);  // a shot that went there first, then the nearest
+        if (score < best) {
+            best = score;
+            from = c;
+            found = true;
+        }
+    }
+    return found;
+}
+
+void hitReact(uint16_t id, Remote& rm, Track& t, uint64_t now) {
+    static int pain = -1, push = -1;  // -1 not looked up, 0 off, 1 on
+    int owner = rm.haveHealth ? rm.health : 0;
+    int drop = t.react.update(owner, rm.haveHealth && rm.dead, t.health.oursAt, now);
+    if (!drop || ENTITY::IS_ENTITY_DEAD(rm.ped)) return;
+    if (pain < 0) pain = nativeExists(kPlayPain) ? 1 : 0;
+    if (push < 0) push = nativeExists(kApplyForce) ? 1 : 0;
+    bool cried = false, pushed = false;
+    if (pain == 1) {
+        cried = guardedPain(rm.ped);
+        if (!cried) {
+            pain = 0;
+            logf("react: PLAY_PAIN faulted on a copy (guarded): no cry on a copy's hit from now on");
+        }
+    }
+    Vector3 v = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE), from{};
+    bool known = hitFrom(id, v, now, from);
+    bool still = PED::IS_PED_IN_ANY_VEHICLE(rm.ped, FALSE, FALSE, FALSE) || PED::IS_PED_RAGDOLL(rm.ped) ||
+                 PED::IS_PED_CLIMBING(rm.ped) || PED::IS_PED_SWIMMING(rm.ped) || rm.stance != 0;
+    if (push == 1 && known && !still) {
+        float dx = v.x - from.x, dy = v.y - from.y, l = std::max(0.1f, std::sqrt(dx * dx + dy * dy));
+        float f = drop >= 40 ? 5.0f : 3.0f;  // softer than melee_react's: the copy is also being led to its player's pose
+        Vector3 force{};
+        force.x = dx / l * f, force.y = dy / l * f, force.z = f * 0.25f;
+        pushed = guardedPush(rm.ped, force);
+        if (!pushed) {
+            push = 0;
+            logf("react: APPLY_FORCE_TO_ENTITY faulted on a copy (guarded): no push on a copy's hit from now on");
+        }
+    }
+    if (often(++g_n.reacts))
+        logf("react: player %u (%s) lost %d health (not by us): its copy %s%s (%u so far)", id, rm.name.c_str(), drop,
+             cried ? "cries" : "does not cry", pushed ? ", pushed away from where the hit came from"
+                                                     : (known ? (still ? ", not pushed (seated, down, climbing or swimming)" : "") : ", not pushed (where from is not known)"),
+             g_n.reacts);
+}
+
+void reactStep(uint64_t now) {
+    static bool said = false;
+    if (!said) {
+        said = true;
+        logf("react: on: a player's health dropping by %d or more, not by us, makes its copy cry and step back from the hit",
+             combat::kReactMinDrop);
+    }
+    for (auto& [id, rm] : g_remotes) {
+        if (id == kMirrorId || rm.kind != ENTITY_PLAYER || !rm.spawned || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) continue;
+        hitReact(id, rm, track(id, rm.ped), now);
+    }
+}
+
 // ---- D2: our hits on copies ---------------------------------------------------------------------------------------
 // One copy as combat.h asks about it; its damage record and health only through its parts.
 struct GameCopy : combat::CopyView {
@@ -358,6 +440,7 @@ void step(Ped me, uint64_t now) {
             if (often(++g_n.hurtSet)) logf("combat: the game did not take a hurt: our health set to %d (%u so far)", want, g_n.hurtSet);
         }
     }
+    if (g_myId) reactStep(now);
     bool report = g_cfg.damageSync && pvpOn();
     bool npcReport = g_cfg.damageSync && npcsync::damage();  // hits on shared people's copies (npcsync.h)
     if ((!report && !npcReport && !g_cfg.deathSync) || !g_myId) return;
@@ -517,6 +600,7 @@ void shotPlay(uint16_t id, Remote& rm, const float at[3], uint64_t now) {
     if (rm.sync.lastShotT && tdiff(rm.sync.shotT, rm.sync.lastShotT) < 40) return shotSkipped(id, rm, SKIP_TOO_SOON);
     rm.sync.lastShotT = rm.sync.shotT ? rm.sync.shotT : 1;
     t.lastShot = now;
+    std::memcpy(t.shotAt, at, sizeof t.shotAt);
     ++rm.sync.shown;
     ++rm.sync.shownNew;
     Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
