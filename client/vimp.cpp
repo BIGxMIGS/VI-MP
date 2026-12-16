@@ -989,7 +989,9 @@ void loadSettings() {
     g_cfg.jumpHoldMs = std::max(100, std::atoi(iniString("jump_hold_ms", "800").c_str()));
     {
         bool all = iniString("stance_sync", "0") == "1";
-        g_cfg.downSync = iniString("down_sync", all ? "1" : "0") == "1";
+        // On by default after 0.3.3-beta.10: logs of 12-15/16 had 546 ragdolls of other players, and their copies
+        // stood through every one. down_sync=0 or vimp_down_sync off: as before.
+        g_cfg.downSync = iniString("down_sync", "1") != "0";
         g_cfg.duckSync = iniString("duck_sync", "1") == "1";
         {
             // "0" was what vimp.ini.example wrote before 0.3.3-beta.11 (off then meant only no slide): it now means the
@@ -1443,6 +1445,10 @@ struct Remote {
     int8_t seat = 0;
     uint64_t lastSeatTry = 0, leaving = 0;
     bool hiddenNoCar = false;  // in a vehicle we have no copy of: hidden, not walking in the air (seatPed)
+    // down_sync: since when its player is in a ragdoll, whether the copy went down (-1 not checked), and when it got up
+    // (while down: when it was last put at its pose)
+    uint64_t ragdollSince = 0, upAt = 0;
+    int8_t downTook = -1;
     uint64_t weapon = 0;
     bool aiming = false;
     float aimAt[3] = {};  // where it aims (the weapon node's 21-byte form), and when that came
@@ -1891,6 +1897,7 @@ struct ServerSyncIni {
     int meleeGuarded = -1;
     int jumpStyle = -1;
     float walkCatchup = -1.0f;
+    int downSync = -1;
     float standTurnDps = -1.0f;
     int stopAhead = -1;
     float stopSlide = -1.0f;
@@ -2084,6 +2091,7 @@ void applyServerSync(uint64_t now) {
     serverBool("vimp_point_sync", g_cfg.pointSync, g_srvIni.pointSync);
     serverBool("vimp_look_sync", g_cfg.lookSync, g_srvIni.lookSync);
     serverBool("vimp_teleport_mark", g_cfg.teleportMark, g_srvIni.teleportMark);
+    serverBool("vimp_down_sync", g_cfg.downSync, g_srvIni.downSync);
     serverBool("vimp_block_slowmo", g_cfg.blockSlowmo, g_srvIni.blockSlowmo);
     serverBool("vimp_ladder_sync", g_cfg.ladderSync, g_srvIni.ladderSync);
     serverBool("vimp_driveby_sync", g_cfg.drivebySync, g_srvIni.drivebySync);

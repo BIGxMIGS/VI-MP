@@ -368,9 +368,11 @@ leave_flags=1
 ; The server can set it for everyone (vimp_jump_style). [jump:] [jump test:]
 jump_vz=2.5
 jump_hold_ms=800
-; Stances of remote players, off by default: stance_sync=1 turns on all three, or each on its own:
-; down_sync (ragdoll or a fall over 1 s: knocked out until it gets up), duck_sync (ducking while still),
-; climb_sync (TASK_CLIMB when it climbs). duck_sync is now on by default (duck_sync=0: off). [stance:]
+; Stances of remote players: down_sync (a ragdoll of 250 ms or more, or a fall over 1 s: the copy goes down with
+; TASK_KNOCKED_OUT until its player gets up, put at its pose when 2.5 m off; on by default after 0.3.3-beta.10, a
+; server turns it off with vimp_down_sync off), duck_sync (ducking while still), climb_sync (TASK_CLIMB when it
+; climbs). Each is on by default; =0 turns one off. [stance:]
+down_sync=1
 stance_sync=0
 ; duck_detect: how your game tells the others you crouch. input (default): the crouch button turns it on and off,
 ; checked by the head's height when the head bone can be read. head: the head's height alone. isped: IS_PED_DUCKING
