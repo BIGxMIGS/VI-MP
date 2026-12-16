@@ -204,6 +204,10 @@ pub const KIND_HELLO_CS: u8 = 51;
 /// Client to server, after WELCOME (empty): I can show server-wide player map blips. The server answers only when
 /// `vimp_global_blips` is on; only then does it send `GLOBAL_BLIPS` datagrams.
 pub const KIND_HELLO_GLOBAL_BLIPS: u8 = 52;
+/// Client to server, after WELCOME: the revision of the streamed files the game started with (32 bytes, the
+/// `revision` of the server's `/vimp/stream.json`), or empty when it started with none. A server streaming files
+/// (`vimp_stream`) puts out a game with another revision; an older server ignores it.
+pub const KIND_HELLO_STREAM: u8 = 53;
 
 pub const CRIME_ROBBERY_START: u8 = 1;
 pub const CRIME_ROBBERY_PROGRESS: u8 = 2;

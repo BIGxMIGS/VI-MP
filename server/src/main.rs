@@ -198,6 +198,7 @@ fn config() -> (String, Config, Opts) {
                     ("vimp_object_sync", &mut c.object_sync),
                     ("vimp_npc_handover", &mut c.npc_handover),
                     ("vimp_global_blips", &mut c.global_blips),
+                    ("vimp_stream", &mut c.stream),
                     ("vimp_traffic_sync", &mut c.traffic_sync),
                     ("vimp_parked_sync", &mut c.parked_sync),
                     ("vimp_traffic_handover", &mut c.traffic_handover),
@@ -208,6 +209,17 @@ fn config() -> (String, Config, Opts) {
                             "on" | "1" | "true" | "yes" => *slot = true,
                             "off" | "0" | "false" | "no" => *slot = false,
                             _ => log(&format!("server.cfg: {key} {d} is not on or off: keeping {}", if *slot { "on" } else { "off" })),
+                        }
+                    }
+                }
+                for (key, slot) in [
+                    ("vimp_stream_max_file_mb", &mut c.stream_limits.max_file),
+                    ("vimp_stream_max_total_mb", &mut c.stream_limits.max_total),
+                ] {
+                    if let Some(v) = cfg.var(key).filter(|s| !s.trim().is_empty()) {
+                        match v.trim().parse::<u64>() {
+                            Ok(mb) if (1..=65536).contains(&mb) => *slot = mb << 20,
+                            _ => log(&format!("server.cfg: {key} {v} is not a size in MB: keeping {}", *slot >> 20)),
                         }
                     }
                 }
@@ -1148,6 +1160,7 @@ fn main() {
                 banner: banner.clone(),
                 chat_commands: core.chat_commands(),
                 files: core.file_index(),
+                stream: core.stream_index(),
                 password: core.password(),
             });
         }

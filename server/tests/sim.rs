@@ -3620,3 +3620,46 @@ fn far_players_get_fewer_poses_and_near_ones_all() {
     assert!(aimed >= 190, "aiming at A: {aimed}");
     assert!(off >= 190, "rates off: {off}");
 }
+
+/// vimp_stream: a game that started with the server's streamed files stays; one with another revision, or none, is
+/// put out with a message to join from the launcher; one that never says (an older client) stays.
+#[test]
+fn streamed_files_are_checked_on_hello_stream() {
+    use vimp_proto::{blob, sha256};
+    let dir = std::env::temp_dir().join(format!("vimp-sim-stream-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("plaza/stream")).unwrap();
+    std::fs::write(dir.join("plaza/stream/plaza_bench.zdr"), b"RSC8bench").unwrap();
+    let cfg = Config { stream: true, ..Config::default() };
+    let mut w = World::with(cfg, Conditions::PERFECT, 53);
+    w.core.set_client_resources(vec![vimp_server::ClientResource {
+        name: "plaza".into(),
+        files: vec![("plaza".into(), "maps/plaza.rmp".into(), b"MAPLOADER_WORLD 1\n".to_vec().into())],
+        dir: dir.join("plaza"),
+        ..Default::default()
+    }]);
+    let index = w.core.stream_index();
+    let rev = index.revision.expect("the resource streams a file");
+    assert!(index.list.contains("\"path\":\"plaza_bench.zdr\""));
+    assert_eq!(index.by_hash[&sha256::sha256(b"RSC8bench")].1, 9);
+    let (good, stale, none, old) = (w.add("Ana"), w.add("Beto"), w.add("Cata"), w.add("Dani"));
+    w.cl[good].send_blob(blob::KIND_HELLO_STREAM, &rev);
+    w.cl[stale].send_blob(blob::KIND_HELLO_STREAM, &[9u8; 32]);
+    w.cl[none].send_blob(blob::KIND_HELLO_STREAM, &[]);
+    w.run(2_000, |_| {});
+    assert!(w.cl[good].refused.is_none());
+    assert!(w.cl[old].refused.is_none(), "a client that never says HELLO_STREAM is let in");
+    assert!(w.cl[stale].refused.as_deref().is_some_and(|r| r.contains("changed")), "{:?}", w.cl[stale].refused);
+    assert!(w.cl[none].refused.as_deref().is_some_and(|r| r.contains("launcher")), "{:?}", w.cl[none].refused);
+    assert_eq!(w.core.player_names().len(), 2);
+
+    // Off (the default): nothing is listed and nobody is checked.
+    let mut off = World::new(Conditions::PERFECT, 54);
+    off.core.set_client_resources(vec![vimp_server::ClientResource { name: "plaza".into(), dir: dir.join("plaza"), ..Default::default() }]);
+    assert!(off.core.stream_index().revision.is_none());
+    let x = off.add("Eva");
+    off.cl[x].send_blob(blob::KIND_HELLO_STREAM, &[]);
+    off.run(1_000, |_| {});
+    assert!(off.cl[x].refused.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
