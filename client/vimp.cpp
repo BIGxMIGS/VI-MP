@@ -91,6 +91,7 @@ struct Settings {
     int delayMaxMs = 400;                    // delay_max_ms: the most adaptive_delay goes to
     int delayStallMs = 150;                  // delay_stall_ms: poses read after a pause of ours this long are not lateness
     float teleportM = 8.0f;
+    bool lookSync = true;                    // look_sync: a copy turns its head where its player looks (lookat.h)
     bool blockSlowmo = true;                 // block_slowmo: no special ability, no slow motion (slowmo.h)
     bool teleportMark = true;                // teleport_mark: our teleports are said (EVENT_TELEPORT), theirs never drawn as a slide
     int errorBlendMs = 200;                  // error_blend_ms: a late pose's step eased out over this (0: followed at once, as before)
@@ -486,6 +487,10 @@ bool binocularsUp(Ped me, uint64_t weapon);
 void step(Ped me, uint64_t weapon, uint64_t now);
 void hello();
 }  // namespace gearsync
+namespace lookat {  // lookat.h, after gearsync.h
+bool onNode(uint16_t from, uint8_t node, const std::vector<uint8_t>& d);
+void hello();
+}  // namespace lookat
 namespace npcsync {
 bool full();
 float radius();
@@ -1164,6 +1169,7 @@ void loadSettings() {
     g_cfg.teleportM = static_cast<float>(std::atof(iniString("teleport_m", "8").c_str()));
     g_cfg.teleportMark = iniString("teleport_mark", "1") != "0";
     g_cfg.blockSlowmo = iniString("block_slowmo", "1") != "0";
+    g_cfg.lookSync = iniString("look_sync", "1") != "0";
     g_cfg.errorBlendMs = std::clamp(std::atoi(iniString("error_blend_ms", "200").c_str()), 0, 1000);
     g_cfg.pedRunOnMs = std::clamp(std::atoi(iniString("ped_run_on_ms", "150").c_str()), 0, 250);
     // The test bench (the mirror, the probe, the autotest...) only with dev=1 (or VIMP_DEV=1): an old vimp.ini
@@ -1848,7 +1854,7 @@ struct ServerSyncIni {
     int wantedSync = -1, npcCombatSync = -1, robberySync = -1, alarmSync = -1;
     int reloadSync = -1, drivebySync = -1, vehBikes = -1, vehBoats = -1, vehAircraft = -1;
     int errorBlendMs = -1, pedRunOnMs = -1;
-    int loadoutSync = -1, gadgetSync = -1, pointSync = -1, teleportMark = -1, blockSlowmo = -1;
+    int loadoutSync = -1, gadgetSync = -1, pointSync = -1, teleportMark = -1, blockSlowmo = -1, lookSync = -1;
     int vehDamageSync = -1, pedPropsSync = -1, injuredWalkSync = -1, projectileSync = -1, parachuteSync = -1;
     int syncScoreboard = -1;
     int jumpStyle = -1;
@@ -2045,6 +2051,7 @@ void applyServerSync(uint64_t now) {
     serverBool("vimp_point_sync", g_cfg.pointSync, g_srvIni.pointSync);
     serverBool("vimp_teleport_mark", g_cfg.teleportMark, g_srvIni.teleportMark);
     serverBool("vimp_block_slowmo", g_cfg.blockSlowmo, g_srvIni.blockSlowmo);
+    serverBool("vimp_look_sync", g_cfg.lookSync, g_srvIni.lookSync);
     serverBool("vimp_driveby_sync", g_cfg.drivebySync, g_srvIni.drivebySync);
     serverBool("vimp_veh_bikes", g_cfg.vehBikes, g_srvIni.vehBikes);
     serverBool("vimp_veh_boats", g_cfg.vehBoats, g_srvIni.vehBoats);
@@ -2855,6 +2862,7 @@ void onItem(const Item& it, uint64_t now) {
             break;
         }
         if (gearsync::onNode(it.net, it.node, it.data)) break;  // LOADOUT, GADGET, POINT (gear.h)
+        if (lookat::onNode(it.net, it.node, it.data)) break;    // LOOK (look.h)
         if (it.node == anim::NODE_CONTROLS) g_controlsVersion[it.net] = it.version;
         auto f = g_remotes.find(it.net);
         if (f == g_remotes.end()) break;
@@ -3296,6 +3304,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             polishsync::reset();                 // S22-S31
             carry::hello();
             gearsync::hello();
+            lookat::hello();
             if (!g_clock.have) {
                 g_clock.offset = static_cast<int64_t>(serverMs) - static_cast<int64_t>(now);
                 g_clock.have = true;
@@ -8234,6 +8243,7 @@ uint16_t sharedVehicleNet(Vehicle v, bool& shared) {
 #include "paxtest.h"
 #include "carry.h"
 #include "gearsync.h"
+#include "lookat.h"
 #include "slowmo.h"
 #include "actionprobe.h"
 #include "phone.h"
@@ -8412,6 +8422,7 @@ void tickBody() {
     npcsync::step(me, now);
     carry::step(me, now);
     gearsync::step(me, g_heldItem, now);
+    lookat::step(me, now);
     slowmo::step(me, now);
     actionprobe::step(me, now);
     gamescripts::step(me, now);

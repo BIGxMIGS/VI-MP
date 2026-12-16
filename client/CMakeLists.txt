@@ -218,6 +218,10 @@ target_compile_options(gait_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(crouch_test crouch_test.cpp)
 target_compile_options(crouch_test PRIVATE /W4 /EHsc /utf-8)
 
+# look_test: where a player looks, for its copy's head (look.h), no game.
+add_executable(look_test look_test.cpp)
+target_compile_options(look_test PRIVATE /W4 /EHsc /utf-8)
+
 # blend_test: blend.h (the error blend of a copy's followed point, the teleport mark), no game.
 add_executable(blend_test blend_test.cpp)
 target_compile_options(blend_test PRIVATE /W4 /EHsc /utf-8)

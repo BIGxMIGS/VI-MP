@@ -556,6 +556,7 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     "vimp_point_sync",
     "vimp_teleport_mark",
     "vimp_block_slowmo",
+    "vimp_look_sync",
     "vimp_driveby_sync",
     "vimp_veh_bikes",
     "vimp_veh_boats",
