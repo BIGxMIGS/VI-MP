@@ -37,7 +37,7 @@ fn usage() -> ! {
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
-         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage, vimp_vehicle_keep, vimp_state_scope, vimp_world, vimp_global_blips, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys, vimp_js, vimp_js_node, vimp_csharp, vimp_dotnet, vimp_csharp_host and vimp_resources); resources come from
+         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_client_logs, vimp_server_log, vimp_npc_sync, vimp_npc_max, vimp_npc_damage, vimp_vehicle_keep, vimp_state_scope, vimp_owner_proximity, vimp_world, vimp_global_blips, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys, vimp_js, vimp_js_node, vimp_csharp, vimp_dotnet, vimp_csharp_host and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to).
@@ -198,6 +198,7 @@ fn config() -> (String, Config, Opts) {
                     ("vimp_object_sync", &mut c.object_sync),
                     ("vimp_npc_handover", &mut c.npc_handover),
                     ("vimp_state_scope", &mut c.state_scope),
+                    ("vimp_owner_proximity", &mut c.owner_proximity),
                     ("vimp_global_blips", &mut c.global_blips),
                     ("vimp_traffic_sync", &mut c.traffic_sync),
                     ("vimp_parked_sync", &mut c.parked_sync),

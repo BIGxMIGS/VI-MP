@@ -1479,6 +1479,86 @@ mod handover {
         assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb), "{:?}", w.core.log);
     }
 
+    fn proximity_world(on: bool, xs: &[f32]) -> (World, Vec<usize>, u16) {
+        let mut cfg = Config::default();
+        cfg.owner_proximity = on;
+        let mut w = World::with(cfg, Conditions::PERFECT, 7);
+        let ids: Vec<usize> = xs.iter().enumerate().map(|(i, _)| w.add(&format!("P{i}"))).collect();
+        for &i in &ids {
+            w.cl[i].hello_vehicles();
+        }
+        w.cl[ids[0]].claim(1, ENTITY_VEHICLE);
+        w.run(1500, |w| {
+            for (k, &i) in ids.iter().enumerate() {
+                w.walk(i, at(xs[k]));
+            }
+        });
+        let car = w.cl[ids[0]].mine[&1];
+        (w, ids, car)
+    }
+
+    #[test]
+    fn a_driverless_car_goes_to_whoever_stays_near_it_while_its_owner_is_far() {
+        // A leaves the car at x 1 and is 299 m away; B stands 19 m from it: after 5 s (not before) the car is B's.
+        for on in [false, true] {
+            let start = [0.0, 20.0];
+            let (mut w, ids, car) = proximity_world(on, &start);
+            let (a, b) = (ids[0], ids[1]);
+            let (ida, idb) = (w.id(a), w.id(b));
+            w.run(500, |w| tick(w, &ids, &start, car, 1.0, &[]));
+            w.cl[a].set_node(ida, NODE_VEHICLE, vehicle(0, 0));
+            let xs = [300.0, 20.0];
+            w.run(3000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+            assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(ida), "not yet (on: {on}): {:?}", w.core.log);
+            w.run(5000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+            if on {
+                assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb), "{:?}", w.core.log);
+                assert!(w.core.log.iter().any(|l| l.contains("another player is near it and its owner is far")));
+                assert!(w.cl[b].driving.contains_key(&car), "B was told it is its");
+            } else {
+                assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(ida), "off: no change");
+            }
+        }
+    }
+
+    #[test]
+    fn a_car_whose_owner_is_near_or_whose_new_neighbour_only_passes_by_stays_put() {
+        // The owner 60 m away (inside AREA_LEAVE): B beside the car takes nothing. A driver is never replaced.
+        let start = [0.0, 20.0];
+        let (mut w, ids, car) = proximity_world(true, &start);
+        let (a, _b) = (ids[0], ids[1]);
+        let ida = w.id(a);
+        w.run(500, |w| tick(w, &ids, &start, car, 1.0, &[]));
+        w.cl[a].set_node(ida, NODE_VEHICLE, vehicle(0, 0));
+        let xs = [60.0, 20.0];
+        w.run(8000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(ida));
+        // A far but at the wheel: stays.
+        w.cl[a].set_node(ida, NODE_VEHICLE, vehicle(car, -1));
+        let xs = [250.0, 20.0];
+        w.run(8000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(ida), "{:?}", w.core.log);
+    }
+
+    #[test]
+    fn a_car_the_server_holds_goes_to_the_first_player_who_comes_near() {
+        let start = [0.0, 200.0];
+        let (mut w, ids, car) = proximity_world(true, &start);
+        let (a, b) = (ids[0], ids[1]);
+        let idb = w.id(b);
+        w.run(500, |w| tick(w, &ids, &start, car, 1.0, &[]));
+        let bye = w.cl[a].bye();
+        w.net.send(w.now, a + 1, SERVER, bye);
+        w.dead[a] = true;
+        w.run(2000, |w| tick(w, &ids, &start, car, 1.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(0), "the server keeps it");
+        w.run(3000, |w| tick(w, &ids, &start, car, 1.0, &[]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(0), "B is 200 m away");
+        let near = [0.0, 30.0];
+        w.run(2500, |w| tick(w, &ids, &near, car, 1.0, &[a]));
+        assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb), "{:?}", w.core.log);
+    }
+
     #[test]
     fn a_new_owner_that_sends_nothing_for_2_s_loses_the_car() {
         let xs = [0.0, 4.0, 30.0];
