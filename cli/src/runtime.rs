@@ -274,6 +274,50 @@ pub fn detect(path: &Path, want: Option<Family>) -> Result<(Family, PathBuf, Pat
     })
 }
 
+/// The builds on this PC, for the quick setup: `first` (asked for by name) leads, then the newest program. Looked
+/// for in `known` (folders a build installs itself in) and in the folders of `dirs` whose name has a known build's
+/// word ([`BUILDS`]: a new port there is looked for here too). A named folder that is not a build itself is a
+/// wrapper around it (`C:\Vodka\vodka-win64`, or the folder a zip unpacks into): the folders in it are tried too.
+/// Six at most.
+pub fn scan(first: Option<&Path>, known: &[PathBuf], dirs: &[PathBuf]) -> Vec<Runtime> {
+    let words: Vec<&str> = BUILDS.iter().flat_map(|b| b.words.iter().copied()).collect();
+    let mut found: Vec<Runtime> = Vec::new();
+    let mut add = |p: &Path| match Runtime::open(p, None, None, None) {
+        Ok(rt) => {
+            if !found.iter().any(|f| f.root == rt.root) {
+                found.push(rt);
+            }
+            true
+        }
+        Err(_) => false,
+    };
+    for p in known {
+        add(p);
+    }
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for e in entries.flatten() {
+            let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+            let p = e.path();
+            if !words.iter().any(|w| n.contains(w)) || !p.is_dir() || add(&p) {
+                continue;
+            }
+            let Ok(inner) = std::fs::read_dir(&p) else { continue };
+            for sub in inner.flatten().map(|s| s.path()).filter(|s| s.is_dir()).take(32) {
+                add(&sub);
+            }
+        }
+    }
+    let written = |rt: &Runtime| std::fs::metadata(&rt.exe).and_then(|m| m.modified()).ok();
+    found.sort_by_key(|rt| std::cmp::Reverse(written(rt)));
+    if let Some(rt) = first.and_then(|p| Runtime::open(p, None, None, None).ok()) {
+        found.retain(|f| f.root != rt.root);
+        found.insert(0, rt);
+    }
+    found.truncate(6);
+    found
+}
+
 /// Whether `file` holds `needle` (ASCII or UTF-16): how we tell a larp with its own mods loader, and ViceHook's
 /// loader from another xinput1_4.dll.
 pub fn file_has(file: &Path, needle: &str) -> bool {
@@ -694,6 +738,30 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         assert!(BUILDS.iter().flat_map(|b| b.exes.iter()).all(|e| seen.insert(*e)));
         assert_eq!(Family::Larp.exe_names(), ["larp.exe", "vodka.exe", "minixs.exe"]);
+    }
+
+    #[test]
+    fn scans_wrapper_folders_newest_first() {
+        let pc = tmp("scan");
+        // C:\Vodka\vodka-win64\vodka.exe: the named folder only wraps the build.
+        let vodka = pc.join("Vodka").join("vodka-win64");
+        std::fs::create_dir_all(&vodka).unwrap();
+        std::fs::write(vodka.join("vodka.exe"), b"..LARP_NO_MODS..").unwrap();
+        std::fs::create_dir_all(pc.join("Vodka").join("notes")).unwrap();
+        let larp = pc.join("Larp");
+        std::fs::create_dir_all(larp.join("bin")).unwrap();
+        std::fs::write(larp.join("bin").join("larp.exe"), b"old").unwrap();
+        // A folder without a build's word in its name is not opened.
+        std::fs::create_dir_all(pc.join("Other")).unwrap();
+        std::fs::write(pc.join("Other").join("victory.exe"), b"x").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+        std::fs::File::options().write(true).open(larp.join("bin").join("larp.exe")).unwrap().set_modified(old).unwrap();
+
+        let roots = |f: Vec<Runtime>| f.into_iter().map(|rt| rt.root).collect::<Vec<_>>();
+        assert_eq!(roots(scan(None, &[], &[pc.clone()])), [vodka.clone(), larp.clone()]);
+        // The one asked for by name leads, once.
+        assert_eq!(roots(scan(Some(&larp), &[], &[pc.clone()])), [larp.clone(), vodka.clone()]);
+        let _ = std::fs::remove_dir_all(&pc);
     }
 
     #[test]
