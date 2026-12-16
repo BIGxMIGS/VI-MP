@@ -483,15 +483,15 @@ private:
         if (want.empty() || ops >= set.opsPerTick) return;
         std::sort(want.begin(), want.end(), [](const Cand& a, const Cand& b) { return a.d < b.d; });
         std::sort(have.begin(), have.end(), [](const Cand& a, const Cand& b) { return a.d > b.d; });
-        size_t far = 0;
+        size_t farthest = 0;
         for (auto& c : want) {
             if (ops >= set.opsPerTick) break;
             if (live >= set.maxLive) {
                 // Full: a near prop takes the place of the furthest one, if that one is at least 10 m further.
-                if (far >= have.size() || std::sqrt(have[far].d) < std::sqrt(c.d) + 10.f) break;
-                g.remove(have[far].l->made);
-                have[far].l->made = {};
-                ++far;
+                if (farthest >= have.size() || std::sqrt(have[farthest].d) < std::sqrt(c.d) + 10.f) break;
+                g.remove(have[farthest].l->made);
+                have[farthest].l->made = {};
+                ++farthest;
                 --live;
                 ++count.removed;
                 ++count.displaced;
