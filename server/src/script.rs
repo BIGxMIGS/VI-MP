@@ -1404,9 +1404,31 @@ impl Runtime {
 
     pub fn player_dropped(&mut self, id: u16, reason: &str) {
         Self::dispatch(&self.host, &self.vms, "playerDropped", &luaval_args(reason), Some(id), false, None);
+        self.host.lock().unwrap().players.remove(&id);
+        self.clear_bag(&format!("player:{id}"));
+    }
+
+    /// An entity is gone (its network id is free to be reused): its state bag goes with it, and every client is
+    /// told each replicated key is nil, so the next entity with that id starts clean.
+    pub fn entity_removed(&mut self, net: u16) {
+        self.clear_bag(&format!("entity:{net}"));
+    }
+
+    /// Deletes a whole state bag. Each replicated key goes out as nil (the clients' bags lose it too).
+    fn clear_bag(&mut self, bag: &str) {
         let mut h = self.host.lock().unwrap();
-        h.players.remove(&id);
-        h.states.remove(&format!("player:{id}"));
+        let Some(keys) = h.states.remove(bag) else { return };
+        for (key, (_, replicated)) in keys {
+            if replicated {
+                h.out.push(Out::State { bag: bag.to_string(), key, value: vec![0xc0] });
+            }
+        }
+    }
+
+    /// The replicated keys of one bag, for a player that just came to see its entity.
+    pub fn replicated_bag(&self, bag: &str) -> Vec<(String, Vec<u8>)> {
+        let h = self.host.lock().unwrap();
+        h.states.get(bag).map(|b| b.iter().filter(|(_, (_, rep))| *rep).map(|(k, (v, _))| (k.clone(), v.clone())).collect()).unwrap_or_default()
     }
 
     pub fn set_player_pos(&mut self, id: u16, pos: Option<[f32; 3]>) {
@@ -2409,6 +2431,52 @@ mod tests {
         let sent: Vec<&str> = out.iter().filter_map(|o| if let Out::State { key, .. } = o { Some(key.as_str()) } else { None }).collect();
         assert_eq!(sent, vec!["shared", "direct"]);
         assert!(out.iter().any(|o| matches!(o, Out::Convar { name, .. } if name == "voice_x")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_state_bag_dies_with_its_entity_and_its_player() {
+        let root = tmp("bagdeath");
+        let r = res(
+            &root,
+            "bags",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
+                (
+                    "s.lua",
+                    r#"
+                    Entity(5).state:set('fuel', 40, true)
+                    Entity(5).state:set('secret', 1, false)
+                    Player(7).state:set('job', 'cop', true)
+                    "#,
+                ),
+            ],
+        );
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&r).unwrap();
+        rt.player_joined(7, "Ana", "127.0.0.1:1", None);
+        let _ = rt.take_out();
+        assert_eq!(rt.replicated_bag("entity:5").len(), 1, "only the replicated key");
+        rt.entity_removed(5);
+        let out = rt.take_out();
+        let nils: Vec<(&str, &str)> = out
+            .iter()
+            .filter_map(|o| match o {
+                Out::State { bag, key, value } if value == &[0xc0] => Some((bag.as_str(), key.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(nils, vec![("entity:5", "fuel")], "{out:#?}");
+        assert!(rt.replicated_bag("entity:5").is_empty());
+        assert!(rt.replicated_state().iter().all(|(b, _, _)| b != "entity:5"));
+        // A new entity with that id inherits nothing.
+        rt.entity_removed(5);
+        assert!(rt.take_out().iter().all(|o| !matches!(o, Out::State { .. })));
+        // The player's bag too.
+        rt.player_dropped(7, "quit");
+        let out = rt.take_out();
+        assert!(out.iter().any(|o| matches!(o, Out::State { bag, key, value } if bag == "player:7" && key == "job" && value == &[0xc0])), "{out:#?}");
+        assert!(rt.replicated_state().is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

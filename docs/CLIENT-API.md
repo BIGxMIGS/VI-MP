@@ -77,7 +77,7 @@ See [NATIVES.md](NATIVES.md) or browse all 6,829 entries interactively at **[vim
 |---|---|---|---|
 | `PlayerId()` | — | `integer` | Local player index (`GET_PLAYER_INDEX`). Remote players use `1000 + serverId`. |
 | `PlayerPedId()` | — | `entity` | Local player's ped handle. |
-| `LocalPlayer.state` | — | state bag | Shorthand for `Player(-1).state`. `LocalPlayer.state:set(k, v, true)` replicates to server (only your own `player:<id>` bag is accepted). |
+| `LocalPlayer.state` | — | state bag | Shorthand for `Player(-1).state`. `LocalPlayer.state:set(k, v, true)` replicates to server (only your own `player:<id>` bag is accepted; a key over 128 bytes, a value over 4096 bytes packed, or more than 10 writes a second (burst 20) is dropped by the server). |
 | `GetActivePlayers()` | — | `integer[]` | Local player index + all remote players currently in scope (`vimp_range`, default 300 m). |
 | `GetPlayerServerId(playerIdx)` | `playerIdx: integer` (`-1` or `PlayerId()` for self) | `integer` | Server ID of that player, or `0`. |
 | `GetPlayerFromServerId(serverId)` | `serverId: integer` | `integer` | Client player index, or `-1` if unknown/out of scope. |

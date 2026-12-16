@@ -131,11 +131,9 @@ The settings most servers touch (all of them, with defaults, are in
 | `vimp_range` | `300` | Metres within which players see each other (50 to 1000) |
 | `vimp_global_blips` | `off` | `on`: clients with the `playerblips` resource enabled see coordinate blips for every live player, refreshed once a second. This shares positions server-wide, including beyond `vimp_range`; keep it off unless that disclosure is intended. |
 | `vimp_tick_hz` | `20` | Snapshots a second (10 to 128) |
-| `setr vimp_pose_hz` | `20` | Poses a second each player's game sends (10 to 128); the players follow the server. At most one a frame, and games before 0.3.1 stop at 60. More costs upload and download for everyone: see the README |
-| `setr vimp_pose_hz_near` | `30` | Poses a second while another player is within `vimp_pose_near_m` (`50`) and the player is on foot; `0` turns it off ([sync rates](SERVER-API.md#sync-rates)) |
+| `setr vimp_pose_hz` | `20` | Only for clients before 0.3.3: poses a second they send. Newer clients always send 30 |
 | `setr vimp_error_blend_ms` | `200` | A late pose's step is eased out over this many ms instead of being followed at once; `0` follows it at once, as before ([sync rates](SERVER-API.md#sync-rates)) |
 | `setr vimp_ped_run_on_ms` | `150` | How long a person's copy keeps moving past its newest pose (`0` to `250`; `250` as before) |
-| `vimp_distance_rates` | `on` | Fewer poses of what is far from each player: all within 50 m, 20 a second to 150 m, 10 to 300 m, 5 past it, all of what it aims at. `off`: every pose to everyone in range. Vehicles too with `vimp_distance_rates_vehicles on` (off by default) |
 | `setr vimp_sync_hz` | none | Every send rate at once (poses, people, traffic, aim, car controls, motion), each within its range: [the list](SERVER-API.md#sync-rates) |
 | `vimp_min_client_version` | `server` | The oldest game version let in ([below](#7-versions-and-updates)) |
 | `vimp_server_log` | `off` | Keep the console in `server-logs/`, one file per start |

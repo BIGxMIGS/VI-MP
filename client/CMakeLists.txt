@@ -228,6 +228,10 @@ target_compile_options(anim_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(gait_test gait_test.cpp)
 target_compile_options(gait_test PRIVATE /W4 /EHsc /utf-8)
 
+# taskgate_test: which remote copies are given no new order (taskgate.h), no game.
+add_executable(taskgate_test taskgate_test.cpp)
+target_compile_options(taskgate_test PRIVATE /W4 /EHsc /utf-8)
+
 # crouch_test: crouching told by the head's height (crouch.h), no game.
 add_executable(crouch_test crouch_test.cpp)
 target_compile_options(crouch_test PRIVATE /W4 /EHsc /utf-8)

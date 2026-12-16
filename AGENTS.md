@@ -75,9 +75,10 @@ Runbooks in `.agents/skills/`: `vimp-build-test`, `vimp-add-sync-feature`, `vimp
    `cargo test --release`. On Linux only `proto`, `server` and `bot` build
    (`cargo test --release -p vimp-proto -p vimp-server -p vimp-bot`); the client and the launcher need Windows.
    Pull requests have no CI: the tests you run are the only ones.
-3. Anything new, large or risky in the game goes behind a switch, off by default until it has been tested in the
-   game: a `vimp_*` convar for the server (documented in `packaging/server.cfg.example`), a launcher setting for
-   the client (below). Say in the pull request which switch it is and how to turn it on.
+3. A new feature is on by default and has no on/off switch, not even a "test" one: if the tests in the game show it
+   is bad, it is discarded. Only numbers that really tune something (a range, a rate, a limit) are settings, with a
+   sensible non-zero default: a `vimp_*` convar for the server (documented in `packaging/server.cfg.example`), a
+   launcher setting for the client (below). Say in the pull request which numbers can be tuned.
 4. Update the docs the change touches, in the same change.
 5. Open a pull request into `develop`, without changing any `version`. Fill in the template.
 
