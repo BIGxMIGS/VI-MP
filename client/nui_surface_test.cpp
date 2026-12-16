@@ -171,6 +171,13 @@ int main() {
         check(c.x == 799 && c.y == 599, "a smaller window pulls it in");
     }
     {
+        StepSource s;
+        check(s.hookCounts(1000), "no raw mouse ever (SDL 3 reads it elsewhere): the mouse hook moves the cursor");
+        s.raw(1000);
+        check(!s.hookCounts(1000) && !s.hookCounts(1499), "raw steps come: the hook does not count them twice");
+        check(s.hookCounts(1500), "they stopped coming: the hook again");
+    }
+    {
         std::vector<uint32_t> px(32 * 32);
         drawArrow(px.data(), 32, 32);
         check(px[0] == 0xFF000000u && px[2 * 32 + 1] == 0xFFFFFFFFu && px[31] == 0 && px[31 * 32 + 31] == 0,
