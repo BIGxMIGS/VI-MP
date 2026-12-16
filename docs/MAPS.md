@@ -8,7 +8,8 @@ A server can change the world in two ways, and a resource can use either or both
    (`.zdr`, `.zft`, `.ztd`, `.ztyp`...) that the game loads as if they were in its own archives. They also replace a
    file of the game with the same name.
 
-Both are new in `develop` and not tested in game yet.
+Both are on for every server and every player: a server that has no `map` entry and no `stream/` folder changes
+nothing.
 
 ## Map files
 
@@ -42,8 +43,7 @@ How the client places them:
 | A model the game refuses | asked again after 600 frames |
 
 A prop of a map is local to each game: it is not synced, but every player has the same file, so everyone sees the
-same props. Players can turn map props off in the launcher (Settings, Advanced, "Server map props"; `maps=0` in
-`vimp.ini`). The client's log says what it loaded (`maps: <resource>/<file>: N props, N hides`) and, once a minute
+same props. The client's log says what it loaded (`maps: <resource>/<file>: N props, N hides`) and, once a minute
 while props change, how many it has made.
 
 ### Props from scripts
@@ -77,10 +77,9 @@ registration, but each still needs a real file tried in game; a streamed `zmap` 
 being registered before the game shows it. Loose data files the game reads by path (`handling.meta`, `dlclist.xml`:
 FiveM's `data_file`) are not streamed yet.
 
-Then turn streaming on in `server.cfg`:
+Nothing turns streaming on: a started resource with a `stream/` folder streams. The limits can be set in `server.cfg`:
 
 ```
-set vimp_stream true
 set vimp_stream_max_file_mb 64      # default
 set vimp_stream_max_total_mb 2048   # default
 ensure my_map
@@ -103,8 +102,7 @@ The launcher refuses to join, saying why, when the list holds a file it will not
 name that is not allowed, two files of one name): it never starts a game with part of a server's files.
 
 Restarting a resource after changing its streamed files changes the revision; players who join after that get the new
-files, players already in keep theirs until they join again. Players can turn streamed files off in the launcher
-(Settings, "Server files"); then they cannot join a server that streams.
+files, players already in keep theirs until they join again.
 
 The streaming layer is VISE's vise-vfs (MIT, https://github.com/letilav0/VISE), in `client/third_party/vise_vfs`.
 OpenVI (https://github.com/TheoBIET/OpenVI) reads the game's RPF9 archives and helps find the names and files to

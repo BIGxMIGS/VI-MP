@@ -1,4 +1,5 @@
-//! Streamed assets (`vimp_stream`, off by default): the `stream/` folder of each started resource, as in FiveM.
+//! Streamed assets: the `stream/` folder of each started resource, as in FiveM. A server whose resources have none
+//! streams nothing and checks nobody.
 //!
 //! A resource may carry GTA VI streaming files (RAGE 9: `.zdr` models, `.zft` fragments, `.ztd` textures, `.ztyp`
 //! archetypes, `.zmap` placements...) in a `stream/` folder. The game cannot take them once it runs (a new model's

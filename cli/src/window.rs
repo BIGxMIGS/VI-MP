@@ -952,7 +952,7 @@ fn host_cfg_from(msg: &str, base: HostCfg) -> (HostCfg, Vec<String>) {
 
 /// The keys of config.ini the Settings screen edits. Graphics, controls and intro movies are not among them:
 /// the game takes those from the layer's own settings (its F10 menu, settings.ini...), as when the layer starts it.
-const SETTINGS: [&str; 11] = ["language", "name", "larp", "runtime", "game", "base_save", "stream", "auto_update", "update_channel", "news", "discord"];
+const SETTINGS: [&str; 10] = ["language", "name", "larp", "runtime", "game", "base_save", "auto_update", "update_channel", "news", "discord"];
 /// Keys older launchers wrote to config.ini (Settings > Graphics and controls). Nothing reads them now; saving
 /// the settings takes them out.
 const OLD_SETTINGS: [&str; 6] = ["resolution", "upscaler", "quality", "fg", "controls", "skip_intro"];
@@ -974,7 +974,7 @@ fn settings_json(ctx: &Ctx) -> String {
 /// The client's settings the in-game menu (F2) has too, with the client's defaults (chat, the player list, name
 /// tags and blips are not here: the server's resources decide them). The launcher writes them
 /// to larp\mods\vimp.ini, and a running game picks the change up within a second.
-const GAME_SETTINGS: [(&str, &str); 16] = [
+const GAME_SETTINGS: [(&str, &str); 15] = [
     ("debug", "0"),
     ("tag_range", "150"),
     ("ui_scale", "1"),
@@ -992,8 +992,6 @@ const GAME_SETTINGS: [(&str, &str); 16] = [
     ("trace_csv", ""),
     // Advanced: name tags drawn by the game's own interface (client/gfx.h), a test; off unless asked for.
     ("native_tags", "0"),
-    // Advanced: the props of servers' map files (client/mapper.h); on unless the player turns them off.
-    ("maps", "1"),
 ];
 
 /// The client's vimp.ini: in the mods folder of the game layer the launcher plays with.
@@ -1009,8 +1007,8 @@ fn check_game_setting(key: &str, value: &str) -> Result<String, String> {
         _ => Err(format!("{key}: {v} is not a number from {lo} to {hi}")),
     };
     match key {
-        "debug" | "voice" | "native_tags" | "maps" if v == "0" || v == "1" => Ok(v.to_string()),
-        "debug" | "voice" | "native_tags" | "maps" => Err(format!("{key}: {v} is not 0 or 1")),
+        "debug" | "voice" | "native_tags" if v == "0" || v == "1" => Ok(v.to_string()),
+        "debug" | "voice" | "native_tags" => Err(format!("{key}: {v} is not 0 or 1")),
         "voice_mode" if v == "ptt" || v == "open" => Ok(v.to_string()),
         "voice_mode" => Err(format!("voice_mode: {v} is not ptt or open")),
         "trace" | "trace_csv" if v.is_empty() || v == "0" || v == "1" => Ok(v.to_string()),
@@ -1064,9 +1062,6 @@ fn check_setting(key: &str, value: &str) -> Result<Option<String>, String> {
         // Freeroam from VI:MP's base save instead of a new game (main.rs play): off is the default: no key.
         "base_save" if v == "off" => Ok(None),
         "base_save" => one_of(&["on"]),
-        // A server's streamed files (its resources' stream/ folders, main.rs play): on is the default: no key.
-        "stream" if v == "on" => Ok(None),
-        "stream" => one_of(&["off"]),
         // auto is the default: no key.
         "auto_update" if v == "auto" => Ok(None),
         "auto_update" => one_of(&["notify", "off"]),

@@ -26,7 +26,6 @@ struct UiSettings {
     float tagRange = 150.0f;     // tag_range: no tag past this many metres
     float scale = 1.0f;          // ui_scale: everything bigger or smaller
     bool nativeTags = false;     // native_tags=1: the name tags are drawn by the game's own interface (gfx.h)
-    bool maps = true;            // maps=0: no props from servers' map files (mapper.h)
 } s;
 
 void load() {
@@ -34,7 +33,6 @@ void load() {
     s.scale = static_cast<float>(std::atof(iniString("ui_scale", "1").c_str()));
     if (s.scale < 0.5f || s.scale > 3.0f) s.scale = 1.0f;
     s.nativeTags = iniString("native_tags", "0") == "1";
-    s.maps = iniString("maps", "1") != "0";
     std::string k = iniString("players_key", "F3");
     int fnum = (k.size() > 1 && (k[0] == 'F' || k[0] == 'f')) ? std::atoi(k.c_str() + 1) : 0;
     if (fnum >= 1 && fnum <= 24) s.listKey = VK_F1 + fnum - 1;

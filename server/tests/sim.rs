@@ -3621,7 +3621,7 @@ fn far_players_get_fewer_poses_and_near_ones_all() {
     assert!(off >= 190, "rates off: {off}");
 }
 
-/// vimp_stream: a game that started with the server's streamed files stays; one with another revision, or none, is
+/// Streamed files: a game that started with the server's streamed files stays; one with another revision, or none, is
 /// put out with a message to join from the launcher; one that never says (an older client) stays.
 #[test]
 fn streamed_files_are_checked_on_hello_stream() {
@@ -3630,7 +3630,7 @@ fn streamed_files_are_checked_on_hello_stream() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("plaza/stream")).unwrap();
     std::fs::write(dir.join("plaza/stream/plaza_bench.zdr"), b"RSC8bench").unwrap();
-    let cfg = Config { stream: true, ..Config::default() };
+    let cfg = Config::default();
     let mut w = World::with(cfg, Conditions::PERFECT, 53);
     w.core.set_client_resources(vec![vimp_server::ClientResource {
         name: "plaza".into(),
@@ -3653,9 +3653,10 @@ fn streamed_files_are_checked_on_hello_stream() {
     assert!(w.cl[none].refused.as_deref().is_some_and(|r| r.contains("launcher")), "{:?}", w.cl[none].refused);
     assert_eq!(w.core.player_names().len(), 2);
 
-    // Off (the default): nothing is listed and nobody is checked.
+    // A server whose resources stream nothing lists nothing and checks nobody.
+    std::fs::create_dir_all(dir.join("plain")).unwrap();
     let mut off = World::new(Conditions::PERFECT, 54);
-    off.core.set_client_resources(vec![vimp_server::ClientResource { name: "plaza".into(), dir: dir.join("plaza"), ..Default::default() }]);
+    off.core.set_client_resources(vec![vimp_server::ClientResource { name: "plain".into(), dir: dir.join("plain"), ..Default::default() }]);
     assert!(off.core.stream_index().revision.is_none());
     let x = off.add("Eva");
     off.cl[x].send_blob(blob::KIND_HELLO_STREAM, &[]);

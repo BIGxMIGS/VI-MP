@@ -1089,8 +1089,8 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     // the ones it does not find.
     env.insert("VIMP_CACHE_DIR".into(), rescache::dir().display().to_string());
     // The server's streamed files (its resources' stream/ folders): the game takes new models only as it starts, so
-    // they are downloaded now (streamcache.rs). The launcher's "stream" setting off: never.
-    if !dry && ctx.get("stream").as_deref() != Some("off") {
+    // they are downloaded now (streamcache.rs).
+    if !dry {
         if let Some(addr) = resolve(&server) {
             let mut shown = String::new();
             let r = streamcache::fetch(&addr, &server, password.as_deref(), &streamcache::base(), |done, total, file| {

@@ -198,7 +198,6 @@ fn config() -> (String, Config, Opts) {
                     ("vimp_object_sync", &mut c.object_sync),
                     ("vimp_npc_handover", &mut c.npc_handover),
                     ("vimp_global_blips", &mut c.global_blips),
-                    ("vimp_stream", &mut c.stream),
                     ("vimp_traffic_sync", &mut c.traffic_sync),
                     ("vimp_parked_sync", &mut c.parked_sync),
                     ("vimp_traffic_handover", &mut c.traffic_handover),

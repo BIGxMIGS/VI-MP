@@ -301,8 +301,6 @@ std::vector<Opt>& opts() {
     o.push_back(toggle("native_tags", "Interface", "Native name tags (test)",
                        "Names drawn by the game's own interface, inside its picture. Game build 1.0.2.1 only; else as before.",
                        &ui::s.nativeTags));
-    o.push_back(toggle("maps", "Interface", "Server map props",
-                       "Props placed by the map files of the server's resources, made near you.", &ui::s.maps));
     {
         Opt c{"chat_style", "Interface", "Chat look", "New: plates, wrapped lines, times and commands. Classic: as before.",
               {{"new", "New"}, {"classic", "Classic"}}, false, false};

@@ -179,8 +179,6 @@ pub struct Config {
     /// vimp_global_blips (off by default): send fresh positions of up to 255 players to clients that negotiated
     /// global map blips while the playerblips resource is running.
     pub global_blips: bool,
-    /// vimp_stream (off by default): the `stream/` folders of started resources go to the players (stream.rs).
-    pub stream: bool,
     /// vimp_stream_max_file_mb / vimp_stream_max_total_mb.
     pub stream_limits: stream::Limits,
     /// server.cfg's world convars (`world::CONVARS`: vimp_time, vimp_weather, ...), in order, applied at the start.
@@ -270,7 +268,6 @@ impl Default for Config {
             vehicle_keep_ms: DEFAULT_VEHICLE_KEEP_MS,
             world: true,
             global_blips: false,
-            stream: false,
             stream_limits: stream::Limits::default(),
             world_settings: Vec::new(),
             net_batch: false,
@@ -659,7 +656,7 @@ pub struct Core {
     /// The client side of the started resources, in start order: their files, then they start.
     client_resources: Vec<ClientResource>,
     files: Arc<FileIndex>,
-    /// The streamed files of the started resources (vimp_stream), for HTTP and HELLO_STREAM.
+    /// The streamed files of the started resources (stream.rs), for HTTP and HELLO_STREAM.
     stream: Arc<stream::StreamIndex>,
     stream_hashes: stream::HashCache,
     /// The key the client files are sealed with for the cache and HTTP (`set_file_key`); None: they go plain.
@@ -1153,15 +1150,9 @@ impl Core {
         self.cfg.password.clone().filter(|p| !p.is_empty())
     }
 
-    /// The streamed files again (vimp_stream), after the started resources changed. Players already in keep what
+    /// The streamed files again (the `stream/` folders of the started resources), after the started resources changed. Players already in keep what
     /// they loaded: a changed list reaches them when they join again.
     fn reindex_stream(&mut self) {
-        if !self.cfg.stream {
-            if self.stream.revision.is_some() {
-                self.stream = Arc::new(stream::StreamIndex::default());
-            }
-            return;
-        }
         let res: Vec<(String, std::path::PathBuf)> = self
             .client_resources
             .iter()

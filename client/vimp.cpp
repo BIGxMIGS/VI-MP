@@ -6141,15 +6141,15 @@ void mapWorker() {
             if (me.valid()) {
                 Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
                 const float pos[3] = {at.x, at.y, at.z};
-                g_maps.tick(game, pos, ui::s.maps);
+                g_maps.tick(game, pos);
             }
             const uint64_t now = nowMs();
             const auto& c = g_maps.count;
             if (now - said >= 60000 && (c.made != last.made || c.removed != last.removed || c.failed != last.failed)) {
                 said = now;
                 last = c;
-                logf("maps: %zu maps, %zu props, %zu made now%s; %llu made, %llu removed, %llu refused, %llu displaced",
-                     g_maps.maps(), g_maps.items(), g_maps.live(), ui::s.maps ? "" : " (maps=0: off)", (unsigned long long)c.made,
+                logf("maps: %zu maps, %zu props, %zu made now; %llu made, %llu removed, %llu refused, %llu displaced",
+                     g_maps.maps(), g_maps.items(), g_maps.live(), (unsigned long long)c.made,
                      (unsigned long long)c.removed, (unsigned long long)c.failed, (unsigned long long)c.displaced);
             }
         }
