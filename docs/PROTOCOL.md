@@ -33,6 +33,12 @@ A v1 client (HELLO with version 1) is answered REFUSE "protocol 1, server speaks
   and per client). The receiver hands items over once each and in order, and answers ACK. The sender
   sends again until an ACK covers the item: after twice the round trip the ACKs measure plus 30 ms, 60 to 200 ms (200
   before the first measure; it was always 200 ms before 0.2.7-beta.5).
+  The number is given when an item first goes out, not when it is queued; the wire format is the same. Two things
+  follow for the sender, neither needs the receiver's help: a NODE still waiting to go out is replaced by a newer
+  version of the same (entity, node) (newest wins; one already on the wire is never rewritten, only resent as the
+  newest version waiting), and the pieces of a big blob (a resource's files, a long event, 2 kB and up) go at
+  `vimp_bulk_kbps`, so entities, nodes and events queued meanwhile are numbered ahead of the rest of it. Blobs keep
+  their order and their pieces stay together, as the receiver's assembler requires (it starts over on a change of kind).
 
 ## Messages
 
@@ -85,6 +91,7 @@ Nodes:
 | 21 | LOADOUT | u8 format (1), u8 n (0 to 48), u16 0, then n × u32 item hash (sorted, no repeats) | a player, about itself, when the weapons it carries change (`loadout_sync`; below) |
 | 22 | GADGET | u32 the item in hand, u8 flags (bit 0 flashlight lit), u32 item interaction state (0: none) | a player, about itself, when what it does with a gadget changes (`gadget_sync`; below) |
 | 23 | POINT | u8 1 pointing / 0 not; while pointing f32 x, y, z (where) | a player, about itself, at a start and a stop, and while pointing at most 5 times a second when the spot moves 0.5 m (`point_sync`; below) |
+| 24 | LOOK | u8 1 looking / 0 not; while looking f32 x, y, z (a spot 60 m along its camera) | a player, about itself, on foot and not aiming, while the spot is within 100 degrees of where it faces: at a start and a stop, and at most 5 times a second when the spot moves 2.5 m, and every 3 s (`look_sync`; the copy's head turns to it with `SET_IK_TARGET`, client/look.h). An older client ignores it |
 
 Event data: JUMP none; ENTER_VEHICLE u16 vehicle net, i8 seat; LEAVE_VEHICLE u16 vehicle net;
 SHOOT f32 x, y, z (where the shot went: the copy fires a bullet of 0 damage there, `shot_sync`, and keeps its weapon up at it for a moment, `aim_sync`; damage goes as HIT and HURT, see PvP); MELEE u8 phase (1 fights or changes
@@ -187,7 +194,7 @@ blob, takes part; an older client or server ignores the blob and everything stay
   handed none.
 - Each hand-over raises the vehicle's epoch and is told with blob OWNER (11): u16 vehicle, u16 owner (0:
   the server), u16 epoch, u8 reason (1 new driver, 2 nearest after the driver got out, 3 owner left,
-  4 the last owner sent no pose, 5 its owner left it parked; 0 the state as it is, when the vehicle comes into range). A client that
+  4 the last owner sent no pose, 5 its owner left it parked, 6 a player stayed near it while its owner was far (owner proximity; a client that does not know a reason only logs it); 0 the state as it is, when the vehicle comes into range). A client that
   takes part puts the epoch after the pose of its vehicle MOVEs (u16; an older server does not read it),
   then the vehicle's spin (6 bytes, above; a server that does not know it does not read past the epoch),
   and the server drops a MOVE with another epoch. A new owner that sends no pose of it within 2 s loses
@@ -202,6 +209,8 @@ blob, takes part; an older client or server ignores the blob and everything stay
   player pulled out naming that seat does not take it back.
   A seat asked for is held 10 s for the player's VEHICLE node to say they sit there; the VEHICLE node
   also fills and frees seats. Asking for the wheel of a vehicle with no driver hands it over.
+  A VEHICLE node that names a seat the player was not given by a request is believed only within 12 m of the vehicle's
+  last pose; the wheel is never handed over from farther than that.
 - Joining again (a new session, a new id): the game's client asks for each of its vehicles back under its
   old entity (the wheel, when the server keeps it; it is the same car: same model, within 25 m) and claims
   one anew only if that entity does not come back within 4 s (an older server) or is refused. If someone
@@ -440,14 +449,14 @@ choice of key was made before HELLO.
 
 ## Rules
 
-- Distance rates (after 0.3.3-beta.3, `vimp_distance_rates`, on by default): with `vimp_relay instant` the server passes a
+- Distance rates (after 0.3.3-beta.3; always on, vehicles too): with `vimp_relay instant` the server passes a
   player every pose of what is within 50 m of it, and of what is farther one every 50 ms of the poses' own times to
   150 m, every 100 ms to 300 m and every 200 ms past it (`entities::rate_interval_ms`, `rate_due`: on average, so 30
   a second thinned to 20 sends two of three), and every pose of what it aims at (its WEAPON node aims within 12 m of
-  the entity). A pose held back goes at no tick either. Vehicles are left out unless `vimp_distance_rates_vehicles`.
-  Nothing changes on the wire: a receiver measures each sender's interval itself (`adaptive_delay`). A game
-  (after 0.3.3-beta.3, `pose_near=1`) sends its pose `vimp_pose_hz_near` (30) times a second while another player's copy is
-  within `vimp_pose_near_m` (50) and it is on foot; an older server passes all of them on.
+  the entity). A pose held back goes at no tick either.
+  Nothing changes on the wire: a receiver measures each sender's interval itself (`adaptive_delay`). A game sends its
+  pose 30 times a second, near or far, on foot or driving (fixed since 0.3.3; 0.3.3-beta.3 to beta.11 sent 30 near
+  another player on foot and `vimp_pose_hz` otherwise).
 - Corrections (after 0.3.3-beta.6, client/blend.h): a person's copy is carried past its newest pose for at most
   `vimp_ped_run_on_ms` (150; 250 before, as a car still is), and a step of the point it follows that its own motion
   does not explain (a late pose, the end of a pause) is eased out over `vimp_error_blend_ms` (200; 0: followed at
@@ -504,15 +513,23 @@ All extensions below are negotiated via capability blobs or added as new node/ev
 |---|---|---|---|
 | 22 | `REL_BATCH` | `u32 ack_upto`, `u32 ack_mask`, `u8 count`, `count × (u32 seq, item)` | `NET_BATCH` (bit 0) |
 | 23 | `TOKEN_WRAP` | `u32 session_token`, then inner message type byte + body | `NET_TOKEN` (bit 3) |
-| 24 | `SNAPSHOT_QUANT` | `u32 seq`, `u8 count`, `u8 flags` (bit 0: `u32 ack_upto, u32 ack_mask`; bit 1: `u32 base_seq`), then `count × (u16 net, u32 t, u8 mask, quantized/delta fields)` | `NET_QUANT` (bit 1) / `NET_DELTA` (bit 2) |
+| 24 | `SNAPSHOT_QUANT` | `u32 seq`, `u8 count`, `u8 flags` (bit 0: `u32 ack_upto, u32 ack_mask`; bit 1: `u32 base_seq`, delta snapshots only), then `count × (u16 net, u32 t, u8 mask, quantized fields)` | `NET_QUANT` (bit 1) |
 
-Optional `SNAPSHOT` tail `SNAP_ACK` (`u8 2`, `u32 upto`, `u32 mask`) rides after `SNAP_SPIN` (if any) when `NET_BATCH` is negotiated. `ACK` may carry an optional trailing `u32 snap_seq` when `NET_DELTA` is negotiated.
+**Range of `SNAPSHOT_QUANT` positions.** An absolute position is three `i24` in millimetres, so a coordinate is exact
+within +-8,388.607 m and clamped to it beyond (the entity is drawn at the edge). `testdata/rec-larp1.csv`, the one real recording we have, runs from x -2,182 to -2,154 m and
+y -5,722 to -5,648 m: 68 % of the range on its largest axis. No map extent is known that comes near +-8.4 km, so the
+format stays; if the map turns out to be larger, a capability bit would switch to 2 mm steps (+-16.7 km), which a
+client would announce in `HELLO_NET`, with `SNAPSHOT` (full `f32` poses) as the fallback for any entity out of range.
+
+Optional `SNAPSHOT` tail `SNAP_ACK` (`u8 2`, `u32 upto`, `u32 mask`) rides after `SNAP_SPIN` (if any) when `NET_BATCH` is negotiated. 
+
+**Delta snapshots were removed.** `NET_DELTA` (bit 2 of `HELLO_NET`, N4) used to let the server send `SNAPSHOT_QUANT` entries as deltas against a baseline the client confirmed with a trailing `u32 snap_seq` on `ACK`. It measured worse (upload 19 -> 38 kbps, server CPU +65 %, a small download gain), so the server never sets `NET_DELTA` and never sends the `base_seq` form. A client that still asks for `NET_DELTA` or appends `snap_seq` to its `ACK` is served normally: the server ignores both. The bit stays reserved and the client's decoder for the `base_seq` form stays, so old and new sides keep working.
 
 ### New Blobs (41–48)
 
 | Kind | Name | Body | Direction |
 |---|---|---|---|
-| 41 | `HELLO_NET` | `u8 flags` (`NET_BATCH`, `NET_QUANT`, `NET_DELTA`, `NET_TOKEN`), optional `u32 token` (server -> client) | both ways |
+| 41 | `HELLO_NET` | `u8 flags` (`NET_BATCH`, `NET_QUANT`, `NET_DELTA` (reserved: never answered), `NET_TOKEN`), optional `u32 token` (server -> client) | both ways |
 | 42 | `HELLO_OBJECTS` | empty | both ways (`vimp_object_sync`, S4) |
 | 43 | `OBJ_STATE` | `u32 model`, `f32 x, y, z`, `u8 state` (`OBJ_BROKEN`, `OBJ_LOOTED`, `OBJ_FRAG`), `u8 frag_idx`, `u16 flags` | both ways (S4) |
 | 44 | `NPC_RELEASE` | `u16 net` | client -> server (`vimp_npc_handover`, S10) |
@@ -540,6 +557,9 @@ Optional `SNAPSHOT` tail `SNAP_ACK` (`u8 2`, `u32 upto`, `u32 mask`) rides after
 
 - `VEHSTATE` (`flags2` trailing byte) adds bits 1 `kHorn`, 2 `kEngineOn`, 3 `kSirenAudio`, 4 `kDoorsLocked`, 5 `kRadioKnown` (followed by `u32 radioStation`).
 - `MOTION` adds state 12 (`MOTION_PARACHUTE`, S31), bit 2 (`MB_INJURED`, S29) and, after 0.3.3-beta.6, bit 3 (`MB_CHUTE_OPEN`): with state 12, the chute is open; without it, free fall. A receiver that does not know the bit reads state 12 alone.
+- `MOTION` adds, after 0.3.3-beta.10, bit 4 (`MB_LADDER`): the player is on a ladder (`_IS_PED_CLIMBING_LADDER`). A
+  receiver that knows it (`ladder_sync=1`, the default) puts the copy on the ladder with `TASK_CLIMB_LADDER`; one that does
+  not plays the motion alone.
 - `EVENT_RELOAD` (8): `u64 weapon_hash` (S22).
 - `EVENT_PROJECTILE` (9): `u32 weapon_hash`, `f32 x, y, z`, `f32 vx, vy, vz` (S30).
 - `EVENT_TELEPORT` (10, after 0.3.3-beta.6): `f32 x, y, z`. A player's game (`teleport_mark=1`, the default) sends it

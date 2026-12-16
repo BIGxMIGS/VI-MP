@@ -1020,7 +1020,7 @@ fn settings_json(ctx: &Ctx) -> String {
 /// The client's settings the in-game menu (F2) has too, with the client's defaults (chat, the player list, name
 /// tags and blips are not here: the server's resources decide them). The launcher writes them
 /// to larp\mods\vimp.ini, and a running game picks the change up within a second.
-const GAME_SETTINGS: [(&str, &str); 15] = [
+const GAME_SETTINGS: [(&str, &str); 20] = [
     ("debug", "0"),
     ("tag_range", "150"),
     ("ui_scale", "1"),
@@ -1038,6 +1038,13 @@ const GAME_SETTINGS: [(&str, &str); 15] = [
     ("trace_csv", ""),
     // Advanced: name tags drawn by the game's own interface (client/gfx.h), a test; off unless asked for.
     ("native_tags", "0"),
+    // Advanced: the most car copies of other players made at once (client/vimp.cpp).
+    ("car_copies_max", "96"),
+    // Advanced: tuning of how the copies of other players are ordered and told apart (client/vimp.cpp).
+    ("stand_heading_deg", "6"),
+    ("jump_turn_pause_ms", "300"),
+    ("order_budget", "16"),
+    ("jump_vz_air", "1.2"),
 ];
 
 /// The client's vimp.ini: in the mods folder of the game layer the launcher plays with.
@@ -1064,6 +1071,8 @@ fn check_game_setting(key: &str, value: &str) -> Result<String, String> {
         "trace_level" => Err(format!("trace_level: {v} is not error, warn, info or debug")),
         "trace_snapshot_hz" if v.is_empty() || matches!(v.parse::<u32>(), Ok(0..=20)) => Ok(v.to_string()),
         "trace_snapshot_hz" => Err(format!("trace_snapshot_hz: {v} is not a number from 0 to 20")),
+        "car_copies_max" if matches!(v.parse::<u32>(), Ok(1..=500)) => Ok(v.to_string()),
+        "car_copies_max" => Err(format!("car_copies_max: {v} is not a number from 1 to 500")),
         "tag_range" => range(10.0, 2000.0),
         "ui_scale" => range(0.5, 3.0),
         "voice_volume" => range(0.0, 2.0),
@@ -1071,6 +1080,10 @@ fn check_game_setting(key: &str, value: &str) -> Result<String, String> {
         // Windows' endpoint ids ("{0.0.1.00000000}.{guid}"); "" is the default device.
         "voice_input_device" | "voice_output_device" if v.len() <= 300 && !v.chars().any(|c| c.is_control() || c == '[' || c == ']') => Ok(v.to_string()),
         "voice_input_device" | "voice_output_device" => Err(format!("{key}: not a device id")),
+        "stand_heading_deg" => range(0.0, 45.0),
+        "jump_turn_pause_ms" => range(0.0, 2000.0),
+        "order_budget" => range(0.0, 256.0),
+        "jump_vz_air" => range(0.5, 10.0),
         _ => Err(format!("unknown setting {key}")),
     }
 }
@@ -3543,10 +3556,23 @@ mod tests {
         assert!(check_game_setting("trace_legacy_log", "").is_err());
         assert_eq!(check_game_setting("native_tags", "1").unwrap(), "1");
         assert!(check_game_setting("native_tags", "yes").is_err());
+        assert_eq!(check_game_setting("car_copies_max", "96"), Ok("96".into()));
+        assert!(check_game_setting("car_copies_max", "501").is_err());
+        assert!(check_game_setting("car_copies_max", "0").is_err());
+        assert!(check_game_setting("car_copies_max", "-1").is_err());
         assert_eq!(check_game_setting("trace_level", "debug"), Ok("debug".into()));
         assert!(check_game_setting("trace_level", "all").is_err());
         assert_eq!(check_game_setting("trace_snapshot_hz", "5"), Ok("5".into()));
         assert!(check_game_setting("trace_snapshot_hz", "50").is_err());
+        assert!(check_game_setting("stand_heading_deg", "6").is_ok());
+        assert!(check_game_setting("stand_heading_deg", "9999").is_err());
+        assert!(check_game_setting("jump_turn_pause_ms", "300").is_ok());
+        assert!(check_game_setting("jump_turn_pause_ms", "9999").is_err());
+        assert!(check_game_setting("order_budget", "16").is_ok());
+        assert!(check_game_setting("order_budget", "999").is_err());
+        assert!(check_game_setting("jump_vz_air", "1.2").is_ok());
+        assert!(check_game_setting("jump_vz_air", "50").is_err());
+        assert!(check_game_setting("jump_vz_air", "0.1").is_err());
         assert!(GAME_SETTINGS.iter().all(|(k, d)| check_game_setting(k, d).is_ok()));
     }
 

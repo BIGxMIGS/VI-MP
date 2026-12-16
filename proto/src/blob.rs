@@ -414,6 +414,8 @@ pub const OWNER_LEFT: u8 = 3;
 pub const OWNER_SILENT: u8 = 4;
 /// Its owner left it behind (KIND_PARK) and no one near could take it: the server keeps it where it stands.
 pub const OWNER_PARKED: u8 = 5;
+/// A player stayed near it while its owner was far (or the server held it), owner proximity.
+pub const OWNER_AREA: u8 = 6;
 
 /// KIND_SEAT results: the seat's state (to everyone who sees the vehicle), or a refusal (to the asker).
 pub const SEAT_OK: u8 = 0;

@@ -9,10 +9,9 @@ use vimp_proto::{ENTITY_PED, ENTITY_PLAYER, ENTITY_VEHICLE};
 
 pub const DEFAULT_BUCKET: i32 = 0;
 
-/// N5 / N10: Per-client priority accumulator scheduler for entity poses under a byte budget.
+/// N5: Per-client priority accumulator scheduler for entity poses under a byte budget.
 /// Near / fast / player entities accumulate priority every tick and get 20–60 Hz; far / stationary / parked
-/// entities accumulate slower (~3–5 Hz). When N10 congestion control sees elevated loss or RTT, far entities
-/// (> 50 m) are throttled further to protect near entities and reliable traffic.
+/// entities accumulate slower (~3–5 Hz).
 #[derive(Debug, Default)]
 pub struct PriorityScheduler {
     acc: HashMap<u16, f32>,
@@ -20,18 +19,16 @@ pub struct PriorityScheduler {
 
 impl PriorityScheduler {
     /// Selects which entities from `candidates` (`(net, kind, dist_sq, speed, parked)`) should be sent this tick,
-    /// respecting `budget_bytes` (0 = unlimited) and `congestion` (0.0 = healthy .. 1.0 = severe loss/RTT).
+    /// respecting `budget_bytes` (0 = unlimited).
     pub fn pick(
         &mut self,
         candidates: &[(u16, u8, f32, f32, bool)],
         entry_bytes: usize,
         budget_bytes: usize,
-        congestion: f32,
     ) -> Vec<u16> {
-        let cong = congestion.clamp(0.0, 1.0);
         let mut scored: Vec<(f32, u16)> = Vec::with_capacity(candidates.len());
         for &(net, kind, dist_sq, speed, parked) in candidates {
-            let base = if parked {
+            let base: f32 = if parked {
                 0.20
             } else {
                 match kind {
@@ -57,9 +54,7 @@ impl PriorityScheduler {
             } else {
                 0.5
             };
-            // N10: under congestion, throttle far entities (> 50 m) first.
-            let cong_f = if cong > 0.0 && dist_sq > 50.0 * 50.0 { 1.0 - 0.65 * cong } else { 1.0 };
-            let delta = (base * dist_f * speed_f * cong_f).max(0.05);
+            let delta: f32 = (base * dist_f * speed_f).max(0.05);
             let e = self.acc.entry(net).or_insert(1.0);
             *e = (*e + delta).min(10.0);
             if *e >= 1.0 {
@@ -102,7 +97,7 @@ pub struct EntityView {
     pub pos: Option<[f32; 3]>,
 }
 
-/// Distance rates (`vimp_distance_rates`, on by default): the least time between two poses of one entity that go
+/// Distance rates (always on, vehicles too): the least time between two poses of one entity that go
 /// on to a player this far (squared metres) from it, in ms of the shared clock the poses carry. 0: every pose.
 /// Within 50 m a player gets everything its sender sends (30 a second from a game with someone that near, after 0.3.3-beta.3);
 /// to 150 m 20 a second, to 300 m 10, past it (up to the 350 m where it stops seeing the entity) 5.
@@ -128,27 +123,6 @@ pub fn rate_due(next: Option<u32>, t: u32, every: u32) -> (bool, u32) {
     }
     let (a, b) = (next.wrapping_add(every), t.wrapping_add(every / 2));
     (true, if (b.wrapping_sub(a) as i32) > 0 { b } else { a })
-}
-
-/// Whether a snapshot tick should carry this entity's poses (LOD by distance).
-///
-/// Near entities update every tick; far ones skip some ticks to match FiveM-style sync delay bands.
-pub fn pose_lod_skip(tick: u64, net: u16, dist_sq: f32) -> bool {
-    let interval = if dist_sq <= 35.0 * 35.0 {
-        1
-    } else if dist_sq <= 125.0 * 125.0 {
-        1
-    } else if dist_sq <= 250.0 * 250.0 {
-        2
-    } else if dist_sq <= 500.0 * 500.0 {
-        4
-    } else {
-        8
-    };
-    if interval <= 1 {
-        return false;
-    }
-    (tick.wrapping_add(net as u64)) % interval as u64 != 0
 }
 
 pub fn entity_type_label(kind: u8) -> &'static str {
@@ -190,24 +164,6 @@ impl ScriptEntities {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn lod_near_is_every_tick() {
-        assert!(!pose_lod_skip(0, 1, 10.0 * 10.0));
-        assert!(!pose_lod_skip(99, 5, 20.0 * 20.0));
-    }
-
-    #[test]
-    fn lod_far_skips_some_ticks() {
-        let d = 600.0 * 600.0;
-        let mut skipped = 0;
-        for t in 0..32 {
-            if pose_lod_skip(t, 3, d) {
-                skipped += 1;
-            }
-        }
-        assert!(skipped >= 20, "far LOD should skip most ticks, got {skipped}/32");
-    }
 
     #[test]
     fn rate_bands() {

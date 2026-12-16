@@ -131,6 +131,22 @@ int main() {
         a.drop();
         check(!a.out && !a.step(false, 501), "own aim: off at once with no weapon");
     }
+    // GotTwoApples' classes and re-order rules.
+    {
+        check(moveClass(0.2f) == 0 && moveClass(0.35f) == 1 && moveClass(2.39f) == 1 && moveClass(2.4f) == 2, "aim run: still < 0.35, walk < 2.4, run");
+        check(classBlend(0) == 0.0f && classBlend(1) == 1.0f && classBlend(2) == 2.0f, "aim run: order blend ratio 0, 1 or 2");
+        check(heldBlend(-1) == 0.0f && heldBlend(3.0f) == 2.0f && heldBlend(1.4f) == 1.4f, "aim run: held blend ratio clamped 0..2");
+        check(!runOrderDue(1, 1, 0.0f, true, 99), "aim run: never within 6 frames, whatever changed");
+        check(!runOrderDue(1, 1, 0.99f, false, 1000), "aim run: a small turn does not renew it");
+        check(runOrderDue(2, 1, 1.0f, false, 100), "aim run: a class change renews it");
+        check(runOrderDue(1, 1, 0.90f, false, 100) && !runOrderDue(1, 1, 0.92f, false, 100), "aim run: ~25 degrees of the way renew it");
+        check(runOrderDue(1, 1, 1.0f, true, 100) && runOrderDue(1, 1, 1.0f, false, 2501), "aim run: its end near, or 2.5 s, renew it");
+        // aim turn: 10 degrees is not enough for a walking aim (20) but is for a standing one (3), and the min gap differs.
+        float from[3] = {0, 0, 0}, was[3] = {10, 0, 0}, at[3] = {10, 1.76f, 0};  // ~10 degrees
+        check(retaskDue(was, at, from, 400) && !retaskDue(was, at, from, 400, kRunAimTurn, kRunMinMs), "aim run: a 10 degree turn of the aim waits");
+        float at2[3] = {10, 3.8f, 0};  // ~21 degrees
+        check(retaskDue(was, at2, from, 120, kRunAimTurn, kRunMinMs) && !retaskDue(was, at2, from, 80, kRunAimTurn, kRunMinMs), "aim run: 20 degrees after 100 ms");
+    }
     printf(fails ? "\n%d FAILED\n" : "\nall passed\n", fails);
     return fails ? 1 : 0;
 }

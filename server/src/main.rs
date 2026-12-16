@@ -32,7 +32,7 @@ fn usage() -> ! {
         "vimp-server [--bind 127.0.0.1:{DEFAULT_PORT}] [--max 32] [--range 300] [--hz 20] [--name VI:MP] [--spawn x,y,z[,heading]]
                      [--password P] [--cfg server.cfg] [--resources dir]
          --range: metres within which players see each other ({MIN_RANGE} to {MAX_RANGE}; cfg: vimp_range).
-         --hz: snapshots a second ({MIN_TICK_HZ} to {MAX_TICK_HZ}; cfg: vimp_tick_hz). Clients send 20 poses a second, or setr vimp_pose_hz (10 to 128).
+         --hz: snapshots a second ({MIN_TICK_HZ} to {MAX_TICK_HZ}; cfg: vimp_tick_hz). Clients send 30 poses a second (fixed since 0.3.3; older clients follow setr vimp_pose_hz).
          --bind 0.0.0.0:{DEFAULT_PORT} accepts players from other PCs (open the UDP port in the firewall).
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
@@ -185,16 +185,6 @@ fn config() -> (String, Config, Opts) {
                     }
                 }
                 for (key, slot) in [
-                    ("vimp_net_batch", &mut c.net_batch),
-                    ("vimp_net_rto", &mut c.net_rto),
-                    ("vimp_net_fast_retransmit", &mut c.net_fast_retransmit),
-                    ("vimp_net_quant", &mut c.net_quant),
-                    ("vimp_net_delta", &mut c.net_delta),
-                    ("vimp_distance_rates", &mut c.distance_rates),
-                    ("vimp_distance_rates_vehicles", &mut c.distance_rates_vehicles),
-                    ("vimp_priority_sync", &mut c.priority_sync),
-                    ("vimp_congestion_control", &mut c.congestion_control),
-                    ("vimp_session_token", &mut c.session_token),
                     ("vimp_object_sync", &mut c.object_sync),
                     ("vimp_npc_handover", &mut c.npc_handover),
                     ("vimp_global_blips", &mut c.global_blips),
@@ -209,6 +199,33 @@ fn config() -> (String, Config, Opts) {
                             "off" | "0" | "false" | "no" => *slot = false,
                             _ => log(&format!("server.cfg: {key} {d} is not on or off: keeping {}", if *slot { "on" } else { "off" })),
                         }
+                    }
+                }
+                for (key, slot) in [
+                    ("vimp_flood_move", &mut c.flood.move_rate),
+                    ("vimp_flood_move_entity", &mut c.flood.move_entity_rate),
+                    ("vimp_flood_node", &mut c.flood.node_rate),
+                    ("vimp_flood_node_key", &mut c.flood.node_key_rate),
+                    ("vimp_unauth_reply_bps", &mut c.flood.unauth_ip_bps),
+                    ("vimp_unauth_reply_total_bps", &mut c.flood.unauth_total_bps),
+                ] {
+                    if let Some(v) = cfg.var(key).filter(|s| !s.trim().is_empty()) {
+                        match v.trim().parse::<f64>() {
+                            Ok(n) if n.is_finite() && n >= 0.0 => *slot = n,
+                            _ => log(&format!("server.cfg: {key} {v} is not a number (0: no limit): keeping {slot}")),
+                        }
+                    }
+                }
+                if let Some(v) = cfg.var("vimp_bulk_kbps").filter(|s| !s.trim().is_empty()) {
+                    match v.trim().parse::<u32>() {
+                        Ok(n) if n <= 1_000_000 => c.bulk_kbps = n,
+                        _ => log(&format!("server.cfg: vimp_bulk_kbps {v} is not a number of kbit/s (0: no pacing): keeping {}", c.bulk_kbps)),
+                    }
+                }
+                if let Some(v) = cfg.var("vimp_bulk_window").filter(|s| !s.trim().is_empty()) {
+                    match v.trim().parse::<usize>() {
+                        Ok(n) if (8..=65_536).contains(&n) => c.bulk_window = n,
+                        _ => log(&format!("server.cfg: vimp_bulk_window {v} is not 8 to 65536 pieces: keeping {}", c.bulk_window)),
                     }
                 }
                 if let Some(v) = cfg.var("vimp_net_budget_kbps").filter(|s| !s.trim().is_empty()) {
@@ -491,7 +508,7 @@ fn handle_out_with_dropped(s: &mut Scripts, core: &mut Core, dropped: &HashSet<u
                 Out::Print(t) => log(&t),
                 Out::ClientEvent { target, name, args } => core.trigger_client(target, &name, &args),
                 Out::LatentClientEvent { target, name, args, rate } => core.trigger_client_latent(target, &name, &args, rate),
-                Out::State { bag, key, value } => core.send_blob(-1, blob::KIND_STATE, &blob::state(&bag, &key, &value)),
+                Out::State { bag, key, value } => core.send_state(&bag, &key, &value),
                 Out::Convar { name, value } => core.send_blob(-1, blob::KIND_CONVAR, &blob::convar(&name, &value)),
                 Out::Connect { id, verdict } => core.connecting(id, verdict),
                 Out::Chat { target, line } => match u16::try_from(target) {
@@ -645,6 +662,10 @@ fn handle_in_batch(scripts: Option<&mut Scripts>, core: &mut Core, ins: Vec<Scri
                     core.send_blob(t, blob::KIND_CONVAR, &blob::convar(&n, &v));
                 }
                 for (bag, key, value) in rt.replicated_state() {
+                    // An entity's bag comes when the entity comes into range (EntitySeen).
+                    if bag.starts_with("entity:") {
+                        continue;
+                    }
                     core.send_blob(t, blob::KIND_STATE, &blob::state(&bag, &key, &value));
                 }
                 core.send_resources(id);
@@ -680,6 +701,12 @@ fn handle_in_batch(scripts: Option<&mut Scripts>, core: &mut Core, ins: Vec<Scri
             ScriptIn::PlayerWeapon { id, weapon } => rt.player_weapon(id, weapon),
             ScriptIn::Model { net, owner, kind, model, was } => rt.entity_model(net, owner, kind, model, was),
             ScriptIn::EntityCreated { net, owner, kind } => rt.entity_created(net, owner, kind),
+            ScriptIn::EntityRemoved { net } => rt.entity_removed(net),
+            ScriptIn::EntitySeen { for_player, net } => {
+                for (key, value) in rt.replicated_bag(&format!("entity:{net}")) {
+                    core.send_blob(for_player as i32, blob::KIND_STATE, &blob::state(&format!("entity:{net}"), &key, &value));
+                }
+            }
             ScriptIn::Life { id, dead, killer, weapon } => rt.player_life(id, dead, killer, weapon),
         }
         handle_out_with_dropped(s, core, &dropped);
@@ -932,15 +959,6 @@ fn main() {
     {
         let mut enabled: Vec<&str> = Vec::new();
         for (name, on) in [
-            ("net_batch", cfg.net_batch),
-            ("net_rto", cfg.net_rto),
-            ("net_fast_retransmit", cfg.net_fast_retransmit),
-            ("net_quant", cfg.net_quant),
-            ("net_delta", cfg.net_delta),
-            ("distance_rates_vehicles", cfg.distance_rates_vehicles),
-            ("priority_sync", cfg.priority_sync),
-            ("congestion_control", cfg.congestion_control),
-            ("session_token", cfg.session_token),
             ("object_sync", cfg.object_sync),
             ("npc_handover", cfg.npc_handover),
             ("traffic_sync", cfg.traffic_sync),
