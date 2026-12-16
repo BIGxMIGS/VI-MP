@@ -60,7 +60,8 @@ $Variants = [ordered]@{
     'phone0'      = 'warp=0 flags=1 speed=1.0 timeout=10000 phone=0'
     # 12-15, the moving car: warp_above (a car faster than that is warped into, no walk), copy (the driver's copy kept at
     # the wheel: 1 its flag 26, 2 its being-pulled task cleared, 4 cleared at once and back at the wheel); 15 s held.
-    'final'       = 'hold=20000'                                       # G as it ships: guard 7, warp_above 1.0, copy 0
+    'final'       = 'hold=20000'                                       # G as it ships: guard 7, warp_above 1.0, copy 8 (12-16)
+    'copy0'       = 'hold=20000 copy=0'                                # as it shipped before 12-16: no exclusive driver
     'h15'         = 'warp=0 flags=1 speed=1.0 timeout=10000 hold=20000'
     'wa'          = 'warp=0 flags=1 speed=1.0 timeout=10000 hold=20000 warp_above=1.0'
     'wa-c1'       = 'warp=0 flags=1 speed=1.0 timeout=10000 hold=20000 warp_above=1.0 copy=1'
@@ -71,11 +72,40 @@ $Variants = [ordered]@{
     'wa-t-c4'     = 'warp=0 flags=1 speed=1.0 timeout=10000 hold=20000 warp_above=1.0 guard=7 copy=4'
     't'           = 'warp=0 flags=1 speed=1.0 timeout=10000 hold=20000 guard=7'
     'wa-c6'       = 'warp=0 flags=1 speed=1.0 timeout=10000 hold=20000 warp_above=1.0 copy=6'
+    # 12-16: the driver's copy the car's only driver (copy 8, SET_VEHICLE_EXCLUSIVE_DRIVER), with and without the guard.
+    'ex'          = 'hold=20000 copy=8'
+    'ex-g0'       = 'hold=20000 copy=8 guard=0'
 }
 $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $Paths = @($Paths | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 if ($Only) { foreach ($k in @($Variants.Keys)) { if ($Only -notcontains $k) { $Variants.Remove($k) } } }
 if ($Variants.Count -eq 0) { throw "no variant left (-Only $($Only -join ','))" }
+
+# VODKA's title screen wants the keyboard (Shift, then Enter) since AmericasM 2.0.1: keys go only to the game's window,
+# brought to the front first and checked to be in front right before each key (never to another program).
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class PaxWin {
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+"@
+function GameWin { $p = Get-Process -Id $gamePid -ErrorAction SilentlyContinue; if ($p) { $p.MainWindowHandle } else { [IntPtr]::Zero } }
+function FrontGame {
+    $h = GameWin
+    if ($h -eq [IntPtr]::Zero -or [PaxWin]::GetForegroundWindow() -eq $h) { return }
+    [PaxWin]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [PaxWin]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+    [PaxWin]::ShowWindow($h, 9) | Out-Null
+    [PaxWin]::SetForegroundWindow($h) | Out-Null
+}
+function TapGame($vk, $scan) {
+    $h = GameWin
+    if ($h -eq [IntPtr]::Zero -or [PaxWin]::GetForegroundWindow() -ne $h) { return $false }
+    [PaxWin]::keybd_event($vk, $scan, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80; [PaxWin]::keybd_event($vk, $scan, 2, [UIntPtr]::Zero)
+    return $true
+}
 
 function Say($m) {
     $l = "{0:HH:mm:ss} {1}" -f (Get-Date), $m
@@ -182,10 +212,11 @@ try {
         Start-Sleep 5
         if (-not (Alive)) { throw 'the game closed before the welcome' }
         if ($Runtime -ne 'vodka') { Add-Content -Encoding ascii $pad '+0s press A'; $presses++ }
+        else { FrontGame; Start-Sleep -Milliseconds 300; if (TapGame 0x10 0x2A) { Start-Sleep -Milliseconds 1200; if (TapGame 0x0D 0x1C) { $presses++ } } }
         $welcome = (GameLog) -match 'welcome: we are player'
     }
     if (-not $welcome) { throw "no 'welcome: we are player' in $WelcomeMinutes min" }
-    Say "welcome after $presses presses of A; 20 s for the world"
+    Say "welcome after $presses presses (A, or Shift+Enter in VODKA); 20 s for the world"
     Start-Sleep 20
     if ($Runtime -eq 'vodka') { $left = 160 - ((Get-Date) - $launchedAt).TotalSeconds; if ($left -gt 0) { Say "the input script presses A until 150 s: $([int]$left) s more"; Start-Sleep ([int]$left) } }
     # 5. Per path, the bot and the variants.
