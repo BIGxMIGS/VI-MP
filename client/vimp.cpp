@@ -4478,6 +4478,18 @@ uint64_t modelKeyOf(Entity ent) {
     return key;
 }
 
+// The joaat of the name of an entity's model: the model info's +0x68, beside the key at +0x60 (the same path as
+// modelKeyOf). 0 if the entity does not resolve or the read fails.
+uint32_t modelNameHashOf(Entity ent) {
+    uintptr_t e = resolveEntity(&ent);
+    uint64_t dyn = 0, mi = 0;
+    uint32_t idx = 0, nh = 0;
+    if (!e || !readU64(e + 0x20, dyn) || !dyn || !readU32(dyn + 0x5C, idx)) return 0;
+    mi = modelInfoOf(idx);
+    if (!mi || !readU32(mi + 0x68, nh)) return 0;
+    return nh;
+}
+
 // The model of a car we are in, to send: GET_ENTITY_MODEL, checked with IS_MODEL_A_VEHICLE; if that gives no
 // vehicle model, the key read from the entity itself.
 uint64_t vehicleModelOf(Vehicle veh) {
@@ -8326,6 +8338,13 @@ void scriptMain() {
         };
         env.askVehicle = askScriptCar;
         env.vehicleResult = scriptCarResult;
+        env.modelNameHash = [](Entity e) { return modelNameHashOf(e); };
+        env.loadedVehicleModels = []() {
+            int used = 0, valid = 0;
+            std::vector<scripts::Env::LoadedModel> v;
+            for (auto& m : poolModels(2, 8192, used, valid)) v.push_back({m.key, m.nameHash, m.count});
+            return v;
+        };
         // GiveWeaponToPed: our own ped only, with the function that arms the copies (weaponsync.h).
         env.askPlayerModel = [](uint64_t model) { return askPlayerModel(model); };
         env.playerModelState = []() { return playerModelState(); };

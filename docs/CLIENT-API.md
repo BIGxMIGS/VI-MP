@@ -102,6 +102,8 @@ See [NATIVES.md](NATIVES.md) or browse all 6,829 entries interactively at **[vim
 | `GetPlayerOutfit()` | — | `{hash, variant, category}[]` | **VI:MP extension:** last read MetaPed items worn by local ped (updated 1 Hz). |
 | `DeleteEntity(e)` / `DeleteVehicle` / `DeletePed` / `DeleteObject` | `e: entity` | — | Marks entity as mission entity and deletes it by value. |
 | `GetEntityModel(e)` | `e: entity` | `integer` (**64-bit key**) | Returns full 64-bit GTA VI model key (raw native keeps 32 bits). |
+| `GetEntityModelNameHash(e)` | `e: entity` | `integer` (joaat, 32 bits) or `nil` | The joaat of the model's **name**, which the game keeps beside the 64-bit key (e.g. `GetHashKey('dinghy')`). Lets a script match a 64-bit key with a model name list. Read-only. |
+| `GetLoadedVehicleModels()` | — | `{ { key, nameHash, count }, ... }` | Every vehicle model in the game's vehicle pool now, once each: 64-bit `key`, name joaat `nameHash`, `count` vehicles using it. Read-only. |
 | `GetGroundZFor_3dCoord(x, y, z)` / `GetGroundZFor3dCoord` | `x, y, z` (**meters**, or `vector3`; `z` default `1000.0`) | `found: bool, groundZ: number` (**meters**) | Probes ground elevation below `(x, y, z)`. |
 | `GetVehiclePedIsIn(ped [, last])` | `ped: entity`, `last?: boolean` | `entity` (`0` if none) | Current vehicle or local player's last vehicle. |
 
