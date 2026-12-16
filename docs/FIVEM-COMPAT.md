@@ -183,7 +183,8 @@ work as soon as those natives exist.
 ## 3. Exports
 
 **Exists.** `exports('name', fn)`, `exports.resource:name(...)`, `exports['resource']:name(...)`, functions as
-arguments between resources, and exports that wait (`Wait` inside).
+arguments between resources, and exports and passed functions that wait (`Wait` inside), whose results reach a
+caller in a thread (FiveM's `__cfx_async_retval`).
 
 - FiveM implements exports as events: asking for `exports.a:b` triggers `__cfx_export_a_b` with a function that
   receives the export. "Bridge" resources (the ones that pose as `es_extended` or `qb-core`) listen to that event

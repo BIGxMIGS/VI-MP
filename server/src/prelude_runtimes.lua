@@ -5,7 +5,7 @@ local KINDS = { js = true, cs = true }
 
 local function rtfunc(kind, res, id)
 	return function(...)
-		return msgpack.unpack_args(host.rt_ref(kind, res, id, source, msgpack.pack_args(...)))
+		return __vimp_settle(msgpack.unpack_args(host.rt_ref(kind, res, id, source, msgpack.pack_args(...))))
 	end
 end
 

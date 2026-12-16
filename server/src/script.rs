@@ -3078,4 +3078,116 @@ mod tests {
         assert!(p.iter().any(|s| s.contains("[r] its C# does not run: the C# host is not there")), "{p:#?}");
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn a_caller_gets_the_results_of_an_export_or_function_that_waits() {
+        let root = tmp("await");
+        let a = res(
+            &root,
+            "a",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'a.lua'\n"),
+                (
+                    "a.lua",
+                    r#"
+                    exports('later', function(x) Wait(20) return x * 2, 'done' end)
+                    exports('refused', function() Wait(20) return false, 'no money' end)
+                    exports('broken', function() Wait(20) error('broken export') end)
+                    exports('run', function(cb) CreateThread(function() print('callback gave ' .. tostring(cb(1))) end) end)
+                    exports('mark', function() return (__vimp_reffunc(print):match(':(%d+)$')) end)
+                    exports('gone', function(id) return not pcall(__vimp_callref, id, msgpack.pack_args()) end)
+                    exports('self_ref', function(cb)
+                        print('self ref ' .. tostring(type(cb) == 'table' and type(cb.__cfx_functionReference) == 'string' and cb(4)))
+                    end)
+                    exports.a:self_ref(function(n) return n + 1 end)
+                    "#,
+                ),
+            ],
+        );
+        let b = res(
+            &root,
+            "b",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'b.lua'\n"),
+                (
+                    "b.lua",
+                    r#"
+                    local n, s = exports.a:later(21)
+                    print('later ' .. tostring(n) .. ' ' .. tostring(s))
+                    local ok, why = exports.a:refused()
+                    print('refused ' .. tostring(ok) .. ' ' .. tostring(why))
+                    local fine, err = pcall(function() return exports.a:broken() end)
+                    print('broken ' .. tostring(fine) .. ' ' .. tostring(tostring(err):find('broken export') ~= nil))
+                    -- The two references a waiting call makes are used once and then let go.
+                    local mine = tonumber(__vimp_reffunc(print):match(':(%d+)$'))
+                    local theirs = tonumber(exports.a:mark())
+                    exports.a:later(1)
+                    print('let go ' .. tostring(not pcall(__vimp_callref, mine + 1, msgpack.pack_args())) .. ' ' .. tostring(exports.a:gone(theirs + 1)))
+                    exports.a:run(function(n) Wait(20) return n + 1 end)
+                    "#,
+                ),
+            ],
+        );
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&a).unwrap();
+        rt.start(&b).unwrap();
+        let (mut seen, mut out) = (Vec::new(), Vec::new());
+        run_until(&mut rt, &mut seen, &mut out, |p, _| p.iter().any(|s| s.contains("callback gave")));
+        for line in ["[b] later 42 done", "[b] refused false no money", "[b] broken false true", "[b] let go true true", "[a] callback gave 2", "[a] self ref 5"] {
+            assert!(seen.iter().any(|x| x == line), "{line}: {seen:#?}");
+        }
+        // The error is also shown where it happened, as a thread's is.
+        assert!(seen.iter().any(|x| x.contains("[a]") && x.contains("broken export")), "{seen:#?}");
+    }
+
+    #[test]
+    fn javascript_and_lua_wait_for_each_others_exports_and_functions() {
+        if !node_here() {
+            return;
+        }
+        let root = tmp("await-js");
+        let a = res(
+            &root,
+            "a",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'a.lua'\n"),
+                (
+                    "a.lua",
+                    r#"
+                    exports('later', function(x) Wait(20) return x * 2 end)
+                    exports('use', function(fn) CreateThread(function() print('js function gave ' .. tostring(fn(1))) end) end)
+                    "#,
+                ),
+            ],
+        );
+        let j = res(
+            &root,
+            "j",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_scripts { 'same.lua', 'server.js' }\n"),
+                // Lua of the same resource, which gets a JavaScript function of it.
+                ("same.lua", "AddEventHandler('give', function(fn) print('own js function gave ' .. tostring(fn(1))) end)\n"),
+                (
+                    "server.js",
+                    r#"
+                    setImmediate(async () => {
+                        emit('give', async (x) => { await new Promise((r) => setTimeout(r, 20)); return x + 2; });
+                        console.log(`lua later ${await exports.a.later(21)}`);
+                        exports.a.use(async (x) => { await new Promise((r) => setTimeout(r, 20)); return x + 1; });
+                    });
+                    "#,
+                ),
+            ],
+        );
+        let mut conv = HashMap::new();
+        conv.insert("vimp_js".to_string(), ("1".to_string(), false));
+        let mut rt = Runtime::new(conv);
+        rt.start(&a).unwrap();
+        rt.start(&j).unwrap();
+        let (mut seen, mut out) = (Vec::new(), Vec::new());
+        run_until(&mut rt, &mut seen, &mut out, |p, _| p.iter().filter(|s| s.contains("js function gave") || s.contains("lua later")).count() == 3);
+        for line in ["[j] lua later 42", "[a] js function gave 2", "[j] own js function gave 3"] {
+            assert!(seen.iter().any(|x| x == line), "{line}: {seen:#?}");
+        }
+    }
 }
