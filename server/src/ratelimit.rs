@@ -177,7 +177,7 @@ impl Default for FloodConfig {
         FloodConfig {
             move_rate: 1000.0,
             move_entity_rate: 150.0,
-            node_rate: 300.0,
+            node_rate: 600.0,
             node_key_rate: 30.0,
             unauth_ip_bps: 4096.0,
             unauth_total_bps: 262_144.0,

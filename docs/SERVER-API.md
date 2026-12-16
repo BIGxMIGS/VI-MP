@@ -461,7 +461,7 @@ The `jumptest` resource (`server-data/resources/jumptest`) goes through several 
 | `vimp_session_token` | `on` | `on` \| `off` | Session cookie anti-spoofing handshake check. |
 | `vimp_flood_move` | `1000` | **MOVE/s** per player (`0` = no limit) | Anti-flood: all the poses one player sends (its own, its vehicle, the people it shares), burst 0.5 s. Excess is dropped; one log line per player every 10 s. A client sends at most 128 a second per entity. |
 | `vimp_flood_move_entity` | `150` | **MOVE/s** per entity (`0` = no limit) | Anti-flood: poses for one entity (burst 0.25 s). |
-| `vimp_flood_node` | `300` | **NODE/s** per player (`0` = no limit) | Anti-flood: node changes one player sends (burst 0.5 s). |
+| `vimp_flood_node` | `600` | **NODE/s** per player (`0` = no limit) | Anti-flood: node changes one player sends (burst 0.5 s). |
 | `vimp_flood_node_key` | `30` | **NODE/s** per (entity, node) (`0` = no limit) | Anti-flood: one node of one entity (burst 1 s). |
 | `vimp_unauth_reply_bps` | `4096` | **bytes/s** per address (`0` = no limit) | PING / INFO from an address that is not a player is answered only within this budget when the reply is bigger than the request (reflection amplification). |
 | `vimp_unauth_reply_total_bps` | `262144` | **bytes/s** (`0` = no limit) | The same budget for all such addresses together. |
