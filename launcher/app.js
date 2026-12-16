@@ -286,8 +286,8 @@
       const gap = i === firstDead && i > 0 ? `<tr class="gap"><td colspan="7">${esc(t('list.noanswer', { n: dead }))}</td></tr>` : '';
       const play = alive(s) && !full ? `<span class="play" data-play title="${esc(t('detail.connect'))}">${esc(t('list.play'))}</span>` : '';
       const rm = removable(s) ? `<span class="rm" data-rm title="${esc(t(inRecent() ? 'list.rm.recent' : 'list.rm.added'))}">✕</span>` : '';
-      return `${gap}<tr data-id="${esc(s.id)}" class="${s.id === st.sel ? 'sel' : ''} ${alive(s) ? '' : 'offline'}">
-        <td><span class="fav ${s.fav ? 'on' : ''}" data-fav title="${esc(t(s.fav ? 'list.fav.off' : 'list.fav.on'))}">${s.fav ? '★' : '☆'}</span></td>
+      return `${gap}<tr data-id="${esc(s.id)}" class="${s.id === st.sel ? 'sel' : ''} ${alive(s) ? '' : 'offline'} ${s.photo ? 'hasbg' : ''}"${s.banner && !s.photo ? ' data-banner' : ''}>
+        <td>${s.photo ? `<i class="rbg" style="--bg:url('${esc(s.photo)}')"></i>` : ''}<span class="fav ${s.fav ? 'on' : ''}" data-fav title="${esc(t(s.fav ? 'list.fav.off' : 'list.fav.on'))}">${s.fav ? '★' : '☆'}</span></td>
         <td class="name"><div class="nrow">${icon(s)}<div class="ntext"><div class="nl"><b title="${esc(s.name)}">${esc(s.name)}</b>${s.official ? `<span class="tag official" title="${esc(t('tag.official.title'))}">${esc(t('tag.official'))}</span>` : ''}${s.locked ? `<span class="lock" title="${esc(t('tag.locked'))}">${LOCK}</span>` : ''}${s.manual && !inAdded ? `<span class="tag" title="${esc(t('tag.added.title'))}">${esc(t('tag.added'))}</span>` : ''}</div><small>${esc(s.sub || s.addr)}</small></div></div></td>
         <td class="mode"><i class="mdot ${m[1]}"></i>${esc(m[0])}</td>
         <td><div class="players ${full ? 'full' : ''}"><span class="num">${alive(s) ? `${s.players}<em>/${s.slots}</em>` : '–'}</span>${full ? `<span class="fulltag">${esc(t('list.full'))}</span>` : ''}</div></td>
@@ -295,6 +295,7 @@
         <td class="r"><span class="ping ${pingClass(s.ping)}">${alive(s) ? `${s.ping}<small>${esc(t('unit.ms'))}</small>` : '–'}</span></td>
         <td class="x">${play}${rm}</td></tr>`;
     }).join('');
+    watchBanners();
     const empty = $('#empty');
     empty.hidden = rows.length > 0;
     if (!rows.length) empty.innerHTML = emptyText();
@@ -409,6 +410,28 @@
   };
 
   const bannersAsked = new Set();
+  // A server's banner, asked of the host once for each banner it says it has (the list does not carry them):
+  // when it is opened, or when its row scrolls into view (see watchBanners).
+  function askBanner(s) {
+    if (!s || !s.banner || s.photo || bannersAsked.has(`${s.addr}|${s.banner}`)) return;
+    bannersAsked.add(`${s.addr}|${s.banner}`);
+    send({ cmd: 'banner', addr: s.addr });
+  }
+  // Rows whose banner is not here yet: asked only once they are (nearly) on screen, so a long public list does
+  // not fetch every banner at once.
+  let bannerSeen = null;
+  function watchBanners() {
+    if (!('IntersectionObserver' in window)) return;
+    if (!bannerSeen) {
+      bannerSeen = new IntersectionObserver((seen) => seen.forEach((e) => {
+        if (!e.isIntersecting) return;
+        bannerSeen.unobserve(e.target);
+        askBanner(st.servers.find((x) => x.id === e.target.dataset.id));
+      }), { root: $('.table-wrap'), rootMargin: '200px 0px' });
+    }
+    bannerSeen.disconnect();
+    $('#rows').querySelectorAll('tr[data-banner]').forEach((tr) => bannerSeen.observe(tr));
+  }
   // The game Connect started, as the host follows it (window.vimp.session): starting (no second Connect until it
   // is in or gone), ingame, running (it runs, and the server does not say whether the player got there).
   const starting = () => !!st.session && st.session.stage === 'starting';
@@ -454,10 +477,7 @@
     const more = Math.max(s.players || 0, who.length) - shown.length;
     // Its banner (load_server_banner): `s.banner` is the one it says it has, `s.photo` the picture once the host
     // has it. Asked for here, once for each, when the server is first looked at: the list does not carry banners.
-    if (s.banner && !s.photo && !bannersAsked.has(`${s.addr}|${s.banner}`)) {
-      bannersAsked.add(`${s.addr}|${s.banner}`);
-      send({ cmd: 'banner', addr: s.addr });
-    }
+    askBanner(s);
     d.innerHTML = `
       <div class="photo" style="${s.photo ? `background-image:url('${esc(s.photo)}')` : ''}"><div class="over"><div class="mode dmode"><i class="mdot ${m[1]}"></i>${esc([m[0], s.language].filter(Boolean).join(' · '))}${s.official ? `<span class="tag official">${esc(t('tag.official'))}</span>` : ''}</div><div class="title">${s.icon ? icon(s) : ''}<h2 class="${titleFit(s.name)}" title="${esc(s.name)}">${esc(s.name)}</h2></div></div></div>
       <div class="stripe"><i></i><i></i><i></i></div>
@@ -1860,8 +1880,8 @@
       { id: 'friend', name: "Lucia's server", addr: 'play.example.com:7788', sub: 'play.example.com:7788 · internet', mode: 'free', players: 2, slots: 32, ping: 74, manual: 'play.example.com:7788', from: 'manual' },
       { id: 'm2', name: '198.51.100.40:7788', addr: '198.51.100.40:7788', sub: '198.51.100.40:7788 · internet', mode: 'free', players: 0, slots: 0, ping: null, manual: '198.51.100.40:7788', from: 'manual' },
       { id: 'm3', name: 'Garage (Nico)', addr: '198.51.100.77:7790', sub: '198.51.100.77:7790 · internet', mode: 'free', players: 0, slots: 0, ping: null, manual: '198.51.100.77:7790', from: 'manual', fav: true },
-      pub({ id: 'ocean', region: 'BR', version: '0.2.7', name: 'Ocean Beach Freeroam', addr: '203.0.113.9:7788', sub: 'no police · free cars · events every hour', mode: 'free', players: 31, slots: 48, ping: 61, manual: '203.0.113.9:7788' }),
-      pub({ id: 'drag', region: 'DE', icon: sampleIcon('#ff9a4d', 'DC'), name: 'Port Gellhorn Drag Club', addr: '203.0.113.3:7788', sub: 'quarter-mile races · leaderboard', mode: 'races', players: 16, slots: 16, ping: 112, locked: true }),
+      pub({ id: 'ocean', region: 'BR', banner: 'sample', photo: sampleBanner('#0f5f6b', '#ffb36b'), version: '0.2.7', name: 'Ocean Beach Freeroam', addr: '203.0.113.9:7788', sub: 'no police · free cars · events every hour', mode: 'free', players: 31, slots: 48, ping: 61, manual: '203.0.113.9:7788' }),
+      pub({ id: 'drag', region: 'DE', banner: 'sample', photo: sampleBanner('#3a1450', '#ff9a4d'), icon: sampleIcon('#ff9a4d', 'DC'), name: 'Port Gellhorn Drag Club', addr: '203.0.113.3:7788', sub: 'quarter-mile races · leaderboard', mode: 'races', players: 16, slots: 16, ping: 112, locked: true }),
       pub({ id: 'grass', icon: sampleIcon('#7a5cff', 'GS'), version: '0.2.8-beta.7', name: 'Grassrivers Survival', addr: '198.51.100.2:7788', sub: 'swamp · survival', mode: 'Survival', players: 22, slots: 40, ping: 148 }),
       pub({ id: 'nights', name: 'Vice City Nights', addr: '198.51.100.1:7788', sub: 'serious roleplay · waiting list', mode: 'rp', players: 20, slots: 64, ping: 203 }),
       { id: 'local', name: 'Test server', addr: '127.0.0.1:7799', sub: '127.0.0.1:7799 · this PC', mode: 'free', players: 3, slots: 8, ping: 0, recent: true, local: true, from: 'scan' },

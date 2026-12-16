@@ -821,3 +821,14 @@ tbody tr.gap td { background: transparent; }
 .enter #rm-one svg { width: 18px; height: 18px; }
 .enter #rm-one:hover { background: var(--danger); border-color: var(--danger); color: var(--night-0); }
 @media (max-width: 1439px) { .enter:has(#rm-one) .connect { font-size: 26px; padding: 0 18px; } }
+
+/* ======== A server's banner behind its row ======== */
+/* Faint, sharp (no blur), behind the numbers on the right (the name stays on the plain row), fading in and
+   out at both ends; stronger on the row under the mouse or the selected one. */
+tbody tr.hasbg { position: relative; isolation: isolate; }
+tbody tr.hasbg td, tbody tr.hasbg:hover td { background: transparent; }
+tbody tr.hasbg.sel td { background: rgba(255, 255, 255, .035); }
+.rbg { position: absolute; inset: 0 0 1px 30%; z-index: -1; overflow: hidden; pointer-events: none; opacity: .30; transition: opacity .18s;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 45%, #000 85%, transparent); mask-image: linear-gradient(90deg, transparent, #000 45%, #000 85%, transparent); }
+.rbg::before { content: ""; position: absolute; inset: 0; background: var(--bg) center / cover no-repeat; filter: saturate(.85); }
+tbody tr.hasbg:hover .rbg, tbody tr.hasbg.sel .rbg { opacity: .48; }
