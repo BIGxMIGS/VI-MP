@@ -119,7 +119,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | D11 | Dents, bumpers and panels falling off | Untested | | 75 |
 | D12 | Burst tyres, broken windows | Done | | 100 |
 | D13 | The car blows up | Done | | 100 |
-| D14 | A car on fire | Partial | | 50 |
+| D14 | A car on fire | Untested | The copy burns while its driver's car does | 70 |
 | D15 | Convertible roof up or down | Untested | The copy lowers and raises its roof with its driver | 70 |
 | D16 | Car alarm | Untested | | 75 |
 | D17 | Dirt, a washed car | Untested | The copy takes its driver's dirt, in 16 steps | 75 |
