@@ -23,6 +23,7 @@ namespace Gdiplus { using std::max; using std::min; }
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cwchar>
 #include <deque>
 #include <map>
 #include <string>
@@ -142,18 +143,30 @@ inline bool init() {
     Gdiplus::GetImageEncoders(n, bytes, enc);
     for (UINT i = 0; i < n; ++i)
         if (wcscmp(enc[i].MimeType, L"image/png") == 0) g_png = enc[i].Clsid;
-    // A folder of our own for the textures; what an earlier game left there goes away.
+    // A folder of our own for the textures, one per load of the plugin: ViceHook keeps a texture id (and its
+    // decoded picture) per path for the whole game, so after its reload (Insert, or the move to the game's script
+    // thread a minute in) the same path would show what the earlier load drew there (12-16, beta.7: the badge's
+    // wordmark came out as an empty sand block). What an earlier game left goes away; another game still running
+    // (two instances) keeps its folders.
     wchar_t tmp[MAX_PATH] = {};
     GetTempPathW(MAX_PATH, tmp);
     g_tmp = std::wstring(tmp) + L"vimp-ui";
     CreateDirectoryW(g_tmp.c_str(), nullptr);
-    g_tmp += L"\\" + std::to_wstring(GetCurrentProcessId());
+    const DWORD pid = GetCurrentProcessId();
+    g_tmp += L"\\" + std::to_wstring(pid) + L"-" + std::to_wstring(GetTickCount64());
     WIN32_FIND_DATAW fd;
     std::wstring root = std::wstring(tmp) + L"vimp-ui\\";
     HANDLE h = FindFirstFileW((root + L"*").c_str(), &fd);
     if (h != INVALID_HANDLE_VALUE) {
         do {
             if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
+            const DWORD owner = static_cast<DWORD>(wcstoul(fd.cFileName, nullptr, 10));
+            if (owner && owner != pid) {
+                HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, owner);
+                const bool alive = p && WaitForSingleObject(p, 0) == WAIT_TIMEOUT;
+                if (p) CloseHandle(p);
+                if (alive) continue;
+            }
             std::wstring dir = root + fd.cFileName;
             WIN32_FIND_DATAW f2;
             HANDLE h2 = FindFirstFileW((dir + L"\\*.png").c_str(), &f2);
