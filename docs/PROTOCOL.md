@@ -202,6 +202,8 @@ blob, takes part; an older client or server ignores the blob and everything stay
   player pulled out naming that seat does not take it back.
   A seat asked for is held 10 s for the player's VEHICLE node to say they sit there; the VEHICLE node
   also fills and frees seats. Asking for the wheel of a vehicle with no driver hands it over.
+  A VEHICLE node that names a seat the player was not given by a request is believed only within 12 m of the vehicle's
+  last pose; the wheel is never handed over from farther than that.
 - Joining again (a new session, a new id): the game's client asks for each of its vehicles back under its
   old entity (the wheel, when the server keeps it; it is the same car: same model, within 25 m) and claims
   one anew only if that entity does not come back within 4 s (an older server) or is refused. If someone

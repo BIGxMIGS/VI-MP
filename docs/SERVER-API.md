@@ -390,6 +390,7 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 | `vimp_npc_max` | `24` | peds (`1..64`) | Max NPCs one player may claim at once. |
 | `vimp_npc_damage` | `on` | `on` \| `off` | Route hits on remote NPC copies to their owner. |
 | `vimp_vehicle_keep` | `30` | **minutes** (`0` = until stop) | How long unoccupied synced vehicles persist (up to 256). |
+| `vimp_state_scope` | `off` | `on` \| `off` | An entity's replicated state bag (`entity:N`) goes only to its owner and the players who see the entity (and to a player when it comes into range), not to everyone. Deleting a bag (the entity is gone) always goes to everyone. |
 | `vimp_object_sync` | `off` | `on` \| `off` | Experimental synced world objects (Phase 1). |
 | `vimp_npc_handover` | `off` | `on` \| `off` | Experimental NPC authority handover (Phase 3). |
 | `vimp_traffic_sync` | `off` | `on` \| `off` | Experimental shared AI traffic vehicles (Phase 4). |

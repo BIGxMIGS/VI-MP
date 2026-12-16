@@ -106,6 +106,12 @@ pub const KEPT_MS: u64 = 300_000;
 pub const DEFAULT_VEHICLE_KEEP_MS: u64 = 30 * 60_000;
 /// The most vehicles the server keeps at once: past it the one kept longest goes.
 pub const MAX_KEPT: usize = 256;
+/// What a client may write to its own state bag (KIND_STATE): the key, the packed value, and how often (a token
+/// bucket: STATE_RATE a second, STATE_BURST at once). Each write is rebroadcast to every client.
+pub const STATE_MAX_KEY: usize = 128;
+pub const STATE_MAX_VALUE: usize = 4096;
+pub const STATE_RATE: f64 = 10.0;
+pub const STATE_BURST: f64 = 20.0;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -227,6 +233,10 @@ pub struct Config {
     pub parked_max: usize,
     /// S17–S21 (vimp_crime_sync, off by default): wanted/robbery/register/safe/alarm sync.
     pub crime_sync: bool,
+    /// vimp_state_scope (off by default): an entity's replicated state bag (`entity:N`) goes only to its owner and the
+    /// players who see the entity (and to a player when the entity comes into its range), not to everyone. Off: to
+    /// everyone, as before. Deleting a bag (the entity is gone) always goes to everyone.
+    pub state_scope: bool,
 }
 
 /// A death is put down to the last player who hurt the victim this long before it, at most.
@@ -284,6 +294,7 @@ impl Default for Config {
             traffic_max: traffic::DEFAULT_TRAFFIC_MAX,
             parked_max: traffic::DEFAULT_PARKED_MAX,
             crime_sync: false,
+            state_scope: false,
         }
     }
 }
@@ -375,6 +386,8 @@ struct Player {
     world: bool,
     /// Its EXPLOSION events, rate limited (`world`).
     explosions: combat::Bucket,
+    /// Its KIND_STATE writes, rate limited (STATE_RATE).
+    state_writes: combat::Bucket,
     /// It said it shares the game's own people (HELLO_NPCS) and was answered: it may claim ENTITY_PED entities.
     npcs: bool,
     /// Routing bucket (FiveM: SetPlayerRoutingBucket); only entities in the same bucket are visible.
@@ -452,6 +465,10 @@ pub enum ScriptIn {
     /// A player's HEALTH node said they died (`killer`: who the kill is credited to, if anyone) or that they
     /// are alive again, for the scripts' playerDied and playerRevived.
     Life { id: u16, dead: bool, killer: Option<u16>, weapon: u64 },
+    /// An entity was removed: its state bag goes (its network id will be reused).
+    EntityRemoved { net: u16 },
+    /// With vimp_state_scope: `for_player` came to see entity `net`: it is sent the entity's replicated state.
+    EntitySeen { for_player: u16, net: u16 },
 }
 
 /// One file each client gets: (resource, path, bytes). The bytes are shared with the HTTP file index (`FileIndex`).
@@ -1185,6 +1202,21 @@ impl Core {
                     p.tx.push(it);
                 }
             }
+        }
+    }
+
+    /// A replicated state bag key to the clients. An `entity:N` bag goes only to the entity's owner and the players who
+    /// see it with `Config::state_scope`; a deletion (nil), and every other bag, to everyone.
+    pub fn send_state(&mut self, bag: &str, key: &str, value: &[u8]) {
+        let body = blob::state(bag, key, value);
+        let net = bag.strip_prefix("entity:").and_then(|n| n.parse::<u16>().ok());
+        let (Some(net), true) = (net, self.cfg.state_scope && value != [0xc0]) else {
+            return self.send_blob(-1, blob::KIND_STATE, &body);
+        };
+        let owner = self.entities.get(&net).map(|e| e.owner);
+        let tell: Vec<u16> = self.players.iter().filter(|(&i, p)| p.scripts && (p.sees.contains(&net) || Some(i) == owner)).map(|(&i, _)| i).collect();
+        for i in tell {
+            self.send_blob(i as i32, blob::KIND_STATE, &body);
         }
     }
 
@@ -1959,6 +1991,7 @@ impl Core {
                 drops: false,
                 world: false,
                 explosions: combat::Bucket::new(world::EXPLOSION_BURST),
+                state_writes: combat::Bucket::new(STATE_BURST),
                 npcs: false,
                 bucket: entities::DEFAULT_BUCKET,
                 dead: false,
@@ -2385,7 +2418,17 @@ impl Core {
                     }
                     blob::KIND_STATE => {
                         if let Some((bag, key, value)) = blob::read_state(&body) {
-                            self.script_in.push(ScriptIn::State { from: id, bag, key, value });
+                            // Only its own bag, a key and a value of a sane size, and not faster than STATE_RATE: each
+                            // write goes on to every client.
+                            let fair = p.state_writes.take(self.now, STATE_RATE, STATE_BURST);
+                            if bag != format!("player:{id}") || key.len() > STATE_MAX_KEY {
+                                // Not its own: nothing (the scripts would ignore it too).
+                            } else if value.len() > STATE_MAX_VALUE {
+                                let who = self.who(id);
+                                self.log.push(format!("state: {who} wrote {} bytes to {key}: the most is {STATE_MAX_VALUE}, dropped", value.len()));
+                            } else if fair {
+                                self.script_in.push(ScriptIn::State { from: id, bag, key, value });
+                            }
                         }
                     }
                     _ => {}
@@ -2793,7 +2836,9 @@ impl Core {
     }
 
     fn remove_entity(&mut self, net: u16) {
-        self.entities.remove(&net);
+        if self.entities.remove(&net).is_some() {
+            self.script_in.push(ScriptIn::EntityRemoved { net });
+        }
         self.traffic.remove(net);
         for p in self.players.values_mut() {
             if p.sees.remove(&net) {
@@ -3390,6 +3435,9 @@ impl Core {
                 if !p.sees.contains(&net) {
                     if e.kind == ENTITY_PLAYER && net != id {
                         scope_in.push(net);
+                    }
+                    if self.cfg.state_scope {
+                        self.script_in.push(ScriptIn::EntitySeen { for_player: id, net });
                     }
                     // Coming into range: the entity and everything known of it, in that order.
                     p.tx.push(Item::Entity { net, owner: e.owner, kind: e.kind, local: 0 });
