@@ -120,6 +120,8 @@ pub const RESOURCE_COMMANDS: &[&str] = &["start", "stop", "restart", "ensure", "
 pub struct PlayerInfo {
     pub name: String,
     pub pos: Option<[f32; 3]>,
+    /// Measured round-trip time in whole milliseconds; 0 while unmeasured (GetPlayerPing).
+    pub ping: i64,
     pub endpoint: String,
     pub license: Option<String>,
 }
@@ -715,6 +717,11 @@ impl Runtime {
         t.set(
             "player_pos",
             lua.create_function(move |_, id: u16| Ok(h.lock().unwrap().players.get(&id).and_then(|p| p.pos).map(|p| p.to_vec())))?,
+        )?;
+        let h = host.clone();
+        t.set(
+            "player_ping",
+            lua.create_function(move |_, id: u16| Ok(h.lock().unwrap().players.get(&id).map_or(0, |p| p.ping)))?,
         )?;
         let h = host.clone();
         t.set(
@@ -1360,7 +1367,7 @@ impl Runtime {
     pub fn player_connecting(&mut self, id: u16, name: &str, endpoint: &str, license: Option<&str>) {
         {
             let mut h = self.host.lock().unwrap();
-            let info = PlayerInfo { name: name.to_string(), pos: None, endpoint: endpoint.to_string(), license: license.map(str::to_string) };
+            let info = PlayerInfo { name: name.to_string(), pos: None, ping: 0, endpoint: endpoint.to_string(), license: license.map(str::to_string) };
             h.connecting.insert(id, Connecting { info, deferrals: Deferrals::default(), ran: false });
             h.cancel.push(false);
         }
@@ -1390,7 +1397,7 @@ impl Runtime {
             .lock()
             .unwrap()
             .players
-            .insert(id, PlayerInfo { name: name.to_string(), pos: None, endpoint: endpoint.to_string(), license: license.map(str::to_string) });
+            .insert(id, PlayerInfo { name: name.to_string(), pos: None, ping: 0, endpoint: endpoint.to_string(), license: license.map(str::to_string) });
         // FiveM: playerJoining, source the new id, argument the old (temporary) one.
         Self::dispatch(&self.host, &self.vms, "playerJoining", &luaval_args(&old.unwrap_or(id).to_string()), Some(id), false, None);
     }
@@ -1405,6 +1412,12 @@ impl Runtime {
     pub fn set_player_pos(&mut self, id: u16, pos: Option<[f32; 3]>) {
         if let Some(p) = self.host.lock().unwrap().players.get_mut(&id) {
             p.pos = pos;
+        }
+    }
+
+    pub fn set_player_ping(&mut self, id: u16, ping: i64) {
+        if let Some(p) = self.host.lock().unwrap().players.get_mut(&id) {
+            p.ping = ping;
         }
     }
 
@@ -2031,6 +2044,28 @@ mod tests {
         // As player 7; player 9 is not in the game; a command nobody registered.
         assert!(p.iter().any(|l| l.contains("car for 7: sedan")), "{p:#?}");
         assert!(p.iter().any(|l| l.contains("ran true false false")), "{p:#?}");
+    }
+
+    #[test]
+    fn get_player_ping_reports_the_synced_round_trip_time() {
+        let root = tmp("ping");
+        let r = res(
+            &root,
+            "pingres",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
+                ("s.lua", "RegisterCommand('ping', function() print('ping', GetPlayerPing(7), GetPlayerPing(9)) end, false)\n"),
+            ],
+        );
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&r).unwrap();
+        rt.player_joined(7, "Ana", "127.0.0.1:1", None);
+        // Unmeasured yet, and player 9 is not connected: both read 0.
+        rt.command("ping", 0);
+        assert!(prints(&mut rt).iter().any(|l| l.contains("ping 0 0")));
+        rt.set_player_ping(7, 42);
+        rt.command("ping", 0);
+        assert!(prints(&mut rt).iter().any(|l| l.contains("ping 42 0")));
     }
 
     #[test]
