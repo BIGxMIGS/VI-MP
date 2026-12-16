@@ -23,7 +23,6 @@ menu's *Voice chat* row says that no resource on this server uses voice chat (th
 | Convar | Default | What it does |
 |---|---|---|
 | `voice_range` | `15` | Metres a player is heard at (1 to 100). `setr voice_range 25` in `server.cfg` |
-| `voice_hud` | `on` | `setr voice_hud off`: no HUD (a server with one of its own) |
 
 The HUD sits bottom right. While you are quiet it shows your push-to-talk key; while you talk, **TALKING** and what the
 server says became of your voice (`VOICE_ACK`, four times a second): HEARD BY 2 PLAYERS, NOBODY IN RANGE HEARS YOU,
