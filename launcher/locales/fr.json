@@ -166,6 +166,8 @@
   "game.jump_turn_pause_ms.hint": "Une copie à l'arrêt n'est pas tournée pendant ce temps après le saut d'un autre joueur, pour que son saut se joue.",
   "game.order_budget": "Ordres par image",
   "game.order_budget.hint": "Au plus ce nombre d'ordres de marche et d'arrêt par image pour toutes les copies ; les autres attendent l'image suivante. 0 : sans limite.",
+  "game.jump_vz_air": "Détection du saut à l'arrêt (test)",
+  "game.jump_vz_air.hint": "Notre saut est aussi détecté quand on monte plus vite que cela en l'air, pour qu'un saut depuis l'arrêt parvienne aux autres.",
   "opt.auto.dev": "Auto (activé en mode développeur)",
   "opt.auto.debug": "Auto (2 par seconde avec le panneau de débogage)",
   "opt.auto.vista": "Auto (activé avec le test de caméra du dessus)",

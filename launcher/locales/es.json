@@ -166,6 +166,8 @@
   "game.jump_turn_pause_ms.hint": "Una copia parada no se gira durante este tiempo después de que otro jugador salte, para que su salto se vea.",
   "game.order_budget": "Órdenes por fotograma",
   "game.order_budget.hint": "Como máximo estas órdenes de caminar y parar por fotograma entre todas las copias; las demás esperan al siguiente. 0: sin límite.",
+  "game.jump_vz_air": "Detección del salto parado (prueba)",
+  "game.jump_vz_air.hint": "Nuestro salto también se detecta al subir sobre esta velocidad en el aire, para que un salto desde parado llegue a los demás.",
   "opt.auto.dev": "Auto (activo en modo desarrollador)",
   "opt.auto.debug": "Auto (2 por segundo con el panel de depuración)",
   "opt.auto.vista": "Auto (activo con la prueba de cámara cenital)",

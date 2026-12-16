@@ -328,13 +328,28 @@ anim::MotionNode g_motionSent;
 bool g_motionSentOnce = false;
 uint64_t g_motionSentAt = 0;
 
+// jump_vz_air: whether the ped is in the air (IS_ENTITY_IN_AIR) and ragdolling; both false when the native is missing.
+void airRead(Ped me, bool& inAir, bool& ragdoll) {
+    static const bool haveInAir = nativeExists(0xB68DFF497791C813ull) != FALSE;
+    if (!haveInAir) return;
+    __try {
+        inAir = vh::invoke<BOOL>(0xB68DFF497791C813ull, me) != 0;
+        ragdoll = PED::IS_PED_RAGDOLL(me) != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        inAir = false;
+    }
+}
+
 // Every pose (20 Hz): the jump (its edge is the EVENT_JUMP), the motion node when it changes (at most 10 a second).
 // Returns the pose flags with the jump flag as the detector says.
 uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
     g_jump.vz = g_cfg.jumpVz;
     bool inVeh = (flags & F_VEHICLE) != 0;
     bool native = (flags & F_JUMP) != 0;
-    jumped = g_jump.step(now, native, vz, !inVeh, (flags & F_CLIMB) != 0);
+    g_jump.vzAir = g_cfg.jumpVzAir;
+    bool inAir = false, ragdoll = false;
+    if (g_jump.needsAirCheck(vz) && !inVeh && me.valid()) airRead(me, inAir, ragdoll);  // jump_vz_air: only in the air
+    jumped = g_jump.step(now, native, vz, !inVeh, (flags & F_CLIMB) != 0, inAir, ragdoll);
     if (jumped)
         logf("jump: ours starts (%s, rising %.1f m/s)", native ? "IS_PED_JUMPING" : "rising fast", vz);
     flags = static_cast<uint8_t>(g_jump.held ? flags | F_JUMP : flags & ~F_JUMP);
