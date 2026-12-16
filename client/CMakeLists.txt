@@ -214,9 +214,17 @@ target_compile_options(anim_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(gait_test gait_test.cpp)
 target_compile_options(gait_test PRIVATE /W4 /EHsc /utf-8)
 
+# taskgate_test: which remote copies are given no new order (taskgate.h), no game.
+add_executable(taskgate_test taskgate_test.cpp)
+target_compile_options(taskgate_test PRIVATE /W4 /EHsc /utf-8)
+
 # crouch_test: crouching told by the head's height (crouch.h), no game.
 add_executable(crouch_test crouch_test.cpp)
 target_compile_options(crouch_test PRIVATE /W4 /EHsc /utf-8)
+
+# look_test: where a player looks, for its copy's head (look.h), no game.
+add_executable(look_test look_test.cpp)
+target_compile_options(look_test PRIVATE /W4 /EHsc /utf-8)
 
 # blend_test: blend.h (the error blend of a copy's followed point, the teleport mark), no game.
 add_executable(blend_test blend_test.cpp)

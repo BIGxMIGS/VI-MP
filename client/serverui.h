@@ -17,7 +17,6 @@
 //   setr vimp_ui_players off     the player list (F3)
 //   setr vimp_ui_notices off     notices, top left
 //   setr vimp_ui_chat off        the text chat: no lines, its key does nothing, no client commands
-//   setr vimp_ui_voice off       the voice chip ("PUSH N TO TALK", who talks); the voice itself stays
 //   setr vimp_ui_badge off       the connection badge, bottom left
 //   setr vimp_ui_drops off       the tag over a weapon on the ground (picking it up stays; a resource can draw
 //                                its own from the server's weaponDropped / weaponPickedUp / weaponDropGone)
@@ -35,17 +34,17 @@
 
 namespace serverui {
 
-enum Part { kTags, kPlayers, kNotices, kChat, kVoice, kBadge, kDrops, kBlips, kParts };
+// Voice chat has no part here: it is a resource's (voice, pma-voice), HUD included (docs/VOICE.md).
+enum Part { kTags, kPlayers, kNotices, kChat, kBadge, kDrops, kBlips, kParts };
 
 inline const char* convarOf(int part) {
-    static const char* const names[kParts] = {"vimp_ui_tags", "vimp_ui_players", "vimp_ui_notices",
-                                              "vimp_ui_chat", "vimp_ui_voice",   "vimp_ui_badge",
-                                              "vimp_ui_drops",   "vimp_ui_blips"};
+    static const char* const names[kParts] = {"vimp_ui_tags",  "vimp_ui_players", "vimp_ui_notices", "vimp_ui_chat",
+                                              "vimp_ui_badge", "vimp_ui_drops",   "vimp_ui_blips"};
     return part >= 0 && part < kParts ? names[part] : "";
 }
 inline const char* labelOf(int part) {
-    static const char* const names[kParts] = {"name tags", "player list", "notices", "chat", "voice chip", "badge",
-                                              "weapon tags", "player blips"};
+    static const char* const names[kParts] = {"name tags", "player list", "notices", "chat", "badge", "weapon tags",
+                                              "player blips"};
     return part >= 0 && part < kParts ? names[part] : "";
 }
 constexpr const char* kAllConvar = "vimp_builtin_ui";

@@ -43,7 +43,9 @@ struct State {
         bool on = false;
         float at[3] = {};
         uint64_t since = 0, checked = 0;
+        int drops = 0;
     };
+    int drivebyLines = 0;
     std::map<uint16_t, Driveby> remoteDriveby;
     bool injuredBroken = false;
     std::map<uint16_t, std::vector<uint8_t>> remoteAircraft;
@@ -178,13 +180,26 @@ inline void drivebyRemote(uint16_t net, Ped copy, bool aiming, const float at[3]
         d.checked = now;
         bool doing = true;
         if (guardedDriveby(copy, doing)) dropped = !doing;
+        if (dropped && ++d.drops <= 3 && g.drivebyLines < 40) {
+            ++g.drivebyLines;
+            logf("polish: driveby: player %u's copy is not doing a drive-by 1 s after TASK_DRIVE_BY (weapon in hand 0x%llX): given again",
+                 net, (unsigned long long)currentWeapon(copy));
+        }
     }
     if (d.on && !moved && !dropped) return;
     if (!guardedDriveBy(copy, at)) {
         ++g.errors;
         return;
     }
-    if (!d.on) ++g.drivebyRx;
+    if (!d.on) {
+        ++g.drivebyRx;
+        d.drops = 0;
+        if (g.drivebyLines < 40) {
+            ++g.drivebyLines;
+            logf("polish: driveby: player %u aims from its seat: its copy leans out (TASK_DRIVE_BY at %.1f %.1f %.1f, weapon in hand 0x%llX)",
+                 net, at[0], at[1], at[2], (unsigned long long)currentWeapon(copy));
+        }
+    }
     d.on = true;
     std::memcpy(d.at, at, sizeof d.at);
     d.since = now;

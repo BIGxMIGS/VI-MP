@@ -32,7 +32,8 @@ events, exports, state bags), so moving a FiveM server over takes as little work
 
 ```text
   [x] Other players walk, drive, aim and shoot in your game; shared NPCs near each player
-  [x] Name tags, player list (F3), text chat (Enter), voice chat (hold N, or an open microphone)
+  [x] Name tags, player list (F3), text chat (Enter), voice chat (hold N, or an open microphone): each on
+      while the server runs its resource (chat, playerlist, playernames, voice...)
   [x] Cars: drive, get in as a passenger (G), cars made by resources; PvP rules, dropped weapons
   [x] Lua, JavaScript and C# resources, FiveM-style server.cfg, ACE permissions, kick and ban
   [x] A launcher with public, saved and local servers, Host server, and self-update (Stable / Beta)
@@ -188,8 +189,6 @@ VI:MP is made by its community. Thanks to everyone who has sent code, tests and 
   server icons, banners, regions and long names in the list, outfit fixes, the full map in freeroam.
 - [@marquezlale-creator](https://github.com/marquezlale-creator): smoother remote players on foot, sync settings from
   the server, pages that behave like a game's interface, opening links from pages, the passenger key.
-- [@CardoneZ](https://github.com/CardoneZ): the Windows installer, `vimp://` links, the OFFICIAL badge, Favorites and
-  Recent tabs, the launcher at small window sizes.
 - [@zGxgTa](https://github.com/zGxgTa): JavaScript and C# for resources.
 - [@SirKingg](https://github.com/SirKingg): chat moderation, ACE permission fixes, safe UTF-8 in the SQL layer.
 - [@BIGxMIGS](https://github.com/BIGxMIGS): `SetPlayerOutfitItem`, changing one piece of the player's clothes.

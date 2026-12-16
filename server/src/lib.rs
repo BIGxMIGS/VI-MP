@@ -25,6 +25,7 @@ pub mod manager;
 pub mod master;
 pub mod pvp;
 pub mod ratelimit;
+pub mod spatial;
 pub mod resources;
 pub mod script;
 pub mod sync;
@@ -106,6 +107,20 @@ pub const KEPT_MS: u64 = 300_000;
 pub const DEFAULT_VEHICLE_KEEP_MS: u64 = 30 * 60_000;
 /// The most vehicles the server keeps at once: past it the one kept longest goes.
 pub const MAX_KEPT: usize = 256;
+/// A driverless vehicle (or shared person) whose owner is farther than AREA_LEAVE goes to a
+/// capable player who has stayed within AREA_JOIN of it for AREA_DWELL_MS (the hysteresis keeps it from changing
+/// hands at the edge); a vehicle the server holds (owner 0) goes to the first capable player within AREA_JOIN.
+/// Checked every AREA_EVERY_MS.
+pub const AREA_JOIN: f32 = 60.0;
+pub const AREA_LEAVE: f32 = 100.0;
+pub const AREA_DWELL_MS: u64 = 5_000;
+pub const AREA_EVERY_MS: u64 = 1_000;
+/// What a client may write to its own state bag (KIND_STATE): the key, the packed value, and how often (a token
+/// bucket: STATE_RATE a second, STATE_BURST at once). Each write is rebroadcast to every client.
+pub const STATE_MAX_KEY: usize = 128;
+pub const STATE_MAX_VALUE: usize = 4096;
+pub const STATE_RATE: f64 = 10.0;
+pub const STATE_BURST: f64 = 20.0;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -154,12 +169,6 @@ pub struct Config {
     /// PER_PACKET poses), not one per pose. With 32 players a client got ~640 datagrams a second, the server ~20 000;
     /// 10 ms: at most ~100 a second per client, and no wait at all with a few players. 0: each at once.
     pub relay_batch_ms: u64,
-    /// vimp_distance_rates (on by default): a player is sent fewer poses of what is far from it, as GTA V's update
-    /// levels do: every pose within 50 m, 20 a second to 150 m, 10 to 300 m, 5 past it (`entities::rate_interval_ms`),
-    /// but every one of what it aims at. Off: every pose to everyone who sees the entity, as up to 0.3.3-beta.3.
-    pub distance_rates: bool,
-    /// vimp_distance_rates_vehicles (off by default): the same for vehicles; off, a vehicle's poses all go, as before.
-    pub distance_rates_vehicles: bool,
     /// vimp_npc_sync (on by default): players whose game says HELLO_NPCS share the game's own people near them
     /// (ENTITY_PED claims) and see the others'. Off: no answer to HELLO_NPCS, so no one shares any.
     pub npc_sync: bool,
@@ -193,24 +202,25 @@ pub struct Config {
     /// vimp_server_keys (on by default): a HELLO that ends with a per-server key is known by it, and a license
     /// linked to one comes in only with it (keys.rs, docs/SERVER-KEYS.md). Off: the key at the end is not read.
     pub server_keys: bool,
-    /// N1 (vimp_net_batch, off by default): multi-item REL_BATCH datagrams and piggybacked ACKs for peers that
-    /// announce `NET_BATCH` in `HELLO_NET`.
-    pub net_batch: bool,
-    /// N2 (vimp_net_rto, off by default): Jacobson/Karels SRTT + 4*RTTVAR retransmission timeout.
-    pub net_rto: bool,
-    /// N2 (vimp_net_fast_retransmit, off by default): immediate resend when an ACK mask reports a hole.
-    pub net_fast_retransmit: bool,
+    /// Anti-flood: MOVE and NODE token buckets and the budget for replies to addresses outside a session
+    /// (`vimp_flood_move`, `vimp_flood_move_entity`, `vimp_flood_node`, `vimp_flood_node_key`,
+    /// `vimp_unauth_reply_bps`, `vimp_unauth_reply_total_bps`; 0 = no limit).
+    pub flood: ratelimit::FloodConfig,
+    /// vimp_bulk_kbps (default 8192 = 1 MB/s, 0 = no pacing): the pace of big blobs (a resource's files, a long script
+    /// event) to each player, so they do not hold back entities, nodes and events queued after them.
+    pub bulk_kbps: u32,
+    /// vimp_bulk_window (default 256 pieces, about 50 kB): how many pieces of big blobs may be on the wire unacked.
+    pub bulk_window: usize,
+    // Always on, each negotiated with the client in `HELLO_NET` (a client that never says it is served as before):
+    // N1 multi-item REL_BATCH datagrams and piggybacked ACKs (`NET_BATCH`), N2 Jacobson/Karels SRTT + 4*RTTVAR
+    // retransmission timeout and immediate resend when an ACK mask reports a hole, N3 quantized poses (~18 bytes,
+    // `NET_QUANT`), N5 the distance/speed/kind priority accumulator for entity pose updates, N12 a per-datagram 32-bit
+    // session token against IP spoofing (`NET_TOKEN`).
     /// N11 (vimp_max_dgram_bytes, default 1200): largest snapshot / batch datagram the server emits.
     pub max_dgram_bytes: usize,
-    /// N12 (vimp_session_token, off by default): per-datagram 32-bit session token against IP spoofing.
-    pub session_token: bool,
-    /// N3 (vimp_net_quant, off by default): quantized poses (~18 bytes) for peers announcing `NET_QUANT`.
-    pub net_quant: bool,
     /// N4 (vimp_net_delta, off by default): delta-encoded quantized poses against last confirmed baseline.
     pub net_delta: bool,
-    /// N5 (vimp_priority_sync, off by default): distance/speed/kind priority accumulator for entity pose updates.
-    pub priority_sync: bool,
-    /// N5 (vimp_net_budget_kbps, 0 = unlimited): per-client snapshot byte budget in kbit/s.
+    /// N5 (vimp_net_budget_kbps, 512 by default, 0 = unlimited): per-client snapshot byte budget in kbit/s.
     pub net_budget_kbps: u32,
     /// N10 (vimp_congestion_control, off by default): throttle far entity poses when client loss or RTT rises.
     pub congestion_control: bool,
@@ -254,8 +264,6 @@ impl Default for Config {
             server_log_total_mb: 500,
             relay_instant: true,
             relay_batch_ms: 10,
-            distance_rates: true,
-            distance_rates_vehicles: false,
             recv_batch: 64,
             min_client: None,
             server_keys: true,
@@ -266,15 +274,12 @@ impl Default for Config {
             world: true,
             global_blips: false,
             world_settings: Vec::new(),
-            net_batch: false,
-            net_rto: false,
-            net_fast_retransmit: false,
+            flood: ratelimit::FloodConfig::default(),
+            bulk_kbps: 8192,
+            bulk_window: 256,
             max_dgram_bytes: vimp_proto::SNAPSHOT_MAX_BYTES,
-            session_token: false,
-            net_quant: false,
             net_delta: false,
-            priority_sync: false,
-            net_budget_kbps: 0,
+            net_budget_kbps: 512,
             congestion_control: false,
             object_sync: false,
             npc_handover: false,
@@ -308,6 +313,20 @@ impl Config {
     }
 }
 
+/// What `step` fills for one player at a time, kept between ticks so each tick starts with room.
+#[derive(Default)]
+struct TickScratch {
+    ids: Vec<u16>,
+    cand: Vec<u16>,
+    moved: Vec<Moved>,
+    scope_in: Vec<u16>,
+    scope_out: Vec<u16>,
+    prio_cands: Vec<(u16, u8, f32, f32, bool)>,
+    /// The poses of the priority candidates, end to end; `prio_range`: where each entity's are.
+    prio_flat: Vec<Moved>,
+    prio_range: HashMap<u16, (usize, usize)>,
+}
+
 struct Player {
     addr: SocketAddr,
     name: String,
@@ -318,6 +337,8 @@ struct Player {
     rx: RelRecv,
     /// The entities this player has been told about and still sees.
     sees: HashSet<u16>,
+    /// The set the next tick builds into (swapped with `sees`, so the tick allocates none).
+    sees_spare: HashSet<u16>,
     /// Pieces of the blob this player is sending.
     asm: blob::Asm,
     /// It said it puts latent events back together (HELLO_LATENT): it is sent them in pieces.
@@ -375,6 +396,8 @@ struct Player {
     world: bool,
     /// Its EXPLOSION events, rate limited (`world`).
     explosions: combat::Bucket,
+    /// Its KIND_STATE writes, rate limited (STATE_RATE).
+    state_writes: combat::Bucket,
     /// It said it shares the game's own people (HELLO_NPCS) and was answered: it may claim ENTITY_PED entities.
     npcs: bool,
     /// Routing bucket (FiveM: SetPlayerRoutingBucket); only entities in the same bucket are visible.
@@ -452,6 +475,10 @@ pub enum ScriptIn {
     /// A player's HEALTH node said they died (`killer`: who the kill is credited to, if anyone) or that they
     /// are alive again, for the scripts' playerDied and playerRevived.
     Life { id: u16, dead: bool, killer: Option<u16>, weapon: u64 },
+    /// An entity was removed: its state bag goes (its network id will be reused).
+    EntityRemoved { net: u16 },
+    /// `for_player` came to see entity `net`: it is sent the entity's replicated state.
+    EntitySeen { for_player: u16, net: u16 },
 }
 
 /// One file each client gets: (resource, path, bytes). The bytes are shared with the HTTP file index (`FileIndex`).
@@ -517,6 +544,21 @@ impl FileIndex {
     }
 }
 
+/// Bodies at least this long go as bulk (see `Config::bulk_kbps`).
+const BULK_MIN_BYTES: usize = 2048;
+
+/// Queues a blob on a player's reliable lane: a big one at the bulk pace, a small one as it is.
+fn push_blob(tx: &mut RelSend, kind: u8, body: &[u8]) {
+    let items = blob::split(kind, body);
+    if body.len() >= BULK_MIN_BYTES {
+        tx.push_bulk(items);
+    } else {
+        for it in items {
+            tx.push(it);
+        }
+    }
+}
+
 /// A resource's client files, then its START, onto a player's reliable lane. A player that keeps files on disk
 /// (HELLO_CACHE) gets the key they are sealed with (once), then each file's hash, and asks for the ones it does not
 /// have (KIND_FILE_WANT).
@@ -535,7 +577,10 @@ fn push_resource(p: &mut Player, cr: &ClientResource, key: Option<&[u8; 32]>) {
                 p.offered.insert(*sha);
                 blob::split(blob::KIND_FILE_REF, &blob::file_ref(r, path, sha, sealed.len() as u32))
             }
-            _ => blob::split(blob::KIND_FILE, &blob::file(r, path, bytes)),
+            _ => {
+                push_blob(&mut p.tx, blob::KIND_FILE, &blob::file(r, path, bytes));
+                continue;
+            }
         };
         for it in body {
             p.tx.push(it);
@@ -547,6 +592,7 @@ fn push_resource(p: &mut Player, cr: &ClientResource, key: Option<&[u8; 32]>) {
         .filter(|s| (p.js || !s.ends_with(".js")) && (p.cs || !manager::is_net_dll(s)))
         .cloned()
         .collect();
+    // (A blob queued behind one that waits for its pace goes after it: the START stays after the files.)
     for it in blob::split(blob::KIND_START, &blob::start(&cr.name, &scripts)) {
         p.tx.push(it);
     }
@@ -620,6 +666,7 @@ fn owner_reason(r: u8) -> &'static str {
         blob::OWNER_LEFT => "its owner left",
         blob::OWNER_SILENT => "the last one sent no pose of it",
         blob::OWNER_PARKED => "its owner left it parked",
+        blob::OWNER_AREA => "another player is near it and its owner is far",
         _ => "as it is",
     }
 }
@@ -664,6 +711,16 @@ pub struct Core {
     key_states: HashMap<SocketAddr, u8>,
     /// How many events each client may send.
     pub limits: ratelimit::EventLimits,
+    /// MOVE / NODE / unauthenticated-reply limits (see `Config::flood`).
+    pub flood: ratelimit::Flood,
+    /// Buffers the tick reuses.
+    scratch: TickScratch,
+    /// Entities by place (rebuilt each tick that has enough of them); `grid_min`: how many entities make it worth it.
+    grid: spatial::Grid,
+    pub grid_min: usize,
+    /// Inverse of `Player::sees`: the players that see each entity, as of the last tick (a player that stopped seeing
+    /// one since may still be listed: check `sees`). Ascending.
+    seers: HashMap<u16, Vec<u16>>,
     kicked: HashMap<SocketAddr, Kicked>,
     /// New players are asked about before they join (see `deferral`).
     ask: bool,
@@ -713,6 +770,9 @@ pub struct Core {
     pub traffic: traffic::TrafficState,
     /// S17-S21: robberies, registers, safes and alarms state.
     pub crime: crime::CrimeState,
+    /// The last owner-proximity check, and per entity who has been near it since when.
+    area_at: u64,
+    area_wait: HashMap<u16, (u16, u64)>,
 }
 
 /// vimp_client_logs: the most of a player's log taken in one second (its game sends ~4 KB a second at most).
@@ -744,6 +804,7 @@ pub fn file_safe(name: &str) -> String {
 impl Core {
     pub fn new(cfg: Config) -> Core {
         let cfg_pvp = cfg.pvp;
+        let cfg_flood = cfg.flood;
         Core {
             cfg,
             players: BTreeMap::new(),
@@ -772,6 +833,11 @@ impl Core {
             links: keys::Links::default(),
             key_states: HashMap::new(),
             limits: ratelimit::EventLimits::default(),
+            flood: ratelimit::Flood::new(cfg_flood),
+            scratch: TickScratch::default(),
+            grid: spatial::Grid::default(),
+            grid_min: spatial::GRID_MIN_ENTITIES,
+            seers: HashMap::new(),
             kicked: HashMap::new(),
             ask: false,
             pending: BTreeMap::new(),
@@ -801,6 +867,8 @@ impl Core {
             objects_logged: (0, 0, 0),
             objects_log_at: 0,
             traffic: traffic::TrafficState::default(),
+            area_at: 0,
+            area_wait: HashMap::new(),
             crime: crime::CrimeState::default(),
         }
         .with_world()
@@ -1044,18 +1112,9 @@ impl Core {
     }
 
     fn server_net_caps(&self) -> u8 {
-        let mut f = 0u8;
-        if self.cfg.net_batch {
-            f |= blob::NET_BATCH;
-        }
-        if self.cfg.net_quant || self.cfg.net_delta {
-            f |= blob::NET_QUANT;
-        }
+        let mut f = blob::NET_BATCH | blob::NET_QUANT | blob::NET_TOKEN;
         if self.cfg.net_delta {
             f |= blob::NET_DELTA;
-        }
-        if self.cfg.session_token {
-            f |= blob::NET_TOKEN;
         }
         f
     }
@@ -1165,9 +1224,7 @@ impl Core {
                 continue;
             }
             if !p.latent {
-                for it in blob::split(blob::KIND_EVENT, &body) {
-                    p.tx.push(it);
-                }
+                push_blob(&mut p.tx, blob::KIND_EVENT, &body);
             } else if !p.latent_out.push(body.clone(), rate) {
                 full.push(id);
             }
@@ -1181,10 +1238,23 @@ impl Core {
     pub fn send_blob(&mut self, target: i32, kind: u8, body: &[u8]) {
         for (&id, p) in self.players.iter_mut() {
             if p.scripts && (target < 0 || target == id as i32) {
-                for it in blob::split(kind, body) {
-                    p.tx.push(it);
-                }
+                push_blob(&mut p.tx, kind, body);
             }
+        }
+    }
+
+    /// A replicated state bag key to the clients. An `entity:N` bag goes only to the entity's owner and the players who
+    /// see it (and to a player when the entity comes into its range); a deletion (nil), and every other bag, to everyone.
+    pub fn send_state(&mut self, bag: &str, key: &str, value: &[u8]) {
+        let body = blob::state(bag, key, value);
+        let net = bag.strip_prefix("entity:").and_then(|n| n.parse::<u16>().ok());
+        let (Some(net), true) = (net, value != [0xc0]) else {
+            return self.send_blob(-1, blob::KIND_STATE, &body);
+        };
+        let owner = self.entities.get(&net).map(|e| e.owner);
+        let tell: Vec<u16> = self.players.iter().filter(|(&i, p)| p.scripts && (p.sees.contains(&net) || Some(i) == owner)).map(|(&i, _)| i).collect();
+        for i in tell {
+            self.send_blob(i as i32, blob::KIND_STATE, &body);
         }
     }
 
@@ -1323,6 +1393,7 @@ impl Core {
     pub fn on_datagram(&mut self, from: SocketAddr, b: &[u8], now: u64) {
         self.now = now;
         self.poll(now);
+        self.flood.set(self.cfg.flood);
         // The server list and freeroam ask what we are, outside any session.
         if let Some(t) = read_info_request(b) {
             let info = ServerInfo {
@@ -1334,7 +1405,11 @@ impl Core {
                 spawn: self.cfg.spawn,
                 locked: self.cfg.locked(),
             };
-            self.out.push((from, info.encode()));
+            let reply = info.encode();
+            // A source address can be forged: a reply bigger than the request, to one that is no player, is paid for.
+            if self.by_addr.contains_key(&from) || self.flood.unauth(from.ip(), b.len(), reply.len(), now) {
+                self.out.push((from, reply));
+            }
             return;
         }
         let unwrapped;
@@ -1374,6 +1449,9 @@ impl Core {
                     _ => false,
                 };
                 if again {
+                    if !self.flood.unauth(from.ip(), b.len(), k.refuse.len(), now) {
+                        return;
+                    }
                     self.out.push((from, k.refuse.clone()));
                     if matches!(m, Msg::Hello { .. }) {
                         return;
@@ -1444,11 +1522,20 @@ impl Core {
             }
             // Our WELCOME was lost, or a repeated HELLO of this start came late: say it again.
             (Msg::Hello { .. }, Some(id)) => self.welcome(from, id, now),
-            (Msg::Ping { t }, _) => self.send(from, &Msg::Pong { t, server_ms: now }),
+            (Msg::Ping { t }, _) => {
+                let pong = Msg::Pong { t, server_ms: now }.encode();
+                if id.is_some() || self.flood.unauth(from.ip(), b.len(), pong.len(), now) {
+                    self.out.push((from, pong));
+                }
+            }
             (Msg::Move { net, seq, t, pose }, Some(id)) => {
                 let epoch = Msg::move_epoch(b);
                 let Some(e) = self.entities.get_mut(&net) else { return };
                 if e.owner != id {
+                    return;
+                }
+                // Only the owner's flood counts against the entity (not one aimed at someone else's).
+                if !self.flood.mov(id, net, now) {
                     return;
                 }
                 // From an earlier time this player had it (an older client sends no epoch: its MOVE stands).
@@ -1491,8 +1578,8 @@ impl Core {
                 if instant {
                     // On to everyone who sees it (a player who does not yet gets it, with the entity, at the tick):
                     // at once with relay_batch_ms 0, else with the other poses of the next few ms.
-                    let to: Vec<u16> =
-                        self.players.iter().filter(|(&i, p)| i != id && p.sees.contains(&net)).map(|(&i, _)| i).collect();
+                    let mut to = self.seers_of(net);
+                    to.retain(|&i| i != id);
                     let batch = self.cfg.relay_batch_ms;
                     for i in to {
                         // Distance rates: fewer of a far one's poses (a pose held back goes at no tick either: the
@@ -1627,11 +1714,11 @@ impl Core {
         }
     }
 
-    /// Distance rates: whether this pose of `net` (taken at `t`) goes on to player `to`.
-    fn rate_goes(&mut self, to: u16, net: u16, kind: u8, t: u32, pose: &Pose) -> bool {
-        if !self.cfg.distance_rates || (kind == ENTITY_VEHICLE && !self.cfg.distance_rates_vehicles) {
-            return true;
-        }
+    /// Distance rates, always on, players and vehicles alike: a player is sent fewer poses of what is far from it, as
+    /// GTA V's update levels do: every pose within 50 m, 20 a second to 150 m, 10 to 300 m, 5 past it
+    /// (`entities::rate_interval_ms`), but every one of what it aims at. Whether this pose of `net` (taken at `t`)
+    /// goes on to player `to`.
+    fn rate_goes(&mut self, to: u16, net: u16, _kind: u8, t: u32, pose: &Pose) -> bool {
         let Some(me) = self.entities.get(&to) else { return true };
         let Some((_, my)) = me.pose else { return true };
         let mut every = entities::rate_interval_ms(my.dist2(pose));
@@ -1712,6 +1799,15 @@ impl Core {
         let mut sends: Vec<(SocketAddr, u32, Vec<u8>)> = Vec::new();
         for (&i, p) in self.players.iter_mut() {
             let tok = p.session_token;
+            // Nothing queued and nothing due for this one (a comparison): skip it, but for the ack it owes the sender.
+            if !p.tx.has_work(now) {
+                if Some(i) == from {
+                    if let Some(a) = p.rx.take_ack() {
+                        sends.push((p.addr, tok, a.encode()));
+                    }
+                }
+                continue;
+            }
             if (p.net_caps & blob::NET_BATCH) != 0 {
                 let (upto, mask) = p.rx.ack_pair();
                 let batches = p.tx.due_batches(now, 64, max_dgram, upto, mask);
@@ -1917,8 +2013,10 @@ impl Core {
         nodes.insert(NODE_IDENTITY, (1, name.as_bytes().to_vec()));
         self.entities.insert(id, Entity::new(id, ENTITY_PLAYER, nodes));
         let mut tx = RelSend::default();
-        tx.rto_mode = self.cfg.net_rto;
-        tx.fast_retransmit = self.cfg.net_fast_retransmit;
+        tx.rto_mode = true;
+        tx.fast_retransmit = true;
+        tx.bulk_bps = u64::from(self.cfg.bulk_kbps) * 125;
+        tx.bulk_window = self.cfg.bulk_window.max(8);
         self.players.insert(
             id,
             Player {
@@ -1929,6 +2027,7 @@ impl Core {
                 tx,
                 rx: RelRecv::default(),
                 sees: HashSet::new(),
+                sees_spare: HashSet::new(),
                 asm: blob::Asm::default(),
                 latent: false,
                 latent_out: latent::Outbox::default(),
@@ -1959,6 +2058,7 @@ impl Core {
                 drops: false,
                 world: false,
                 explosions: combat::Bucket::new(world::EXPLOSION_BURST),
+                state_writes: combat::Bucket::new(STATE_BURST),
                 npcs: false,
                 bucket: entities::DEFAULT_BUCKET,
                 dead: false,
@@ -1993,10 +2093,33 @@ impl Core {
 
     /// Something to every player who sees entity `net`, but its owner.
     fn to_seers(&mut self, net: u16, item: Item) {
-        for p in self.players.values_mut() {
-            if p.sees.contains(&net) {
-                p.tx.push(item.clone());
+        let Some(list) = self.seers.get(&net) else { return };
+        for i in list {
+            if let Some(p) = self.players.get_mut(i) {
+                if p.sees.contains(&net) {
+                    p.tx.push(item.clone());
+                }
             }
+        }
+    }
+
+    /// The players that see `net` now, ascending (not its owner: it never sees its own).
+    fn seers_of(&self, net: u16) -> Vec<u16> {
+        self.seers.get(&net).map_or_else(Vec::new, |l| l.iter().copied().filter(|i| self.players.get(i).is_some_and(|p| p.sees.contains(&net))).collect())
+    }
+
+    /// `seers` from the players' `sees`: once a tick, after they are built.
+    fn rebuild_seers(&mut self) {
+        for l in self.seers.values_mut() {
+            l.clear();
+        }
+        for (&id, p) in &self.players {
+            for &net in &p.sees {
+                self.seers.entry(net).or_default().push(id);
+            }
+        }
+        if self.tick % 256 == 0 {
+            self.seers.retain(|_, l| !l.is_empty());
         }
     }
 
@@ -2007,11 +2130,15 @@ impl Core {
         }
         match it {
             Item::Node { net, node, version, data } => {
-                let Some(e) = self.entities.get_mut(&net) else { return };
+                let Some(e) = self.entities.get(&net) else { return };
                 // A player's name is the server's: it is what HELLO said.
                 if e.owner != id || (node == NODE_IDENTITY && e.kind == ENTITY_PLAYER) {
                     return;
                 }
+                if !self.flood.node(id, net, node, self.now) {
+                    return;
+                }
+                let Some(e) = self.entities.get_mut(&net) else { return };
                 if e.nodes.get(&node).is_some_and(|(v, _)| !newer16(version, *v)) {
                     return;
                 }
@@ -2057,7 +2184,7 @@ impl Core {
                     if event == EVENT_SHOOT && net == id {
                         let taken = self.shot_passes(id, &data);
                         let seers: Vec<u16> =
-                            if taken { self.players.iter().filter(|(_, p)| p.sees.contains(&net)).map(|(k, _)| *k).collect() } else { Vec::new() };
+                            if taken { self.seers_of(net) } else { Vec::new() };
                         self.sync.shot(id, taken, seers.into_iter());
                         if !taken {
                             return;
@@ -2140,9 +2267,7 @@ impl Core {
                                 .map(|(f, _)| f.2.clone())
                         });
                         if let Some(bytes) = found {
-                            for it in blob::split(blob::KIND_FILE, &blob::file(&r, &path, &bytes)) {
-                                p.tx.push(it);
-                            }
+                            push_blob(&mut p.tx, blob::KIND_FILE, &blob::file(&r, &path, &bytes));
                         }
                     }
                     blob::KIND_EVENT => {
@@ -2301,7 +2426,7 @@ impl Core {
                             if let Some(e) = self.entities.get(&net) {
                                 if e.kind == ENTITY_VEHICLE && e.owner == id {
                                     let pos = e.pose.map(|p| p.1.pos);
-                                    if let Some(to) = pos.and_then(|p| self.nearest_traffic_capable(p, &[id])) {
+                                    if let Some(to) = pos.and_then(|p| self.nearest_traffic_capable(p, &[id], net)) {
                                         self.traffic.handovers += 1;
                                         self.hand_over(net, to, blob::OWNER_NEAREST);
                                     } else {
@@ -2385,7 +2510,17 @@ impl Core {
                     }
                     blob::KIND_STATE => {
                         if let Some((bag, key, value)) = blob::read_state(&body) {
-                            self.script_in.push(ScriptIn::State { from: id, bag, key, value });
+                            // Only its own bag, a key and a value of a sane size, and not faster than STATE_RATE: each
+                            // write goes on to every client.
+                            let fair = p.state_writes.take(self.now, STATE_RATE, STATE_BURST);
+                            if bag != format!("player:{id}") || key.len() > STATE_MAX_KEY {
+                                // Not its own: nothing (the scripts would ignore it too).
+                            } else if value.len() > STATE_MAX_VALUE {
+                                let who = self.who(id);
+                                self.log.push(format!("state: {who} wrote {} bytes to {key}: the most is {STATE_MAX_VALUE}, dropped", value.len()));
+                            } else if fair {
+                                self.script_in.push(ScriptIn::State { from: id, bag, key, value });
+                            }
                         }
                     }
                     _ => {}
@@ -2793,7 +2928,9 @@ impl Core {
     }
 
     fn remove_entity(&mut self, net: u16) {
-        self.entities.remove(&net);
+        if self.entities.remove(&net).is_some() {
+            self.script_in.push(ScriptIn::EntityRemoved { net });
+        }
         self.traffic.remove(net);
         for p in self.players.values_mut() {
             if p.sees.remove(&net) {
@@ -2808,6 +2945,7 @@ impl Core {
         self.pvp.leave(&key, self.now);
         self.by_addr.remove(&p.addr);
         self.limits.forget(id);
+        self.flood.forget(id);
         self.sync.forget(id);
         self.drops.forget(id);
         self.world_objects.forget(id);
@@ -2835,11 +2973,11 @@ impl Core {
             let e = &self.entities[&net];
             match e.pose {
                 Some((_, pose)) if e.kind == ENTITY_VEHICLE && anyone => {
-                    let to = self.nearest_capable(pose.pos, &[]).unwrap_or(0);
+                    let to = self.nearest_capable(pose.pos, &[], net).unwrap_or(0);
                     self.hand_over(net, to, blob::OWNER_LEFT);
                 }
                 Some((_, pose)) if e.kind == ENTITY_PED && self.cfg.npc_handover => {
-                    if let Some(to) = self.nearest_npc_capable(pose.pos, &[id]) {
+                    if let Some(to) = self.nearest_npc_capable(pose.pos, &[id], net) {
                         self.hand_over_npc(net, to, blob::OWNER_LEFT);
                     } else {
                         self.remove_entity(net);
@@ -2866,11 +3004,18 @@ impl Core {
         self.entities.get(&net).and_then(|e| e.seats.get(&seat)).map(|s| s.0)
     }
 
-    /// The nearest player within OWNER_REACH of `pos` who takes vehicles, but those in `skip`.
-    fn nearest_capable(&self, pos: [f32; 3], skip: &[u16]) -> Option<u16> {
+    /// The routing bucket of entity `net` (the default one if it is unknown).
+    fn bucket_of(&self, net: u16) -> i32 {
+        self.entities.get(&net).map_or(entities::DEFAULT_BUCKET, |e| e.bucket)
+    }
+
+    /// The nearest player within OWNER_REACH of `pos` who takes vehicles and is in entity `net`'s routing bucket,
+    /// but those in `skip`.
+    fn nearest_capable(&self, pos: [f32; 3], skip: &[u16], net: u16) -> Option<u16> {
+        let bucket = self.bucket_of(net);
         let mut best: Option<(f32, u16)> = None;
         for (&id, p) in &self.players {
-            if !p.vehicles || skip.contains(&id) {
+            if !p.vehicles || p.bucket != bucket || skip.contains(&id) {
                 continue;
             }
             let Some(at) = self.player_pos(id) else { continue };
@@ -2883,10 +3028,11 @@ impl Core {
     }
 
     /// S16: Nearest player within OWNER_REACH who announced both HELLO_VEHICLES and HELLO_TRAFFIC (excluding `skip`).
-    fn nearest_traffic_capable(&self, pos: [f32; 3], skip: &[u16]) -> Option<u16> {
+    fn nearest_traffic_capable(&self, pos: [f32; 3], skip: &[u16], net: u16) -> Option<u16> {
+        let bucket = self.bucket_of(net);
         let mut best: Option<(f32, u16)> = None;
         for (&id, p) in &self.players {
-            if !p.vehicles || !p.traffic || skip.contains(&id) {
+            if !p.vehicles || !p.traffic || p.bucket != bucket || skip.contains(&id) {
                 continue;
             }
             let Some(at) = self.player_pos(id) else { continue };
@@ -2899,10 +3045,11 @@ impl Core {
     }
 
     /// S10: Nearest player within OWNER_REACH who announced HELLO_NPCS (excluding `skip`).
-    fn nearest_npc_capable(&self, pos: [f32; 3], skip: &[u16]) -> Option<u16> {
+    fn nearest_npc_capable(&self, pos: [f32; 3], skip: &[u16], net: u16) -> Option<u16> {
+        let bucket = self.bucket_of(net);
         let mut best: Option<(f32, u16)> = None;
         for (&id, p) in &self.players {
-            if !p.npcs || skip.contains(&id) {
+            if !p.npcs || p.bucket != bucket || skip.contains(&id) {
                 continue;
             }
             let Some(at) = self.player_pos(id) else { continue };
@@ -2949,7 +3096,7 @@ impl Core {
             return;
         }
         let pos = e.pose.map(|p| p.1.pos);
-        if let Some(to) = pos.and_then(|p| self.nearest_npc_capable(p, &[id])) {
+        if let Some(to) = pos.and_then(|p| self.nearest_npc_capable(p, &[id], net)) {
             self.hand_over_npc(net, to, blob::OWNER_NEAREST);
         } else {
             self.remove_entity(net);
@@ -3048,6 +3195,15 @@ impl Core {
             self.log.push(format!("vehicle {vnet}: {who} says it sits in seat {seat}, held by {holder}: ignored"));
             vnet = 0;
         }
+        // A seat of a vehicle that is not its own, not given by a request (which checks the distance), is believed only if the player is within
+        // SEAT_REACH of the vehicle's last pose: a node cannot name a car across the map.
+        if vnet != 0 && !self.entities.get(&vnet).is_some_and(|e| e.owner == id || e.seats.get(&seat).is_some_and(|h| h.0 == id)) {
+            if let Some(false) = self.within_seat_reach(id, vnet) {
+                let who = self.who(id);
+                self.log.push(format!("vehicle {vnet}: {who} says it sits in seat {seat}, but is more than {SEAT_REACH} m away: ignored"));
+                vnet = 0;
+            }
+        }
         let mut news = Vec::new();
         let mut left_driving = Vec::new();
         for (&net, e) in self.entities.iter_mut() {
@@ -3079,6 +3235,17 @@ impl Core {
         }
     }
 
+    /// Whether player `id`'s last pose is within SEAT_REACH of vehicle `net`'s last pose, and in its routing bucket
+    /// (None: either pose is unknown).
+    fn within_seat_reach(&self, id: u16, net: u16) -> Option<bool> {
+        let me = self.player_pos(id)?;
+        let vp = self.entities.get(&net).and_then(|e| e.pose).map(|p| p.1.pos)?;
+        if self.players.get(&id).map(|p| p.bucket) != Some(self.bucket_of(net)) {
+            return Some(false); // another world: it does not see the vehicle
+        }
+        Some((me[0] - vp[0]).powi(2) + (me[1] - vp[1]).powi(2) + (me[2] - vp[2]).powi(2) <= SEAT_REACH * SEAT_REACH)
+    }
+
     /// `id` sits at the wheel of `net`: it drives it now, if it takes vehicles and the owner is not an older
     /// client (which keeps its own).
     fn driver_takes(&mut self, net: u16, id: u16) {
@@ -3087,6 +3254,12 @@ impl Core {
             return;
         }
         if self.players.contains_key(&e.owner) && !self.capable(e.owner) {
+            return;
+        }
+        // Never from afar (a seat request or a jack checked it already; a VEHICLE node did not need to).
+        if self.within_seat_reach(id, net) != Some(true) {
+            let who = self.who(id);
+            self.log.push(format!("vehicle {net}: {who} is not within {SEAT_REACH} m of it: it does not take the wheel"));
             return;
         }
         self.hand_over(net, id, blob::OWNER_DRIVER);
@@ -3103,7 +3276,7 @@ impl Core {
             return;
         }
         let (owner, Some((_, pose))) = (e.owner, e.pose) else { return };
-        if let Some(to) = self.nearest_capable(pose.pos, &[]) {
+        if let Some(to) = self.nearest_capable(pose.pos, &[], net) {
             if to != owner {
                 self.hand_over(net, to, blob::OWNER_NEAREST);
             }
@@ -3118,7 +3291,7 @@ impl Core {
             return;
         }
         let Some((_, pose)) = e.pose else { return };
-        match self.nearest_capable(pose.pos, &[id]) {
+        match self.nearest_capable(pose.pos, &[id], net) {
             Some(to) => self.hand_over(net, to, blob::OWNER_NEAREST),
             None => self.hand_over(net, 0, blob::OWNER_PARKED),
         }
@@ -3153,6 +3326,10 @@ impl Core {
             return;
         }
         let Some((_, vp)) = e.pose else { return refuse(self, blob::SEAT_NO_VEHICLE, 0) };
+        // A vehicle of another routing bucket does not exist for the player.
+        if self.players.get(&id).is_some_and(|p| p.bucket != e.bucket) {
+            return refuse(self, blob::SEAT_NO_VEHICLE, 0);
+        }
         let near = self.player_pos(id).is_some_and(|me| {
             (me[0] - vp.pos[0]).powi(2) + (me[1] - vp.pos[1]).powi(2) + (me[2] - vp.pos[2]).powi(2) <= SEAT_REACH * SEAT_REACH
         });
@@ -3189,7 +3366,8 @@ impl Core {
             return;
         }
         let vp = self.entities.get(&net).and_then(|e| e.pose).map(|p| p.1.pos);
-        let near = match (vp, self.player_pos(id)) {
+        let same_world = self.players.get(&id).zip(self.entities.get(&net)).is_some_and(|(p, e)| p.bucket == e.bucket);
+        let near = same_world && match (vp, self.player_pos(id)) {
             (Some(v), Some(me)) => (me[0] - v[0]).powi(2) + (me[1] - v[1]).powi(2) + (me[2] - v[2]).powi(2) <= SEAT_REACH * SEAT_REACH,
             _ => false,
         };
@@ -3205,6 +3383,74 @@ impl Core {
         self.seat_news(net, seat, id);
         if seat == -1 {
             self.driver_takes(net, id);
+        }
+    }
+
+    /// Owner proximity, once a second: driverless vehicles (and shared people) go to whoever is near them when their
+    /// owner is far, and what the server holds goes to the first capable player who comes near.
+    fn area_step(&mut self, now: u64) {
+        if now.saturating_sub(self.area_at) < AREA_EVERY_MS {
+            return;
+        }
+        self.area_at = now;
+        let (join2, leave2) = (AREA_JOIN * AREA_JOIN, AREA_LEAVE * AREA_LEAVE);
+        let d2 = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
+        let mut moves: Vec<(u16, u16, bool)> = Vec::new();
+        let mut seen = HashSet::new();
+        for (&net, e) in &self.entities {
+            let ped = e.kind == ENTITY_PED;
+            if !(e.kind == ENTITY_VEHICLE || ped && self.cfg.npc_handover) || e.handed_at.is_some() {
+                continue;
+            }
+            let Some((_, pose)) = e.pose else { continue };
+            if e.kind == ENTITY_VEHICLE && e.seats.contains_key(&-1) {
+                continue;
+            }
+            let traffic = self.traffic.kind(net) != traffic::TRAFFIC_PLAYER;
+            if traffic && !self.cfg.traffic_handover {
+                continue;
+            }
+            // Its owner must be far (or be the server); an owner that cannot take part keeps what it has.
+            if e.owner != 0 {
+                let Some(at) = self.player_pos(e.owner) else { continue };
+                let capable = self.players.get(&e.owner).is_some_and(|p| if ped { p.npcs } else { p.vehicles });
+                if !capable || d2(at, pose.pos) <= leave2 {
+                    continue;
+                }
+            }
+            let mut best: Option<(f32, u16)> = None;
+            for (&id, p) in &self.players {
+                let able = if ped { p.npcs } else { p.vehicles && (!traffic || p.traffic) };
+                if !able || id == e.owner || p.bucket != e.bucket || e.skipped.contains(&id) {
+                    continue;
+                }
+                let Some(at) = self.player_pos(id) else { continue };
+                let d = d2(at, pose.pos);
+                if d <= join2 && best.is_none_or(|b| d < b.0) {
+                    best = Some((d, id));
+                }
+            }
+            let Some((_, to)) = best else { continue };
+            seen.insert(net);
+            let since = match self.area_wait.get(&net) {
+                Some(&(who, t)) if who == to => t,
+                _ => {
+                    self.area_wait.insert(net, (to, now));
+                    now
+                }
+            };
+            if e.owner == 0 || now.saturating_sub(since) >= AREA_DWELL_MS {
+                moves.push((net, to, ped));
+            }
+        }
+        self.area_wait.retain(|n, _| seen.contains(n));
+        for (net, to, ped) in moves {
+            self.area_wait.remove(&net);
+            if ped {
+                self.hand_over_npc(net, to, blob::OWNER_AREA);
+            } else {
+                self.hand_over(net, to, blob::OWNER_AREA);
+            }
         }
     }
 
@@ -3224,13 +3470,13 @@ impl Core {
             let name = self.who(failed);
             if kind == ENTITY_PED {
                 self.log.push(format!("npc {net}: {name} sent no pose of it in {HANDOVER_MS} ms"));
-                if let Some(to) = pos.and_then(|p| self.nearest_npc_capable(p, &skip)) {
+                if let Some(to) = pos.and_then(|p| self.nearest_npc_capable(p, &skip, net)) {
                     self.hand_over_npc(net, to, blob::OWNER_SILENT);
                 } else {
                     self.remove_entity(net);
                 }
             } else {
-                let to = pos.and_then(|p| self.nearest_capable(p, &skip)).unwrap_or(0);
+                let to = pos.and_then(|p| self.nearest_capable(p, &skip, net)).unwrap_or(0);
                 self.log.push(format!("vehicle {net}: {name} sent no pose of it in {HANDOVER_MS} ms"));
                 self.hand_over(net, to, blob::OWNER_SILENT);
             }
@@ -3277,7 +3523,20 @@ impl Core {
         }
         self.kicked.retain(|_, k| now < k.until);
         self.connecting_step(now);
+        if let Some((players, unauth)) = self.flood.report(now) {
+            for (id, moves, nodes) in players {
+                let name = self.players.get(&id).map_or_else(|| "?".to_string(), |p| p.name.clone());
+                self.log.push(format!(
+                    "flood: {name} (id {id}) over the limits in the last {} s: {moves} MOVE and {nodes} NODE dropped",
+                    ratelimit::FLOOD_LOG_MS / 1000
+                ));
+            }
+            if unauth > 0 {
+                self.log.push(format!("flood: {unauth} replies to addresses outside a session refused in the last {} s", ratelimit::FLOOD_LOG_MS / 1000));
+            }
+        }
         self.vehicles_step(now);
+        self.area_step(now);
         self.combat_log(now);
         self.drops_step(now);
         self.sync_log(now);
@@ -3294,7 +3553,7 @@ impl Core {
             self.explosions_logged = e;
             self.log.push(format!("explosions: {} told, {} the same one from another game, {} refused (so far)", e.0, e.1, e.2));
         }
-        if self.cfg.distance_rates && now.saturating_sub(self.rate_log_at) >= 60_000 {
+        if now.saturating_sub(self.rate_log_at) >= 60_000 {
             self.rate_log_at = now;
             let (sent, held) = (std::mem::take(&mut self.rate_sent), std::mem::take(&mut self.rate_held));
             if held > 0 {
@@ -3313,19 +3572,38 @@ impl Core {
         }
 
         let (rin, rout) = (self.cfg.range_in * self.cfg.range_in, self.cfg.range_out * self.cfg.range_out);
-        let ids: Vec<u16> = self.players.keys().copied().collect();
-        for id in ids {
+        // The buffers of this tick are the last tick's, emptied: no allocation per player per tick.
+        let mut sc = std::mem::take(&mut self.scratch);
+        sc.ids.clear();
+        sc.ids.extend(self.players.keys().copied());
+        // Entities by place, for who is in range of whom (a world of few entities is scanned as it was).
+        let grid_on = self.entities.len() >= self.grid_min;
+        if grid_on {
+            self.grid.rebuild(self.entities.iter().filter_map(|(&net, e)| e.pose.map(|(_, p)| (net, p.pos))));
+        }
+        for k in 0..sc.ids.len() {
+            let id = sc.ids[k];
             let me = self.entities.get(&id).and_then(|e| e.pose).map(|p| p.1);
             let my_bucket = self.players.get(&id).map(|p| p.bucket).unwrap_or(entities::DEFAULT_BUCKET);
             let p = self.players.get_mut(&id).unwrap();
-            let mut moved = Vec::new();
-            let mut sees = HashSet::new();
-            let mut scope_in = Vec::new();
-            let mut scope_out = Vec::new();
-            let use_prio = self.cfg.priority_sync || self.cfg.congestion_control || self.cfg.net_budget_kbps > 0;
-            let mut prio_cands: Vec<(u16, u8, f32, f32, bool)> = Vec::new();
-            let mut prio_poses: HashMap<u16, Vec<Moved>> = HashMap::new();
-            for (&net, e) in &self.entities {
+            let TickScratch { moved, scope_in, scope_out, prio_cands, prio_flat, prio_range, cand, .. } = &mut sc;
+            moved.clear();
+            scope_in.clear();
+            scope_out.clear();
+            prio_cands.clear();
+            prio_flat.clear();
+            prio_range.clear();
+            let mut sees = std::mem::take(&mut p.sees_spare);
+            sees.clear();
+            // Who could be in range: from the grid cells around it (the same ones, in the same order, as all of them
+            // would give), or all of them (no pose yet: it sees everyone; or too few for a grid to pay).
+            cand.clear();
+            match (me, grid_on) {
+                (Some(m), true) => self.grid.near(m.pos, rout, cand),
+                _ => cand.extend(self.entities.keys().copied()),
+            }
+            for &net in cand.iter() {
+                let Some(e) = self.entities.get(&net) else { continue };
                 let Some((t, pose)) = e.pose else { continue };
                 if e.owner == id {
                     continue;
@@ -3342,33 +3620,25 @@ impl Core {
                 let dist_sq = me.map(|m| m.dist2(&pose)).unwrap_or(0.0);
                 // relay_instant: this tick's newest pose already reached the players who saw the entity.
                 let relayed = e.relayed && e.fresh_since_tick && p.sees.contains(&net);
-                if use_prio {
-                    if !relayed {
-                        let speed = (pose.vel[0] * pose.vel[0] + pose.vel[1] * pose.vel[1] + pose.vel[2] * pose.vel[2]).sqrt();
-                        let parked = e.kind == ENTITY_VEHICLE && (e.owner == 0 || self.traffic.is_parked(net));
-                        prio_cands.push((net, e.kind, dist_sq, speed, parked));
-                        let mut v = Vec::with_capacity(e.fresh.len() + 1);
-                        for &(ft, fpose) in &e.fresh {
-                            v.push(Moved { net, t: ft, pose: fpose });
-                        }
-                        v.push(Moved { net, t, pose });
-                        prio_poses.insert(net, v);
+                // The poses that came since the last tick before the newest, oldest first (the receiver puts each in
+                // time order and ignores a repeat; an older client does the same); which go now is the priority
+                // accumulator's call, below.
+                if !relayed {
+                    let speed = (pose.vel[0] * pose.vel[0] + pose.vel[1] * pose.vel[1] + pose.vel[2] * pose.vel[2]).sqrt();
+                    let parked = e.kind == ENTITY_VEHICLE && (e.owner == 0 || self.traffic.is_parked(net));
+                    prio_cands.push((net, e.kind, dist_sq, speed, parked));
+                    let start = prio_flat.len();
+                    for &(ft, fpose) in &e.fresh {
+                        prio_flat.push(Moved { net, t: ft, pose: fpose });
                     }
-                } else {
-                    let lod_skip = p.sees.contains(&net) && entities::pose_lod_skip(self.tick as u64, net, dist_sq);
-                    // The poses that came since the last tick before the newest, oldest first (the receiver puts each in
-                    // time order and ignores a repeat; an older client does the same).
-                    if !relayed && !lod_skip {
-                        for &(ft, fpose) in &e.fresh {
-                            moved.push(Moved { net, t: ft, pose: fpose });
-                        }
-                        moved.push(Moved { net, t, pose });
-                    }
+                    prio_flat.push(Moved { net, t, pose });
+                    prio_range.insert(net, (start, prio_flat.len()));
                 }
                 if !p.sees.contains(&net) {
                     if e.kind == ENTITY_PLAYER && net != id {
                         scope_in.push(net);
                     }
+                    self.script_in.push(ScriptIn::EntitySeen { for_player: id, net });
                     // Coming into range: the entity and everything known of it, in that order.
                     p.tx.push(Item::Entity { net, owner: e.owner, kind: e.kind, local: 0 });
                     for (&node, (version, data)) in &e.nodes {
@@ -3396,8 +3666,8 @@ impl Core {
                     scope_out.push(net);
                 }
             }
-            p.sees = sees;
-            if use_prio && !prio_cands.is_empty() {
+            p.sees_spare = std::mem::replace(&mut p.sees, sees);
+            if !prio_cands.is_empty() {
                 let cong = if self.cfg.congestion_control {
                     let loss_c = ((p.tx.loss_ema - 0.02) * 5.0).clamp(0.0, 1.0) as f32;
                     let rtt_c = p.tx.srtt.map_or(0.0, |r| ((r - 150.0) / 250.0).clamp(0.0, 1.0) as f32);
@@ -3411,16 +3681,16 @@ impl Core {
                 } else {
                     0
                 };
-                for net in p.prio.pick(&prio_cands, entry_bytes, budget_bytes, cong) {
-                    if let Some(v) = prio_poses.remove(&net) {
-                        moved.extend(v);
+                for net in p.prio.pick(prio_cands, entry_bytes, budget_bytes, cong) {
+                    if let Some((a, b)) = prio_range.remove(&net) {
+                        moved.extend_from_slice(&prio_flat[a..b]);
                     }
                 }
             }
-            for other in scope_in {
+            for &other in scope_in.iter() {
                 self.script_in.push(ScriptIn::PlayerScope { for_player: id, other, entered: true });
             }
-            for other in scope_out {
+            for &other in scope_out.iter() {
                 self.script_in.push(ScriptIn::PlayerScope { for_player: id, other, entered: false });
             }
             // The next pieces of its latent events, behind what is already waiting.
@@ -3444,10 +3714,10 @@ impl Core {
                 p.quant_seq = p.quant_seq.wrapping_add(1).max(1);
                 let qseq = p.quant_seq;
                 let base = (use_delta && p.quant_confirmed_tick != 0).then_some((p.quant_confirmed_tick, &p.quant_confirmed));
-                out.extend(Msg::encode_snapshot_quant(qseq, &moved, base, ack_opt.take(), max_dgram));
+                out.extend(Msg::encode_snapshot_quant(qseq, moved, base, ack_opt.take(), max_dgram));
                 if use_delta && !moved.is_empty() {
                     let mut snap_map = p.quant_confirmed.clone();
-                    for m in &moved {
+                    for m in moved.iter() {
                         snap_map.insert(m.net, m.pose);
                     }
                     p.quant_sent.push_back((qseq, snap_map));
@@ -3463,7 +3733,7 @@ impl Core {
                     out.push(Msg::snapshot_with_ack(self.tick, &[], ack_opt.take()));
                 }
                 let cap = if ack_opt.is_some() { max_dgram.saturating_sub(9) } else { max_dgram };
-                for chunk in vimp_proto::snapshot_chunks(&moved, PER_PACKET, cap) {
+                for chunk in vimp_proto::snapshot_chunks(moved, PER_PACKET, cap) {
                     if ack_opt.is_some() {
                         p.rx.clear_ack_due();
                     }
@@ -3491,6 +3761,8 @@ impl Core {
                 self.send_player_raw(addr, tok, d);
             }
         }
+        self.scratch = sc;
+        self.rebuild_seers();
         // Every player had this tick's poses: the next snapshot starts from the newest again.
         for e in self.entities.values_mut() {
             e.fresh.clear();

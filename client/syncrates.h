@@ -5,7 +5,7 @@
 // every one that has none of its own at once, each within its own range:
 //
 //   setr vimp_sync_hz N        all of the below at once (each kept within its range)
-//   setr vimp_pose_hz N        our pose, and the car we drive goes with it      10..128, default 20
+//   (no convar)                our pose, and the car we drive goes with it      fixed at 30 (since 0.3.3; 20 before)
 //   setr vimp_npc_rate N       each person (NPC) we share                        1..60,  default vimp.ini's npc_rate (10)
 //   setr vimp_traffic_hz N     each moving traffic car we share                  1..60,  default 10 (parked: 1)
 //   setr vimp_aim_hz N         our aim point while aiming                        1..60,  default 5
@@ -35,7 +35,7 @@ struct Spec {
 
 inline const Spec& spec(int k) {
     static const Spec specs[kKinds] = {
-        {"vimp_pose_hz", 10, 128, 20},    {"vimp_npc_rate", 1, 60, 0},    {"vimp_traffic_hz", 1, 60, 10},
+        {"vimp_pose_hz", 30, 30, 30},    {"vimp_npc_rate", 1, 60, 0},    {"vimp_traffic_hz", 1, 60, 10},
         {"vimp_aim_hz", 1, 60, 5},        {"vimp_controls_hz", 1, 60, 10}, {"vimp_motion_hz", 1, 60, 10},
     };
     return specs[k >= 0 && k < kKinds ? k : 0];
@@ -75,6 +75,10 @@ inline Rates read(const std::function<std::string(const char*)>& get) {
     int all = number(get("vimp_sync_hz"));
     for (int k = 0; k < kKinds; ++k) {
         const Spec& s = spec(k);
+        if (s.lo == s.hi) {  // fixed (our pose: 30 a second measured best, docs/NETBENCH.md): the server's say is ignored
+            r.hz[k] = s.def;
+            continue;
+        }
         int own = number(get(s.convar));
         int v = own > 0 ? own : all;
         if (v > 0) {
@@ -96,7 +100,7 @@ inline bool due(double& next, uint64_t now, double every) {
     return true;
 }
 
-// For the log: "pose 128, npc 60, ..." (the ones the server set).
+// For the log: "npc 60, traffic 60, ..." (the ones the server set).
 inline std::string list(const Rates& r) {
     static const char* const names[kKinds] = {"pose", "npc", "traffic", "aim", "controls", "motion"};
     std::string out;

@@ -33,7 +33,7 @@ pub struct Listed {
 }
 
 /// What the window knows of the masterlist: the last list it got, and how the last try went.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Public {
     pub servers: Vec<Listed>,
     /// When the last try ended (None: not tried yet).
