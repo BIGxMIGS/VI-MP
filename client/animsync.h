@@ -369,6 +369,18 @@ uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
     if (jumped)
         logf("jump: ours starts (%s, rising %.1f m/s)", native ? "IS_PED_JUMPING" : "rising fast", vz);
     flags = static_cast<uint8_t>(g_jump.held ? flags | F_JUMP : flags & ~F_JUMP);
+    {
+        // Our own falls in the log (seldom seen in tests so far: whether IS_PED_FALLING tells them here).
+        static uint64_t fellAt = 0;
+        bool falling = PED::IS_PED_FALLING(me);
+        if (falling && !fellAt) {
+            fellAt = now;
+            logf("motion: ours falls (IS_PED_FALLING)");
+        } else if (!falling && fellAt) {
+            logf("motion: ours lands after %.1f s falling", static_cast<float>(now - fellAt) / 1000.0f);
+            fellAt = 0;
+        }
+    }
     anim::MotionIn s;
     s.dead = ENTITY::IS_ENTITY_DEAD(me);
     s.inVehicle = inVeh;
@@ -453,7 +465,7 @@ void jumpWay15(uint16_t id, Remote& rm) {
 }
 
 // ---- 4. stances: down (ragdoll, a long fall), ducking, climbing --------------------------------
-// true while a stance plays (no walk order, no placing). Each one is off by default (down_sync, duck_sync,
+// true while a stance plays (no walk order, no placing). Going down is always on; the others are off by default (duck_sync,
 // climb_sync; stance_sync=1 all three).
 // The state they act on is the one the copy's timeline has reached (motion_timeline, motionStep): the copy goes down,
 // ducks or climbs where its player did, not where it is drawn when the node comes.
@@ -462,6 +474,15 @@ void jumpWay15(uint16_t id, Remote& rm) {
 constexpr uint32_t kCrouchIdle = 0x43FB099Eu, kCrouchWalk = 0x08C31A98u, kStealthIdle = 0x422D7A25u, kStealthWalk = 0x042AB6A2u;
 int g_crouchWay = 0;
 bool g_crouchChecked = false;
+
+// Whether a copy is in the air or falling itself: IS_ENTITY_IN_AIR, and IS_PED_FALLING (the ped's own flag, read from
+// the exe: game+0x2144E40 tests bit 0x40 at +0xE5B).
+bool guardedAirborne(Ped p, bool& out) {
+    __try {
+        out = ENTITY::IS_ENTITY_IN_AIR(p) || PED::IS_PED_FALLING(p);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 
 bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
     if (!rm.haveMotionShown || id == kMirrorId) return false;
@@ -473,14 +494,15 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
     } else {
         rm.fallSince = 0;
     }
-    // down_sync: a ragdoll of 250 ms or more (a stumble is shorter; of 47 timed in 12-15/16 logs, 2 were), or a fall
-    // over 1 s.
+    // Down: a ragdoll of 250 ms or more (a stumble is shorter; of 47 timed in 12-15/16 logs, 2 were).
     if (m == anim::M_RAGDOLL) {
         if (!rm.ragdollSince) rm.ragdollSince = now;
     } else {
         rm.ragdollSince = 0;
     }
-    bool downNow = (rm.ragdollSince && now - rm.ragdollSince >= 250) || (rm.fallSince && now - rm.fallSince > 1000);
+    // After 0.3.4 a fall alone no longer puts the copy down (it falls and lands itself, below; before, a fall over 1 s
+    // knocked it out); its player's ragdoll still does.
+    bool downNow = rm.ragdollSince && now - rm.ragdollSince >= 250;
     auto clearTo = [&](uint8_t st, const char* why) {
         logf("stance: player %u (%s) %s", id, rm.name.c_str(), why);
         rm.stance = st;
@@ -626,6 +648,61 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         clearTo(0, "gets up (knocked out ended, ragdoll back as ragdoll= says)");
         return false;
     }
+    // Falling (after 0.3.4): its player falls (off a roof, a ledge, a long drop). Until now a fall over 1 s
+    // knocked the copy out (TASK_KNOCKED_OUT), so it lay down even when its player landed on its feet or rolled. Now the
+    // copy falls by itself: if it is not in the air already, it is put at its pose with its player's speed, and then it
+    // gets no walk orders and is not placed (the game's own fall and landing play), unless it drifts 3 m off its pose
+    // (put there again, at most twice a second). Its player lands: placed only when more than 1.5 m off, so the
+    // landing it plays is not cut. A ragdoll of its player still puts it down. "fall:" lines.
+    bool fallingNow = m == anim::M_FALL;
+    if (rm.stance == 8) {
+        uint64_t held = now - rm.stanceAt;
+        Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+        float off = std::sqrt((c.x - p.pos[0]) * (c.x - p.pos[0]) + (c.y - p.pos[1]) * (c.y - p.pos[1]) + (c.z - p.pos[2]) * (c.z - p.pos[2]));
+        if (fallingNow && held < 15000) {
+            if (rm.fallTook < 0 && held >= 250) {
+                bool air = false;
+                bool read = guardedAirborne(rm.ped, air);
+                rm.fallTook = air ? 1 : 0;
+                static int lines = 0;
+                if (lines < 30) {
+                    ++lines;
+                    logf("fall: player %u (%s): its copy %s 250 ms on (%.1f m off its pose)%s", id, rm.name.c_str(),
+                         !read ? "could not be read (guarded)" : air ? "falls itself" : "is NOT in the air", off,
+                         lines == 30 ? " (last fall line)" : "");
+                }
+            }
+            if (off > 3.0f && now - rm.fallPlacedAt >= 500 && pedOrdersOk(rm.ped)) {
+                rm.fallPlacedAt = now;
+                ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+                ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
+                ENTITY::SET_ENTITY_VELOCITY(rm.ped, vec(p.vel[0], p.vel[1], p.vel[2]));
+            }
+            return true;
+        }
+        if (off > 1.5f && pedOrdersOk(rm.ped))
+            ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+        char why[96];
+        std::snprintf(why, sizeof why, "lands (%.1f s falling), %.1f m off its pose%s", static_cast<float>(held) / 1000.0f, off,
+                      off > 1.5f ? ": placed" : "");
+        clearTo(0, why);
+        return false;
+    }
+    if (fallingNow && rm.stance == 0) {
+        if (!pedOrdersOk(rm.ped)) return false;
+        bb(id, "fall");
+        bool air = false;
+        guardedAirborne(rm.ped, air);
+        if (!air) {
+            ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+            ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
+            ENTITY::SET_ENTITY_VELOCITY(rm.ped, vec(p.vel[0], p.vel[1], p.vel[2]));
+        }
+        rm.fallTook = -1;
+        rm.fallPlacedAt = now;
+        clearTo(8, air ? "falls (in the air already): left to fall and land" : "falls: put at its pose with its player's speed");
+        return true;
+    }
     // Got up 1.5 s ago and still in a ragdoll (the get-up did not take): stood up at once.
     if (rm.stance == 0 && rm.upAt && !downNow && now - rm.upAt >= 1500) {
         if (now - rm.upAt < 5000 && PED::IS_PED_RAGDOLL(rm.ped) && pedOrdersOk(rm.ped)) {
@@ -634,7 +711,7 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         }
         rm.upAt = 0;
     }
-    if (g_cfg.downSync && downNow && rm.stance == 0) {
+    if (downNow && rm.stance == 0) {
         if (!pedOrdersOk(rm.ped)) return false;
         bb(id, "knocked-out");
         PED::SET_PED_CAN_RAGDOLL(rm.ped, TRUE);
