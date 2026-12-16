@@ -186,9 +186,6 @@ pub struct Config {
     /// vimp_world (on by default): the server's clock and weather go to every game that takes them
     /// (KIND_HELLO_WORLD), so all show the same time and sky. Off: each game keeps its own, as before.
     pub world: bool,
-    /// vimp_global_blips (off by default): send fresh positions of up to 255 players to clients that negotiated
-    /// global map blips while the playerblips resource is running.
-    pub global_blips: bool,
     /// server.cfg's world convars (`world::CONVARS`: vimp_time, vimp_weather, ...), in order, applied at the start.
     pub world_settings: Vec<(String, String)>,
     /// vimp_recv_batch: datagrams read in one pass of the server's loop, those already waiting after the first
@@ -225,19 +222,25 @@ pub struct Config {
     pub max_dgram_bytes: usize,
     /// N5 (vimp_net_budget_kbps, 512 by default, 0 = unlimited): per-client snapshot byte budget in kbit/s.
     pub net_budget_kbps: u32,
-    /// S4 (vimp_object_sync, off by default): sync broken and looted world objects and keep them for late joiners.
-    pub object_sync: bool,
-    /// S10 (off; no server.cfg setting for now, see `npc_sync`): hand over shared NPCs to the nearest capable player when their
+    // Always on, each negotiated with the client in its HELLO_* (a client that never says it is served as before):
+    // S4 broken and looted world objects kept for late joiners (HELLO_OBJECTS) and S17-S21
+    // wanted/robbery/register/safe/alarm sync (HELLO_CRIME).
+    /// S10 (vimp_npc_handover, off by default): hand over shared NPCs to the nearest capable player when their
     /// owner disconnects or releases them instead of deleting them.
     pub npc_handover: bool,
-    /// S13–S16: shared traffic and parked cars. Off; no server.cfg setting for now (see `npc_sync`).
+    /// S13–S16 (vimp_traffic_sync, vimp_parked_sync, vimp_traffic_handover, all off by default for now: two
+    /// games on the same savegame see the same ambient cars and people, so shared ones show twice).
     pub traffic_sync: bool,
     pub parked_sync: bool,
     pub traffic_handover: bool,
+    /// vimp_global_blips (off by default, a server's rule like vimp_pvp: it shows every player's position to
+    /// everyone): send fresh positions of up to 255 players to clients that negotiated global map blips while the
+    /// playerblips resource is running.
+    pub global_blips: bool,
+    /// vimp_traffic_max: shared traffic cars a player may own on top of its own vehicles.
     pub traffic_max: usize,
+    /// vimp_parked_max: shared parked cars a player may own on top of its own vehicles.
     pub parked_max: usize,
-    /// S17–S21 (vimp_crime_sync, off by default): wanted/robbery/register/safe/alarm sync.
-    pub crime_sync: bool,
 }
 
 /// A death is put down to the last player who hurt the victim this long before it, at most.
@@ -274,21 +277,19 @@ impl Default for Config {
             npc_damage: true,
             vehicle_keep_ms: DEFAULT_VEHICLE_KEEP_MS,
             world: true,
-            global_blips: false,
             world_settings: Vec::new(),
             flood: ratelimit::FloodConfig::default(),
             bulk_kbps: 8192,
             bulk_window: 256,
             max_dgram_bytes: vimp_proto::SNAPSHOT_MAX_BYTES,
             net_budget_kbps: 512,
-            object_sync: false,
             npc_handover: false,
             traffic_sync: false,
             parked_sync: false,
             traffic_handover: false,
             traffic_max: traffic::DEFAULT_TRAFFIC_MAX,
             parked_max: traffic::DEFAULT_PARKED_MAX,
-            crime_sync: false,
+            global_blips: false,
         }
     }
 }
@@ -2475,7 +2476,7 @@ impl Core {
                             self.integrity_refuse(id, &name, &["its file report cannot be read".to_string()]);
                         }
                     },
-                    blob::KIND_HELLO_OBJECTS if !p.objects && self.cfg.object_sync => {
+                    blob::KIND_HELLO_OBJECTS if !p.objects => {
                         p.objects = true;
                         self.blob_to(id, blob::KIND_HELLO_OBJECTS, &[]);
                         let all: Vec<_> = self.world_objects.all().copied().collect();
@@ -2483,7 +2484,7 @@ impl Core {
                             self.blob_to(id, blob::KIND_OBJ_STATE, &blob::obj_state(rec.model, rec.pos, rec.state, rec.frag_idx, rec.flags));
                         }
                     }
-                    blob::KIND_OBJ_STATE if p.objects && self.cfg.object_sync => {
+                    blob::KIND_OBJ_STATE if p.objects => {
                         if let Some((model, pos, state, frag_idx, flags)) = blob::read_obj_state(&body) {
                             let at = self.player_pos(id);
                             if let Some(rec) = self.world_objects.report(id, at, model, pos, state, frag_idx, flags, self.now) {
@@ -2575,7 +2576,7 @@ impl Core {
                             }
                         }
                     }
-                    blob::KIND_HELLO_CRIME if !p.crime && self.cfg.crime_sync => {
+                    blob::KIND_HELLO_CRIME if !p.crime => {
                         p.crime = true;
                         self.blob_to(id, blob::KIND_HELLO_CRIME, &[]);
                         let all: Vec<_> = self.crime.all().copied().collect();
@@ -2587,7 +2588,7 @@ impl Core {
                             );
                         }
                     }
-                    blob::KIND_CRIME_EVENT if p.crime && self.cfg.crime_sync => {
+                    blob::KIND_CRIME_EVENT if p.crime => {
                         if let Some((ckind, loc, pos, state, _)) = blob::read_crime_event(&body) {
                             if let Some(rec) = self.crime.on_event(ckind, loc, pos, state, id, self.now) {
                                 let wire = blob::crime_event(rec.kind, rec.loc_hash, rec.pos, rec.state, rec.actor_net);

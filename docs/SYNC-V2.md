@@ -118,7 +118,7 @@ take FiveM's *architecture* and drive it with what we can reach: natives through
 `outfit_mode` 1/2 adds MetaPed inventory dress from [Kerosene](https://github.com/ACDevkit/Kerosene); format 2 sends
 MetaPed category per item; see [`docs/notes/KEROSENE-SYNC.md`](notes/KEROSENE-SYNC.md).
 
-**Vehicle paint / siren (Kerosene-inspired):** optional PAINT1/PAINT2 items and `veh_siren` in extended `VEHSTATE`
+**Vehicle paint / siren (Kerosene-inspired):** optional PAINT1/PAINT2 items and the siren flag (always on) in extended `VEHSTATE`
 ([`docs/notes/VEHICLES-KEROSENE.md`](notes/VEHICLES-KEROSENE.md)).
 
 **Later:** handing a car to a new driver; giving the weapon for real (find the native); emotes (`EVENT_SCENARIO`,

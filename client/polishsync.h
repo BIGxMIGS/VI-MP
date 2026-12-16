@@ -79,7 +79,7 @@ inline void forget(uint16_t net) {
 }
 
 inline void onEvent(uint16_t net, uint8_t ev, const std::vector<uint8_t>& d) {
-    if (ev == EVENT_RELOAD && g_cfg.reloadSync) {
+    if (ev == EVENT_RELOAD) {
         ++g.reloadsRx;
         auto it = g_remotes.find(net);
         if (it != g_remotes.end() && it->second.spawned && ENTITY::DOES_ENTITY_EXIST(it->second.ped)) {
@@ -87,19 +87,19 @@ inline void onEvent(uint16_t net, uint8_t ev, const std::vector<uint8_t>& d) {
                 vh::invoke<void>(kTaskReloadWeapon, it->second.ped, TRUE);
             } __except (EXCEPTION_EXECUTE_HANDLER) { ++g.errors; }
         }
-    } else if (ev == EVENT_PROJECTILE && g_cfg.projectileSync && d.size() >= 28) {
+    } else if (ev == EVENT_PROJECTILE && d.size() >= 28) {
         ++g.projRx;
     }
 }
 
 inline void onNode(uint16_t net, uint8_t node, const std::vector<uint8_t>& d) {
-    if (node == NODE_AIRCRAFT && g_cfg.vehAircraft) {
+    if (node == NODE_AIRCRAFT) {
         g.remoteAircraft[net] = d;
         ++g.aircraftRx;
-    } else if (node == NODE_VEH_DAMAGE && g_cfg.vehDamageSync) {
+    } else if (node == NODE_VEH_DAMAGE) {
         g.remoteDamage[net] = d;
         ++g.damageRx;
-    } else if (node == NODE_PED_PROPS && g_cfg.pedPropsSync) {
+    } else if (node == NODE_PED_PROPS) {
         g.remoteProps[net] = d;
         ++g.propsRx;
     }
@@ -133,7 +133,7 @@ inline bool guardedLocoInjured(Ped copy, bool on) {
 
 // S29: a copy walks injured while its player's MOTION node says so (MB_INJURED); set on a change only.
 inline void injuredRemote(uint16_t net, Ped copy, bool injured) {
-    if (!g_cfg.injuredWalkSync || g.injuredBroken || !ENTITY::DOES_ENTITY_EXIST(copy)) return;
+    if (g.injuredBroken || !ENTITY::DOES_ENTITY_EXIST(copy)) return;
     auto it = g.remoteInjured.find(net);
     if (it != g.remoteInjured.end() && it->second == injured) return;
     if (it == g.remoteInjured.end() && !injured) {
@@ -162,7 +162,7 @@ inline bool guardedDriveBy(Ped copy, const float at[3]) {
 // S23: a seated copy whose player aims leans out and aims at the same point (TASK_DRIVE_BY), told again when the
 // point moves 3 m or the game dropped the task; when its player stops aiming, its tasks are cleared (it stays seated).
 inline void drivebyRemote(uint16_t net, Ped copy, bool aiming, const float at[3], uint64_t now) {
-    if (!g_cfg.drivebySync || !ENTITY::DOES_ENTITY_EXIST(copy)) return;
+    if (!ENTITY::DOES_ENTITY_EXIST(copy)) return;
     auto& d = g.remoteDriveby[net];
     if (!aiming) {
         if (d.on) {
@@ -240,45 +240,39 @@ inline void step(Ped me, uint64_t now) {
     uint16_t myNet = static_cast<uint16_t>(g_myId);
 
     // S22: Reload detection.
-    if (g_cfg.reloadSync) {
-        bool rel = false;
-        if (!guardedReloading(me, rel)) ++g.errors;
-        if (rel && !g.wasReloading) {
-            Item it;
-            it.kind = ITEM_EVENT;
-            it.net = myNet;
-            it.t = sharedNow(now);
-            it.event = EVENT_RELOAD;
-            uint64_t w = currentWeapon(me);
-            it.data.resize(8);
-            std::memcpy(it.data.data(), &w, 8);
-            g_relSend.push(it);
-            ++g.reloadsTx;
-        }
-        g.wasReloading = rel;
+    bool rel = false;
+    if (!guardedReloading(me, rel)) ++g.errors;
+    if (rel && !g.wasReloading) {
+        Item it;
+        it.kind = ITEM_EVENT;
+        it.net = myNet;
+        it.t = sharedNow(now);
+        it.event = EVENT_RELOAD;
+        uint64_t w = currentWeapon(me);
+        it.data.resize(8);
+        std::memcpy(it.data.data(), &w, 8);
+        g_relSend.push(it);
+        ++g.reloadsTx;
     }
+    g.wasReloading = rel;
 
     // S23: Drive-by detection.
-    if (g_cfg.drivebySync) {
-        bool db = false;
-        if (!guardedDriveby(me, db)) ++g.errors;
-        if (db && !g.wasDriveby) ++g.drivebyCount;
-        g.wasDriveby = db;
-    }
+    bool db = false;
+    if (!guardedDriveby(me, db)) ++g.errors;
+    if (db && !g.wasDriveby) ++g.drivebyCount;
+    g.wasDriveby = db;
 
     // S29: Injured walk detection (health low but alive).
-    if (g_cfg.injuredWalkSync) {
-        // Under 30 % of its health (this build's maximum is read; 200 if it says nothing).
-        int hp = ENTITY::IS_ENTITY_DEAD(me) ? 0 : ENTITY::GET_ENTITY_HEALTH(me);
-        int mx = guardedMaxHealth(me);
-        if (mx <= 0) mx = 200;
-        bool inj = hp > 0 && hp * 100 < mx * 30;
-        if (inj && !g.wasInjured) ++g.injuredCount;
-        g.wasInjured = inj;
-    }
+    // Under 30 % of its health (this build's maximum is read; 200 if it says nothing).
+    int hp = ENTITY::IS_ENTITY_DEAD(me) ? 0 : ENTITY::GET_ENTITY_HEALTH(me);
+    int mx = guardedMaxHealth(me);
+    if (mx <= 0) mx = 200;
+    bool inj = hp > 0 && hp * 100 < mx * 30;
+    if (inj && !g.wasInjured) ++g.injuredCount;
+    g.wasInjured = inj;
 
     // S30: Nearby thrown projectile detection (rate-limited to 1/s).
-    if (g_cfg.projectileSync && now - g.lastProjAt >= 1000) {
+    if (now - g.lastProjAt >= 1000) {
         Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
         Vector3 lo{at.x - 4.0f, at.y - 4.0f, at.z - 2.0f};
         Vector3 hi{at.x + 4.0f, at.y + 4.0f, at.z + 4.0f};
@@ -302,15 +296,13 @@ inline void step(Ped me, uint64_t now) {
     }
 
     // S31: Parachute state detection.
-    if (g_cfg.parachuteSync) {
-        int st = -1;
-        bool ff = false;
-        if (!guardedChute(me, st, ff)) ++g.errors;
-        int norm = ff ? 1 : (st >= 1 && st <= 3 ? 2 : 0);
-        if (norm != g.lastChuteState) {
-            g.lastChuteState = norm;
-            if (norm > 0) ++g.chuteTx;
-        }
+    int st = -1;
+    bool ff = false;
+    if (!guardedChute(me, st, ff)) ++g.errors;
+    int norm = ff ? 1 : (st >= 1 && st <= 3 ? 2 : 0);
+    if (norm != g.lastChuteState) {
+        g.lastChuteState = norm;
+        if (norm > 0) ++g.chuteTx;
     }
 }
 

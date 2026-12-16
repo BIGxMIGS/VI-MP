@@ -10,9 +10,9 @@
 - [ ] Tried in the game
 - [ ] Not applicable (docs only)
 
-## Switch
+## Options
 
-<!-- If this is new, large or risky: which convar or launcher setting turns it on, and its default. Otherwise: none. -->
+<!-- New features are on by default with no on/off switch. List only real settings this adds (a range, a rate, a key), with their default and where they are set. Otherwise: none. -->
 
 ## Checklist
 
@@ -20,7 +20,7 @@
 - [ ] No `version` changed in any `Cargo.toml`
 - [ ] English everywhere, Conventional Commits, no personal email as commit author
 - [ ] Docs updated with the code (`docs/PROTOCOL.md` for a wire change, `packaging/server.cfg.example` for a convar, `docs/README.md` for a new document)
-- [ ] A new client option can be set in the launcher's Settings, not only in `vimp.ini`
+- [ ] Anything new is on by default, with no on/off switch; a new real setting can be set in the launcher's Settings, not only in `vimp.ini`
 - [ ] Ported code is credited in `THIRD_PARTY.md`; no game files, no secrets
 - [ ] Old clients and servers still connect (new wire messages are behind a `HELLO_<feature>`)
 

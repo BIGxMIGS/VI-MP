@@ -1,4 +1,4 @@
-//! S13–S16: Shared traffic & parked cars quotas and ownership helpers (`vimp_traffic_sync`, off by default).
+//! S13–S16: Shared traffic & parked cars quotas and ownership helpers (always on, negotiated with HELLO_TRAFFIC).
 //!
 //! Driven traffic vehicles and ambient parked cars are normal `ENTITY_VEHICLE` entities tagged with
 //! `NODE_TRAFFIC` (`kind`: 1 = driven traffic, 2 = parked). This module tracks per-player traffic/parked

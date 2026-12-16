@@ -1,4 +1,4 @@
-// S4: Broken and looted world objects synced across clients and persisted for late joiners (object_sync=0 by default).
+// S4: Broken and looted world objects synced across clients and persisted for late joiners (always on, negotiated with HELLO_OBJECTS).
 // Included by vimp.cpp inside its anonymous namespace, after clearworld.h.
 // Protocol: KIND_HELLO_OBJECTS (42), KIND_OBJ_STATE (43) (docs/PROTOCOL.md).
 // Log: "objects:" every 60 s with tracked/sent/applied/errors counters.
@@ -45,7 +45,7 @@ inline void reset() {
 
 inline void hello() {
     reset();
-    if (g_cfg.objectSync) sendBlob(KIND_HELLO_OBJECTS, {});
+    sendBlob(KIND_HELLO_OBJECTS, {});
 }
 
 inline bool onBlob(uint8_t kind, const std::vector<uint8_t>& b) {

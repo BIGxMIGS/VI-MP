@@ -3789,7 +3789,6 @@ fn a_big_download_is_paced_and_does_not_hold_back_nodes() {
 fn broken_world_objects_persist_for_late_joiners() {
     use vimp_proto::blob;
     let mut w = World::new(Conditions::PERFECT, 41);
-    w.core.cfg.object_sync = true;
     let a = w.add("Ana");
     w.run(400, |w| w.walk(a, at(10.0)));
     w.cl[a].send_blob(blob::KIND_HELLO_OBJECTS, &[]);
@@ -3867,7 +3866,6 @@ fn traffic_and_crime_sync_end_to_end() {
     w.core.cfg.traffic_sync = true;
     w.core.cfg.parked_sync = true;
     w.core.cfg.traffic_handover = true;
-    w.core.cfg.crime_sync = true;
     let a = w.add("Ana");
     w.run(400, |w| w.walk(a, at(0.0)));
     w.cl[a].send_blob(blob::KIND_HELLO_TRAFFIC, &[]);
@@ -3896,8 +3894,6 @@ fn traffic_and_crime_sync_end_to_end() {
 fn soak_one_hour_keeps_counters_bounded() {
     use vimp_proto::blob;
     let mut w = World::new(Conditions::PERFECT, 44);
-    w.core.cfg.object_sync = true;
-    w.core.cfg.crime_sync = true;
     let a = w.add("Ana");
     let b = w.add("Bea");
     w.run(400, |w| {

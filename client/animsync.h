@@ -380,7 +380,7 @@ uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
     s.gait = flags & GAIT_MASK;
     anim::MotionNode m;
     m.motion = anim::motionOf(s);
-    if (g_cfg.parachuteSync && polishsync::isChuting()) {
+    if (polishsync::isChuting()) {
         m.motion = anim::M_PARACHUTE;
         if (polishsync::chuteOpen()) m.bits |= anim::MB_CHUTE_OPEN;
     }
@@ -397,7 +397,7 @@ uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
         if (on != was) logf("motion: ours %s", on ? "on a ladder" : "off the ladder");
         was = on;
     }
-    if (g_cfg.injuredWalkSync && polishsync::isInjured()) m.bits |= anim::MB_INJURED;
+    if (polishsync::isInjured()) m.bits |= anim::MB_INJURED;
     if (!inVeh) {
         uint16_t net = 0;
         int8_t seat = 0;
@@ -492,7 +492,7 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
     // Parachute (parachute_sync): free fall is TASK_SKY_DIVE, the open chute TASK_PARACHUTE and
     // FORCE_PED_TO_OPEN_PARACHUTE (polishsync.h). The task would fly the copy its own way: it is put at its pose every
     // frame while it lasts. Landed (any other motion): its tasks are cleared and it walks again.
-    if (g_cfg.parachuteSync && m == anim::M_PARACHUTE && rm.stance != 1) {
+    if (m == anim::M_PARACHUTE && rm.stance != 1) {
         uint8_t want = (rm.motionShown.bits & anim::MB_CHUTE_OPEN) ? 2 : 1;
         if (rm.stance != 4 || rm.chute != want) {
             if (!pedOrdersOk(rm.ped)) return false;
@@ -520,7 +520,7 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
     }
     // A scenario a resource started on its player (ped_activity_sync, pedactivity.h): the same scenario where it
     // stands, held while its player stays in it and does not move off.
-    uint32_t scen = g_cfg.pedActivitySync ? pedactivity::scenarioFor(id) : 0;
+    uint32_t scen = pedactivity::scenarioFor(id);
     if (rm.stance == 5) {
         if (scen && scen == rm.scenario && speed < 1.0f) return true;
         if (pedOrdersOk(rm.ped)) {
