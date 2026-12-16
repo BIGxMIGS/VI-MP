@@ -159,6 +159,14 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 # here. The links are kept in server-keys.txt beside this file. 0: the key is not read, as on an older server.
 # Default: 1.
 #set vimp_server_keys 1
+# Game files: the server always checks the program files of its players' games (VI:MP's own files against the
+# release the player has; no other .asi/.dll/.exe in the game's mods folder; no unsigned DLL loaded from outside
+# the game's folder) and puts out a player who fails (docs/HOSTING.md, "Modified games"). These two lists tune it.
+# Entries are SHA-256 hashes (64 hex digits) or file names, apart by spaces. Default: both empty.
+# Files taken besides VI:MP's own (a menu your server allows; your own build of vimp.asi):
+#set vimp_allowed_files ""
+# Files never taken, wherever they are loaded from:
+#set vimp_blocked_files ""
 # The least VI:MP version a player's game may have to join: server (this server's own version), off (any), or a
 # version like 0.2.9-beta.2. Games before 0.2.9-beta.2 say no version, and count as older. Default: server.
 #set vimp_min_client_version "server"
