@@ -340,6 +340,28 @@ void airRead(Ped me, bool& inAir, bool& ragdoll) {
     }
 }
 
+// Cover. This build has no "in cover" native: IS_PED_GOING_INTO_COVER and IS_PED_AIMING_FROM_COVER are
+// stubs that always answer 0 (game+0x4BD06E0, game+0x4BCFC10). TASK_PUT_PED_DIRECTLY_INTO_COVER, TASK_ENTER_COVER and
+// _TASK_PUT_PED_DIRECTLY_INTO_COVER_FROM_COORDS all build task type 0x19D = 413 (ctor game+0x3AD6610, the type at +0xD0
+// as the jump task's 439, which GET_IS_TASK_ACTIVE reads). Whether a player's own cover runs that task too is not known
+// yet: "cover:" lines and the task probe on the first cover press say so.
+constexpr int kCoverTask = 0x19D;
+bool g_ourCover = false;  // our ped's cover task runs (sent as motion 9)
+bool guardedInCover(Ped p, bool& out) {
+    __try {
+        out = TASK::GET_IS_TASK_ACTIVE(p, kCoverTask) != 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+// Into cover where it stands: no time limit, peeking and firing allowed, no blend, its facing the game's own (from
+// the cover it finds), no cover point, no entry animation. The two last arguments, new in this build, are left FALSE.
+bool guardedCoverTask(Ped p, const float at[3]) {
+    __try {
+        TASK::TASK_PUT_PED_DIRECTLY_INTO_COVER(p, vec(at[0], at[1], at[2]), -1, TRUE, 0.0f, FALSE, FALSE, 0, FALSE, FALSE, FALSE);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 // Every pose (20 Hz): the jump (its edge is the EVENT_JUMP), the motion node when it changes (at most 10 a second).
 // Returns the pose flags with the jump flag as the detector says.
 // Ladders: whether a ped is on one (the ped's own flag, read from the exe: game+0x50E1AC0 tests bit 0x20 at +0xE40,
@@ -378,6 +400,19 @@ uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
     s.jumping = g_jump.held;
     s.falling = PED::IS_PED_FALLING(me);
     s.gait = flags & GAIT_MASK;
+    if (!inVeh) {
+        static bool broken = false;
+        bool in = false;
+        if (!broken && !guardedInCover(me, in)) {
+            broken = true;
+            logf("cover: GET_IS_TASK_ACTIVE(413) failed (guarded): cover not sent");
+        }
+        if (in != g_ourCover) logf("motion: ours %s", in ? "in cover (task 413)" : "out of cover");
+        g_ourCover = in;
+        s.cover = in;
+    } else {
+        g_ourCover = false;
+    }
     anim::MotionNode m;
     m.motion = anim::motionOf(s);
     if (polishsync::isChuting()) {
@@ -640,6 +675,59 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         PED::SET_PED_CAN_RAGDOLL(rm.ped, TRUE);
         TASK::TASK_KNOCKED_OUT(rm.ped, -1, TRUE);
         clearTo(1, m == anim::M_RAGDOLL ? "goes down (ragdoll): TASK_KNOCKED_OUT" : "goes down (falling over 1 s): TASK_KNOCKED_OUT");
+        return true;
+    }
+    // Cover (motion 9, stance 9): its player's cover task runs. The copy is put where its player took cover, facing
+    // the same way, and given TASK_PUT_PED_DIRECTLY_INTO_COVER (the same task, 413), which finds the cover there. 400
+    // ms on, "cover:" says whether it took. While its player stays in cover: no walk order; put into cover again where
+    // its player is when 1.5 m off (it moved along the cover), at most once a second. Out of cover: its tasks cleared.
+    bool inCover = m == anim::M_COVER;
+    if (rm.stance == 9) {
+        uint64_t held = now - rm.stanceAt;
+        if (rm.coverTook < 0 && held >= 400) {
+            bool in = false;
+            guardedInCover(rm.ped, in);
+            rm.coverTook = in ? 1 : 0;
+            static int lines = 0;
+            if (lines < 40) {
+                ++lines;
+                logf("cover: player %u (%s): the copy %s%s", id, rm.name.c_str(),
+                     in ? "is in cover (TASK_PUT_PED_DIRECTLY_INTO_COVER took)" : "is not in cover 400 ms after TASK_PUT_PED_DIRECTLY_INTO_COVER",
+                     lines == 40 ? " (last such line)" : "");
+            }
+        }
+        if (inCover && held < 300000) {
+            Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+            if (std::hypot(c.x - p.pos[0], c.y - p.pos[1]) > 1.5f && now - rm.coverPutAt >= 1000 && pedOrdersOk(rm.ped)) {
+                rm.coverPutAt = now;
+                ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+                ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
+                guardedCoverTask(rm.ped, p.pos);
+            }
+            return true;
+        }
+        if (pedOrdersOk(rm.ped)) {
+            bb(id, "cover-end");
+            TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+        }
+        clearTo(0, "leaves cover");
+        return false;
+    }
+    if (inCover && rm.stance == 0) {
+        if (!pedOrdersOk(rm.ped)) return false;
+        bb(id, "cover");
+        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+        ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
+        TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+        if (!guardedCoverTask(rm.ped, p.pos)) {
+            static bool said = false;
+            if (!said) logf("cover: TASK_PUT_PED_DIRECTLY_INTO_COVER failed (guarded): copies are not put into cover");
+            said = true;
+            return false;
+        }
+        rm.coverTook = -1;
+        rm.coverPutAt = now;
+        clearTo(9, "takes cover: placed there, TASK_PUT_PED_DIRECTLY_INTO_COVER");
         return true;
     }
     // Climbing (a wall climbed or jumped over): TASK_CLIMB on its start, facing the way its player went.

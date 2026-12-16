@@ -98,8 +98,8 @@ SHOOT f32 x, y, z (where the shot went: the copy fires a bullet of 0 damage ther
 target, 0 stops), u16 the target's net id (0: no one), u64 weapon, f32 x, y, z (where the fighter is).
 
 MOTION (animation sync, client/anim.h) is one state, beside the pose flags (which stay as they were): 0 idle,
-1 walk, 2 run, 3 sprint, 4 jump, 5 fall, 6 swim, 7 climb, 8 ragdoll, 9 cover (this build has no native for it:
-never sent yet), 10 in a vehicle, 11 dead. Bits: 0 ducking, 1 getting into vehicle `net` (0: one without an id),
+1 walk, 2 run, 3 sprint, 4 jump, 5 fall, 6 swim, 7 climb, 8 ragdoll, 9 cover (sent after 0.3.4: the game's
+cover task, 413, runs; this build has no "in cover" native), 10 in a vehicle, 11 dead. Bits: 0 ducking, 1 getting into vehicle `net` (0: one without an id),
 seat `seat`. A copy walks into that vehicle with the animation when it is near (`enter_anim`).
 Since 0.2.8 the node ends with `t`, the shared-clock time of the pose it was sent with. A receiver with
 `motion_timeline=1` (default) keeps each MOTION until its timeline reaches `t` and only then lets the stances act on it
