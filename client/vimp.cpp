@@ -161,7 +161,7 @@ struct Settings {
     int carSpin = 1;                         // car_spin: 0 off, 1 world, 2 local (the axes of the angular velocity)
     float carSpinPull = 4.0f;                // car_spin_pull: how hard a copy is turned toward its pose's angles (1/s)
     bool carSpinWrite = false;               // car_spin_write=1: also SET_ENTITY_ANGULAR_VELOCITY on the copy (0.2.9-beta.4)
-    int jumpMode = 18;                       // jump_mode=18 (TASK_JUMP, else follow the sender's height), test, or 0..20
+    int jumpMode = 23;                       // jump_mode=23 (TASK_JUMP; standing: from the walk motion state), test, or 0..23
     bool placeClear = false;                 // place_clear=1: clear the walk order before placing from far
     bool aimFace = true;                     // aim_face=0: the copy does not turn to the aim point
     int taskCheck = 0;                       // task_check: 1 log the walk order's status, 2 also redo it when gone
@@ -819,8 +819,8 @@ void loadSettings() {
     std::sscanf(iniString("mirror_vehicle_offset", "5,0").c_str(), "%f,%f", &g_cfg.mirrorVehOffset[0],
                 &g_cfg.mirrorVehOffset[1]);
     g_cfg.record = iniString("record", "0") == "1";
-    std::string jm = iniString("jump_mode", "18");
-    g_cfg.jumpMode = jm == "test" ? -1 : (jm == "off" ? -2 : std::atoi(jm.c_str()) % 23);  // 0-22, see kJumpWayCount
+    std::string jm = iniString("jump_mode", "23");
+    g_cfg.jumpMode = jm == "test" ? -1 : (jm == "off" ? -2 : std::atoi(jm.c_str()) % 24);  // 0-23, see kJumpWayCount
     g_cfg.debug = iniString("debug", "0") == "1";
     {
         // car_rot: how a remote car's copy is turned. rad (default): SET_ENTITY_ROTATION gets the pose's pitch, roll
@@ -1438,6 +1438,8 @@ struct Remote {
     int jumpWay = -1;          // the way of the jump playing now
     float jumpSpeed = 0;
     float jumpRise = 0;
+    bool jumpLanded = false;  // jump way 23: its standing jump landed and it was stopped there
+    uint64_t jumpLandedAt = 0;
     bool jumpFollowing = false;  // jump way 16: no jump animation came, so it follows its player's height        // the most its copy rose over jumpZ (the jump test line)       // its player's speed on the ground when the jump came (the jump test line)
     follow::State follow;      // walk orders and standing (follow.h)
     float prevZ = 0;
@@ -1981,9 +1983,9 @@ void applyServerSync(uint64_t now) {
     serverSwitch("vimp_catchup_mode", "snap", "slide", g_cfg.catchupSnap, g_iniSnap);
     serverSwitch("vimp_walk_order", "straight", "anymeans", g_cfg.walkStraight, g_iniStraight);
     serverSwitch("vimp_ahead_cap", "1", "0", g_cfg.aheadCap, g_iniAheadCap);
-    // vimp_jump_style <0-20>: how a remote player's jump is played (jump_mode's ways, kJumpWays), for A/B from the
+    // vimp_jump_style <0-23>: how a remote player's jump is played (jump_mode's ways, kJumpWays), for A/B from the
     // server (the jumptest resource goes through them; 0-20); empty: vimp.ini's jump_mode.
-    serverInt("vimp_jump_style", 0, 22, g_cfg.jumpMode, g_srvIni.jumpStyle);
+    serverInt("vimp_jump_style", 0, 23, g_cfg.jumpMode, g_srvIni.jumpStyle);
     serverFloat("vimp_walk_catchup", 1.0f, 3.0f, g_cfg.walkCatchup, g_srvIni.walkCatchup);
     serverBool("vimp_stop_ahead", g_cfg.stopAhead, g_srvIni.stopAhead);
     serverFloat("vimp_stop_slide", 0.0f, 2.0f, g_cfg.stopSlide, g_srvIni.stopSlide);
@@ -4844,7 +4846,7 @@ bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
 // The jump test: ways of making a ped jump, tried in turn (this build's TASK_JUMP has no documented
 // arguments; in GTA V it was ped, usePlayerLaunchForce, doSuperJump, useFullSuperJumpForce).
 // Ways 0-3 (TASK_JUMP) did nothing in the first test (0 of 6); 4 and 5 are tried now.
-constexpr int kJumpWayCount = 23;
+constexpr int kJumpWayCount = 24;
 const char* kJumpWays[kJumpWayCount] = {"TASK_JUMP(ped,0)", "TASK_JUMP(ped,1)", "clear tasks + TASK_JUMP(ped,0)",
                                         "clear tasks + TASK_JUMP(ped,1,0,0)", "push up (SET_ENTITY_VELOCITY z 5.5)",
                                         "follow the sender's height (coords each frame)", "TASK_CLIMB(ped,0)",
@@ -4857,7 +4859,8 @@ const char* kJumpWays[kJumpWayCount] = {"TASK_JUMP(ped,0)", "TASK_JUMP(ped,1)", 
                                         "18, a standing copy holds TASK_STAND_STILL(2600) given every 2 s, not -1",
                                         "18, a standing copy holds no task (move blend ratio 0), not TASK_STAND_STILL",
                                         "sixm: a standing copy holds no task; standing, put at the take-off pose, then TASK_JUMP; height after 200 ms",
-                                        "21, a standing copy's tasks cleared when it stops (no TASK_STAND_STILL)"};
+                                        "21, a standing copy's tasks cleared when it stops (no TASK_STAND_STILL)",
+                                        "18; standing: FORCE_PED_MOTION_STATE walk, TASK_JUMP the next frame"};
 struct JumpStats { int tried = 0, jumped = 0, anim = 0; } g_jumps[kJumpWayCount];
 uint32_t g_jumpTurn = 0;
 
@@ -5178,7 +5181,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         static const int kTry[] = {6, 7, 8, 9, 5, 15};  // jump_mode=test: the candidates in turn
         int way = g_cfg.jumpMode >= 0 ? g_cfg.jumpMode : kTry[g_jumpTurn++ % 6];
         bb(id, "jump", p.pos, static_cast<float>(way));
-        if (way >= 15 && way <= 22) {
+        if (way >= 15 && way <= 23) {
             // 17: a copy standing still holds TASK_STAND_STILL(-1); TASK_JUMP on it did nothing 2 of 3 times (15).
             if (way == 17 && speed < 0.5f) {
                 TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
@@ -5187,11 +5190,24 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             if (way >= 21 && speed < 0.5f) {
                 // 21-22 (sixm, takeoff.rs): a standing copy is put where its player took off, facing their way, and
                 // only then given TASK_JUMP; it holds no TASK_STAND_STILL (it did not take TASK_JUMP 2 of 3 times).
-                ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+                // 23: only when it is off by more than 10 cm, and at its own height (its player's pose is ~0.2 m lower
+                // than the copy's coordinates: a height snap at every take-off, jumptest 16-12).
+                float off = std::hypot(p.pos[0] - cur.x, p.pos[1] - cur.y);
+                if (way != 23 || off > 0.1f)
+                    ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], way == 23 ? cur.z : p.pos[2]), FALSE,
+                                                        FALSE, FALSE, -1.0f);
                 ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
                 rm.follow.lastIssued = 0;
             }
-            jumpWay15(id, rm);
+            if (way == 23 && speed < 0.5f) {
+                // 23: TASK_JUMP on a standing ped starts only its outer task (GET_IS_TASK_ACTIVE 439) and never the jump
+                // (437), on a copy or on our own ped; with the ped put in the walk motion state a frame before, the
+                // jump plays from where it stands (jt_probe 16-12: 0.36 m, jump animation from the first frame).
+                vh::invoke<BOOL>(0xB0A8F2350D769A2Full, rm.ped, 0xD827C3DBu, FALSE, 0, FALSE);  // FORCE_PED_MOTION_STATE
+                rm.delayedJumpAt = now + 1;
+            } else {
+                jumpWay15(id, rm);
+            }
         } else if (way >= 13) {
             // 13-14: no clearing (the copy keeps its run: 11 and 12 jumped with the animation only while running,
             // 23:52/23:56); 13 _TASK_JUMP_2 to 1 s ahead now, 14 TASK_JUMP(ped, TRUE) now.
@@ -5214,6 +5230,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         rm.jumpZ = cur.z;
         rm.jumpRise = 0;
         rm.jumpFollowing = false;
+        rm.jumpLanded = false;
         rm.jumpSpeed = speed;
         rm.jumpSeen = false;
         rm.jumpAnim = false;
@@ -5224,23 +5241,48 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (rm.delayedJumpAt && now >= rm.delayedJumpAt) {
         rm.delayedJumpAt = 0;
         bb(id, "jump-order", p.pos, static_cast<float>(rm.jumpWay));
-        if (rm.jumpWay == 10 || rm.jumpWay == 14) TASK::TASK_JUMP(rm.ped, TRUE);
+        if (rm.jumpWay == 23) jumpWay15(id, rm);
+        else if (rm.jumpWay == 10 || rm.jumpWay == 14) TASK::TASK_JUMP(rm.ped, TRUE);
         else if (rm.jumpWay == 11) vh::invoke<void>(0xFB1F984EF51BF79Eull, rm.ped, TRUE, FALSE, FALSE);
         else {
             Vector3 to = vec(p.pos[0] + p.vel[0], p.pos[1] + p.vel[1], p.pos[2]);
             TASK::_TASK_JUMP_2(rm.ped, to, Entity{});
         }
     }
+    // 23 standing, landed: the ~0.3 m the jump carried it forward is taken back, sliding up to 0.9 m/s over 300 ms,
+    // before it is left to stand (else the next jump's take-off placing snaps it back: jumptest 16-12, 38 m/s2).
+    float back23 = std::hypot(p.pos[0] - cur.x, p.pos[1] - cur.y);
+    if (rm.jumpWay == 23 && rm.jumpLanded && speed < 0.5f && back23 > 0.03f && now - rm.lastJump < 2300) {
+        float ramp = std::min(1.0f, static_cast<float>(now - rm.jumpLandedAt) / 300.0f);
+        float k = std::min(1.0f, 0.015f * ramp / back23);
+        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(cur.x + (p.pos[0] - cur.x) * k, cur.y + (p.pos[1] - cur.y) * k, cur.z),
+                                            FALSE, FALSE, FALSE, -1.0f);
+        return;
+    }
     if (now - rm.lastJump < (rm.jumpWay >= 15 ? static_cast<uint64_t>(g_cfg.jumpHoldMs) : 1200ull)) {  // let the jump play
         // 16: TASK_JUMP (15), which plays the jump animation when it takes (jumptest 12-15: 6 of 9 jumps), but a copy
         // standing still often does not move at all (2 of 3); then, from 150 ms on with no jump animation, it is put on
         // its player's arc as 5 does (5: 0.23-0.31 m of 0.55 risen, never an animation).
         bool follow16 = (rm.jumpWay == 16 || rm.jumpWay >= 18) && !rm.jumpAnim &&
-                        now - rm.lastJump >= (rm.jumpWay >= 21 ? 200u : (rm.jumpWay >= 18 ? 400u : 150u)) &&
+                        now - rm.lastJump >= (rm.jumpWay == 21 || rm.jumpWay == 22 ? 200u : (rm.jumpWay >= 18 ? 400u : 150u)) &&
                         !PED::IS_PED_JUMPING(rm.ped) && !PED::IS_PED_CLIMBING(rm.ped);
         if (follow16 && !rm.jumpFollowing) {
             rm.jumpFollowing = true;
             bb(id, "jump-follow", p.pos);
+        }
+        // 23 standing: the jump forced from the walk motion state carries the copy ~3.5 m forward (jumptest 16-12):
+        // it is held on its player's arc, where it jumped, while the jump plays.
+        // Placing it ends the jump (no animation, jumptest 16-12): its sideways speed is taken away instead, every frame.
+        if (rm.jumpWay == 23 && rm.jumpSpeed < 0.5f && !rm.jumpFollowing) {
+            // Landed, it would walk on in the walk motion state: stopped where it is, back to standing still.
+            if (rm.jumpAnim && !rm.jumpLanded && !PED::IS_PED_JUMPING(rm.ped)) {
+                rm.jumpLanded = true;
+                rm.jumpLandedAt = now;
+                TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+                vh::invoke<BOOL>(0xB0A8F2350D769A2Full, rm.ped, 0x9072A713u, FALSE, 0, FALSE);  // FORCE_PED_MOTION_STATE idle
+                TASK::TASK_STAND_STILL(rm.ped, -1);
+            }
+            vh::invoke<void>(0x91692E90E3664484ull, rm.ped, vec(0.0f, 0.0f, p.vel[2]));  // SET_ENTITY_VELOCITY, its player's up speed
         }
         if (rm.jumpWay == 5 || rm.jumpWay == 8 || rm.jumpWay == 9 || follow16) {
             // jump_place=coords: SET_ENTITY_COORDS every frame (with it the game crashed ~60 % of the runs; with
