@@ -47,13 +47,14 @@ struct Opts {
     fps: (f64, f64),
     instant: bool,
     csv: bool,
-    // Phase 0 options (N1..N12)
+    // Phase 0 options (N1..N12). The server has batching, quantized poses, the priority scheduler, the retransmit
+    // timer and the session token always on; these say what the simulated clients ask for (a client that asks for
+    // nothing is an old one, served as before) and which retransmit timer they run.
     net_batch: bool,
     rto: bool,
     fast_retransmit: bool,
     quant: bool,
     delta: bool,
-    priority: bool,
     budget_kbps: u32,
     congestion: bool,
     hermite: bool,
@@ -95,7 +96,6 @@ impl Default for Opts {
             fast_retransmit: false,
             quant: false,
             delta: false,
-            priority: false,
             budget_kbps: 0,
             congestion: false,
             hermite: false,
@@ -143,13 +143,12 @@ fn parse_args() -> Result<Opts, String> {
             }
             "--relay" => o.instant = v()? == "instant",
             "--csv" => o.csv = true,
-            // What the server now turns on by default (`Config::default()`): N1 + N2 + N3 + N5 (512 kbps) + N7 + N9 + N12.
+            // What the server and a current game now run: N1 + N2 + N3 + N5 (512 kbps) + N7 + N9 + N12.
             "--phase0" => {
                 o.net_batch = true;
                 o.rto = true;
                 o.fast_retransmit = true;
                 o.quant = true;
-                o.priority = true;
                 o.budget_kbps = 512;
                 o.session_token = true;
                 o.hermite = true;
@@ -173,7 +172,6 @@ fn parse_args() -> Result<Opts, String> {
                 }
                 _ => return Err("--pose full|quant|delta".into()),
             },
-            "--priority" => o.priority = true,
             "--budget-kbps" => o.budget_kbps = v()?.parse().map_err(|_| "--budget-kbps N")?,
             "--congestion" => o.congestion = true,
             "--hermite" => o.hermite = true,
@@ -327,16 +325,10 @@ impl Run {
             tick_hz: opts.tick,
             relay_instant: opts.instant,
             max: opts.players.max(2) + 1,
-            net_batch: opts.net_batch,
-            net_rto: opts.rto,
-            net_fast_retransmit: opts.fast_retransmit,
-            net_quant: opts.quant,
             net_delta: opts.delta,
-            priority_sync: opts.priority,
             net_budget_kbps: opts.budget_kbps,
             congestion_control: opts.congestion,
             max_dgram_bytes: opts.max_dgram,
-            session_token: opts.session_token,
             ..Config::default()
         };
         let mut rng = Rng::new(opts.seed * 7919 + 1);

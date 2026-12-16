@@ -17,7 +17,7 @@ cargo run --release -p vimp-netbench -- --profile all --players 16 --secs 60
   --fps LO-HI                               the games' frame rates (default 45-90)
   --relay instant|tick                      vimp_relay
   --csv                                     CSV instead of a Markdown table
-  --phase0                                  the set the server turns on by default (docs/NETBENCH-PHASE0.md)
+  --phase0                                  what the server and a current game run (docs/NETBENCH-PHASE0.md); without it the simulated clients are old ones
   --npcs N --traffic N --parked N           shared people, driven cars and parked cars in all, dealt out to the players
   --npc-hz HZ                               their poses a second (10; parked ones once a second)
   --churn                                   CONTROLS (10 Hz) and MOTION nodes that change as in play
