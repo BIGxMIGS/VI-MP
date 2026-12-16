@@ -45,7 +45,7 @@ UI, and images, so `ui_kit.h` draws each string in Barlow Condensed into a textu
   server lists nothing: every command we do not run goes to it, as before.
 - **Settings menu**, in the middle (`menu_key`, F2: Esc is the game's own menu): the debug panel, name tags and their
   distance, the player list, notices, the text chat, the interface size, and the voice chat (on or off, push to talk
-  or open microphone, volume, microphone gain; on a server without the `voice` resource the row says it has no voice chat). Up and down choose a row, left and right or Enter change it, Esc or F2
+  or open microphone, volume, microphone gain; on a server where no resource uses voice the row says so). Up and down choose a row, left and right or Enter change it, Esc or F2
   close it; a pad's D-pad, A and B work too. While it is open the game gets no keyboard. A change shows at once and is
   written to `vimp.ini` (code: `client/settings.h`).
 

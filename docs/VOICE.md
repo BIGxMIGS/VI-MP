@@ -1,42 +1,52 @@
 # Voice chat
 
-`vimp.asi` has its own voice chat. It sends the microphone in 20 ms Opus frames over the game's UDP connection, and the
-server passes each frame on to the right players. It works on its own as proximity chat. FiveM voice resources such
-as pma-voice can also drive it through the Mumble natives, without changes.
+VI:MP itself has no voice chat. It only **carries** voice, as FiveM does: `vimp.asi` captures the microphone, sends it
+in 20 ms Opus frames over the game's UDP connection, the server passes each frame on to the right players, and the
+client plays it. What players get (proximity voice, radio, phone calls, the HUD) is up to a **resource**, through the
+FiveM Mumble natives ([CLIENT-API.md](CLIENT-API.md#voice-chat-mumble-compatible-opus)).
 
-## On a server: the `voice` resource
+- The default one is **`voice`** in [VI-MP/server-data](https://github.com/VI-MP/server-data) (`ensure voice`):
+  proximity voice for every player, and a small HUD (push-to-talk key, TALKING, who hears you, who talks).
+- pma-voice and other FiveM voice resources work the same way, instead of it or beside it.
 
-Voice chat is on only while the server runs the **`voice`** resource (in [VI-MP/server-data](https://github.com/VI-MP/server-data),
-the example server, started with `ensure voice`), like chat, the player list and name tags. Without it:
+## No voice resource, no microphone
 
-- the server relays no voice at all;
-- no player's microphone opens, and nothing plays;
-- the F2 menu's *Voice chat* row says that this server has no voice chat (the player's own settings stay for the
-  next server).
+The microphone opens only while a client script of the server drives voice (calls a Mumble native such as
+`MumbleSetTalkerProximity` or `MumbleSetVoiceTarget`). A server with no voice resource gets no voice from anybody; the F2
+menu's *Voice chat* row says that no resource on this server uses voice chat (the player's settings stay for the next).
+`stop voice` in the server console closes every microphone within a second; `ensure voice` opens them again.
 
-`stop voice` in the server console turns voice off for every player within a second, `ensure voice` brings it back.
-The server tells the players in the replicated convar `vimp_features` (`...,voice`), see [RESOURCES.md](RESOURCES.md).
+## The `voice` resource
 
-pma-voice turns voice on too: a server that starts `pma-voice` (or a resource that says `provide 'mumble-voip'`,
-`'tokovoip'` or `'toko-voip'`, as pma-voice does) has voice without `ensure voice`. A voice resource of your own: name it
-`voice`, or say `provide 'voice'` in its fxmanifest.lua. A server older than this, which sends no `vimp_features`,
-keeps voice on for everyone, as before.
+`resources/voice/client.lua`, Lua like any other resource: copy it, change it, or replace it.
 
-`setr vimp_ui_voice off` still hides only the voice icon while the voice itself runs (a server with a voice HUD of its own).
+| Convar | Default | What it does |
+|---|---|---|
+| `voice_range` | `15` | Metres a player is heard at (1 to 100). `setr voice_range 25` in `server.cfg` |
+| `voice_hud` | `on` | `setr voice_hud off`: no HUD (a server with one of its own) |
+
+The HUD sits bottom right. While you are quiet it shows your push-to-talk key; while you talk, **TALKING** and what the
+server says became of your voice (`VOICE_ACK`, four times a second): HEARD BY 2 PLAYERS, NOBODY IN RANGE HEARS YOU,
+THE SERVER MUTED YOU, NO REPLY FROM THE SERVER, or THE MICROPHONE HEARS NOTHING. Above it, the players talking now.
+It draws with the experimental drawing natives (`DrawVimpText`, `DrawVimpRect`), which a player turns on with
+`resource_drawing=1`; without them the voice works and the HUD stays hidden.
+
+A resource reads that state with `GetVimpVoiceState()` (client): `nil` while the microphone is off, else a table with
+`talking`, `mode` (`ptt` or `open`), `key`, `micLevel` (0..1), `monitor`, `muted`, `ackAgo` (seconds since the server's
+last reply, `-1` never), `heardBy` and `serverMuted`.
 
 ### Updating a server from before
 
-Before, voice was always on. A `server.cfg` from then has no `ensure voice`, so after updating its players would have no
-voice: add `ensure voice`, and copy `resources/voice` from server-data (or the release zip's `server\resources`) if your
-resources folder lacks it. VI:MP's window does it once by itself for the `server\server.cfg` it hosts (the Host server
-screen, the installer's example server): it adds the line unless the file already names `voice` (even as
-`#ensure voice`, which is how you keep it off) or `pma-voice`. The release's new `voice` folder reaches that server's
-resources folder with the update.
+Voice was built in until VI:MP 0.3.3-beta.10. A `server.cfg` from then has no `ensure voice`, so after updating its
+players would have no voice: add `ensure voice`, and copy `resources/voice` from server-data (or the release zip's
+`server\resources`) if your resources folder lacks it. VI:MP's window does it once by itself for the `server\server.cfg`
+it hosts (the Host server screen, the installer's example server): it adds the line unless the file already names
+`voice` (even as `#ensure voice`, which is how you keep it off) or `pma-voice`.
 
-## In the game (the player's settings)
+## The player's settings
 
-These are the player's own, in the F2 menu and the launcher's Settings. `voice=0` turns voice off for this player on
-every server; it cannot turn voice on where the server has none.
+These are the player's own, in the F2 menu and the launcher's Settings. `voice=0` keeps this player's microphone and
+speakers off on every server; it cannot turn voice on where no resource uses it.
 
 | `vimp.ini` key | Default | What it does |
 |---|---|---|
@@ -44,26 +54,9 @@ every server; it cannot turn voice on where the server has none.
 | `voice_key` | `N` | Push-to-talk key: a letter, `F1`..`F12`, `CAPSLOCK`, `LALT`, or a virtual-key number |
 | `voice_mode` | `ptt` | `open` keeps the microphone open whenever it is louder than `voice_vad` |
 | `voice_vad` | `0.02` | Loudness that opens the microphone in `open` mode (RMS, 0..1) |
-| `voice_range` | `15` | Metres you are heard at, until a resource sets its own distance |
 | `voice_volume`, `mic_gain` | `1` | Volume of others' voices, and of your own microphone |
 | `voice_input_device` | empty | The microphone: a Windows endpoint id. Empty follows Windows' default |
 | `voice_output_device` | empty | The speakers or headphones, the same way |
-
-### Seeing that you are heard
-
-Bottom right, a chip shows your push-to-talk key while you are quiet. While you talk it says **TALKING**, with your
-microphone's level, and under it what the server says became of your voice (`VOICE_ACK`, four times a second):
-
-| Line | Meaning |
-|---|---|
-| HEARD BY 2 PLAYERS | Your voice reaches the server, and it passes it on to that many players |
-| NOBODY IN RANGE HEARS YOU | It reaches the server, but nobody is in range (or in your channel) |
-| THE SERVER MUTED YOU | A server script muted you (`MumbleSetPlayerMuted`) |
-| NO REPLY FROM THE SERVER | This server answered before, and now does not: your voice may not arrive |
-| SENDING TO THE SERVER | A server too old to answer |
-
-THE MICROPHONE HEARS NOTHING shows when you talk and the microphone gives silence. Above the chip are the players
-talking now; their name tags get moving bars and an aqua edge, and so does their row in the player list (F3).
 
 ### Settings (F2, and the launcher)
 

@@ -203,7 +203,7 @@ Declare `ui_page 'web/index.html'` and `files { 'web/**/*' }` in `fxmanifest.lua
 
 ## Voice chat (Mumble-compatible Opus)
 
-VI:MP includes built-in 48 kHz Opus voice over UDP. By default it operates as proximity chat (`voice_range=15` m in `vimp.ini`), and FiveM voice resources such as **pma-voice** can control it seamlessly through the Mumble API:
+VI:MP carries 48 kHz Opus voice over UDP; the voice chat itself is a resource that drives it through the Mumble API (the default `voice` resource, or FiveM ones such as **pma-voice**). The microphone opens only once a client script calls one of these natives ([VOICE.md](VOICE.md)). `GetVimpVoiceState()` returns the player's voice state for a HUD (`nil` while off):
 
 | Functions | Arguments & units | Behavior |
 |---|---|---|
@@ -336,7 +336,6 @@ Located in `<game-layer>\mods\vimp.ini` beside `vimp.asi` (see `client/vimp.ini.
 | `voice_key` | `N` | key / VK code | Push-to-talk key. |
 | `voice_mode` | `ptt` | `ptt` \| `open` | Push-to-talk or voice-activity detection. |
 | `voice_vad` | `0.02` | RMS (`0..1`) | Activation threshold in `open` mode. |
-| `voice_range` | `15` | **meters** | Default proximity voice distance (until overridden by a script). |
 | `voice_volume` / `mic_gain` | `1` / `1` | multiplier | Playback and microphone gain. |
 
 ### Sync, world & gameplay toggles

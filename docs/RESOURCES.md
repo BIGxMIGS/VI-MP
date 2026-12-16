@@ -50,10 +50,10 @@ client_scripts { 'client.lua', 'client.js', 'MyResource.Client.net.dll' }
   [CSHARP.md](CSHARP.md) (`CitizenFX.Core`, building a `.net.dll`, what is supported). Running them on a server:
   [HOSTING.md](HOSTING.md#javascript-and-c-resources).
 
-## The server decides: chat, player list, name tags, blips, voice
+## The server decides: chat, player list, name tags, blips
 
-Chat, the player list, the name tags, the player blips and voice chat are run by the client itself (native, so they
-look like the game), but each is **on only while the server runs its resource**. `ensure chat` and every player has
+Chat, the player list, the name tags and the player blips are drawn by the client itself (native, so they look
+like the game), but each is **on only while the server runs its resource**. `ensure chat` and every player has
 chat; leave it out (or `stop chat` while the server runs) and nobody has it. No setting on a player's side
 brings one back: `vimp.ini` only keeps the keys (`chat_key`, `players_key`, `voice_key`), the voice devices and volumes,
 and `ui_scale`.
@@ -64,7 +64,7 @@ and `ui_scale`.
 | `playerlist` | The player list (`players_key`, F3) | nothing: a manifest only |
 | `playernames` | Name tags over the other players | nothing: a manifest only |
 | `playerblips` | A blip on every other player in range (`vimp_range`, 300 m by default), minimap and map; when `vimp_global_blips` is on, coordinate blips for all live players | nothing: a manifest only |
-| `voice` | Voice chat ([VOICE.md](VOICE.md)): the server relays voice. Without it no voice is relayed and no player's microphone opens. `pma-voice` (or a resource that provides `mumble-voip`, `tokovoip` or `toko-voip`) turns voice on too | nothing: a manifest only |
+| `voice` | Voice chat ([VOICE.md](VOICE.md)): proximity voice and its HUD. VI:MP only carries voice; without a voice resource (this one, pma-voice...) no microphone opens | Sets the distance (`voice_range`) through the Mumble natives and draws the HUD |
 | `pvp` | The commands `/passive`, `/pvp` and `/team` (the rule itself is `vimp_pvp`) | Registers them and hands them to the server (`VimpPvpCommand`) |
 
 How it works: the server looks at the started resources, by name or by what their fxmanifest says they
@@ -81,7 +81,7 @@ client, so enable it only when that is appropriate for the server.
 
 A server started without a `server.cfg` runs no resources and says nothing: everything is on there, as on a
 server older than 0.3.1. A client older than this change does not read `vimp_features` and keeps its own
-`vimp.ini` switches; the server still relays no chat without the `chat` resource, and no voice without `voice`.
+`vimp.ini` switches; the server still relays no chat without the `chat` resource.
 
 A `server.cfg` from before voice became a resource has no `ensure voice`: see [VOICE.md](VOICE.md#updating-a-server-from-before)
 for the line to add (VI:MP's window adds it once to the server it hosts).
@@ -315,13 +315,13 @@ complete them with Tab. VI:MP gives players no teleport or car of its own: a ser
 
 ### A server with its own interface
 
-VI:MP draws name tags, a player list, notices, a chat, a voice chip and a connection badge. A server that has its
+VI:MP draws name tags, a player list, notices, a chat and a connection badge. A server that has its
 own turns VI:MP's off for its players with replicated convars in `server.cfg`:
 
 ```
 setr vimp_builtin_ui off      # all of them
 setr vimp_ui_chat off         # or one by one: vimp_ui_tags, vimp_ui_players, vimp_ui_notices,
-                              #                vimp_ui_chat, vimp_ui_voice, vimp_ui_badge, vimp_ui_drops,
+                              #                vimp_ui_chat, vimp_ui_badge, vimp_ui_drops,
                               #                vimp_ui_blips
 ```
 

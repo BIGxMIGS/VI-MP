@@ -128,15 +128,14 @@ struct Settings {
     bool autotestEnter = false;              // autotest_enter=1: makes a car and gets into it again and again (F, a task)
     // players_only=1 (default): no people or traffic of the game's own, so what moves is players (population.h).
     bool playersOnly = true;
-    // Voice chat (docs/VOICE.md).
+    // Voice chat (docs/VOICE.md): the transport only. A server's resource (voice, pma-voice...) decides who hears whom
+    // through the Mumble natives; without one the microphone stays closed.
     bool voice = true;                       // voice=0: no microphone, no speakers, no voice (the player's own switch)
     int voiceKey = 'N';                      // voice_key: push to talk (a letter, F1..F12, or a VK number)
     bool voiceOpen = false;                  // voice_mode=open: talk whenever the microphone is loud enough
-    float voiceRange = 15.f;                 // voice_range: metres we are heard at, until a script says
     float voiceVolume = 1.f, micGain = 1.f;  // voice_volume, mic_gain
     float vadLevel = 0.02f;                  // voice_vad: the loudness that opens the microphone (RMS 0..1)
     std::string voiceIn, voiceOut;           // voice_input_device, voice_output_device: Windows endpoint ids ("": default)
-    bool voiceHudChip = false;               // voice_hud_style=chip: the old chip ("PUSH N TO TALK") above the prompts
     bool voiceTestTone = false;              // voice_test_tone=1 (dev): a tone instead of the microphone, talking 3 s of 5
     bool scripts = true;                     // scripts=0: do not run the server's resources (no HELLO_SCRIPTS)
     bool js = false;
@@ -874,13 +873,11 @@ void loadSettings() {
         else if (atoi(k.c_str()) > 0) g_cfg.voiceKey = atoi(k.c_str());
     }
     g_cfg.voiceOpen = iniString("voice_mode", "ptt") == "open";
-    g_cfg.voiceRange = static_cast<float>(atof(iniString("voice_range", "15").c_str()));
     g_cfg.voiceVolume = static_cast<float>(atof(iniString("voice_volume", "1").c_str()));
     g_cfg.micGain = static_cast<float>(atof(iniString("mic_gain", "1").c_str()));
     g_cfg.vadLevel = static_cast<float>(atof(iniString("voice_vad", "0.02").c_str()));
     g_cfg.voiceIn = iniString("voice_input_device", "");
     g_cfg.voiceOut = iniString("voice_output_device", "");
-    g_cfg.voiceHudChip = iniString("voice_hud_style", "icon") == "chip";
     g_cfg.voiceTestTone = iniString("voice_test_tone", "0") == "1";
     g_cfg.autotest = iniString("autotest", "0") == "1";
     g_cfg.observe = iniString("observe",
@@ -1731,7 +1728,6 @@ int convarInt(const char* name, int lo, int hi) {
 // The parts of our own interface this server turned off (serverui.h: setr vimp_builtin_ui / vimp_ui_*), read with
 // the values above; nothing off once we leave (the convars go with the server).
 serverui::Off g_srvUi;
-void voiceFollowServer(uint64_t now);  // voice chat follows the server's voice resource (below, with the voice)
 uint8_t g_gamePacksOff = 0;
 void applyServerUi() {
     uint8_t packs = 0;
@@ -1904,11 +1900,12 @@ bool playerWithin(const float pos[3], float m) {
     return false;
 }
 
+void voiceFollowResources();  // below, with the voice
 void applyServerSync(uint64_t now) {
     if (now < g_syncReadAt) return;
     g_syncReadAt = now + 1000;
     applyServerUi();
-    voiceFollowServer(now);
+    voiceFollowResources();
     syncrates::Rates rates = syncrates::read([](const char* name) { return scripts::serverConvar(name); });
     if (rates != g_rates) {
         std::string set = syncrates::list(rates);
@@ -3000,6 +2997,8 @@ uint64_t g_voiceStateAt = 0;
 int32_t g_voiceChannelSent = 0;
 std::vector<int32_t> g_voiceListensSent;
 
+namespace settings { std::string keyName(int vk); }  // settings.h, included later
+
 void voiceStart() {
     if (!g_cfg.voice || g_voiceOn) return;
     g_voice.send = [](const std::vector<uint8_t>& d) {
@@ -3025,12 +3024,28 @@ void voiceStart() {
         if (id == g_myId) return g_voice.selfTalking(now);
         return id >= 0 && g_voice.talking(static_cast<uint16_t>(id), now);
     };
+    voice::stateFn = [](voice::State& s) {
+        uint64_t now = nowMs();
+        const voice::Scripted& sc = voice::scripted();
+        voice::Core::Ack a = g_voice.ack();
+        s.on = g_voiceOn;
+        s.talking = g_voiceOn && !g_voice.muted.load() && (g_voice.selfTalking(now) || g_voice.transmitting(now));
+        s.open = g_cfg.voiceOpen;
+        s.key = settings::keyName(g_cfg.voiceKey);
+        s.level = g_voice.micLevel.load();
+        s.monitor = g_voice.monitor.load();
+        s.muted = sc.muted;
+        s.ackAt = a.at;
+        s.heardBy = a.heardBy;
+        s.serverMuted = a.muted;
+        s.now = now;
+    };
     g_voiceOn = voice::startDevices(g_voice, [](const char* line) { logf("%s", line); });
-    logf("voice: %s, push to talk on key 0x%02X, heard at %.0f m", g_cfg.voiceOpen ? "open microphone" : "push to talk",
-         g_cfg.voiceKey, g_cfg.voiceRange);
+    logf("voice: on for a resource of this server (%s, key 0x%02X)",
+         g_cfg.voiceOpen ? "open microphone" : "push to talk", g_cfg.voiceKey);
 }
 
-// The microphone and the speakers off: the server has no voice, or the player turned it off.
+// The microphone and the speakers off: no resource uses voice, or the player turned it off.
 void voiceStop() {
     if (!g_voiceOn) return;
     voice::stopDevices();
@@ -3038,19 +3053,16 @@ void voiceStop() {
     logf("voice: off (microphone and speakers closed)");
 }
 
-// Once a second: voice runs only while we are in a server that has it (its vimp_features names voice: the voice
-// resource, or pma-voice) and the player has it on. Not before 2 s in the server, so the microphone does not open
-// for a moment before the server's convars arrive. An older server, which sends no vimp_features, has voice.
-uint64_t g_voiceJoinedAt = 0;
-bool g_voiceServerSaid = true;
-void voiceFollowServer(uint64_t now) {
-    if (g_myId < 0) g_voiceJoinedAt = 0;
-    else if (!g_voiceJoinedAt) g_voiceJoinedAt = now;
-    bool server = serverui::hasVoice(scripts::serverConvar(serverui::kFeaturesConvar));
-    if (g_myId >= 0 && server != g_voiceServerSaid)
-        logf("voice: %s", server ? "this server has voice chat (voice resource)" : "this server has no voice chat (it runs no voice resource)");
-    g_voiceServerSaid = server;
-    bool want = g_cfg.voice && g_myId >= 0 && g_voiceJoinedAt && now - g_voiceJoinedAt >= 2000 && server;
+// Once a second: voice runs only while we are in a server and one of its client resources drives it through the
+// Mumble natives (voice::scripted().active: the voice resource, pma-voice...), and the player has it on. VI:MP has
+// no voice chat of its own: no resource, no microphone.
+bool g_voiceUsedSaid = false;
+void voiceFollowResources() {
+    bool used = g_myId >= 0 && voice::scripted().active;
+    if (used != g_voiceUsedSaid)
+        logf("voice: %s", used ? "a resource of this server uses voice chat" : "no resource uses voice chat now");
+    g_voiceUsedSaid = used;
+    bool want = g_cfg.voice && used;
     if (want && !g_voiceOn) voiceStart();
     else if (!want && g_voiceOn) voiceStop();
 }
@@ -3070,15 +3082,16 @@ void voiceFrame(Ped me, uint64_t now, bool focused) {
     g_voice.volume = g_cfg.voice ? g_cfg.voiceVolume : 0.f;
     g_voice.micGain = g_cfg.micGain;
 
+    // The resource says who hears us: a voice target (channels, players), or everyone within its talker proximity.
     voice::Route r;
-    if (sc.active && sc.hasTarget) {
+    if (sc.hasTarget) {
         r.flags = 0;  // the script says who: channels (pma-voice puts nearby players in) and players
         r.range = sc.proximity;
         r.channels = sc.targetChannels;
         r.players = sc.targetPlayers;
     } else {
         r.flags = voice::kProximity;
-        r.range = sc.active && sc.proximity > 0 ? sc.proximity : g_cfg.voiceRange;
+        r.range = sc.proximity > 0 ? sc.proximity : 0.f;
     }
     g_voice.setRoute(r);
 
@@ -6063,7 +6076,6 @@ void step(uint64_t now) {
 }  // namespace logsend
 #include "crashwatch.h"
 #include "settings.h"
-#include "voice_ui.h"
 
 // A car in front of us, with us at the wheel: only for the autotest (autotest_enter). The chat's /car is gone
 // (0.3.0): a server that wants players to make cars gives them a resource for it (vimp-trainer, or its own).
@@ -8354,7 +8366,7 @@ void personalStep(Ped me, uint64_t now) {
     st.voiceOn = g_voiceOn;
     st.talking = g_voiceOn && voice::talkingFn && voice::talkingFn(g_myId);
     st.voiceOpen = g_cfg.voiceOpen;
-    st.voiceRange = g_cfg.voiceRange;
+    st.voiceRange = voice::scripted().proximity;
     st.paused = pausekeep::menuUp();
     std::string json = personal::stateJson(st);
     for (auto& n : g_personal.names) nui::personalMessage(n, json);
@@ -8765,8 +8777,6 @@ void tickBody() {
     g_step = "ui";
     ui::g_pauseHud = g_cfg.pauseHideHud && pausekeep::menuUp();
     ui::draw(me, me.valid(), now);
-    // Voice, bottom right: are we talking, does the server pass it on, who else talks (voice_ui.h).
-    if (!g_srvUi.part[serverui::kVoice] && !ui::g_pauseHud) voiceui::draw(now);
     if (!ui::g_pauseHud) {
         for (const auto& c : scripts::drawCommands()) {
             const float x = kit::u(c.x), y = kit::u(c.y);
@@ -8904,7 +8914,7 @@ void scriptMain() {
         env.dotnetDir = runtimeDir("dotnet");
         scripts::init(env, g_dir);
     }
-    // Voice starts once we are in a server that has it (voiceFollowServer).
+    // Voice starts when a resource uses it (voiceFollowResources).
     crashwatch::start(g_cfg.crashLog, g_cfg.hangLogMs);
     logsend::previous();
     logf("VI:MP client up (ViceHook 0x%06X, game build stamp %u)", getHookVersion(), getGameVersion());

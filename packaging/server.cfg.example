@@ -139,7 +139,6 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 #   vimp_ui_notices   notices, top left
 #   vimp_ui_chat      the text chat: no lines, its key does nothing, no client commands (carry the chat with a
 #                     resource: chatMessage and ExecutePlayerCommand, docs/RESOURCES.md)
-#   vimp_ui_voice     the voice chip ("PUSH N TO TALK", who talks); the voice itself stays
 #   vimp_ui_badge     the connection badge, bottom left
 #   vimp_ui_drops     the tag over a weapon on the ground (picking it up with its key stays)
 # A part's own convar wins over vimp_builtin_ui (off with vimp_ui_badge on: only the badge stays). The join screen,
@@ -247,8 +246,8 @@ ensure chat
 ensure playerlist
 ensure playernames
 ensure playerblips
-# Voice chat for every player (docs/VOICE.md). Without it the server relays no voice and no microphone opens;
-# pma-voice turns it on too.
+# Voice chat for every player: proximity voice and its HUD (docs/VOICE.md). VI:MP only carries voice: without a
+# voice resource (this one, pma-voice...) no microphone opens. setr voice_range 15 sets the distance.
 ensure voice
 # /passive, /pvp and /team for the players.
 ensure pvp

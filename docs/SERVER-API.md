@@ -366,13 +366,12 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 | `vimp_pvp` | `set` | `on` | `on` \| `opt-in` \| `teams` \| `off` | Built-in player damage rule. |
 | `vimp_jacking` | `set` | `on` | `on` \| `off` | Allow pulling another player out of a vehicle seat. |
 | `vimp_weapon_drops` | `set` | `on` | `on` \| `off` | Synced ground weapon drops on death/drop. |
-| `vimp_features` | (automatic) | from the resources | names with commas, or `none` | Replicated by the server itself: which of `chat`, `playerlist`, `playernames`, `playerblips`, `voice` are on for every client (a started resource of that name, or `provide`). Not for `server.cfg`. |
+| `vimp_features` | (automatic) | from the resources | names with commas, or `none` | Replicated by the server itself: which of `chat`, `playerlist`, `playernames`, `playerblips` are on for every client (a started resource of that name, or `provide`). Not for `server.cfg`. |
 | `vimp_builtin_ui` | `setr` | `on` | `on` \| `off` | Turn **all** built-in VI:MP HUD elements off on clients. |
 | `vimp_ui_tags` | `setr` | `on` | `on` \| `off` | Built-in overhead player name tags. |
 | `vimp_ui_players` | `setr` | `on` | `on` \| `off` | Built-in player list (F3). |
 | `vimp_ui_notices` | `setr` | `on` | `on` \| `off` | Built-in corner notices. |
 | `vimp_ui_chat` | `setr` | `on` | `on` \| `off` | Built-in chat box. |
-| `vimp_ui_voice` | `setr` | `on` | `on` \| `off` | Built-in voice HUD chip. |
 | `vimp_ui_badge` | `setr` | `on` | `on` \| `off` | Built-in connection badge. |
 | `vimp_ui_drops` | `setr` | `on` | `on` \| `off` | Built-in ground weapon drop labels. |
 | `vimp_game_hud` | `setr` | `on` | `on` \| `off` | `off`: GTA's own player vitals, wanted stars, alerts, money, vehicle, weapon, ammo, threat and damage displays are hidden. The player's Interface settings read Off on this server and come back when they leave. Game build 1.0.2.1 only. |
@@ -478,7 +477,7 @@ The example server ships optional resources in `resources/`. None of them are bu
 | `admin` | Example ACE-restricted admin chat commands (`/players`, `/tp`, `/bring`, `/announce`). |
 | `chat` | The text chat for everyone while it runs; says who joins, leaves and dies (Lua). |
 | `playerlist`, `playernames`, `playerblips` | Manifest only: the client's native player list, name tags and player blips are on for everyone while each runs. |
-| `voice` | Manifest only: voice chat for everyone while it runs (the server relays voice; without it no microphone opens). pma-voice turns it on too. |
+| `voice` | Voice chat for everyone: proximity voice (`voice_range`, 15 m) and its HUD, in client.lua through the Mumble natives. VI:MP only carries voice: without a voice resource (this one, pma-voice...) no microphone opens. |
 | `pvp` | `/passive`, `/pvp`, `/team`. |
 | `sessionmanager` | Example session state (`exports.sessionmanager:getSession()`, `GlobalState.sessionPlayers`). |
 | `spawnmanager` | FiveM-compatible `addSpawnPoint` / `spawnPlayer` / `setAutoSpawn` exports. |

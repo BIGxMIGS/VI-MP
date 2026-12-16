@@ -314,12 +314,12 @@ std::vector<Opt>& opts() {
     o.push_back(number("ui_scale", "Interface", "Interface size", "Everything VI:MP draws, bigger or smaller.", &ui::s.scale,
                        numbers({0.75f, 0.9f, 1, 1.1f, 1.25f, 1.5f}, percent)));
     {
-        // On or off for this player; voiceFollowServer opens the microphone within a second, if the server has voice.
+        // The player's own switch; voiceFollowResources opens the microphone within a second, if a resource uses voice.
         Opt v = toggle("voice", "Voice", "Voice chat", "Off: you neither hear nor are heard.", &g_cfg.voice);
         v.refresh = [](Opt& self) {
-            bool here = g_myId < 0 || serverui::hasVoice(scripts::serverConvar(serverui::kFeaturesConvar));
+            bool here = g_myId < 0 || voice::scripted().active;
             self.hint = here ? "Off: you neither hear nor are heard."
-                             : "This server has no voice chat (it does not run the voice resource). Your settings stay for the next.";
+                             : "No resource on this server uses voice chat (voice, pma-voice...). Your settings stay for the next.";
         };
         o.push_back(v);
     }
