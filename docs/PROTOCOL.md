@@ -267,6 +267,8 @@ u16 length and UTF-8. A blob over 4 MB is dropped. Kinds:
 | 39 | HELLO_WORLD | (none) | client: I take the server's clock and weather; a server with `vimp_world` on answers with WORLD |
 | 40 | WORLD | u8 hour, u8 minute, u8 second, u8 flags (bit 0 the clock stands still, bit 1 no clock: each game keeps its own), u16 real ms a game minute lasts (60000: real time), u32 weather (joaat of its id; 0 each game keeps its own), u16 seconds a change of weather takes | server: on HELLO_WORLD, every 30 s and on each change (below) |
 | 52 | HELLO_GLOBAL_BLIPS | (none) | client: I can show server-wide player positions on the map. The server echoes this capability only when `vimp_global_blips` is enabled; older servers ignore it. The client sends no position data. |
+| 53 | HELLO_INTEGRITY | (none) | client: I can say which program files my game has loaded. server, in answer: the same, and it wants the report. A client sends INTEGRITY only to a server that answered; an older server ignores it. |
+| 54 | INTEGRITY | u8 format (1), u16 count, count × (u8 place, u8 flags, 32 bytes SHA-256, u8 name length, name) | client, after the server's HELLO_INTEGRITY, at once and again when the list changed: the files of the game process (see "Game files"). At most 512 files; a name is at most 64 bytes of UTF-8, without a folder. |
 
 Chat: the server cleans each line (control characters and new lines become spaces, runs of spaces fold, at most
 150 characters), lets a player send at most 5 lines in 5 s (past that it answers that player alone with a server
@@ -418,6 +420,35 @@ not shown to anyone, and needs ACE `command.<name>` unless the command is not re
 
 The optional chat mute drops ordinary incoming chat for the current connection, using existing messages without
 changing their layout or capabilities. Commands, voice and custom resource messages are outside this mute.
+
+## Game files
+
+A server checks which program files its players' games have loaded (`client/integrity.h`, `server/src/integrity.rs`).
+It is always on; an older client or server takes no part.
+
+- After WELCOME the client says HELLO_INTEGRITY. The server answers the same, and the client then sends INTEGRITY:
+  every `.asi`, `.dll` and `.exe` in the mods folder (where `vimp.asi` is, and one folder down), loaded or not,
+  and every module loaded into the game from outside Windows' own folder. It reads the list again every 30 s and
+  sends it again only when it changed.
+- A file is: its place (1 the mods folder, 2 the folder of the game's exe, 3 anywhere else), its flags (bit 0
+  Windows finds a valid Authenticode signature in it, bit 1 it could not be read and the hash is zeros, bit 2 it is
+  loaded now), its SHA-256 and its name in lower case without the folder. No path, user name or file content is
+  sent.
+- The server takes: `vimp.asi`, `ViceHook.dll` and `xinput1_4.dll` whose SHA-256 is the one of the release the
+  client's HELLO names (that release's `SHA256SUMS.txt` on GitHub, asked once and kept 30 minutes; or
+  `client-hashes/<version>.txt` beside server.cfg; or the `client.sha256` of the release folder the server runs
+  from, for its own version); the modules of the game's own folder; signed modules from elsewhere; and whatever
+  `vimp_allowed_files` names (a SHA-256 or a file name). It refuses: any other program in mods, an unsigned module
+  from outside the game's folder, a client file of a version that is no published release, a report without a
+  loaded `mods\vimp.asi`, a report it cannot read, and whatever `vimp_blocked_files` names. When the release cannot
+  be looked up (no network), the client's own files go unchecked and the rest is still checked.
+- A refused player is put out with REFUSE (see "Putting players out"); the text names the files. A client that
+  says this server's version or a newer one and has sent no report 120 s after it joined is put out too. An older
+  client, which a server lets in only when `vimp_min_client_version` was lowered, cannot report and is not asked.
+- A player whose address is the server's own machine (loopback) is never put out for its files: the log says what
+  would have been refused.
+- The report is the client's word. It finds a trainer dropped in mods, a changed `vimp.asi` and a DLL injected into
+  an unchanged game; a client changed to lie passes. What players may do is decided by the server's own checks.
 
 ## Per-server keys
 
