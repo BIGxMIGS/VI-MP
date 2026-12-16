@@ -200,6 +200,9 @@ pub const NODE_POINT: u8 = 23;
 /// On a player, from its owner: where it looks (client/look.h): u8 1 / 0, then while 1 f32 x, y, z. The server passes it
 /// on as any node; an older client ignores it.
 pub const NODE_LOOK: u8 = 24;
+/// On a player, from its owner: wet and bloody clothes (client/grime.h): u8 wet 0..15, u8 flags (bit 0 bloody). The
+/// server passes it on as any node; an older client ignores it.
+pub const NODE_GRIME: u8 = 25;
 
 // Event kinds (things that happen at a moment).
 pub const EVENT_JUMP: u8 = 1;
