@@ -1449,6 +1449,9 @@ struct Remote {
     uint64_t jumpForceAt = 0;  // jump way 23: when the walk motion state is forced (after a placing)
     bool jumpLanded = false;  // jump way 23: its standing jump landed and it was stopped there
     uint64_t jumpLandedAt = 0;
+    uint64_t jumpAnimAt = 0;          // jump way 23 standing: when its jump animation was first seen
+    float jumpPrevZ = 0;               // ... and its height a frame before (its own up speed)
+    uint64_t jumpPrevAt = 0;
     bool jumpFollowing = false;  // jump way 16: no jump animation came, so it follows its player's height        // the most its copy rose over jumpZ (the jump test line)       // its player's speed on the ground when the jump came (the jump test line)
     follow::State follow;      // walk orders and standing (follow.h)
     float prevZ = 0;
@@ -5176,7 +5179,10 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     // A jump: on the flag's rising edge (the sender's IS_PED_JUMPING), once a second at most.
     // Did the last jump order make the ped jump? (IS_PED_JUMPING, or it rose 30 cm) Judged within 1 s.
     if (rm.jumpVariant >= 0) {
-        if (PED::IS_PED_JUMPING(rm.ped) || PED::IS_PED_CLIMBING(rm.ped)) rm.jumpAnim = true;
+        if ((PED::IS_PED_JUMPING(rm.ped) || PED::IS_PED_CLIMBING(rm.ped)) && !rm.jumpAnim) {
+            rm.jumpAnim = true;
+            rm.jumpAnimAt = now;
+        }
         if (cur.z - rm.jumpZ > 0.3f) rm.jumpSeen = true;
         rm.jumpRise = std::max(rm.jumpRise, cur.z - rm.jumpZ);
         if (now - rm.lastJump > 1000) {
@@ -5290,6 +5296,8 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         rm.jumpWay = way;
         rm.jumpZ = cur.z;
         rm.jumpRise = 0;
+        rm.jumpPrevAt = 0;
+        rm.jumpAnimAt = 0;
         rm.jumpFollowing = false;
         rm.jumpLanded = false;
         rm.jumpRetries = 0;
@@ -5373,7 +5381,17 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
                 // under 0.7 s before the next jump, that jump played no animation (jumptest 16-12, 3 of 5 after walks).
                 rm.follow.standing = true;
             }
-            vh::invoke<void>(0x91692E90E3664484ull, rm.ped, vec(0.0f, 0.0f, p.vel[2]));  // SET_ENTITY_VELOCITY, its player's up speed
+            // Its sideways speed taken away, its rise kept. 0.3.3-beta.11 set its up speed to its player's every frame
+            // (12-16 test: the animation played on every standing jump, but the copy rose 0.09-0.16 m: "it tries to jump
+            // and does not"): the jump's own push is left alone its first 300 ms, and then it keeps the larger of its
+            // own up speed and its player's.
+            float ownVz = rm.jumpPrevAt && now > rm.jumpPrevAt ? (cur.z - rm.jumpPrevZ) * 1000.0f / static_cast<float>(now - rm.jumpPrevAt) : 0.0f;
+            rm.jumpPrevZ = cur.z;
+            rm.jumpPrevAt = now;
+            if (now - rm.jumpAnimAt >= 300) {
+                float vz = std::max(p.vel[2], std::clamp(ownVz, -8.0f, 8.0f));
+                vh::invoke<void>(0x91692E90E3664484ull, rm.ped, vec(0.0f, 0.0f, vz));  // SET_ENTITY_VELOCITY
+            }
         }
         if (rm.jumpWay == 5 || rm.jumpWay == 8 || rm.jumpWay == 9 || follow16) {
             // jump_place=coords: SET_ENTITY_COORDS every frame (with it the game crashed ~60 % of the runs; with
