@@ -1785,6 +1785,7 @@ struct ServerSyncIni {
     int wantedSync = -1, npcCombatSync = -1, robberySync = -1, alarmSync = -1;
     int reloadSync = -1, drivebySync = -1, vehBikes = -1, vehBoats = -1, vehAircraft = -1;
     int errorBlendMs = -1, pedRunOnMs = -1;
+    int loadoutSync = -1, gadgetSync = -1, pointSync = -1, teleportMark = -1;
     int vehDamageSync = -1, pedPropsSync = -1, injuredWalkSync = -1, projectileSync = -1, parachuteSync = -1;
     int syncScoreboard = -1;
     int jumpStyle = -1;
@@ -1959,6 +1960,11 @@ void applyServerSync(uint64_t now) {
     serverBool("vimp_robbery_sync", g_cfg.robberySync, g_srvIni.robberySync);
     serverBool("vimp_alarm_sync", g_cfg.alarmSync, g_srvIni.alarmSync);
     serverBool("vimp_reload_sync", g_cfg.reloadSync, g_srvIni.reloadSync);
+    // On by default after 0.3.3-beta.6: a server can turn each off for everyone, without a release.
+    serverBool("vimp_loadout_sync", g_cfg.loadoutSync, g_srvIni.loadoutSync);
+    serverBool("vimp_gadget_sync", g_cfg.gadgetSync, g_srvIni.gadgetSync);
+    serverBool("vimp_point_sync", g_cfg.pointSync, g_srvIni.pointSync);
+    serverBool("vimp_teleport_mark", g_cfg.teleportMark, g_srvIni.teleportMark);
     serverBool("vimp_driveby_sync", g_cfg.drivebySync, g_srvIni.drivebySync);
     serverBool("vimp_veh_bikes", g_cfg.vehBikes, g_srvIni.vehBikes);
     serverBool("vimp_veh_boats", g_cfg.vehBoats, g_srvIni.vehBoats);
