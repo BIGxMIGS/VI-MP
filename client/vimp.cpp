@@ -6673,7 +6673,10 @@ void sendStage2(Ped me, uint64_t now) {
                     if (net < 0xFF00) vnet = net;  // a mirror's car is no network vehicle
                     break;
                 }
-            if (!theirs) {
+            bool ours = false;
+            for (auto& [l, mv] : g_myVehicles)
+                if (mv.veh == veh) ours = true;
+            if (!theirs && !ours) {
                 // S15: if we entered a local parked car matching an already-shared parked entity, take over that entity.
                 uint16_t matched = trafficsync::matchParkedOnEntry(veh);
                 if (matched) {
