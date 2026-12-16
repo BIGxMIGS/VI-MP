@@ -85,6 +85,7 @@ Nodes:
 | 21 | LOADOUT | u8 format (1), u8 n (0 to 48), u16 0, then n × u32 item hash (sorted, no repeats) | a player, about itself, when the weapons it carries change (`loadout_sync`; below) |
 | 22 | GADGET | u32 the item in hand, u8 flags (bit 0 flashlight lit), u32 item interaction state (0: none) | a player, about itself, when what it does with a gadget changes (`gadget_sync`; below) |
 | 23 | POINT | u8 1 pointing / 0 not; while pointing f32 x, y, z (where) | a player, about itself, at a start and a stop, and while pointing at most 5 times a second when the spot moves 0.5 m (`point_sync`; below) |
+| 24 | LOOK | u8 1 looking / 0 not; while looking f32 x, y, z (a spot 60 m along its camera) | a player, about itself, on foot and not aiming, while the spot is within 100 degrees of where it faces: at a start and a stop, and at most 5 times a second when the spot moves 2.5 m, and every 3 s (`look_sync`; the copy's head turns to it with `SET_IK_TARGET`, client/look.h). An older client ignores it |
 
 Event data: JUMP none; ENTER_VEHICLE u16 vehicle net, i8 seat; LEAVE_VEHICLE u16 vehicle net;
 SHOOT f32 x, y, z (where the shot went: the copy fires a bullet of 0 damage there, `shot_sync`, and keeps its weapon up at it for a moment, `aim_sync`; damage goes as HIT and HURT, see PvP); MELEE u8 phase (1 fights or changes

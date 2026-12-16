@@ -278,6 +278,7 @@ struct Settings {
     bool loadoutSync = true;                 // loadout_sync (0: off): every weapon we carry is sent; copies carry theirs
     bool bodyWeapons = true;                 // body_weapons=0 (with loadout_sync): carried weapons not shown on the body
     bool gadgetSync = true;                  // gadget_sync (0: off): binoculars raised, a lit flashlight, the rod's stage
+    bool lookSync = true;                    // look_sync: a copy turns its head where its player looks (lookat.h)
     bool pointSync = true;                   // point_sync (0: off): point_key held on foot points, and the others see it
     int pointKey = 'B';                      // point_key: the key held to point (none: off)
     // What a player wears, between games (outfitsync.h).
@@ -488,6 +489,10 @@ bool binocularsUp(Ped me, uint64_t weapon);
 void step(Ped me, uint64_t weapon, uint64_t now);
 void hello();
 }  // namespace gearsync
+namespace lookat {  // lookat.h, after gearsync.h
+bool onNode(uint16_t from, uint8_t node, const std::vector<uint8_t>& d);
+void hello();
+}  // namespace lookat
 namespace npcsync {
 bool full();
 float radius();
@@ -1152,6 +1157,7 @@ void loadSettings() {
     g_cfg.bodyWeapons = iniString("body_weapons", "1") != "0";
     g_cfg.gadgetSync = iniString("gadget_sync", "1") != "0";
     g_cfg.pointSync = iniString("point_sync", "1") != "0";
+    g_cfg.lookSync = iniString("look_sync", "1") != "0";
     g_cfg.pointKey = keyByName(iniString("point_key", "B"));
     g_cfg.outfitPiece = iniString("outfit_piece", "0") == "1";
     g_cfg.outfitEdit = iniString("outfit_edit", "0") == "1";
@@ -1877,6 +1883,7 @@ struct ServerSyncIni {
     int errorBlendMs = -1, pedRunOnMs = -1;
     int loadoutSync = -1, gadgetSync = -1, pointSync = -1, teleportMark = -1, blockSlowmo = -1, ladderSync = -1;
     int vehDamageSync = -1, pedPropsSync = -1, injuredWalkSync = -1, projectileSync = -1, parachuteSync = -1;
+    int lookSync = -1;
     int syncScoreboard = -1;
     int jumpStyle = -1;
     float walkCatchup = -1.0f;
@@ -2070,6 +2077,7 @@ void applyServerSync(uint64_t now) {
     serverBool("vimp_loadout_sync", g_cfg.loadoutSync, g_srvIni.loadoutSync);
     serverBool("vimp_gadget_sync", g_cfg.gadgetSync, g_srvIni.gadgetSync);
     serverBool("vimp_point_sync", g_cfg.pointSync, g_srvIni.pointSync);
+    serverBool("vimp_look_sync", g_cfg.lookSync, g_srvIni.lookSync);
     serverBool("vimp_teleport_mark", g_cfg.teleportMark, g_srvIni.teleportMark);
     serverBool("vimp_block_slowmo", g_cfg.blockSlowmo, g_srvIni.blockSlowmo);
     serverBool("vimp_ladder_sync", g_cfg.ladderSync, g_srvIni.ladderSync);
@@ -2884,6 +2892,7 @@ void onItem(const Item& it, uint64_t now) {
             break;
         }
         if (gearsync::onNode(it.net, it.node, it.data)) break;  // LOADOUT, GADGET, POINT (gear.h)
+        if (lookat::onNode(it.net, it.node, it.data)) break;    // LOOK (look.h)
         if (it.node == anim::NODE_CONTROLS) g_controlsVersion[it.net] = it.version;
         auto f = g_remotes.find(it.net);
         if (f == g_remotes.end()) break;
@@ -3325,6 +3334,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             polishsync::reset();                 // S22-S31
             carry::hello();
             gearsync::hello();
+            lookat::hello();
             if (!g_clock.have) {
                 g_clock.offset = static_cast<int64_t>(serverMs) - static_cast<int64_t>(now);
                 g_clock.have = true;
@@ -8323,6 +8333,7 @@ uint16_t sharedVehicleNet(Vehicle v, bool& shared) {
 #include "paxtest.h"
 #include "carry.h"
 #include "gearsync.h"
+#include "lookat.h"
 #include "slowmo.h"
 #include "actionprobe.h"
 #include "phone.h"
@@ -8534,6 +8545,7 @@ void tickBody() {
     npcsync::step(me, now);
     carry::step(me, now);
     gearsync::step(me, g_heldItem, now);
+    lookat::step(me, now);
     slowmo::step(me, now);
     inputFrame(me, now);
     actionprobe::step(me, now);

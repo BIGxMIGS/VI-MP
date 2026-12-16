@@ -493,6 +493,9 @@ body_weapons=1
 ; the fishing rod's stage is set on a copy that runs the rod's item interaction. The gadget itself is given by
 ; weapon_give. [gear:]
 gadget_sync=0
+; look_sync=1 (the default): on foot and not aiming, the others see your copy turn its head where your camera looks
+; (within 100 degrees of where you face). A server turns it off for everyone with vimp_look_sync off. [look:]
+look_sync=1
 ; point_sync=1: hold point_key on foot (not in chat, a menu or a vehicle, not aiming) and your character points where
 ; the camera looks, with the game's own gesture; the others see their copy of you point there. point_key: none turns
 ; it off. [gear:]
