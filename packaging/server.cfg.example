@@ -181,12 +181,8 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 #set vimp_npc_outfit_ref 1
 #set vimp_player_outfit_ref 0   # players' copies are dressed from their outfit asset by default (1); 0: from the items, 2: both
 #
-# Shared NPC handover, ambient traffic and parked cars: off for now (two games on the same savegame see the same
-# ambient cars and people, so shared ones would show twice):
-#set vimp_npc_handover "on"
-#set vimp_traffic_sync "on"
-#set vimp_parked_sync "on"
-#set vimp_traffic_handover "on"
+# Shared NPC handover, ambient traffic and parked cars are off for now (two games on the same savegame see the same
+# ambient cars and people, so shared ones would show twice).
 #set vimp_traffic_max 12
 #set vimp_parked_max 16
 #set vimp_traffic_radius 150

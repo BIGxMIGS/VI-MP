@@ -185,11 +185,7 @@ fn config() -> (String, Config, Opts) {
                     }
                 }
                 for (key, slot) in [
-                    ("vimp_npc_handover", &mut c.npc_handover),
                     ("vimp_global_blips", &mut c.global_blips),
-                    ("vimp_traffic_sync", &mut c.traffic_sync),
-                    ("vimp_parked_sync", &mut c.parked_sync),
-                    ("vimp_traffic_handover", &mut c.traffic_handover),
                 ] {
                     if let Some(d) = cfg.var(key).filter(|s| !s.trim().is_empty()) {
                         match d.trim().to_ascii_lowercase().as_str() {
@@ -957,10 +953,6 @@ fn main() {
     {
         let mut enabled: Vec<&str> = Vec::new();
         for (name, on) in [
-            ("npc_handover", cfg.npc_handover),
-            ("traffic_sync", cfg.traffic_sync),
-            ("parked_sync", cfg.parked_sync),
-            ("traffic_handover", cfg.traffic_handover),
             ("global_blips", cfg.global_blips),
         ] {
             if on {
