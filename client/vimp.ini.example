@@ -366,13 +366,14 @@ enter_lock_door=1
 enter_keep=1
 leave_flags=1
 ; Jumps: rising faster than jump_vz m/s on foot counts as a jump too (IS_PED_JUMPING misses some; 0: only it).
-; jump_mode=24 (default): as 23, but a copy standing still is first given the game's own jump task (native
-; 0xD55E176AFBCE32A7, the mode most of the game uses), so it jumps up instead of the walking jump forward; with no
-; jump in 120 ms it goes on as 23. 23: a remote jumps with TASK_JUMP and is left alone jump_hold_ms; with no jump animation after
+; jump_mode=23 (default): a remote jumps with TASK_JUMP and is left alone jump_hold_ms; with no jump animation after
 ; 400 ms it follows its player's height instead. TASK_JUMP on a ped standing still never plays the jump, so a standing
 ; copy is put in the walk motion state a frame before; the ~0.5 m that jump carries it forward is slid back once it
 ; lands (jumptest 16-12: 10 of 10 with the animation). 18: the same without that (standing: no animation, it only
-; rises); 16: after 150 ms; 5: only the height, the old default; 15: only TASK_JUMP.
+; rises); 16: after 150 ms; 5: only the height, the old default; 15: only TASK_JUMP. 24 (0.3.3-beta.13's default): a
+; standing copy is first given the game's own jump task (native 0xD55E176AFBCE32A7); in the 12-16 test it never
+; jumped from it (every standing jump fell back to 23 after 120 ms). 25 (to try): as 23, told to stand right after
+; TASK_JUMP, for the jump up instead of the walking jump. "jump test:" lines say how far the copy moved ("moved").
 ; The server can set it for everyone (vimp_jump_style). [jump:] [jump test:]
 jump_vz=2.5
 ; jump_vz_air=1.2 (also in the launcher's settings, under Advanced): our jump is also told by rising faster than this
