@@ -73,6 +73,7 @@ communication is not covered.
 | S27 | `set vimp_veh_damage_sync on` | `off` | `polish:` | Crash car; deformation/detached parts synced |
 | S28 | `set vimp_ped_props_sync on` | `off` | `polish:` | Held props / hair / overlays synced |
 | S29 | `set vimp_injured_walk_sync off` to turn it off | `on` (`injured_walk_sync`) | `polish:` | Drop under 30 % health; the copy walks injured (native unchecked: a fault turns it off and logs it) |
+| F17 | `set vimp_ladder_sync off` to turn it off | `on` (`ladder_sync`) | `ladder:` | Climb a ladder up and down: the copy climbs it with the ladder animation, not walking in the air or jumping up it |
 | S30 | `set vimp_projectile_sync on` | `off` | `polish:` / `boom:` | Throw grenade; projectile and explosion seen by both |
 | S31 | `set vimp_parachute_sync off` to turn it off | `on` (`parachute_sync`) | `polish:` / `stance:` | Jump: the copy free falls (`TASK_SKY_DIVE`); open the chute: it opens its own (`TASK_PARACHUTE`); it lands and walks again |
 

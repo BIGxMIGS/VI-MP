@@ -540,6 +540,9 @@ Optional `SNAPSHOT` tail `SNAP_ACK` (`u8 2`, `u32 upto`, `u32 mask`) rides after
 
 - `VEHSTATE` (`flags2` trailing byte) adds bits 1 `kHorn`, 2 `kEngineOn`, 3 `kSirenAudio`, 4 `kDoorsLocked`, 5 `kRadioKnown` (followed by `u32 radioStation`).
 - `MOTION` adds state 12 (`MOTION_PARACHUTE`, S31), bit 2 (`MB_INJURED`, S29) and, after 0.3.3-beta.6, bit 3 (`MB_CHUTE_OPEN`): with state 12, the chute is open; without it, free fall. A receiver that does not know the bit reads state 12 alone.
+- `MOTION` adds, after 0.3.3-beta.10, bit 4 (`MB_LADDER`): the player is on a ladder (`_IS_PED_CLIMBING_LADDER`). A
+  receiver that knows it (`ladder_sync=1`, the default) puts the copy on the ladder with `TASK_CLIMB_LADDER`; one that does
+  not plays the motion alone.
 - `EVENT_RELOAD` (8): `u64 weapon_hash` (S22).
 - `EVENT_PROJECTILE` (9): `u32 weapon_hash`, `f32 x, y, z`, `f32 vx, vy, vz` (S30).
 - `EVENT_TELEPORT` (10, after 0.3.3-beta.6): `f32 x, y, z`. A player's game (`teleport_mark=1`, the default) sends it

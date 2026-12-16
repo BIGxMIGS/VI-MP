@@ -91,6 +91,7 @@ struct Settings {
     int delayMaxMs = 400;                    // delay_max_ms: the most adaptive_delay goes to
     int delayStallMs = 150;                  // delay_stall_ms: poses read after a pause of ours this long are not lateness
     float teleportM = 8.0f;
+    bool ladderSync = true;                  // ladder_sync: ladders sent (MB_LADDER) and played with TASK_CLIMB_LADDER (animsync.h)
     bool blockSlowmo = true;                 // block_slowmo: no special ability, no slow motion (slowmo.h)
     bool teleportMark = true;                // teleport_mark: our teleports are said (EVENT_TELEPORT), theirs never drawn as a slide
     int errorBlendMs = 200;                  // error_blend_ms: a late pose's step eased out over this (0: followed at once, as before)
@@ -1178,6 +1179,7 @@ void loadSettings() {
     g_cfg.teleportM = static_cast<float>(std::atof(iniString("teleport_m", "8").c_str()));
     g_cfg.teleportMark = iniString("teleport_mark", "1") != "0";
     g_cfg.blockSlowmo = iniString("block_slowmo", "1") != "0";
+    g_cfg.ladderSync = iniString("ladder_sync", "1") != "0";
     g_cfg.errorBlendMs = std::clamp(std::atoi(iniString("error_blend_ms", "200").c_str()), 0, 1000);
     g_cfg.pedRunOnMs = std::clamp(std::atoi(iniString("ped_run_on_ms", "150").c_str()), 0, 250);
     // The test bench (the mirror, the probe, the autotest...) only with dev=1 (or VIMP_DEV=1): an old vimp.ini
@@ -1535,7 +1537,8 @@ struct Remote {
     anim::BoardState board;            // getting in and out with the animation
     bool guardBlocked = false;         // ped guard: it cannot take orders now
     int guardBlocks = 0;
-    uint8_t stance = 0;                // 0 none, 1 down (knocked out), 2 ducking, 3 climbing, 4 parachute, 5 scenario
+    uint8_t stance = 0;                // 0 none, 1 down (knocked out), 2 ducking, 3 climbing, 4 parachute, 5 scenario, 6 ladder
+    int8_t ladderTook = -1;            // ladder_sync: -1 not checked yet, 1 the copy is on the ladder itself, 0 it is not (followed)
     uint8_t chute = 0;                 // stance 4: 1 free fall, 2 chute open
     uint32_t scenario = 0;             // stance 5: the scenario it plays
     uint64_t stanceAt = 0, fallSince = 0, duckRenew = 0;
@@ -1872,7 +1875,7 @@ struct ServerSyncIni {
     int wantedSync = -1, npcCombatSync = -1, robberySync = -1, alarmSync = -1;
     int reloadSync = -1, drivebySync = -1, vehBikes = -1, vehBoats = -1, vehAircraft = -1;
     int errorBlendMs = -1, pedRunOnMs = -1;
-    int loadoutSync = -1, gadgetSync = -1, pointSync = -1, teleportMark = -1, blockSlowmo = -1;
+    int loadoutSync = -1, gadgetSync = -1, pointSync = -1, teleportMark = -1, blockSlowmo = -1, ladderSync = -1;
     int vehDamageSync = -1, pedPropsSync = -1, injuredWalkSync = -1, projectileSync = -1, parachuteSync = -1;
     int syncScoreboard = -1;
     int jumpStyle = -1;
@@ -2069,6 +2072,7 @@ void applyServerSync(uint64_t now) {
     serverBool("vimp_point_sync", g_cfg.pointSync, g_srvIni.pointSync);
     serverBool("vimp_teleport_mark", g_cfg.teleportMark, g_srvIni.teleportMark);
     serverBool("vimp_block_slowmo", g_cfg.blockSlowmo, g_srvIni.blockSlowmo);
+    serverBool("vimp_ladder_sync", g_cfg.ladderSync, g_srvIni.ladderSync);
     serverBool("vimp_driveby_sync", g_cfg.drivebySync, g_srvIni.drivebySync);
     serverBool("vimp_veh_bikes", g_cfg.vehBikes, g_srvIni.vehBikes);
     serverBool("vimp_veh_boats", g_cfg.vehBoats, g_srvIni.vehBoats);
@@ -2123,7 +2127,8 @@ bool applyNode(Remote& rm, uint8_t node, const std::vector<uint8_t>& d) {
         if (anim::readMotion(d, m)) {
             bool special = m.motion >= anim::M_JUMP || (rm.haveMotion && rm.motion.motion >= anim::M_JUMP);
             if (!rm.haveMotion || m.bits != rm.motion.bits || m.enterNet != rm.motion.enterNet || (special && m.motion != rm.motion.motion))
-                logf("%s: motion %s%s%s", rm.name.c_str(), anim::motionName(m.motion), (m.bits & anim::MB_DUCK) ? " ducking" : "",
+                logf("%s: motion %s%s%s%s", rm.name.c_str(), anim::motionName(m.motion), (m.bits & anim::MB_DUCK) ? " ducking" : "",
+                     (m.bits & anim::MB_LADDER) ? " on a ladder" : "",
                      (m.bits & anim::MB_ENTERING) ? (" getting into vehicle " + std::to_string(m.enterNet) + " seat " +
                                                      std::to_string(m.enterSeat)).c_str() : "");
             uint64_t came = nowMs();

@@ -330,6 +330,22 @@ uint64_t g_motionSentAt = 0;
 
 // Every pose (20 Hz): the jump (its edge is the EVENT_JUMP), the motion node when it changes (at most 10 a second).
 // Returns the pose flags with the jump flag as the detector says.
+// Ladders: whether a ped is on one (the ped's own flag, read from the exe: game+0x50E1AC0 tests bit 0x20 at +0xE40,
+// next to IS_PED_CLIMBING's bit), and the copy's ladder task. TASK_CLIMB_LADDER's arguments are not documented: p1
+// and p4 are floats kept as given, p6 a position; it searches for the ladder from the ped's own position.
+bool guardedOnLadder(Ped p, bool& out) {
+    __try {
+        out = PED::_IS_PED_CLIMBING_LADDER(p) != 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool guardedLadderTask(Ped p, const float at[3]) {
+    __try {
+        TASK::TASK_CLIMB_LADDER(p, 1.0f, FALSE, FALSE, 1.0f, FALSE, vec(at[0], at[1], at[2]));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
 uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
     g_jump.vz = g_cfg.jumpVz;
     bool inVeh = (flags & F_VEHICLE) != 0;
@@ -354,6 +370,18 @@ uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
         if (polishsync::chuteOpen()) m.bits |= anim::MB_CHUTE_OPEN;
     }
     if (flags & F_DUCK) m.bits |= anim::MB_DUCK;
+    if (g_cfg.ladderSync && !inVeh) {
+        static bool broken = false;
+        bool on = false;
+        if (!broken && !guardedOnLadder(me, on)) {
+            broken = true;
+            logf("ladder: _IS_PED_CLIMBING_LADDER failed (guarded): ladders not sent");
+        }
+        if (on) m.bits |= anim::MB_LADDER;
+        static bool was = false;
+        if (on != was) logf("motion: ours %s", on ? "on a ladder" : "off the ladder");
+        was = on;
+    }
     if (g_cfg.injuredWalkSync && polishsync::isInjured()) m.bits |= anim::MB_INJURED;
     if (!inVeh) {
         uint16_t net = 0;
@@ -493,6 +521,58 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         clearTo(5, why);
         return true;
     }
+    // Ladders (ladder_sync, after 0.3.3-beta.10): its player is on a ladder (MB_LADDER). The copy is put where its
+    // player got on, facing the same way, and given TASK_CLIMB_LADDER: the game's ladder task finds the ladder nearest
+    // the ped (its own search, read from the exe: game+0x44EB3A0) and climbs it with the ladder animation. 300 ms on,
+    // if the copy is on the ladder (_IS_PED_CLIMBING_LADDER) it is left to climb, placed only when 1.5 m off its pose;
+    // if not, it is put at its pose every frame while its player is on the ladder. Once its player is off, placed at
+    // its pose when more than 1 m off. "ladder:" lines say which.
+    bool onLadder = g_cfg.ladderSync && (rm.motionShown.bits & anim::MB_LADDER) != 0;
+    if (rm.stance == 6) {
+        uint64_t held = now - rm.stanceAt;
+        if (rm.ladderTook < 0 && held >= 300) {
+            bool on = false;
+            guardedOnLadder(rm.ped, on);
+            rm.ladderTook = on ? 1 : 0;
+            static int lines = 0;
+            if (lines < 40) {
+                ++lines;
+                logf("ladder: player %u (%s): the copy %s%s", id, rm.name.c_str(),
+                     on ? "is on the ladder (TASK_CLIMB_LADDER took): its animation plays" : "is not on the ladder: put at its pose while its player climbs",
+                     lines == 40 ? " (last ladder line)" : "");
+            }
+        }
+        Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+        float off = std::sqrt((c.x - p.pos[0]) * (c.x - p.pos[0]) + (c.y - p.pos[1]) * (c.y - p.pos[1]) + (c.z - p.pos[2]) * (c.z - p.pos[2]));
+        if (onLadder && held < 60000) {
+            if (rm.ladderTook == 0 || off > 1.5f) {
+                ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+                ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
+            }
+            return true;
+        }
+        if (off > 1.0f) ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+        char why[64];
+        std::snprintf(why, sizeof why, "off the ladder, %.1f m off its pose%s", off, off > 1.0f ? ": placed" : "");
+        clearTo(0, why);
+        return false;
+    }
+    if (onLadder && (rm.stance == 0 || rm.stance == 3)) {
+        if (!pedOrdersOk(rm.ped)) return false;
+        bb(id, "ladder");
+        ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+        ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
+        ENTITY::SET_ENTITY_VELOCITY(rm.ped, vec(0, 0, 0));
+        TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+        if (!guardedLadderTask(rm.ped, p.pos)) {
+            static bool said = false;
+            if (!said) logf("ladder: TASK_CLIMB_LADDER failed (guarded): copies follow their pose on ladders");
+            said = true;
+        }
+        rm.ladderTook = -1;
+        clearTo(6, "gets on a ladder: placed there, TASK_CLIMB_LADDER");
+        return true;
+    }
     // Down.
     if (rm.stance == 1) {
         if (downNow) return true;
@@ -558,7 +638,7 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         clearTo(0, "climb done");
         return false;
     }
-    if (g_cfg.climbSync && m == anim::M_CLIMB && rm.prevMotion != anim::M_CLIMB) {
+    if (g_cfg.climbSync && m == anim::M_CLIMB && rm.prevMotion != anim::M_CLIMB && !onLadder) {
         rm.prevMotion = m;
         if (!pedOrdersOk(rm.ped)) return false;
         bb(id, "climb");
