@@ -811,7 +811,8 @@ if not IS_SERVER then
 	function GetPlayerModelChangeState() return host.player_model_state() end
 	-- What the player wears. GTA VI dresses a ped from items of its item database (clothes, hair, beards...), not
 	-- from GTA V's numbered components. SetPlayerOutfit puts a whole list on the player's own ped: item hashes, as
-	-- numbers or "0x..." text, at most 64; what is not in the list comes off. Returns true, or false and why
+	-- numbers or "0x..." text, at most 64; what is not in the list comes off. variants (optional): the style of each item,
+	-- at the same place, as GetPlayerOutfit gives it; without it every item goes on in its plain style. Returns true, or false and why
 	-- ("refused", "not available": a client older than this, or a game build it has no dressing path for). The others
 	-- see the change within a second or two, as any change of clothes. GetPlayerOutfit gives what the ped wears now,
 	-- as the client last read it (once a second): { { hash = , variant = , category = }, ... }.
@@ -825,10 +826,10 @@ if not IS_SERVER then
 		if not host.replace_outfit_item then return false, 'not available' end
 		return host.replace_outfit_item(hash, variant)
 	end
-	function SetPlayerOutfit(items)
+	function SetPlayerOutfit(items, variants)
 		if not host.set_player_outfit then return false, 'not available' end
 		if type(items) ~= 'table' then return false, 'refused' end
-		return host.set_player_outfit(items)
+		return host.set_player_outfit(items, type(variants) == 'table' and variants or nil)
 	end
 	function GetPlayerOutfit()
 		return host.get_player_outfit and host.get_player_outfit() or {}

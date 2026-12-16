@@ -1776,10 +1776,12 @@ int h_replace_outfit_item(lua_State* L) {
     lua_pushstring(L, reason);
     return 2;
 }
-// SetPlayerOutfit({item, ...}): each an item hash, a number or "0x..." text; at most 64 (outfit.h's kMax).
+// SetPlayerOutfit({item, ...} [, {variant, ...}]): each an item hash, a number or "0x..." text; at most 64 (outfit.h's
+// kMax). The variant at the same place is the style that item is worn in; none, or 0: its plain style.
 int h_set_player_outfit(lua_State* L) {
     luaL_checktype(L, 1, LUA_TTABLE);
-    std::vector<uint32_t> items;
+    const bool styled = lua_istable(L, 2);
+    std::vector<uint32_t> items, variants;
     const lua_Integer n = static_cast<lua_Integer>(lua_rawlen(L, 1));
     for (lua_Integer i = 1; i <= n && items.size() < 64; ++i) {
         lua_rawgeti(L, 1, i);
@@ -1788,9 +1790,17 @@ int h_set_player_outfit(lua_State* L) {
         else if (lua_type(L, -1) == LUA_TSTRING) h = static_cast<uint32_t>(std::strtoull(lua_tostring(L, -1), nullptr, 0));
         else if (lua_isnumber(L, -1)) h = static_cast<uint32_t>(static_cast<int64_t>(lua_tonumber(L, -1)));
         lua_pop(L, 1);
-        if (h) items.push_back(h);
+        if (!h) continue;
+        items.push_back(h);
+        if (!styled) continue;
+        lua_rawgeti(L, 2, i);
+        uint32_t v = 0;
+        if (lua_isinteger(L, -1)) v = static_cast<uint32_t>(lua_tointeger(L, -1));
+        else if (lua_isnumber(L, -1)) v = static_cast<uint32_t>(static_cast<int64_t>(lua_tonumber(L, -1)));
+        lua_pop(L, 1);
+        variants.push_back(v);
     }
-    const int r = g_env.setOutfit ? g_env.setOutfit(items) : -1;
+    const int r = g_env.setOutfit ? g_env.setOutfit(items, variants) : -1;
     lua_pushboolean(L, r == 1);
     if (r == 1) return 1;
     lua_pushstring(L, r == 0 ? "refused" : "not available");

@@ -1103,8 +1103,8 @@ void loadSettings() {
     g_cfg.bodyWeapons = iniString("body_weapons", "1") != "0";
     g_cfg.lookSync = iniString("look_sync", "1") != "0";
     g_cfg.pointKey = keyByName(iniString("point_key", "B"));
-    g_cfg.outfitPiece = iniString("outfit_piece", "0") == "1";
-    g_cfg.outfitEdit = iniString("outfit_edit", "0") == "1";
+    g_cfg.outfitPiece = iniString("outfit_piece", "1") != "0";
+    g_cfg.outfitEdit = iniString("outfit_edit", "1") != "0";
     g_cfg.outfitSync = iniString("outfit_sync", "1") != "0";
     g_cfg.outfitBody = std::clamp(std::atoi(iniString("outfit_body", "1").c_str()), 0, 2);
     g_cfg.outfitAllow = iniString("outfit_allow", "1") != "0";
@@ -9114,22 +9114,27 @@ void scriptMain() {
         };
         // SetPlayerOutfit: our own ped, dressed with the function that dresses the copies (outfit_metaped.h). What we
         // wear after is read within a second and sent to the others (osync::readMine), as any change of clothes.
-        env.setOutfit = [](const std::vector<uint32_t>& items) {
+        // The bodies those items are made for go on the game's list first, as for a copy (osync::allow): the game leaves
+        // out every item whose body is not on it, and it lists only those of its two lead characters by itself.
+        env.setOutfit = [](const std::vector<uint32_t>& items, const std::vector<uint32_t>& variants) {
             Ped me = PLAYER::PLAYER_PED_ID();
             if (!me.valid() || !ometa::ready()) return -1;
             outfit::List l;
-            for (uint32_t h : items) {
+            for (size_t i = 0; i < items.size(); ++i) {
                 outfit::Item it;
-                it.hash = h;
+                it.hash = items[i];
+                if (i < variants.size()) it.variant = variants[i];
                 l.push_back(it);
             }
+            osync::allow("us", l, GetTickCount64());
             const char* why = "";
-            const bool ok = ometa::dressPed(me, l, &why);
-            logf("outfit: a resource dressed us in %zu items: %s", l.size(), ok ? "asked" : why);
+            const bool ok = ometa::dressPed(me, l, &why, !variants.empty());
+            logf("outfit: a resource dressed us in %zu items%s: %s", l.size(), variants.empty() ? "" : ", each in its style", ok ? "asked" : why);
             return ok ? 1 : 0;
         };
         env.setOutfitPiece = [](uint32_t hash, uint32_t variant, bool remove) -> const char* {
             if (!g_cfg.outfitEdit || !g_cfg.outfitPiece) return "disabled";
+            if (!remove) osync::allow("us", {{hash, variant, 0}}, GetTickCount64());  // as SetPlayerOutfit
             return osync::changeLocalPiece(PLAYER::PLAYER_PED_ID(), hash, variant, remove);
         };
         env.replaceOutfitItem = [](uint32_t hash, uint32_t variant) -> const char* {
