@@ -3674,6 +3674,12 @@ bool guardedConfigFlag(Ped p, int i, bool& out) {
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+bool guardedGettingIntoVehicle(Ped p, bool& out) {
+    __try {
+        out = PED::IS_PED_GETTING_INTO_A_VEHICLE(p) != 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 
 // crouch_probe (on by default): the ped config flags (0..511, a part each frame) that change while on foot go to the
 // log with the head's drop, so one crouch in a game shows whether the game keeps a flag for it ("crouch probe:").
@@ -3707,11 +3713,17 @@ void crouchProbe(Ped me, bool onFoot, float drop, uint64_t now) {
 uint8_t duckWatch(Ped me, uint8_t f, uint64_t now) {
     static crouch::Head head;
     static crouch::Toggle toggle;
-    static bool headBroken = false, heightBroken = false, headSaid = false;
+    static bool headBroken = false, heightBroken = false, headSaid = false, enterBroken = false;
     static int lastDuck = -1, lines = 0;
     static float lastDrop = -1;
     static uint64_t lastLine = 0;
     bool onFoot = !(f & (F_VEHICLE | F_JUMP | F_FALL | F_CLIMB | F_SWIM));
+    bool gettingIn = false;
+    if (onFoot && !enterBroken && !guardedGettingIntoVehicle(me, gettingIn)) {
+        enterBroken = true;
+        logf("crouch: IS_PED_GETTING_INTO_A_VEHICLE failed (guarded): getting in counts as on foot");
+    }
+    if (gettingIn) onFoot = false;
     float off = 0;
     // The head bone is looked for once, standing still on foot (its highest bone is the head then).
     if (g_headBone == -2 && onFoot && (f & GAIT_MASK) == 0 && !g_duckOnByInput) findHeadBone(me);

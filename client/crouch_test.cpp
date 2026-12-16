@@ -81,6 +81,28 @@ int main() {
         check(h.step(0.50f, true, t, 0.15f), "duck_drop_m sets how far below counts");
     }
     {
+        Head h;
+        uint64_t t = 1000;
+        for (int i = 0; i < 60; ++i, t += 16) h.step(0.53f, true, t);
+        for (int i = 0; i < 260; ++i, t += 16) h.step(0.81f, true, t);
+        bool stuck = true;
+        for (int i = 0; i < 1000; ++i, t += 16) {
+            bool c = h.step(0.50f, true, t);
+            if (i > 20) stuck &= c;
+        }
+        check(stuck, "a truck's cab climbed into taken as on foot: standing reads as a crouch for good");
+    }
+    {
+        Head h;
+        uint64_t t = 1000;
+        for (int i = 0; i < 60; ++i, t += 16) h.step(0.53f, true, t);
+        for (int i = 0; i < 260; ++i, t += 16) h.step(0.81f, false, t);
+        check(h.stand < 0.55f, "getting into a truck (not on foot): its cab is not a standing height");
+        bool any = false;
+        for (int i = 0; i < 1000; ++i, t += 16) any |= h.step(0.50f, true, t);
+        check(!any, "standing after the truck is not a crouch");
+    }
+    {
         using crouch::Toggle;
         Toggle c;
         uint64_t t = 1000;
