@@ -615,6 +615,9 @@ std::string lineText(const kit::ChatLine& l) {
 }
 
 void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
+    // In-game pages: a page holding the keyboard gets the keys, not us (the page window in front
+    // used to keep them from the game's window).
+    if (!isUp && nui::keyboardTaken()) return;
     switch (key) {
     case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT: case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL:
     case VK_MENU: case VK_LMENU: case VK_RMENU:

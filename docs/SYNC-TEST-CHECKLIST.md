@@ -16,10 +16,10 @@ communication is not covered.
 | N1 | always on (`NET_BATCH`) | on | Join with 2+ players, inspect `net:` / `vimp-netbench` | Multi-item `REL_BATCH` & piggybacked ACKs; zero stalls |
 | N2 | always on (retransmit timer, fast retransmit) | on | Test over lossy internet / `vimp-netbench --profile bad` | Lower event p99 and join time; zero stuck items |
 | N3 | always on (`NET_QUANT`) | on | 2+ players driving & walking | ~29% lower `down_kbps`, no position jitter |
-| N4 | `set vimp_net_delta on` | `off` | Many stationary entities | Lower `down_kbps` when standing still, zero drift |
+| N4 | removed (snapshot delta measured worse, see `docs/NETBENCH-PHASE0.md`) | - | - | - |
 | N5 | always on; `set vimp_net_budget_kbps 256` tunes it | `512` | 32–64 bots + NPCs | Bandwidth stays near budget; near players stay smooth |
 | N9 | `set vimp_delay_max_ms 700` | `400` | High-jitter/loss client | Lower `past_newest_%` and vehicle error |
-| N10 | `set vimp_congestion_control on` | `off` | High-loss client | Far entities throttle cleanly, near entities unaffected |
+| N10 | removed (congestion control measured worse, see `docs/NETBENCH-PHASE0.md`) | - | - | - |
 | N11 | `set vimp_max_dgram_bytes 1200` | `1200` | Default MTU | No fragmentation |
 | N12 | always on (`NET_TOKEN`) | on | Normal play + spoofed UDP packet | `spoof_dropped` increments on forged packet; normal play unaffected |
 
@@ -47,6 +47,9 @@ communication is not covered.
 
 ## Phase 3 — Shared Traffic (S13–S16)
 
+> Not available for now: shared people, traffic and parked cars (S10, S12, S13–S16 and `vimp_npc_sync`) are left out
+> of the build, and their convars are ignored. Two games on the same save showed everything twice.
+
 | Id | `server.cfg` convar | Default | 60 s log prefix | In-game test |
 | --- | --- | --- | --- | --- |
 | S13 | `set vimp_traffic_sync on` (`set vimp_traffic_max 12`, `set vimp_traffic_radius 150`) | `off` | `traffic:` | Driven ambient traffic shared up to `vimp_traffic_max` (12) |
@@ -66,7 +69,7 @@ communication is not covered.
 | --- | --- | --- | --- | --- |
 | S22 | `set vimp_reload_sync off` to turn it off | `on` (client default, `reload_sync` in `vimp.ini`) | `polish:` | Reload weapon; remote copy plays reload |
 | C7 | `set vimp_melee_guarded on` to try it | `off` (`melee_guarded`) | `melee: guard` | Let another player punch you: you see their copy throw the blows; your health drops only by their real hits; if their copy grabs you it lets go at once (`melee: guard: we are grabbed`) |
-| S23 | `set vimp_driveby_sync off` to turn it off | `on` (`driveby_sync`) | `polish:` | Aim from a car; the copy leans out and aims at the same point (`TASK_DRIVE_BY`), stops when the player does, stays seated |
+| S23 | `set vimp_driveby_sync off` to turn it off | `on` (`driveby_sync`) | `polish:` | Aim from a car; the copy leans out and aims at the same point (`TASK_DRIVE_BY`), stops when the player does, stays seated. Its shots are seen and heard from the car (`shot: ... fires from its car`) |
 | L6–L8 | `set vimp_loadout_sync off`, `set vimp_gadget_sync off`, `set vimp_point_sync off` to turn them off | `on` (`loadout_sync`, `gadget_sync`, `point_sync`) | `gear:` | The copy carries the player's weapons on its body; binoculars raised and a lit flashlight show; holding B on foot points |
 | L12 | `set vimp_look_sync off` to turn it off | `on` (`look_sync`) | `look:` | Stand still and turn the camera left and right: the copy turns its head that way (not while aiming, in a vehicle, or with the camera behind you) |
 | F15 | `set vimp_teleport_mark off` to turn it off | `on` (`teleport_mark`) | `teleport:` | Teleport (script, respawn): the copy appears there without sliding the way |

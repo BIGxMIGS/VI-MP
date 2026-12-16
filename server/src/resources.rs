@@ -526,7 +526,7 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     "vimp_catchup_mode",
     "vimp_walk_order",
     "vimp_ahead_cap",
-    // How a remote player's jump is played (0-15, jump_mode's ways): the jumptest resource's A/B
+    // How a remote player's jump is played (0-24, jump_mode's ways): the jumptest resource's A/B
     "vimp_jump_style",
     "players_only",
     "empty_world",
@@ -546,7 +546,6 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     // Phase 2 (NPC behavior)
     "vimp_npc_reactions",
     "vimp_npc_dedup",
-    "vimp_npc_in_vehicles",
     // Phase 3 (traffic)
     "vimp_traffic_radius",
     // Phase 4 (police & crime)

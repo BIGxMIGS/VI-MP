@@ -170,8 +170,9 @@ pub struct Config {
     /// PER_PACKET poses), not one per pose. With 32 players a client got ~640 datagrams a second, the server ~20 000;
     /// 10 ms: at most ~100 a second per client, and no wait at all with a few players. 0: each at once.
     pub relay_batch_ms: u64,
-    /// vimp_npc_sync (on by default): players whose game says HELLO_NPCS share the game's own people near them
-    /// (ENTITY_PED claims) and see the others'. Off: no answer to HELLO_NPCS, so no one shares any.
+    /// Players whose game says HELLO_NPCS share the game's own people near them (ENTITY_PED claims) and see the
+    /// others'. Off, and no server.cfg setting turns it on for now: two games on the same save each showed their own
+    /// people and the other's copies. Off: no answer to HELLO_NPCS, so no one shares any.
     pub npc_sync: bool,
     /// vimp_npc_max: the most people one player shares at once (1..=MAX_NPC_CLAIMS, default 24); apart from the
     /// MAX_CLAIMS vehicles.
@@ -221,18 +222,14 @@ pub struct Config {
     // session token against IP spoofing (`NET_TOKEN`).
     /// N11 (vimp_max_dgram_bytes, default 1200): largest snapshot / batch datagram the server emits.
     pub max_dgram_bytes: usize,
-    /// N4 (vimp_net_delta, off by default): delta-encoded quantized poses against last confirmed baseline.
-    pub net_delta: bool,
     /// N5 (vimp_net_budget_kbps, 512 by default, 0 = unlimited): per-client snapshot byte budget in kbit/s.
     pub net_budget_kbps: u32,
-    /// N10 (vimp_congestion_control, off by default): throttle far entity poses when client loss or RTT rises.
-    pub congestion_control: bool,
     /// S4 (vimp_object_sync, off by default): sync broken and looted world objects and keep them for late joiners.
     pub object_sync: bool,
-    /// S10 (vimp_npc_handover, off by default): hand over shared NPCs to the nearest capable player when their
+    /// S10 (off; no server.cfg setting for now, see `npc_sync`): hand over shared NPCs to the nearest capable player when their
     /// owner disconnects or releases them instead of deleting them.
     pub npc_handover: bool,
-    /// S13–S16 (vimp_traffic_sync, vimp_parked_sync, vimp_traffic_handover, all off by default).
+    /// S13–S16: shared traffic and parked cars. Off; no server.cfg setting for now (see `npc_sync`).
     pub traffic_sync: bool,
     pub parked_sync: bool,
     pub traffic_handover: bool,
@@ -270,7 +267,7 @@ impl Default for Config {
             recv_batch: 64,
             min_client: None,
             server_keys: true,
-            npc_sync: true,
+            npc_sync: false,
             npc_max: DEFAULT_NPC_CLAIMS,
             npc_damage: true,
             vehicle_keep_ms: DEFAULT_VEHICLE_KEEP_MS,
@@ -282,9 +279,7 @@ impl Default for Config {
             bulk_kbps: 8192,
             bulk_window: 256,
             max_dgram_bytes: vimp_proto::SNAPSHOT_MAX_BYTES,
-            net_delta: false,
             net_budget_kbps: 512,
-            congestion_control: false,
             object_sync: false,
             npc_handover: false,
             traffic_sync: false,
@@ -419,12 +414,9 @@ struct Player {
     net_caps: u8,
     session_token: u32,
     token_active: bool,
-    /// N4: recent quantized snapshots sent and last confirmed baseline `(seq, map)` per entity.
+    /// Sequence number of the last quantized snapshot sent.
     quant_seq: u32,
-    quant_sent: VecDeque<(u32, HashMap<u16, Pose>)>,
-    quant_confirmed_tick: u32,
-    quant_confirmed: HashMap<u16, Pose>,
-    /// N5 / N10: per-client priority accumulator scheduler.
+    /// N5: per-client priority accumulator scheduler.
     prio: entities::PriorityScheduler,
     /// S4: announced `KIND_HELLO_OBJECTS`.
     objects: bool,
@@ -1123,11 +1115,7 @@ impl Core {
     }
 
     fn server_net_caps(&self) -> u8 {
-        let mut f = blob::NET_BATCH | blob::NET_QUANT | blob::NET_TOKEN;
-        if self.cfg.net_delta {
-            f |= blob::NET_DELTA;
-        }
-        f
+        blob::NET_BATCH | blob::NET_QUANT | blob::NET_TOKEN
     }
 
     /// The datagrams to send, for the caller to take.
@@ -1674,18 +1662,7 @@ impl Core {
             (Msg::Ack { upto, mask }, Some(id)) => {
                 let p = self.players.get_mut(&id).unwrap();
                 p.tx.on_ack_at(upto, mask, now);
-                if let Some(st) = Msg::ack_snap_tick(b) {
-                    while let Some((t, _)) = p.quant_sent.front() {
-                        if t.wrapping_sub(st) as i32 > 0 {
-                            break;
-                        }
-                        let (t, poses) = p.quant_sent.pop_front().unwrap();
-                        if t == st {
-                            p.quant_confirmed_tick = t;
-                            p.quant_confirmed = poses;
-                        }
-                    }
-                }
+                // An old client may append a snapshot tick (the removed delta snapshots): ignored.
             }
             (Msg::Bye, Some(id)) => self.drop_player(id, "left"),
             (Msg::VoiceState { channel, listens }, Some(id)) => {
@@ -1805,7 +1782,6 @@ impl Core {
             let a = p.addr;
             let tok = p.session_token;
             let use_quant = (p.net_caps & blob::NET_QUANT) != 0;
-            let use_delta = (p.net_caps & blob::NET_DELTA) != 0;
             let batch_ack = (p.net_caps & blob::NET_BATCH) != 0 && p.rx.is_ack_due();
             let mut ack_opt = batch_ack.then(|| p.rx.ack_pair());
             if ack_opt.is_some() && !moved.is_empty() {
@@ -1814,18 +1790,7 @@ impl Core {
             if use_quant {
                 p.quant_seq = p.quant_seq.wrapping_add(1).max(1);
                 let qseq = p.quant_seq;
-                let base = (use_delta && p.quant_confirmed_tick != 0).then_some((p.quant_confirmed_tick, &p.quant_confirmed));
-                let chunks = Msg::encode_snapshot_quant(qseq, &moved, base, ack_opt.take(), max_dgram);
-                if use_delta && !moved.is_empty() {
-                    let mut snap_map = p.quant_confirmed.clone();
-                    for m in &moved {
-                        snap_map.insert(m.net, m.pose);
-                    }
-                    p.quant_sent.push_back((qseq, snap_map));
-                    while p.quant_sent.len() > 128 {
-                        p.quant_sent.pop_front();
-                    }
-                }
+                let chunks = Msg::encode_snapshot_quant(qseq, &moved, ack_opt.take(), max_dgram);
                 for dgram in chunks {
                     self.send_player_raw(a, tok, dgram);
                 }
@@ -2118,9 +2083,6 @@ impl Core {
                 session_token: 0,
                 token_active: false,
                 quant_seq: 0,
-                quant_sent: VecDeque::new(),
-                quant_confirmed_tick: 0,
-                quant_confirmed: HashMap::new(),
                 prio: entities::PriorityScheduler::default(),
                 objects: false,
                 traffic: false,
@@ -3721,7 +3683,6 @@ impl Core {
             for &net in p.sees.difference(&sees) {
                 p.tx.push(Item::Gone { net });
                 self.rate_next.remove(&(id, net));
-                p.quant_confirmed.remove(&net);
                 p.prio.forget(net);
                 if self.entities.get(&net).is_some_and(|e| e.kind == ENTITY_PLAYER) {
                     scope_out.push(net);
@@ -3729,20 +3690,13 @@ impl Core {
             }
             p.sees_spare = std::mem::replace(&mut p.sees, sees);
             if !prio_cands.is_empty() {
-                let cong = if self.cfg.congestion_control {
-                    let loss_c = ((p.tx.loss_ema - 0.02) * 5.0).clamp(0.0, 1.0) as f32;
-                    let rtt_c = p.tx.srtt.map_or(0.0, |r| ((r - 150.0) / 250.0).clamp(0.0, 1.0) as f32);
-                    loss_c.max(rtt_c)
-                } else {
-                    0.0
-                };
                 let entry_bytes = if (p.net_caps & blob::NET_QUANT) != 0 { 24 } else { 43 };
                 let budget_bytes = if self.cfg.net_budget_kbps > 0 {
                     (self.cfg.net_budget_kbps as usize * 125) / self.cfg.tick_hz.max(1) as usize
                 } else {
                     0
                 };
-                for net in p.prio.pick(prio_cands, entry_bytes, budget_bytes, cong) {
+                for net in p.prio.pick(prio_cands, entry_bytes, budget_bytes) {
                     if let Some((a, b)) = prio_range.remove(&net) {
                         moved.extend_from_slice(&prio_flat[a..b]);
                     }
@@ -3764,7 +3718,6 @@ impl Core {
             let tok = p.session_token;
             let use_batch = (p.net_caps & blob::NET_BATCH) != 0;
             let use_quant = (p.net_caps & blob::NET_QUANT) != 0;
-            let use_delta = (p.net_caps & blob::NET_DELTA) != 0;
             let max_dgram = self.cfg.max_dgram_bytes.clamp(512, vimp_proto::SNAPSHOT_MAX_BYTES);
             let mut out: Vec<Vec<u8>> = Vec::new();
             let mut ack_opt = (use_batch && p.rx.is_ack_due()).then(|| p.rx.ack_pair());
@@ -3774,18 +3727,7 @@ impl Core {
                 }
                 p.quant_seq = p.quant_seq.wrapping_add(1).max(1);
                 let qseq = p.quant_seq;
-                let base = (use_delta && p.quant_confirmed_tick != 0).then_some((p.quant_confirmed_tick, &p.quant_confirmed));
-                out.extend(Msg::encode_snapshot_quant(qseq, moved, base, ack_opt.take(), max_dgram));
-                if use_delta && !moved.is_empty() {
-                    let mut snap_map = p.quant_confirmed.clone();
-                    for m in moved.iter() {
-                        snap_map.insert(m.net, m.pose);
-                    }
-                    p.quant_sent.push_back((qseq, snap_map));
-                    while p.quant_sent.len() > 128 {
-                        p.quant_sent.pop_front();
-                    }
-                }
+                out.extend(Msg::encode_snapshot_quant(qseq, moved, ack_opt.take(), max_dgram));
             } else {
                 if moved.is_empty() {
                     if ack_opt.is_some() {

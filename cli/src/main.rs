@@ -35,6 +35,8 @@ mod update;
 #[cfg(windows)]
 mod nui;
 #[cfg(windows)]
+mod nui_surface;
+#[cfg(windows)]
 mod window;
 
 use std::collections::BTreeMap;

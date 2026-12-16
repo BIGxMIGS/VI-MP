@@ -514,22 +514,23 @@ All extensions below are negotiated via capability blobs or added as new node/ev
 |---|---|---|---|
 | 22 | `REL_BATCH` | `u32 ack_upto`, `u32 ack_mask`, `u8 count`, `count × (u32 seq, item)` | `NET_BATCH` (bit 0) |
 | 23 | `TOKEN_WRAP` | `u32 session_token`, then inner message type byte + body | `NET_TOKEN` (bit 3) |
-| 24 | `SNAPSHOT_QUANT` | `u32 seq`, `u8 count`, `u8 flags` (bit 0: `u32 ack_upto, u32 ack_mask`; bit 1: `u32 base_seq`), then `count × (u16 net, u32 t, u8 mask, quantized/delta fields)` | `NET_QUANT` (bit 1) / `NET_DELTA` (bit 2) |
+| 24 | `SNAPSHOT_QUANT` | `u32 seq`, `u8 count`, `u8 flags` (bit 0: `u32 ack_upto, u32 ack_mask`; bit 1: `u32 base_seq`, delta snapshots only), then `count × (u16 net, u32 t, u8 mask, quantized fields)` | `NET_QUANT` (bit 1) |
 
 **Range of `SNAPSHOT_QUANT` positions.** An absolute position is three `i24` in millimetres, so a coordinate is exact
-within +-8,388.607 m and clamped to it beyond (the entity is drawn at the edge). A delta entry (under 30 m from the
-baseline) has no such limit. `testdata/rec-larp1.csv`, the one real recording we have, runs from x -2,182 to -2,154 m and
+within +-8,388.607 m and clamped to it beyond (the entity is drawn at the edge). `testdata/rec-larp1.csv`, the one real recording we have, runs from x -2,182 to -2,154 m and
 y -5,722 to -5,648 m: 68 % of the range on its largest axis. No map extent is known that comes near +-8.4 km, so the
 format stays; if the map turns out to be larger, a capability bit would switch to 2 mm steps (+-16.7 km), which a
 client would announce in `HELLO_NET`, with `SNAPSHOT` (full `f32` poses) as the fallback for any entity out of range.
 
-Optional `SNAPSHOT` tail `SNAP_ACK` (`u8 2`, `u32 upto`, `u32 mask`) rides after `SNAP_SPIN` (if any) when `NET_BATCH` is negotiated. `ACK` may carry an optional trailing `u32 snap_seq` when `NET_DELTA` is negotiated.
+Optional `SNAPSHOT` tail `SNAP_ACK` (`u8 2`, `u32 upto`, `u32 mask`) rides after `SNAP_SPIN` (if any) when `NET_BATCH` is negotiated. 
+
+**Delta snapshots were removed.** `NET_DELTA` (bit 2 of `HELLO_NET`, N4) used to let the server send `SNAPSHOT_QUANT` entries as deltas against a baseline the client confirmed with a trailing `u32 snap_seq` on `ACK`. It measured worse (upload 19 -> 38 kbps, server CPU +65 %, a small download gain), so the server never sets `NET_DELTA` and never sends the `base_seq` form. A client that still asks for `NET_DELTA` or appends `snap_seq` to its `ACK` is served normally: the server ignores both. The bit stays reserved and the client's decoder for the `base_seq` form stays, so old and new sides keep working.
 
 ### New Blobs (41–48)
 
 | Kind | Name | Body | Direction |
 |---|---|---|---|
-| 41 | `HELLO_NET` | `u8 flags` (`NET_BATCH`, `NET_QUANT`, `NET_DELTA`, `NET_TOKEN`), optional `u32 token` (server -> client) | both ways |
+| 41 | `HELLO_NET` | `u8 flags` (`NET_BATCH`, `NET_QUANT`, `NET_DELTA` (reserved: never answered), `NET_TOKEN`), optional `u32 token` (server -> client) | both ways |
 | 42 | `HELLO_OBJECTS` | empty | both ways (`vimp_object_sync`, S4) |
 | 43 | `OBJ_STATE` | `u32 model`, `f32 x, y, z`, `u8 state` (`OBJ_BROKEN`, `OBJ_LOOTED`, `OBJ_FRAG`), `u8 frag_idx`, `u16 flags` | both ways (S4) |
 | 44 | `NPC_RELEASE` | `u16 net` | client -> server (`vimp_npc_handover`, S10) |

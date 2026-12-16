@@ -385,19 +385,19 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 
 ### Entity synchronization
 
+The game's own people, traffic and parked cars are not shared between players for now: two games on the same save
+each showed their own and the other's copy. `vimp_npc_sync`, `vimp_npc_handover`, `vimp_npc_in_vehicles`,
+`vimp_traffic_sync`, `vimp_parked_sync` and `vimp_traffic_handover` are ignored (the server logs a line if one is
+set). Players, their vehicles and what scripts create are shared as before.
+
 | Convar | Default | Units / values | Description |
 |---|---|---|---|
-| `vimp_npc_sync` | `on` | `on` \| `off` | Share ambient NPCs across nearby players. |
 | `vimp_npc_max` | `24` | peds (`1..64`) | Max NPCs one player may claim at once. |
 | `vimp_npc_damage` | `on` | `on` \| `off` | Route hits on remote NPC copies to their owner. |
 | `vimp_vehicle_keep` | `30` | **minutes** (`0` = until stop) | How long unoccupied synced vehicles persist (up to 256). |
 | `vimp_object_sync` | `off` | `on` \| `off` | Experimental synced world objects (Phase 1). |
-| `vimp_npc_handover` | `off` | `on` \| `off` | Experimental NPC authority handover (Phase 3). |
-| `vimp_traffic_sync` | `off` | `on` \| `off` | Experimental shared AI traffic vehicles (Phase 4). |
 | `vimp_traffic_max` | `16` | vehicles | Max active traffic vehicles claimed per player. |
-| `vimp_parked_sync` | `off` | `on` \| `off` | Experimental shared parked vehicles (Phase 4). |
 | `vimp_parked_max` | `16` | vehicles | Max parked vehicles claimed per player. |
-| `vimp_traffic_handover` | `off` | `on` \| `off` | Experimental traffic vehicle authority handover. |
 | `vimp_crime_sync` | `off` | `on` \| `off` | Experimental wanted/police crime sync (Phase 5). |
 
 ### Sync rates
@@ -423,7 +423,7 @@ every pose of what is within 50 m of it, and fewer of what is farther: 20 a seco
 it, but every pose of what it aims at (within 12 m of its aim point). So a game sends 30 a second and
 only the players near it get them all. Once a minute the console says how many poses were held back (`rates:`).
 
-`vimp_jump_style <0..20>` (replicated, for tests): how each player's game plays the others' jumps, one of the
+`vimp_jump_style <0..24>` (replicated, for tests): how each player's game plays the others' jumps, one of the
 client's jump ways (`jump test:` lines in `vimp.log` name them; 19 and 20 also change how a standing copy is held). Empty (the default) leaves each player's own setting.
 The `jumptest` resource (`server-data/resources/jumptest`) goes through several and measures each.
 
@@ -447,8 +447,6 @@ The `jumptest` resource (`server-data/resources/jumptest`) goes through several 
 | `vimp_relay` | `instant` | `instant` \| `tick` | Relay player poses immediately (`instant`) or on snapshot ticks. |
 | `vimp_relay_batch_ms` | `10` | **ms** (`0..50`) | Relay coalescing window (`0` = no batching). |
 | `vimp_recv_batch` | `64` | datagrams (`1..1024`) | Max UDP datagrams drained per server loop pass. |
-| `vimp_net_delta` | `off` | `on` \| `off` | Baseline delta compression for snapshots. Off: it costs ~18 kbps of upload (snapshot confirmations) and more server CPU; it pays only with many stationary entities. |
-| `vimp_congestion_control` | `off` | `on` \| `off` | Adaptive bandwidth congestion control. |
 | `vimp_net_budget_kbps` | `512` | **kbit/s** (`0` = uncapped) | Per-client outbound bandwidth cap for entity poses (the priority scheduler). |
 | `vimp_max_dgram_bytes` | `1200` | **bytes** (`512..1400`) | Max UDP payload size per datagram. |
 | `vimp_flood_move` | `1000` | **MOVE/s** per player (`0` = no limit) | Anti-flood: all the poses one player sends (its own, its vehicle, the people it shares), burst 0.5 s. Excess is dropped; one log line per player every 10 s. A client sends at most 128 a second per entity. |

@@ -101,7 +101,7 @@ pub const ACK: u8 = 21;
 pub const REL_BATCH: u8 = 22;
 /// Session-token wrapper against IP spoofing: `VM`, `TOKEN_WRAP`, `u32 token`, then inner type + body (`NET_TOKEN`).
 pub const TOKEN_WRAP: u8 = 23;
-/// Compact quantized / delta snapshot (`NET_QUANT` / `NET_DELTA`, N3/N4).
+/// Compact quantized snapshot (`NET_QUANT`, N3). The delta form (`NET_DELTA`, N4) is no longer sent.
 pub const SNAPSHOT_QUANT: u8 = 24;
 /// Unreliable, server-controlled global player positions for the optional map blips feature.
 pub const GLOBAL_BLIPS: u8 = 25;
@@ -884,12 +884,11 @@ impl Msg {
         Some((token, inner))
     }
 
-    /// Encodes a `SNAPSHOT_QUANT` datagram (N3 quantized pose ~18 bytes, or N4 delta against `baselines` at `base_tick`),
-    /// with optional piggybacked ACK (`upto`, `mask`). Returns encoded datagrams.
+    /// Encodes a `SNAPSHOT_QUANT` datagram (N3 quantized poses, ~18 bytes each; the server never sends the delta form,
+    /// see docs/PROTOCOL.md), with optional piggybacked ACK (`upto`, `mask`). Returns encoded datagrams.
     pub fn encode_snapshot_quant(
         tick: u32,
         moved: &[Moved],
-        baselines: Option<(u32, &std::collections::HashMap<u16, Pose>)>,
         ack: Option<(u32, u32)>,
         max_bytes: usize,
     ) -> Vec<Vec<u8>> {
@@ -916,81 +915,28 @@ impl Msg {
                 0
             }
         }
-        fn encode_entry(m: &Moved, base: Option<&Pose>) -> Vec<u8> {
+        fn encode_entry(m: &Moved) -> Vec<u8> {
             let p = &m.pose;
             let mut mask = 0u8;
             let mut body = Vec::with_capacity(28);
-            match base {
-                Some(b) => {
-                    let dx = p.pos[0] - b.pos[0];
-                    let dy = p.pos[1] - b.pos[1];
-                    let dz = p.pos[2] - b.pos[2];
-                    if dx.abs() >= 0.002 || dy.abs() >= 0.002 || dz.abs() >= 0.002 {
-                        if dx.abs() < 30.0 && dy.abs() < 30.0 && dz.abs() < 30.0 {
-                            mask |= Q_POS_DELTA;
-                            for d in [dx, dy, dz] {
-                                body.extend_from_slice(&((d * 1000.0).round() as i16).to_le_bytes());
-                            }
-                        } else {
-                            mask |= Q_POS;
-                            for v in p.pos {
-                                put_i24(&mut body, (v * 1000.0).round() as i32);
-                            }
-                        }
-                    }
-                    let dh = ((p.heading - b.heading + 540.0).rem_euclid(360.0) - 180.0).abs();
-                    if dh >= 0.05 {
-                        mask |= Q_HEADING;
-                        body.extend_from_slice(&q_ang(p.heading).to_le_bytes());
-                    }
-                    if (p.vel[0] - b.vel[0]).abs() >= 0.02
-                        || (p.vel[1] - b.vel[1]).abs() >= 0.02
-                        || (p.vel[2] - b.vel[2]).abs() >= 0.02
-                    {
-                        mask |= Q_VEL;
-                        for v in p.vel {
-                            body.extend_from_slice(&q_vel(v).to_le_bytes());
-                        }
-                    }
-                    if p.flags != b.flags {
-                        mask |= Q_FLAGS;
-                        body.push(p.flags);
-                    }
-                    if (p.rot[0] - b.rot[0]).abs() >= 0.05 || (p.rot[1] - b.rot[1]).abs() >= 0.05 {
-                        mask |= Q_ROT;
-                        body.extend_from_slice(&q_rot(p.rot[0]).to_le_bytes());
-                        body.extend_from_slice(&q_rot(p.rot[1]).to_le_bytes());
-                    }
-                    if p.spin != b.spin {
-                        if let Some(s) = &p.spin {
-                            mask |= Q_SPIN;
-                            for &v in s {
-                                body.extend_from_slice(&spin_q(v).to_le_bytes());
-                            }
-                        }
-                    }
-                }
-                None => {
-                    mask |= Q_POS | Q_HEADING | Q_VEL | Q_FLAGS;
-                    for v in p.pos {
-                        put_i24(&mut body, (v * 1000.0).round() as i32);
-                    }
-                    body.extend_from_slice(&q_ang(p.heading).to_le_bytes());
-                    for v in p.vel {
-                        body.extend_from_slice(&q_vel(v).to_le_bytes());
-                    }
-                    body.push(p.flags);
-                    if p.rot[0].abs() >= 0.05 || p.rot[1].abs() >= 0.05 {
-                        mask |= Q_ROT;
-                        body.extend_from_slice(&q_rot(p.rot[0]).to_le_bytes());
-                        body.extend_from_slice(&q_rot(p.rot[1]).to_le_bytes());
-                    }
-                    if let Some(s) = &p.spin {
-                        mask |= Q_SPIN;
-                        for &v in s {
-                            body.extend_from_slice(&spin_q(v).to_le_bytes());
-                        }
-                    }
+            mask |= Q_POS | Q_HEADING | Q_VEL | Q_FLAGS;
+            for v in p.pos {
+                put_i24(&mut body, (v * 1000.0).round() as i32);
+            }
+            body.extend_from_slice(&q_ang(p.heading).to_le_bytes());
+            for v in p.vel {
+                body.extend_from_slice(&q_vel(v).to_le_bytes());
+            }
+            body.push(p.flags);
+            if p.rot[0].abs() >= 0.05 || p.rot[1].abs() >= 0.05 {
+                mask |= Q_ROT;
+                body.extend_from_slice(&q_rot(p.rot[0]).to_le_bytes());
+                body.extend_from_slice(&q_rot(p.rot[1]).to_le_bytes());
+            }
+            if let Some(s) = &p.spin {
+                mask |= Q_SPIN;
+                for &v in s {
+                    body.extend_from_slice(&spin_q(v).to_le_bytes());
                 }
             }
             let mut out = Vec::with_capacity(7 + body.len());
@@ -1004,8 +950,6 @@ impl Msg {
         let max_bytes = max_bytes.max(128);
         let mut out = Vec::new();
         let mut ack_rem = ack;
-        let base_tick = baselines.map(|(bt, _)| bt).unwrap_or(0);
-        let base_map = baselines.map(|(_, m)| m);
         if moved.is_empty() {
             let mut d = vec![MAGIC[0], MAGIC[1], SNAPSHOT_QUANT];
             d.extend_from_slice(&tick.to_le_bytes());
@@ -1014,16 +958,10 @@ impl Msg {
             if ack_rem.is_some() {
                 flags |= 1;
             }
-            if base_tick != 0 {
-                flags |= 2;
-            }
             d.push(flags);
             if let Some((u, m)) = ack_rem.take() {
                 d.extend_from_slice(&u.to_le_bytes());
                 d.extend_from_slice(&m.to_le_bytes());
-            }
-            if base_tick != 0 {
-                d.extend_from_slice(&base_tick.to_le_bytes());
             }
             out.push(d);
             return out;
@@ -1039,21 +977,15 @@ impl Msg {
             if a.is_some() {
                 flags |= 1;
             }
-            if base_tick != 0 {
-                flags |= 2;
-            }
             d.push(flags);
             if let Some((u, m)) = a {
                 d.extend_from_slice(&u.to_le_bytes());
                 d.extend_from_slice(&m.to_le_bytes());
             }
-            if base_tick != 0 {
-                d.extend_from_slice(&base_tick.to_le_bytes());
-            }
             let mut count = 0u8;
             while idx < moved.len() && count < 255 {
                 let m = &moved[idx];
-                let entry = encode_entry(m, base_map.and_then(|b| b.get(&m.net)));
+                let entry = encode_entry(m);
                 if count > 0 && d.len() + entry.len() > max_bytes {
                     break;
                 }
@@ -1724,7 +1656,7 @@ pub struct RelSend {
     pub resent: u64,
     /// How many resends were triggered by ACK-gap fast retransmit.
     pub fast_resents: u64,
-    /// Total reliable transmissions (initial + resends), used with `loss_ema` for N10 congestion control.
+    /// Total reliable transmissions (initial + resends), used with `loss_ema`.
     pub sent_total: u64,
     /// Smoothed loss ratio (0.0..1.0) estimated from retransmissions vs sends.
     pub loss_ema: f64,
@@ -2803,7 +2735,7 @@ mod tests {
     fn quantized_positions_are_exact_to_the_edge_of_their_range_and_clamped_past_it() {
         let at = |x: f32, y: f32| Moved { net: 1, t: 1, pose: Pose { pos: [x, y, 20.0], ..Pose::default() } };
         for (x, y, ex, ey) in [(-2160.0, -5700.0, -2160.0, -5700.0), (8388.0, -8388.0, 8388.0, -8388.0), (9000.0, -12_000.0, 8388.607, -8388.607)] {
-            let chunks = Msg::encode_snapshot_quant(1, &[at(x, y)], None, None, SNAPSHOT_MAX_BYTES);
+            let chunks = Msg::encode_snapshot_quant(1, &[at(x, y)], None, SNAPSHOT_MAX_BYTES);
             let (_, _, dec) = Msg::decode_snapshot_quant(&chunks[0], |_, _| None).unwrap();
             assert!((dec[0].pose.pos[0] - ex).abs() <= 0.002 && (dec[0].pose.pos[1] - ey).abs() <= 0.002, "{x},{y} -> {:?}", dec[0].pose.pos);
         }
@@ -2819,11 +2751,11 @@ mod tests {
     }
 
     #[test]
-    fn n3_n4_quantized_and_delta_snapshot_round_trip() {
+    fn n3_quantized_snapshot_round_trip() {
         let p0 = Pose { pos: [1234.567, -4321.123, 18.25], heading: 123.45, vel: [12.34, -5.67, 0.25], flags: 5, rot: [0.0, 0.0], spin: None };
         let m0 = Moved { net: 7, t: 1000, pose: p0 };
         // N3: full quantized pose (~25 bytes entry = 18-byte pose + 7-byte header, vs 43 bytes full).
-        let chunks = Msg::encode_snapshot_quant(1, &[m0], None, Some((9, 0b10)), SNAPSHOT_MAX_BYTES);
+        let chunks = Msg::encode_snapshot_quant(1, &[m0], Some((9, 0b10)), SNAPSHOT_MAX_BYTES);
         assert_eq!(chunks.len(), 1);
         assert!(chunks[0].len() < 45, "quantized snapshot should be compact, got {}", chunks[0].len());
         let (tick, ack, dec) = Msg::decode_snapshot_quant(&chunks[0], |_, _| None).unwrap();
@@ -2836,23 +2768,5 @@ mod tests {
         }
         assert!((dec[0].pose.heading - p0.heading).abs() <= 0.02);
         assert_eq!(dec[0].pose.flags, p0.flags);
-
-        // N4: stationary delta (0 field bytes -> 7-byte entry!).
-        let mut tx_base = std::collections::HashMap::new();
-        tx_base.insert(7, dec[0].pose);
-        let d_still = Msg::encode_snapshot_quant(2, &[Moved { net: 7, t: 1050, pose: p0 }], Some((1, &tx_base)), None, SNAPSHOT_MAX_BYTES);
-        assert_eq!(d_still[0].len(), 13 + 7, "stationary delta entry is 7 bytes (+4 base_tick)");
-        let (_, _, dec_still) = Msg::decode_snapshot_quant(&d_still[0], |bt, net| (bt == 1).then(|| tx_base.get(&net).copied()).flatten()).unwrap();
-        for k in 0..3 {
-            assert!((dec_still[0].pose.pos[k] - p0.pos[k]).abs() <= 0.002);
-        }
-
-        // N4: small move delta (6-byte pos delta instead of 9-byte abs).
-        let mut p1 = p0;
-        p1.pos[0] += 1.5;
-        let d_move = Msg::encode_snapshot_quant(3, &[Moved { net: 7, t: 1100, pose: p1 }], Some((1, &tx_base)), None, SNAPSHOT_MAX_BYTES);
-        assert!(d_move[0].len() < chunks[0].len());
-        let (_, _, dec_move) = Msg::decode_snapshot_quant(&d_move[0], |bt, net| (bt == 1).then(|| tx_base.get(&net).copied()).flatten()).unwrap();
-        assert!((dec_move[0].pose.pos[0] - p1.pos[0]).abs() <= 0.003);
     }
 }
