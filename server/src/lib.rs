@@ -313,6 +313,19 @@ impl Config {
     }
 }
 
+/// What `step` fills for one player at a time, kept between ticks so each tick starts with room.
+#[derive(Default)]
+struct TickScratch {
+    ids: Vec<u16>,
+    moved: Vec<Moved>,
+    scope_in: Vec<u16>,
+    scope_out: Vec<u16>,
+    prio_cands: Vec<(u16, u8, f32, f32, bool)>,
+    /// The poses of the priority candidates, end to end; `prio_range`: where each entity's are.
+    prio_flat: Vec<Moved>,
+    prio_range: HashMap<u16, (usize, usize)>,
+}
+
 struct Player {
     addr: SocketAddr,
     name: String,
@@ -323,6 +336,8 @@ struct Player {
     rx: RelRecv,
     /// The entities this player has been told about and still sees.
     sees: HashSet<u16>,
+    /// The set the next tick builds into (swapped with `sees`, so the tick allocates none).
+    sees_spare: HashSet<u16>,
     /// Pieces of the blob this player is sending.
     asm: blob::Asm,
     /// It said it puts latent events back together (HELLO_LATENT): it is sent them in pieces.
@@ -671,6 +686,8 @@ pub struct Core {
     pub limits: ratelimit::EventLimits,
     /// MOVE / NODE / unauthenticated-reply limits (see `Config::flood`).
     pub flood: ratelimit::Flood,
+    /// Buffers the tick reuses.
+    scratch: TickScratch,
     kicked: HashMap<SocketAddr, Kicked>,
     /// New players are asked about before they join (see `deferral`).
     ask: bool,
@@ -781,6 +798,7 @@ impl Core {
             key_states: HashMap::new(),
             limits: ratelimit::EventLimits::default(),
             flood: ratelimit::Flood::new(cfg_flood),
+            scratch: TickScratch::default(),
             kicked: HashMap::new(),
             ask: false,
             pending: BTreeMap::new(),
@@ -1964,6 +1982,7 @@ impl Core {
                 tx,
                 rx: RelRecv::default(),
                 sees: HashSet::new(),
+                sees_spare: HashSet::new(),
                 asm: blob::Asm::default(),
                 latent: false,
                 latent_out: latent::Outbox::default(),
@@ -3365,18 +3384,25 @@ impl Core {
         }
 
         let (rin, rout) = (self.cfg.range_in * self.cfg.range_in, self.cfg.range_out * self.cfg.range_out);
-        let ids: Vec<u16> = self.players.keys().copied().collect();
-        for id in ids {
+        // The buffers of this tick are the last tick's, emptied: no allocation per player per tick.
+        let mut sc = std::mem::take(&mut self.scratch);
+        sc.ids.clear();
+        sc.ids.extend(self.players.keys().copied());
+        for k in 0..sc.ids.len() {
+            let id = sc.ids[k];
             let me = self.entities.get(&id).and_then(|e| e.pose).map(|p| p.1);
             let my_bucket = self.players.get(&id).map(|p| p.bucket).unwrap_or(entities::DEFAULT_BUCKET);
             let p = self.players.get_mut(&id).unwrap();
-            let mut moved = Vec::new();
-            let mut sees = HashSet::new();
-            let mut scope_in = Vec::new();
-            let mut scope_out = Vec::new();
+            let TickScratch { moved, scope_in, scope_out, prio_cands, prio_flat, prio_range, .. } = &mut sc;
+            moved.clear();
+            scope_in.clear();
+            scope_out.clear();
+            prio_cands.clear();
+            prio_flat.clear();
+            prio_range.clear();
+            let mut sees = std::mem::take(&mut p.sees_spare);
+            sees.clear();
             let use_prio = self.cfg.priority_sync || self.cfg.congestion_control || self.cfg.net_budget_kbps > 0;
-            let mut prio_cands: Vec<(u16, u8, f32, f32, bool)> = Vec::new();
-            let mut prio_poses: HashMap<u16, Vec<Moved>> = HashMap::new();
             for (&net, e) in &self.entities {
                 let Some((t, pose)) = e.pose else { continue };
                 if e.owner == id {
@@ -3399,12 +3425,12 @@ impl Core {
                         let speed = (pose.vel[0] * pose.vel[0] + pose.vel[1] * pose.vel[1] + pose.vel[2] * pose.vel[2]).sqrt();
                         let parked = e.kind == ENTITY_VEHICLE && (e.owner == 0 || self.traffic.is_parked(net));
                         prio_cands.push((net, e.kind, dist_sq, speed, parked));
-                        let mut v = Vec::with_capacity(e.fresh.len() + 1);
+                        let start = prio_flat.len();
                         for &(ft, fpose) in &e.fresh {
-                            v.push(Moved { net, t: ft, pose: fpose });
+                            prio_flat.push(Moved { net, t: ft, pose: fpose });
                         }
-                        v.push(Moved { net, t, pose });
-                        prio_poses.insert(net, v);
+                        prio_flat.push(Moved { net, t, pose });
+                        prio_range.insert(net, (start, prio_flat.len()));
                     }
                 } else {
                     let lod_skip = p.sees.contains(&net) && entities::pose_lod_skip(self.tick as u64, net, dist_sq);
@@ -3448,7 +3474,7 @@ impl Core {
                     scope_out.push(net);
                 }
             }
-            p.sees = sees;
+            p.sees_spare = std::mem::replace(&mut p.sees, sees);
             if use_prio && !prio_cands.is_empty() {
                 let cong = if self.cfg.congestion_control {
                     let loss_c = ((p.tx.loss_ema - 0.02) * 5.0).clamp(0.0, 1.0) as f32;
@@ -3463,16 +3489,16 @@ impl Core {
                 } else {
                     0
                 };
-                for net in p.prio.pick(&prio_cands, entry_bytes, budget_bytes, cong) {
-                    if let Some(v) = prio_poses.remove(&net) {
-                        moved.extend(v);
+                for net in p.prio.pick(prio_cands, entry_bytes, budget_bytes, cong) {
+                    if let Some((a, b)) = prio_range.remove(&net) {
+                        moved.extend_from_slice(&prio_flat[a..b]);
                     }
                 }
             }
-            for other in scope_in {
+            for &other in scope_in.iter() {
                 self.script_in.push(ScriptIn::PlayerScope { for_player: id, other, entered: true });
             }
-            for other in scope_out {
+            for &other in scope_out.iter() {
                 self.script_in.push(ScriptIn::PlayerScope { for_player: id, other, entered: false });
             }
             // The next pieces of its latent events, behind what is already waiting.
@@ -3496,10 +3522,10 @@ impl Core {
                 p.quant_seq = p.quant_seq.wrapping_add(1).max(1);
                 let qseq = p.quant_seq;
                 let base = (use_delta && p.quant_confirmed_tick != 0).then_some((p.quant_confirmed_tick, &p.quant_confirmed));
-                out.extend(Msg::encode_snapshot_quant(qseq, &moved, base, ack_opt.take(), max_dgram));
+                out.extend(Msg::encode_snapshot_quant(qseq, moved, base, ack_opt.take(), max_dgram));
                 if use_delta && !moved.is_empty() {
                     let mut snap_map = p.quant_confirmed.clone();
-                    for m in &moved {
+                    for m in moved.iter() {
                         snap_map.insert(m.net, m.pose);
                     }
                     p.quant_sent.push_back((qseq, snap_map));
@@ -3515,7 +3541,7 @@ impl Core {
                     out.push(Msg::snapshot_with_ack(self.tick, &[], ack_opt.take()));
                 }
                 let cap = if ack_opt.is_some() { max_dgram.saturating_sub(9) } else { max_dgram };
-                for chunk in vimp_proto::snapshot_chunks(&moved, PER_PACKET, cap) {
+                for chunk in vimp_proto::snapshot_chunks(moved, PER_PACKET, cap) {
                     if ack_opt.is_some() {
                         p.rx.clear_ack_due();
                     }
@@ -3543,6 +3569,7 @@ impl Core {
                 self.send_player_raw(addr, tok, d);
             }
         }
+        self.scratch = sc;
         // Every player had this tick's poses: the next snapshot starts from the newest again.
         for e in self.entities.values_mut() {
             e.fresh.clear();

@@ -2042,6 +2042,9 @@ impl RelRecv {
 
     pub fn ack_pair(&self) -> (u32, u32) {
         let upto = self.next.wrapping_sub(1);
+        if self.early.is_empty() {
+            return (upto, 0);
+        }
         let mut mask = 0u32;
         for i in 0..32 {
             if self.early.contains_key(&upto.wrapping_add(2 + i)) {
