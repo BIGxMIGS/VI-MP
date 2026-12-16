@@ -37,6 +37,7 @@
 #include "blend.h"
 #include "crouch.h"
 #include "gait.h"
+#include "taskgate.h"
 #include "netlost.h"
 #include "roster.h"
 #include "gamehud.h"
@@ -207,6 +208,16 @@ struct Settings {
     // vimp_stand_turn_dps.
     bool standTurn = true;
     float standTurnDps = 540.0f;
+    // stand_hold=task (default): a copy whose player stopped (or that landed from a jump) is cleared and held with
+    // TASK_STAND_STILL(-1), which also blocks TASK_JUMP, so the standing jump (jump_mode=23) played only 3-5 of 10.
+    // stand_hold=none: no stand-still task at all: the go-straight order to the stop spot just finishes and the copy is
+    // left with no task (as sixm and GotTwoApples do); the small drift is closed gently (follow::standConverge).
+    bool standHoldNone = false;
+    // stand_heading_deg: a standing copy (stand, aim_face) is turned only when more than this many degrees off, until it
+    // is within 1 (0, default: any difference, as before). jump_turn_pause_ms: no turning of a standing copy this long
+    // after its jump began (a heading set while it jumps kept the standing jump from playing); 0: as before.
+    float standHeadingDeg = 0.0f;
+    int jumpTurnPauseMs = 300;
     // path_aim=1: a go-straight order aims at a point on its player's path a horizon ahead. Server: vimp_path_aim.
     bool pathAim = true;
     // straight_turn_deg: a go-straight order is given again once the way to its target turns this much (20 before: a
@@ -229,12 +240,15 @@ struct Settings {
     bool promptDebug = false;                // prompt_debug=1: the game prompts' state and labels in vimp.log
     int debugKey = VK_F11;                   // debug_key=F11 shows and hides them (larp has F5-F10; ViceHook F4)
     // Animation sync (animsync.h, anim.h).
+    int orderBudget = 16;                    // order_budget: walk and stand orders a frame across all copies (0: no limit)
+    bool taskGate = true;                    // task_gate=0: a dead, ragdolling, falling or getting-up copy is given orders as before
     bool pedGuard = true;                    // ped_guard=0: orders to remote peds without checking they can take them
     bool enterAnim = true;                   // enter_anim=0: remote players are put in and out of vehicles at once
     bool enterNoJack = true;
     bool enterLockDoor = true;               // enter_lock_door=0: G walks in past a player driver with the driver's door open, as before                 // enter_no_jack=0: a copy walks to a passenger seat past a player driver, as before
     bool enterKeep = true;                   // enter_keep=0: a copy seated before its sender is pulled out again (as before)
     int leaveFlags = 1;                      // leave_flags: TASK_LEAVE_VEHICLE's flags for a remote getting out (1 or 0)
+    float jumpVzAir = 0.0f;                  // jump_vz_air=1.2: rising faster than this IN THE AIR is also a jump (0: off, anim.h)
     float jumpVz = 2.5f;                     // jump_vz: rising faster than this on foot is a jump (0: IS_PED_JUMPING only)
     int jumpHoldMs = 800;                    // jump_hold_ms: jump_mode=15 leaves the jump alone this long
     bool downSync = false, duckSync = false, climbSync = false;  // stance_sync=1 (all) or down_sync, duck_sync, climb_sync
@@ -298,6 +312,7 @@ struct Settings {
     bool shotSync = true;                    // shot_sync=0: the others' shots are only logged, not fired from their copy
     bool deathSync = true;                   // death_sync=0: a copy neither dies with its player nor is made again
     // Copies that aim (aimsync.h).
+    bool aimRun = false;                     // aim_run=1: a copy aiming while it runs is ordered like GotTwoApples (aim.h)
     bool aimSync = true;                     // aim_sync=0: an aiming copy is only turned to the aim, its weapon stays down
     bool shotTask = false;                   // shot_task=1: an aiming copy fires its own weapon (weapon task), not our bullet
     int aimExtrapMs = 80;                    // aim_extrap_ms: ahead along the last two aim points (0: as received)
@@ -954,6 +969,9 @@ void loadSettings() {
     g_cfg.stopAhead = iniString("stop_ahead", "1") != "0";
     g_cfg.stopSlide = std::max(0.0f, std::min(2.0f, static_cast<float>(std::atof(iniString("stop_slide", "0").c_str()))));
     g_cfg.standTurn = iniString("stand_turn", "1") != "0";
+    g_cfg.standHoldNone = iniString("stand_hold", "task") == "none";
+    g_cfg.standHeadingDeg = std::max(0.0f, std::min(45.0f, static_cast<float>(std::atof(iniString("stand_heading_deg", "0").c_str()))));
+    g_cfg.jumpTurnPauseMs = std::max(0, std::min(2000, std::atoi(iniString("jump_turn_pause_ms", "300").c_str())));
     g_cfg.standTurnDps = std::max(30.0f, std::min(3600.0f, static_cast<float>(std::atof(iniString("stand_turn_dps", "540").c_str()))));
     g_cfg.pathAim = iniString("path_aim", "1") != "0";
     g_cfg.straightTurnDeg = std::max(2.0f, std::min(45.0f, static_cast<float>(std::atof(iniString("straight_turn_deg", "8").c_str()))));
@@ -979,12 +997,15 @@ void loadSettings() {
         g_cfg.move = m == "set" ? follow::SET : (m == "task" ? follow::TASK : (m == "lead" ? follow::LEAD : follow::BLEND));
     }
     g_cfg.pedGuard = iniString("ped_guard", "1") != "0";
+    g_cfg.taskGate = iniString("task_gate", "1") != "0";
+    g_cfg.orderBudget = std::max(0, std::min(256, std::atoi(iniString("order_budget", "16").c_str())));
     g_cfg.enterAnim = iniString("enter_anim", "1") != "0";
     g_cfg.enterNoJack = iniString("enter_no_jack", "1") != "0";
     g_cfg.enterLockDoor = iniString("enter_lock_door", "1") != "0";
     g_cfg.enterKeep = iniString("enter_keep", "1") != "0";
     g_cfg.leaveFlags = std::atoi(iniString("leave_flags", "1").c_str());
     g_cfg.jumpVz = static_cast<float>(std::atof(iniString("jump_vz", "2.5").c_str()));
+    g_cfg.jumpVzAir = std::max(0.0f, std::min(10.0f, static_cast<float>(std::atof(iniString("jump_vz_air", "0").c_str()))));
     g_cfg.jumpHoldMs = std::max(100, std::atoi(iniString("jump_hold_ms", "800").c_str()));
     {
         bool all = iniString("stance_sync", "0") == "1";
@@ -1162,6 +1183,7 @@ void loadSettings() {
     g_cfg.shotVehicle = iniString("shot_vehicle", "1") != "0";
     g_cfg.deathSync = iniString("death_sync", "1") != "0";
     g_cfg.aimSync = iniString("aim_sync", "1") != "0";
+    g_cfg.aimRun = iniString("aim_run", "0") == "1";
     g_cfg.aimExtrapMs = std::clamp(std::atoi(iniString("aim_extrap_ms", "80").c_str()), 0, 250);
     g_cfg.shotTask = iniString("shot_task", "0") == "1";
     g_cfg.tagHeight = static_cast<float>(std::atof(iniString("tag_height", "1.0").c_str()));
@@ -1395,6 +1417,7 @@ struct Remote {
     int stopLogs = 0;
     uint64_t turnLogAt = 0;
     uint64_t standTurnAt = 0;    // stand_turn: when a standing copy was last told to turn to its player's heading
+    uint64_t standConvAt = 0;    // stand_hold=none: when a standing copy was last moved toward its player's pose
     uint64_t standRenewAt = 0;   // jump way 19: when its standing copy's TASK_STAND_STILL(2600) is given again
     int lastTaskStatus = -1, taskStatusLogs = 0, taskRedo = 0;
     bool haveInfo = false;
@@ -1436,6 +1459,7 @@ struct Remote {
     uint64_t aimPrevWhen = 0;
     float aimWalkGoal[2] = {}, aimWalkDir[2] = {}, aimWalkMbr = 0;  // aim_sync: the last walk-while-aiming order
     uint64_t aimWalkAt = 0;
+    uint8_t aimWalkClass = 0;  // aim_run: the movement class of the last walking aim order
     bool aimRateSet = false;  // aim_sync: its stride slowed while it walks aiming
     uint64_t weaponTried = 0;  // the weapon last put in the ped's hand
     arm::State arm;            // weapon_give: what its ped was given and holds (weaponsync.h), for ped armPed
@@ -1453,6 +1477,7 @@ struct Remote {
     float jumpSpeed = 0;
     float jumpRise = 0;
     int jumpRetries = 0;  // jump way 23: walk motion state + TASK_JUMP given again
+    bool faceTurning = false;   // stand_heading_deg: aim_face is turning the copy now
     bool standTurning = false;  // stand_turn: turning to its player's heading now
     bool jumpPlacedNow = false;  // jump way 23: placed at its take-off spot in the jump's frame
     uint64_t jumpForceAt = 0;  // jump way 23: when the walk motion state is forced (after a placing)
@@ -5023,6 +5048,25 @@ namespace {
 #include "blips.h"
 #include "syncreport.h"
 
+// task_gate: one condition of a remote ped, from the game (guarded: an unreadable one blocks, see taskgate.h).
+int taskGateAsk(Ped ped, taskgate::Cond c) {
+    static const bool haveGettingUp = nativeExists(0x0D0FF113D58B1E2Aull) != FALSE;  // IS_PED_GETTING_UP
+    __try {
+        switch (c) {
+        case taskgate::DEAD: return ENTITY::IS_ENTITY_DEAD(ped) ? taskgate::kYes : taskgate::kNo;
+        case taskgate::RAGDOLL: return PED::IS_PED_RAGDOLL(ped) ? taskgate::kYes : taskgate::kNo;
+        case taskgate::FALLING: return PED::IS_PED_FALLING(ped) ? taskgate::kYes : taskgate::kNo;
+        default:
+            if (!haveGettingUp) return taskgate::kNo;
+            return vh::invoke<BOOL>(0x0D0FF113D58B1E2Aull, ped) ? taskgate::kYes : taskgate::kNo;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return taskgate::kUnreadable;
+    }
+}
+
+follow::OrderBudget g_orderBudget;  // order_budget: reset every frame before the copies are driven
+
 void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (rm.kind == ENTITY_VEHICLE) {
         carControlsRemote(id, rm, now);
@@ -5163,6 +5207,28 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
                 logf("jump: player %u (%s) way %d %s", id, rm.name.c_str(), rm.jumpWay,
                      rm.jumpFollowing ? "followed the height (no jump animation in time)" : "played TASK_JUMP");
             rm.jumpVariant = -1;
+        }
+    }
+    // task_gate (taskgate.h): no new task for a copy that is dead, ragdolling, falling or getting up; its orders are
+    // worked out again once it can take them. A fall is let through while a jump plays (the jump code owns it). Far off
+    // its pose it is still put there.
+    if (g_cfg.taskGate && id != kMirrorId) {
+        const char* why = taskgate::block([&](taskgate::Cond c) { return taskGateAsk(rm.ped, c); }, now - rm.lastJump < 1500);
+        if (why) {
+            static uint32_t gated = 0;
+            if (++gated <= 8 || (gated & (gated - 1)) == 0)
+                logf("task gate: player %u (%s) is %s: no order for it (%u so far)", id, rm.name.c_str(), why, gated);
+            rm.follow.lastIssued = 0;  // its orders are worked out again when it can take them
+            rm.follow.lastTask = 0;
+            rm.follow.standing = false;
+            rm.psAt = 0;
+            rm.psStopping = false;
+            rm.standPending = false;
+            if (std::hypot(p.pos[0] - cur.x, p.pos[1] - cur.y) > g_cfg.teleportM && !PED::IS_PED_IN_ANY_VEHICLE(rm.ped, FALSE, FALSE, FALSE)) {
+                bb(id, "gate-place", p.pos);
+                ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+            }
+            return;
         }
     }
     // Events, when the timeline reaches the moment they happened (one too late by 2 s is dropped).
@@ -5337,7 +5403,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
                 rm.jumpLandedAt = now;
                 TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
                 vh::invoke<BOOL>(0xB0A8F2350D769A2Full, rm.ped, 0x9072A713u, FALSE, 0, FALSE);  // FORCE_PED_MOTION_STATE idle
-                TASK::TASK_STAND_STILL(rm.ped, -1);
+                if (!g_cfg.standHoldNone) TASK::TASK_STAND_STILL(rm.ped, -1);  // stand_hold=none: left with no task
                 // It stands now: no second stand order (CLEAR_PED_TASKS + TASK_STAND_STILL) once the hold ends. Given
                 // under 0.7 s before the next jump, that jump played no animation (jumptest 16-12, 3 of 5 after walks).
                 rm.follow.standing = true;
@@ -5412,7 +5478,19 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     float ownSpeed = g_cfg.trimMaxM > 0 ? ENTITY::GET_ENTITY_SPEED(rm.ped) : 0.0f;
     float ownHead = ownSpeed > 0 ? ENTITY::GET_ENTITY_HEADING(rm.ped) * 0.01745329252f : 0.0f;
     float curA[3] = {cur.x, cur.y, cur.z}, curV[3] = {-std::sin(ownHead) * ownSpeed, std::cos(ownHead) * ownSpeed, zVel};
+    const follow::State followBefore = rm.follow;
     follow::Step o = follow::step(g_cfg.move, fk, rm.follow, tg, curA, curV, now);
+    // order_budget: over the frame's budget (it counts walk and stand orders of all copies), this one waits for the next
+    // frame: the follow state is as it was and the order is worked out again then. Not when it comes with a placing.
+    if ((o.task || o.stand) && !o.place && !g_orderBudget.take()) {
+        rm.follow = followBefore;
+        o.task = false;
+        o.stand = false;
+        static uint32_t logged = 0;
+        if (++logged <= 4 || (logged & (logged - 1)) == 0)
+            logf("order budget: %d orders a frame used up: player %u (%s) waits for the next frame (%u deferred so far)", g_cfg.orderBudget, id,
+                 rm.name.c_str(), g_orderBudget.deferred);
+    }
     {
         Remote::MoveStats& ms = rm.diagMove;
         if (ms.heldBase < 0) ms.heldBase = rm.follow.skipped, ms.slowBase = rm.follow.slowRetasks;
@@ -5462,6 +5540,8 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         }
     }
     if (o.heading && !o.stand) ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);  // a stand's heading: with the stand, below
+    // jump_turn_pause_ms: a standing copy is not turned while its jump begins (aim_face, stand, stand_turn).
+    const bool jumpTurnPause = g_cfg.jumpTurnPauseMs > 0 && rm.lastJump && now - rm.lastJump < static_cast<uint64_t>(g_cfg.jumpTurnPauseMs);
     {
         // Same target as aim_sync (wants + aim_extrap_ms): body faces it while standing; the weapon task aims too.
         aim::Input ain;
@@ -5471,7 +5551,9 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
             float want = std::atan2(-(faceAt[0] - c.x), faceAt[1] - c.y);
             float speedNow = std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]);
-            if (g_cfg.aimFace && speedNow < 0.5f) ENTITY::SET_ENTITY_HEADING(rm.ped, want < 0 ? want + 6.2831853f : want);
+            if (g_cfg.aimFace && speedNow < 0.5f && !jumpTurnPause &&
+                follow::headingGate(want - ENTITY::GET_ENTITY_HEADING(rm.ped), g_cfg.standHeadingDeg, rm.faceTurning))
+                ENTITY::SET_ENTITY_HEADING(rm.ped, want < 0 ? want + 6.2831853f : want);
             if (id == kMirrorId || (g_cfg.observe && rm.kind == ENTITY_PLAYER)) {
                 float d = std::fmod(std::fabs(ENTITY::GET_ENTITY_HEADING(rm.ped) - want) * 57.29578f + 720.0f, 360.0f);
                 if (d > 180.0f) d = 360.0f - d;
@@ -5531,7 +5613,9 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     float straightMbr = gait::pace(mbrForSpeed(std::fmin(spNow + 0.6f * std::fmax(o.behind, 0.0f), catchCap)),
                                    g_cfg.inputGait ? static_cast<uint8_t>(p.flags & GAIT_MASK) : 0);
     // aim_sync: an aiming copy keeps its weapon up; its walk and stand orders become aim orders.
-    bool aimHolds = aimsync::frame(id, rm, o, curA, p.pos, now, p.vel, straightMbr);
+    // The blend ratio it gets has no lag in it (aim.h walkAimRate: the catch-up is applied once, in the move rate).
+    float aimBaseMbr = gait::pace(mbrForSpeed(spNow), g_cfg.inputGait ? static_cast<uint8_t>(p.flags & GAIT_MASK) : 0);
+    bool aimHolds = aimsync::frame(id, rm, o, curA, p.pos, now, p.vel, aimBaseMbr);
     // stop_ahead: its player's newest pose has stopped (drawn ~0.1 s later here): one go-straight order to that spot,
     // which the copy slows down for, and no other walk order until it stands or its player moves again.
     bool stopping = false;
@@ -5613,15 +5697,30 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (o.stand && (aimHolds || stopping)) rm.standPending = !aimHolds;  // stop_ahead: not before it got there
     if (!rm.follow.standing) rm.standPending = false;
     bool standNow = !aimHolds && !stopping && (o.stand || rm.standPending);
+    // stand_hold=none (jump ways 19-22 keep their own holds): no CLEAR and no TASK_STAND_STILL.
+    const bool noHold = g_cfg.standHoldNone && holdWay == 0;
     if (standNow) {
+        // A go-straight order still running without stop_ahead having ended it: one short order to the stop spot
+        // (it arrives and ends), else the copy would walk on to the far end of the order with nothing to stop it.
+        const bool orderRuns = rm.psAt && !rm.psStopping;
         rm.standPending = false;
         rm.psStopping = false;
         if (rm.psAt) ++rm.psReset[2];
         rm.psAt = 0;
         bb(id, "stand", nullptr, static_cast<float>(holdWay));
-        if (!g_cfg.standTurn) ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);  // stand_turn: turned below, frame by frame
-        if (holdWay != 21) TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
-        if (holdWay == 21 || holdWay == 22) {
+        if (!g_cfg.standTurn && !jumpTurnPause &&
+            follow::headingGate(p.heading - ENTITY::GET_ENTITY_HEADING(rm.ped), g_cfg.standHeadingDeg, rm.faceTurning))
+            ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);  // stand_turn: turned below, frame by frame
+        if (noHold) {
+            if (orderRuns) {
+                float own = ENTITY::GET_ENTITY_SPEED(rm.ped);
+                goStraightCells(rm.ped, p.pos[0], p.pos[1], p.pos[2], std::fmax(mbrForSpeed(own), 0.5f), -1, g_cfg.stopSlide, 40000.0f);
+            }
+            rm.standRenewAt = 0;
+        } else if (holdWay != 21) {
+            TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
+        }
+        if (noHold || holdWay == 21 || holdWay == 22) {
             rm.standRenewAt = 0;
         } else if (holdWay == 19) {
             TASK::TASK_STAND_STILL(rm.ped, 2600);
@@ -5640,17 +5739,29 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     } else if (!rm.follow.standing) {
         rm.standRenewAt = 0;
     }
+    // stand_hold=none: with no stand-still task the copy drifts a little: closed gently while it stands and does not
+    // jump (a ped placed every frame plays no animation, so never within 1.5 s of a jump or while its order ends).
+    if (noHold && rm.follow.standing && !aimHolds && !stopping && !rm.psAt && now - rm.lastJump > 1500 && !rm.jumpAnim &&
+        ENTITY::GET_ENTITY_SPEED(rm.ped) < 0.3f) {
+        float dt = std::min(0.1f, static_cast<float>(now - rm.standConvAt) / 1000.0f);
+        float to[3];
+        if (rm.standConvAt && follow::standConverge(curA, p.pos, dt, to))
+            ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(to[0], to[1], curA[2]), FALSE, FALSE, FALSE, -1.0f);
+        rm.standConvAt = now;
+    } else {
+        rm.standConvAt = 0;
+    }
     // stand_turn while it stands: its player turned on the spot (as one does before setting off): it turns too. A
     // standing copy kept its heading, so it turned only once the run had begun: a stall and a 40 m/s2 jerk 1 s into
     // the run, and up to 5 m behind (jumptest run 16-12).
-    if (g_cfg.standTurn && rm.follow.standing && !aimHolds && !stopping) {
+    if (g_cfg.standTurn && rm.follow.standing && !aimHolds && !stopping && !jumpTurnPause) {
         float h = ENTITY::GET_ENTITY_HEADING(rm.ped);
         float diff = std::remainder(p.heading - h, 6.2831853f);
         float dt = std::min(0.1f, static_cast<float>(now - rm.standTurnAt) / 1000.0f);
         float most = g_cfg.standTurnDps * 0.01745329252f * dt;
         // From 6 degrees off until within 0.5: a ped whose heading is set every frame no longer takes the standing jump
         // (jump way 23: 5 of 10 after this turned every frame for any tiny difference, jumptest 16-12).
-        if (std::fabs(diff) > 0.1f) rm.standTurning = true;
+        if (std::fabs(diff) > (g_cfg.standHeadingDeg > 0.0f ? g_cfg.standHeadingDeg * 0.01745329252f : 0.1f)) rm.standTurning = true;
         if (std::fabs(diff) < 0.01f) rm.standTurning = false;
         if (rm.standTurning) {
             if (std::fabs(diff) > 0.35f && now - rm.turnLogAt > 2000 && rm.turnLogs++ < 20 && (rm.turnLogAt = now))
@@ -5676,7 +5787,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         ++rm.diagMove.blendN;
         rm.diagMove.blendSum += o.moveBlend;
     }
-    if (o.moveRate > 0 && !g_cfg.noRate) {
+    if (o.moveRate > 0 && !g_cfg.noRate && !aimHolds) {  // aimsync.h owns the rate (and the gait) of an aiming copy
         ++rm.diagMove.rateN;
         rm.diagMove.rateSum += o.moveRate;
         PED::SET_PED_MOVE_RATE_OVERRIDE(rm.ped, o.moveRate);
@@ -8648,6 +8759,7 @@ void tickBody() {
         Vector3 mine = ENTITY::GET_ENTITY_COORDS(me, FALSE);
         std::vector<std::pair<float, uint16_t>> pending;
         int carsMade = 0;
+        g_orderBudget.reset(g_cfg.orderBudget);
         for (auto& [id, rm] : g_remotes) {
             delayStep(rm, now);
             if (rm.stale) continue;  // its news first
