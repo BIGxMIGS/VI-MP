@@ -5158,6 +5158,46 @@ int taskGateAsk(Ped ped, taskgate::Cond c) {
 
 follow::OrderBudget g_orderBudget;  // order_budget: reset every frame before the copies are driven
 
+// A SHOOT event the timeline has reached: a bullet of 0 damage from the copy (shot_sync, csync::shotPlay).
+void playShot(uint16_t id, Remote& rm, const Remote::Ev& ev, uint64_t now) {
+    rm.lastShot = now;
+    if (ev.data.size() >= 12) {
+        float at[3];
+        std::memcpy(at, ev.data.data(), 12);
+        rm.sync.shotT = ev.t;
+        csync::shotPlay(id, rm, at, now);
+    } else if (id != kMirrorId && rm.kind == ENTITY_PLAYER) {
+        csync::shotSkipped(id, rm, SKIP_BAD);
+    }
+    if (id == kMirrorId || (g_cfg.observe && rm.kind == ENTITY_PLAYER)) ++g_mtotal.shotsIn;
+    if (rm.shotsLogged++ < 20 && ev.data.size() >= 12) {
+        float at[3];
+        std::memcpy(at, ev.data.data(), 12);
+        logf("player %u (%s) shoots at %.1f %.1f %.1f", id, rm.name.c_str(), at[0], at[1], at[2]);
+    }
+}
+
+// A seated copy (seatPed) returns before drive() plays its events, so its player's shots from a car waited there
+// and were dropped 2 s late once it got out (12-16 test on 0.3.3-beta.12: 22 of a passenger's shots "waiting", none
+// seen or heard). Its shots are played here when the timeline reaches them; the rest (a jump, a blow) mean nothing
+// to a seated copy and go, as drive() would drop them 2 s late.
+void playSeatedEvents(uint16_t id, Remote& rm, uint64_t now) {
+    uint32_t rt = renderTime(rm, now);
+    while (!rm.events.empty() && tdiff(rt, rm.events.front().t) >= 0) {
+        auto ev = rm.events.front();
+        rm.events.pop_front();
+        if (tdiff(rt, ev.t) > 2000) {
+            if (ev.kind == EVENT_SHOOT) csync::shotSkipped(id, rm, SKIP_LATE);
+            ++rm.net.eventsDropped;
+            continue;
+        }
+        ++rm.eventsPlayed;
+        if (ev.kind == EVENT_SHOOT) playShot(id, rm, ev, now);
+        if (ev.kind == EVENT_ENTER_VEHICLE || ev.kind == EVENT_LEAVE_VEHICLE)
+            logf("player %u (%s) %s a vehicle", id, rm.name.c_str(), ev.kind == EVENT_ENTER_VEHICLE ? "gets into" : "gets out of");
+    }
+}
+
 void drive(uint16_t id, Remote& rm, uint64_t now) {
     if (rm.kind == ENTITY_VEHICLE) {
         carControlsRemote(id, rm, now);
@@ -5219,7 +5259,10 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     applyWeapon(id, rm);
     if (rm.haveMotionShown) polishsync::injuredRemote(id, rm.ped, (rm.motionShown.bits & anim::MB_INJURED) != 0);
     if (boardRemote(id, rm, now)) return;  // getting in or out with the animation: left alone
-    if (seatPed(id, rm, now)) return;  // in a vehicle: the vehicle carries it
+    if (seatPed(id, rm, now)) {  // in a vehicle: the vehicle carries it
+        playSeatedEvents(id, rm, now);
+        return;
+    }
     Vector3 cur = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
     if (now - rm.lastReport >= 5000) {
         rm.lastReport = now;
@@ -5340,23 +5383,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         ++rm.eventsPlayed;
         if (ev.kind == EVENT_JUMP) jumpNow = true;
         if (ev.kind == anim::EVENT_MELEE) meleeEvent(id, rm, ev.data, now);
-        if (ev.kind == EVENT_SHOOT) {
-            rm.lastShot = now;
-            if (ev.data.size() >= 12) {
-                float at[3];
-                std::memcpy(at, ev.data.data(), 12);
-                rm.sync.shotT = ev.t;
-                csync::shotPlay(id, rm, at, now);  // shot_sync: a bullet of 0 damage from the copy
-            } else if (id != kMirrorId && rm.kind == ENTITY_PLAYER) {
-                csync::shotSkipped(id, rm, SKIP_BAD);
-            }
-            if (id == kMirrorId || (g_cfg.observe && rm.kind == ENTITY_PLAYER)) ++g_mtotal.shotsIn;
-            if (rm.shotsLogged++ < 20 && ev.data.size() >= 12) {
-                float at[3];
-                std::memcpy(at, ev.data.data(), 12);
-                logf("player %u (%s) shoots at %.1f %.1f %.1f", id, rm.name.c_str(), at[0], at[1], at[2]);
-            }
-        }
+        if (ev.kind == EVENT_SHOOT) playShot(id, rm, ev, now);
         if (ev.kind == EVENT_ENTER_VEHICLE || ev.kind == EVENT_LEAVE_VEHICLE)
             logf("player %u (%s) %s a vehicle", id, rm.name.c_str(), ev.kind == EVENT_ENTER_VEHICLE ? "gets into" : "gets out of");
     }
