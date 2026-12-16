@@ -45,11 +45,13 @@ Same from a terminal:
     vimp config name YourName
     vimp play 203.0.113.10:7788      (add --password P for a locked server)
 
-By default you start in online freeroam from VI:MP's base save, the same for everyone and past the
-prologue, so the pause map opens (VI:MP uses a data folder of its own, larp\vimp\<name>\data, or
-%LOCALAPPDATA%\ViMP\<layer>\<name>\data for VIctory, Darner and a layer built from its source: before
-each start it clears the game's autosaves there and puts the base save from base-save back; your story
-save is not touched). Use --save for freeroam from your own save, --story to play your story.
+By default you start in online freeroam from a new game with its prologue ended: no story, the same
+for everyone, at the server's spawn point (the prologue locks the pause map, though). VI:MP uses a data
+folder of its own (larp\vimp\<name>\data, or %LOCALAPPDATA%\ViMP\<layer>\<name>\data for VIctory,
+Darner and a layer built from its source), cleared of saves before each start: your story save is not
+touched. Settings > "Start from" > Base save (or --base-save) starts from VI:MP's base save instead
+(past the prologue: the map opens, but the story's texts and objectives come with it). Use --save for
+freeroam from your own save, --story to play your story.
 The world has only players by default (no ambient people or traffic, which each game would make on
 its own): players_only=0 in vimp.ini brings them back.
 
@@ -59,11 +61,12 @@ Admin commands (the example server.cfg has the lines that give them to you, comm
 In game:
   F2   settings menu (interface, chat, voice; changes are saved to vimp.ini at once)
   F3   show/hide the player list
-  T    text chat (Enter sends, Esc closes)
+  Enter  text chat (Enter sends, Esc closes)
   N    hold to talk (voice chat; or "Open microphone" in F2). Bottom right shows TALKING, your mic level
        and how many players hear you. Pick and test your microphone and speakers in F2 or in the
        window's Settings.
-  /car in the chat: a car in front of you, with you at the wheel (/car 1-4 picks one); others see it
+  G    get in a car as a passenger
+  F8   the console
   F11  show/hide the debug panel, once "Debug panel" is turned on in F2 (off by default)
 Client settings: larp\mods\vimp.ini (also in the window's Settings, which a running game picks up).
 To take the client out of larp:  vimp remove

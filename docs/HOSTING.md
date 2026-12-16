@@ -111,8 +111,8 @@ ensure admin
 ```
 
 The settings most servers touch (all of them, with defaults, are in
-[server.cfg.example](../packaging/server.cfg.example) and the README's
-[convar table](../README.md#servercfg)):
+[server.cfg.example](../packaging/server.cfg.example) and in the
+[convar reference](SERVER-API.md#servercfg-convars-reference)):
 
 | Convar | Default | What it does |
 |---|---|---|
@@ -195,7 +195,7 @@ who changed PC: see [SERVER-KEYS.md](SERVER-KEYS.md).
 
 **Event limits.** Players' `TriggerServerEvent` calls are rate-limited as in FiveM (`rateLimiter_netEvent_*`,
 `rateLimiter_netEventFlood_*`, `rateLimiter_netEventSize_*`). Raise them only if one of your resources really sends
-that much: see the README's [Event limits](../README.md#event-limits).
+that much: see [SERVER-API.md](SERVER-API.md#networking-transport-rate-limits--logging).
 
 ## 5. Show it in the Public tab
 
