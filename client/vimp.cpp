@@ -8640,7 +8640,8 @@ void tickBody() {
     scripts::tick();
     native_prompts::tick();
     g_step = "voice";
-    voiceFrame(me, now, gameInFront() || (nui::focused() && nui::keepingInput() && nui::helperFocused()));
+    voiceFrame(me, now, nui::ingame() ? gameInFront() && !nui::keyboardTaken()
+                                      : gameInFront() || (nui::focused() && nui::keepingInput() && nui::helperFocused()));
     g_step = "personal";
     personalStep(me, now);
 
@@ -9125,6 +9126,12 @@ void scriptMain() {
         };
         // Resource pages (nui.h): the vimp.exe that started the game says where it is (VIMP_NUI_HOST).
         env.nuiHost = iniString("nui_host", "");
+        // In-game pages, always on (no vimp.ini switch): drawn into the game's own frame (a Present hook, nui_frame.h),
+        // the game keeps the foreground (nui_surface.h). It falls back by itself, frame -> overlay -> window, and
+        // vimp.log says why. The cursor is chosen by itself too (auto).
+        env.nuiIngame = true;
+        env.nuiCursor = 0;
+        env.nuiFrame = true;
         env.pauseMenu = []() { return pausekeep::menuUp(); };
         env.measureResourceText = [](const std::string& text, float size) {
             return kit::plainMeasure(text, kit::u(size)) / kit::U;
