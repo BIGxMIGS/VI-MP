@@ -29,6 +29,7 @@ mod masterlist;
 mod modguard;
 mod news;
 mod rescache;
+mod streamcache;
 mod runtime;
 mod update;
 #[cfg(windows)]
@@ -929,8 +930,9 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
             None => return fail(format!("--vimp {kv}: key=value")),
         }
     }
-    if let Some(p) = a.opt("--password") {
-        vimp.push(("VIMP_PASSWORD".into(), p));
+    let password = a.opt("--password");
+    if let Some(p) = &password {
+        vimp.push(("VIMP_PASSWORD".into(), p.clone()));
     }
     let known_server = a.flag("--known-server");
     // The game's own -skipToIIS, always: VI:MP players go straight to the multiplayer, never through the logos and
@@ -1073,6 +1075,29 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     // The resources the launcher downloaded (rescache): the game takes them from here and asks the server only for
     // the ones it does not find.
     env.insert("VIMP_CACHE_DIR".into(), rescache::dir().display().to_string());
+    // The server's streamed files (its resources' stream/ folders): the game takes new models only as it starts, so
+    // they are downloaded now (streamcache.rs). The launcher's "stream" setting off: never.
+    if !dry && ctx.get("stream").as_deref() != Some("off") {
+        if let Some(addr) = resolve(&server) {
+            let mut shown = String::new();
+            let r = streamcache::fetch(&addr, &server, password.as_deref(), &streamcache::base(), |done, total, file| {
+                if !file.is_empty() && file != shown {
+                    shown = file.to_string();
+                    println!("  streamed files: {file} ({:.1} of {:.1} MB)", done as f64 / 1048576.0, total as f64 / 1048576.0);
+                }
+            });
+            match r {
+                Ok(d) => {
+                    if let Some((dir, rev)) = d.ready {
+                        println!("  streamed files: {} ready ({} downloaded now)", d.files, d.fetched);
+                        env.insert("VIMP_STREAM_DIR".into(), dir.display().to_string());
+                        env.insert("VIMP_STREAM_REV".into(), vimp_proto::sha256::hex(&rev));
+                    }
+                }
+                Err(e) => return fail(format!("streamed files: {e}")),
+            }
+        }
+    }
     for (k, v) in vimp {
         env.insert(k, v);
     }
