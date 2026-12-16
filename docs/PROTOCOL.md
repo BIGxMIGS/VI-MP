@@ -497,10 +497,17 @@ choice of key was made before HELLO.
   pose 30 times a second, near or far, on foot or driving (fixed since 0.3.3; 0.3.3-beta.3 to beta.11 sent 30 near
   another player on foot and `vimp_pose_hz` otherwise).
 - Corrections (after 0.3.3-beta.6, client/blend.h): a person's copy is carried past its newest pose for at most
-  `vimp_ped_run_on_ms` (150; 250 before, as a car still is), and a step of the point it follows that its own motion
+  `vimp_ped_run_on_ms` (150; 250 before), and a step of the point it follows that its own motion
   does not explain (a late pose, the end of a pause) is eased out over `vimp_error_blend_ms` (200; 0: followed at
   once, as before) instead of followed at once. A step past `teleport_m` (8 m) is not eased. Nothing changes on the
   wire.
+- Cars in the present (after 0.3.4, client/vimp.cpp `carTime`, client/interp.h `carryOn`): a remote car is drawn
+  where its driver is now on the shared clock, not `delay_ms` behind as people on foot are. Past its newest pose it
+  is carried on by its velocity, turning at its spin, for at most `vimp_car_predict_ms` (300; a line slower than that
+  shows it that far past its newest pose); once even the time people are shown at passes that, its driver has gone
+  quiet and it brakes to a stop in 0.5 s. A new pose that moves the point it follows is eased in over
+  `vimp_error_blend_ms` like a person's; a step past `car_snap` (15 m) puts it there. Until then a car aimed 80 ms
+  past the time people are shown at, at most 60 ms past its newest pose. Nothing changes on the wire.
 - Range: an entity enters your view within 300 m and leaves beyond 350 m (`--range`). A player with
   no pose yet sees every entity that has one. Entering sends ENTITY and then every node; leaving
   sends GONE.

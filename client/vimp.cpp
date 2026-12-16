@@ -120,8 +120,8 @@ struct Settings {
     // quarter of a second late without a jump, yet never leaves one far off for long (6 m and 3 until 0.3.3).
     float carSnap = 15.0f;
     float carPull = 2.0f;
-    int carLeadMs = 80;                      // car_lead_ms: a remote car aims this far past the shown time (0: as before)
-    int carLeadPastMs = 60;                  // car_lead_past_ms: but at most this far past its newest pose
+    // vimp_car_predict_ms (server): a remote car is drawn in the present, at most this far past its newest pose (carTime)
+    int carPredictMs = 300;
     bool carAirPose = true;                  // car_air=pose: off its wheels over 0.5 s, or a boat: height as the pose's
     float carSnapLift = 0.3f;                // car_snap_lift: a car put back at once, standing, is put this far above its pose
     float carSnapLiftMoving = 0.05f;         // car_snap_lift_moving: and moving (over 2 m/s); 0.3 as before lifted it off its wheels
@@ -878,9 +878,7 @@ void loadSettings() {
     g_cfg.ragdoll = iniString("ragdoll", "0") == "1";
     g_cfg.carClear = static_cast<float>(std::atof(iniString("car_clear", "4").c_str()));
     g_cfg.clearWorldEvery = std::atoi(iniString("clear_world_every", "0").c_str());
-    g_cfg.carLeadMs = std::clamp(std::atoi(iniString("car_lead_ms", "80").c_str()), 0, 250);
     g_cfg.carAirPose = iniString("car_air", "pose") != "gravity";
-    g_cfg.carLeadPastMs = std::clamp(std::atoi(iniString("car_lead_past_ms", "60").c_str()), 0, 250);
     g_cfg.carSnapLift = std::clamp(static_cast<float>(std::atof(iniString("car_snap_lift", "0.3").c_str())), 0.0f, 1.0f);
     g_cfg.carSnapLiftMoving = std::clamp(static_cast<float>(std::atof(iniString("car_snap_lift_moving", "0.05").c_str())), 0.0f, 1.0f);
     g_cfg.placeOffset = iniString("place_offset", "0") == "1";
@@ -1442,7 +1440,9 @@ struct Remote {
         double errSum = 0, errMax = 0, aglSum = 0, aglMax = 0, poseAglSum = 0, speedSum = 0;
         int spinN = 0, spun = 0;              // frames its pose had a spin, and its angular velocity was written
         double yawSent = 0, yawShown = 0;     // how far its pose's spin turned it, and how far its copy turned (rad)
+        double aheadSum = 0, behindSum = 0;   // ms its shown time was past its newest pose, and behind the present
     } car;
+    uint32_t carBlendsSeen = 0;           // blend.blends at the last "car N: drawn" line
     // What the debug tools say about it (ents, the F11 panel, the marks over remote cars), logged when it changes.
     std::string state = "announced";
     uint64_t stateSince = 0, lastData = 0;
@@ -1831,7 +1831,7 @@ struct ServerSyncIni {
     int delayMaxMs = -1, maxDgramBytes = -1, npcOutfitRef = -1, outfitRef = -1;
     float trafficRadius = -1.0f;
     int playersOnly = -1, emptyWorld = -1;
-    int errorBlendMs = -1, pedRunOnMs = -1;
+    int errorBlendMs = -1, pedRunOnMs = -1, carPredictMs = -1;
     int ladderSync = -1;
     int lookSync = -1;
     int syncScoreboard = -1;
@@ -1979,6 +1979,7 @@ void applyServerSync(uint64_t now) {
     serverInt("vimp_player_outfit_ref", 0, 2, g_cfg.outfitRef, g_srvIni.outfitRef);
     serverInt("vimp_error_blend_ms", 0, 1000, g_cfg.errorBlendMs, g_srvIni.errorBlendMs);
     serverInt("vimp_ped_run_on_ms", 0, 250, g_cfg.pedRunOnMs, g_srvIni.pedRunOnMs);
+    serverInt("vimp_car_predict_ms", 0, 500, g_cfg.carPredictMs, g_srvIni.carPredictMs);
     serverFloat("vimp_traffic_radius", 40.0f, 300.0f, g_cfg.trafficRadius, g_srvIni.trafficRadius);
     serverBool("vimp_melee_guarded", g_cfg.meleeGuarded, g_srvIni.meleeGuarded);
     // On by default after 0.3.3-beta.6: a server can turn each off for everyone, without a release.
@@ -3483,15 +3484,25 @@ bool poseAt(const Remote& rm, uint32_t t, Pose& out) {
     const auto& last = rm.samples.back();
     if (tdiff(t, last.first) >= 0) {
         int32_t ms = tdiff(t, last.first);
-        // ped_run_on_ms: a person stops sooner than a car (it slid on past where its player stopped).
-        int32_t cap = rm.kind == ENTITY_VEHICLE ? 250 : g_cfg.pedRunOnMs;
-        float dt = static_cast<float>(ms > cap ? cap : ms) / 1000.0f;
         out = last.second;
+        if (rm.kind == ENTITY_VEHICLE) {
+            // A car (drawn in the present, carTime): carried on with its velocity turning at its spin up to
+            // car_predict_ms past its newest pose, then braking to a stop (interp::carryOn). Its heading turns on with it
+            // (car_spin); its pitch and roll, which rock on its springs, are held. interp_test, the recorded drive: a
+            // heading guessed one pose ahead was 0.054 rad off held, 0.011 run on.
+            float rate = g_cfg.carSpin && last.second.hasSpin ? last.second.spin[2] : 0.0f;
+            if (!std::isfinite(rate) || std::fabs(rate) > interp::kMaxTurnRate) rate = 0.0f;
+            float dt = static_cast<float>(ms) / 1000.0f, h = static_cast<float>(g_cfg.carPredictMs) / 1000.0f;
+            interp::carryOn(last.second.pos, last.second.vel, rate, dt, h, out.pos, out.vel);
+            float turned = rate * std::min(dt, h);
+            if (std::fabs(turned) > interp::kMaxTurn) turned = turned > 0.0f ? interp::kMaxTurn : -interp::kMaxTurn;
+            out.heading += turned;
+            return true;
+        }
+        // ped_run_on_ms: a person stops sooner than a car (it slid on past where its player stopped).
+        int32_t cap = g_cfg.pedRunOnMs;
+        float dt = static_cast<float>(ms > cap ? cap : ms) / 1000.0f;
         for (int k = 0; k < 3; ++k) out.pos[k] += last.second.vel[k] * dt;
-        // car_spin: a car past its newest pose (car_lead_ms) turns on at its spin, as its velocity carries it on. Its
-        // pitch and roll, which rock on its springs, are held. interp_test, the recorded drive: a heading guessed one
-        // pose ahead was 0.054 rad off held, 0.011 run on.
-        if (g_cfg.carSpin && last.second.hasSpin) out.heading = interp::runOn(out.heading, last.second.spin[2], dt);
         return true;
     }
     if (tdiff(t, rm.samples.front().first) <= 0) {
@@ -4234,6 +4245,7 @@ bool trySpawnVehicle(uint16_t id, Remote& rm, uint64_t now) {
     }
     rm.carPlaced = false;  // put at its pose at once on the first frame (driveVehicle)
     rm.carPrevT = 0;
+    blend::reset(rm.blend);
     rm.carBoat = -1;
     rm.carAirSince = 0;
     rm.spawnFails = 0;
@@ -4249,14 +4261,20 @@ bool trySpawnVehicle(uint16_t id, Remote& rm, uint64_t now) {
 
 // A remote vehicle: placed on its timeline every frame (position, pitch, roll, heading), with its
 // velocity so it moves between placings.
-// car_lead_ms: a car is steered by its velocity and its physics smooths its way, so it needs no pose on both sides of
-// its moment: it aims car_lead_ms past the time the others are shown at, never more than car_lead_past_ms past its
-// newest pose (a car carried on by its velocity). At 30 m/s each 10 ms is 30 cm nearer where its driver is.
+// A car is drawn in the present, as GTA V's network blender does: where its driver is now on the shared clock, not
+// delay_ms behind as people on foot are. Races side by side, a car passing a player and two cars touching happen
+// where they do for its driver. A car is steered by its velocity and its physics smooths its way, so it needs no pose
+// on both sides of its moment: past its newest pose it is carried on, turning at its spin (poseAt, interp::carryOn),
+// at most car_predict_ms (vimp_car_predict_ms, 300; a line slower than that has its cars drawn that far past their
+// newest pose); once even the time the others are shown at passes that (its driver went quiet) it brakes to a stop. A
+// new pose that moves the point it follows is eased in (error_blend_ms, driveVehicle). At 30 m/s each 10 ms is 30 cm.
+// Until 0.3.4 it aimed 80 ms past the time the others are shown at, at most 60 ms past its newest pose
+// (car_lead_ms, car_lead_past_ms). The mirror keeps its own delay.
 uint32_t carTime(const Remote& rm, uint64_t now) {
     uint32_t rt = renderTime(rm, now);
-    if (g_cfg.carLeadMs <= 0 || rm.localClock || rm.samples.empty()) return rt;
-    uint32_t t = rt + static_cast<uint32_t>(g_cfg.carLeadMs);
-    uint32_t cap = rm.samples.back().first + static_cast<uint32_t>(g_cfg.carLeadPastMs);
+    if (rm.localClock || rm.samples.empty()) return rt;
+    uint32_t t = sharedNow(now);
+    uint32_t cap = rm.samples.back().first + static_cast<uint32_t>(g_cfg.carPredictMs);
     if (tdiff(t, cap) > 0) t = cap;
     return tdiff(t, rt) > 0 ? t : rt;
 }
@@ -4309,7 +4327,18 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
         return;
     }
     Pose p;
-    if (!poseAt(rm, carTime(rm, now), p)) return;
+    uint32_t shownAt = carTime(rm, now);
+    if (!poseAt(rm, shownAt, p)) return;
+    // error_blend_ms: a new pose that moves the point it follows (it was drawn ahead of its newest pose, and that guess
+    // was off) is eased in over error_blend_ms, not followed at once: the pull below would throw the car at it, a lurch
+    // each time a pose came. A step past car_snap is not eased: the car is put there, as before (blend.h).
+    if (g_cfg.errorBlendMs > 0 && !rm.localClock) {
+        float eased[3];
+        blend::step(rm.blend, p.pos, p.vel, now, static_cast<uint32_t>(g_cfg.errorBlendMs), g_cfg.carSnap, eased);
+        std::memcpy(p.pos, eased, sizeof eased);
+    }
+    rm.car.aheadSum += tdiff(shownAt, rm.samples.back().first);
+    rm.car.behindSum += tdiff(sharedNow(now), shownAt);
     Vector3 cur = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
     float dx = p.pos[0] - cur.x, dy = p.pos[1] - cur.y, dz = p.pos[2] - cur.z;
     float err = std::sqrt(dx * dx + dy * dy + dz * dz), errH = std::sqrt(dx * dx + dy * dy);
@@ -4518,6 +4547,15 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
             logf("car %u: spin: its copy turned %.3f rad, its pose's spin %.3f rad; angular velocity written %d%% (car_spin=%s, car_spin_write %d)",
                  id, cs.yawShown, cs.yawSent, cs.spun * 100 / cs.n, g_cfg.carSpin == 0 ? "off" : g_cfg.carSpin == 2 ? "local" : "world",
                  (int)g_cfg.carSpinWrite);
+        // Drawn in the present (carTime): how far past its newest pose and behind the present it was drawn, and the
+        // steps eased in (error_blend_ms) this second.
+        if (!rm.localClock)
+            logf("car %u: drawn %.0f ms past its newest pose, %.0f ms behind the present (car_predict_ms %d); %u steps "
+                 "eased in, largest %.1f m (error_blend_ms %d)",
+                 id, cs.aheadSum / cs.n, cs.behindSum / cs.n, g_cfg.carPredictMs, rm.blend.blends - rm.carBlendsSeen,
+                 rm.blend.largest, g_cfg.errorBlendMs);
+        rm.carBlendsSeen = rm.blend.blends;
+        rm.blend.largest = 0.0f;
         rm.carAirN = 0;
         cs = {};
         rm.carSince = now;
