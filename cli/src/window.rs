@@ -887,7 +887,7 @@ fn state_json(ctx: &Ctx, hosting: &str, public: &masterlist::Public, public_open
 // ---- the hosted server's settings ------------------------------------------------------------------
 
 /// resources.vimp.app, or `resources_hub` in config.ini (a test hub).
-fn hub_base() -> String {
+pub(crate) fn hub_base() -> String {
     hub::base(Ctx::load().get("resources_hub"))
 }
 
@@ -1014,6 +1014,8 @@ fn settings_json(ctx: &Ctx) -> String {
         }
         None => fields.push("\"ingame\":null".into()),
     }
+    // The Discord account this PC is linked to (gamelink.rs): its name, "" when it has none to show; null: not linked.
+    fields.push(format!("\"discordLink\":{}", crate::gamelink::linked().map(|(_, n)| jstr(&n)).unwrap_or_else(|| "null".into())));
     format!("{{{}}}", fields.join(","))
 }
 
@@ -1955,6 +1957,30 @@ impl Host {
                     }
                     me.hub_job(&name, "", false);
                     me.send_hub();
+                    let _ = me.refresh.send(());
+                });
+            }
+            "discord_link" => {
+                static BUSY: AtomicBool = AtomicBool::new(false);
+                if BUSY.swap(true, Ordering::SeqCst) {
+                    return self.notice("info", "Finish linking in the browser first.");
+                }
+                let me = self.clone();
+                std::thread::spawn(move || {
+                    match crate::gamelink::link(&hub_base()) {
+                        Ok(name) if name.is_empty() => me.notice("ok", "Linked to Discord."),
+                        Ok(name) => me.notice("ok", &format!("Linked to Discord as {name}.")),
+                        Err(e) => me.notice("bad", &e),
+                    }
+                    BUSY.store(false, Ordering::SeqCst);
+                    let _ = me.refresh.send(());
+                });
+            }
+            "discord_unlink" => {
+                let me = self.clone();
+                std::thread::spawn(move || {
+                    crate::gamelink::unlink(&hub_base());
+                    me.notice("ok", "This PC is no longer linked to Discord.");
                     let _ = me.refresh.send(());
                 });
             }

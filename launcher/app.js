@@ -584,6 +584,8 @@
       <h2>${esc(t('set.h.language'))}</h2>${pick('language', ...lh('language'))}
       <h2>${esc(t('set.h.profile'))}</h2>${text('name', ...lh('name'))}
       ${pick('discord', ...lh('discord'))}
+      <div class="row"><label>${esc(t('set.discord_link'))}</label><span class="note">${esc(v.discordLink == null ? t('set.discord_link.none') : v.discordLink ? t('set.discord_link.as', { name: v.discordLink }) : t('set.discord_link.yes'))}</span><div class="btn2" id="s-dlink">${esc(t(v.discordLink == null ? 'set.discord_link.link' : 'set.discord_link.unlink'))}</div>
+        <div class="hint">${esc(t('set.discord_link.hint'))}</div></div>
       <h2>${esc(t('set.h.game'))}</h2>${text('larp', ...lh('larp'), true)}
       ${pick('runtime', ...lh('runtime'))}
       ${pick('console', ...lh('console'))}
@@ -1526,6 +1528,7 @@
       return;
     }
     if (tg.closest('#s-setup') || tg.closest('#f-setup')) return openSetup(true);
+    if (tg.closest('#s-dlink')) return send({ cmd: (st.info.settings || {}).discordLink == null ? 'discord_link' : 'discord_unlink' });
     // A server's resources window: ✕ or a click outside it closes it.
     if (!$('#resbox').hidden) { if (tg.closest('[data-resclose]') || !tg.closest('.modal-card')) closeServerResources(); return; }
     // "+N" (or the heading) under a server's resources: all of them.
