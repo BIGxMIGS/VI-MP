@@ -240,13 +240,13 @@ target_compile_options(taskgate_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(crouch_test crouch_test.cpp)
 target_compile_options(crouch_test PRIVATE /W4 /EHsc /utf-8)
 
-# burst_test: automatic fire at its real rate (burst.h), no game.
-add_executable(burst_test burst_test.cpp)
-target_compile_options(burst_test PRIVATE /W4 /EHsc /utf-8)
-
 # npcowner_test: whose game makes the people where two players meet (npcowner.h), no game.
 add_executable(npcowner_test npcowner_test.cpp)
 target_compile_options(npcowner_test PRIVATE /W4 /EHsc /utf-8)
+
+# burst_test: automatic fire at its real rate (burst.h), no game.
+add_executable(burst_test burst_test.cpp)
+target_compile_options(burst_test PRIVATE /W4 /EHsc /utf-8)
 
 # look_test: where a player looks, for its copy's head (look.h), no game.
 add_executable(look_test look_test.cpp)
