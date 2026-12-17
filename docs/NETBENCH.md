@@ -15,7 +15,7 @@ cargo run --release -p vimp-netbench -- --profile all --players 16 --secs 60
   --tick HZ                                 the server's tick (vimp_tick_hz)
   --pose-hz HZ                              poses a second each client sends (setr vimp_pose_hz, 10..128)
   --fps LO-HI                               the games' frame rates (default 45-90)
-  --relay instant|tick                      vimp_relay
+  --relay instant|tick                      how poses go on: as they come (the server's only way), or the old tick relay
   --csv                                     CSV instead of a Markdown table
   --phase0                                  what the server and a current game run (docs/NETBENCH-PHASE0.md); without it the simulated clients are old ones
   --npcs N --traffic N --parked N           shared people, driven cars and parked cars in all, dealt out to the players
@@ -23,6 +23,15 @@ cargo run --release -p vimp-netbench -- --profile all --players 16 --secs 60
   --churn                                   CONTROLS (10 Hz) and MOTION nodes that change as in play
   --no-grid                                 the server scans every entity for every player (no spatial grid)
 ```
+
+The benchmark runs the always-on server movement detector at its default 150 m/s threshold. `server_ms_s` is the
+primary cost measure. A comparison to an earlier build with the detector disabled is a historical build-to-build
+comparison, not an on/off option in the current benchmark; keep profile, player count, duration and seed identical.
+
+On Windows, `--profile normal --players 64 --secs 15 --seed 145` measured 52.1 `server_ms_s` in one earlier run
+with detection disabled on the older `develop` base `a82164a`. The detector-always-on build on the later `develop`
+base `45bdd8b` measured 62.4, 53.0, 55.5 and 53.6 `server_ms_s`. The baseline has only one sample and the base also
+changed, so this comparison does not isolate detector overhead or establish a performance improvement.
 
 ## What it simulates
 

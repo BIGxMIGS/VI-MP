@@ -14,6 +14,7 @@ use mlua::{Function, Lua, MultiValue, Value};
 
 use crate::ace::{self, Acl};
 use crate::db::{self, Db};
+use crate::fetch::{self, Fetcher};
 use crate::admin;
 use crate::deferral::{Connect, Deferrals};
 use crate::entities::{self, EntityView};
@@ -107,6 +108,8 @@ pub enum Out {
     GlobalBlips { on: bool },
     /// SetPlayerRoutingBucket.
     PlayerBucket { id: u16, bucket: i32 },
+    /// VimpAllowTeleport.
+    AllowTeleport { id: u16, ms: u64 },
     /// SetEntityRoutingBucket (network id).
     EntityBucket { net: u16, bucket: i32 },
     /// `start`, `stop`, `restart`, `ensure` or `refresh` (`name` is None for refresh), already
@@ -269,6 +272,7 @@ pub struct Runtime {
     db: Arc<Mutex<Db>>,
     js: Arc<Bridge>,
     cs: Arc<Bridge>,
+    http: Arc<Fetcher>,
 }
 
 fn lerr(e: impl std::fmt::Display) -> mlua::Error {
@@ -411,6 +415,7 @@ impl Runtime {
             db: Arc::new(Mutex::new(db)),
             js: Arc::new(Bridge::node()),
             cs: Arc::new(Bridge::dotnet()),
+            http: Arc::new(Fetcher::new()),
         }
     }
 
@@ -780,6 +785,21 @@ impl Runtime {
         )?;
         let h = host.clone();
         t.set(
+            "allow_teleport",
+            lua.create_function(move |_, (id, ms): (u16, u64)| {
+                if !(1..=crate::MAX_MOVE_GRACE_MS).contains(&ms) {
+                    return Ok((false, Some(format!("ms must be from 1 to {}", crate::MAX_MOVE_GRACE_MS))));
+                }
+                let mut h = h.lock().unwrap();
+                if !h.players.contains_key(&id) {
+                    return Ok((false, Some("player is not connected".to_string())));
+                }
+                h.out.push(Out::AllowTeleport { id, ms });
+                Ok((true, None::<String>))
+            })?,
+        )?;
+        let h = host.clone();
+        t.set(
             "player_license",
             lua.create_function(move |_, id: u16| Ok(h.lock().unwrap().who(id).and_then(|p| p.license.clone())))?,
         )?;
@@ -1053,6 +1073,31 @@ impl Runtime {
         t.set("kvp_get", lua.create_function(move |_, k: String| Ok(d.lock().unwrap().kvp_get(&r, &k)))?)?;
         let (d, r) = (self.db.clone(), res.to_string());
         t.set("kvp_keys", lua.create_function(move |_, prefix: String| Ok(d.lock().unwrap().kvp_keys(&r, &prefix)))?)?;
+        let (f, r) = (self.http.clone(), res.to_string());
+        t.set(
+            "http_request",
+            lua.create_function(move |_, (url, method, data, headers, follow): (String, String, mlua::LuaString, Option<mlua::Table>, bool)| {
+                let mut list = Vec::new();
+                if let Some(headers) = headers {
+                    for pair in headers.pairs::<Value, Value>() {
+                        let (k, v) = pair?;
+                        let text = |v: &Value| -> Option<String> {
+                            match v {
+                                Value::String(s) => s.to_str().ok().map(|s| s.to_string()),
+                                Value::Integer(i) => Some(i.to_string()),
+                                Value::Number(n) => Some(n.to_string()),
+                                _ => None,
+                            }
+                        };
+                        if let (Some(k), Some(v)) = (text(&k), text(&v)) {
+                            list.push((k, v));
+                        }
+                    }
+                }
+                let req = fetch::Request { url, method, body: data.as_bytes().to_vec(), headers: list, follow };
+                Ok(f.submit(&r, req))
+            })?,
+        )?;
         // (rows?, result): the rows of a SELECT as a list of tables, else { affectedRows, insertId }. Err: SQLite's.
         let d = self.db.clone();
         t.set(
@@ -1204,7 +1249,7 @@ impl Runtime {
                 let (chunk, err): (Option<Function>, Option<String>) =
                     loader.call((lua.create_string(&src)?, format!("@{}/{f}", r.name)))?;
                 let chunk = chunk.ok_or_else(|| lerr(err.unwrap_or_default()))?;
-                let ct: Function = lua.globals().get("CreateThread")?;
+                let ct: Function = lua.globals().get("CreateThreadNow")?;
                 ct.call::<()>(chunk)
             })();
             charge(&self.host, &r.name, t0.elapsed());
@@ -1573,6 +1618,12 @@ impl Runtime {
         Self::dispatch(&self.host, &self.vms, if dead { "playerDied" } else { "playerRevived" }, &args, Some(id), false, None);
     }
 
+    /// VI:MP: a player's accepted pose exceeded the server-side movement speed threshold.
+    pub fn player_move_suspicious(&mut self, id: u16, speed: f64, from: [f32; 3], to: [f32; 3]) {
+        let args = move_suspicious_args(id, speed, from, to);
+        Self::dispatch(&self.host, &self.vms, "playerMoveSuspicious", &args, Some(id), false, None);
+    }
+
     /// FiveM: entityCreated (the entity). Then who claimed it and its kind (2: a vehicle, 3: a person), which
     /// FiveM's does not give. `source` is the owner.
     pub fn entity_created(&mut self, net: u16, owner: u16, kind: u8) {
@@ -1615,9 +1666,37 @@ impl Runtime {
 
     /// Wakes the threads that are due, in every resource.
     pub fn tick(&mut self) {
+        self.http_answers();
         Self::broadcast(&self.host, &self.vms, "__vimp_tick", |_| Ok(MultiValue::new()));
         self.rt_tick();
         self.roll_usage(Instant::now());
+    }
+
+    fn http_answers(&self) {
+        for d in self.http.take() {
+            let Some(lua) = Self::lua_of(&self.vms, &d.res) else { continue };
+            let t0 = Instant::now();
+            let r = (|| -> mlua::Result<()> {
+                let f: Function = lua.globals().get("__vimp_http")?;
+                let headers = lua.create_table()?;
+                for (k, v) in &d.response.headers {
+                    headers.set(k.as_str(), v.as_str())?;
+                }
+                let body = match &d.response.body {
+                    Some(b) => Value::String(lua.create_string(b)?),
+                    None => Value::Nil,
+                };
+                let error = match &d.response.error {
+                    Some(e) => Value::String(lua.create_string(e)?),
+                    None => Value::Nil,
+                };
+                f.call::<()>((d.token, d.response.status as i64, body, headers, error))
+            })();
+            charge(&self.host, &d.res, t0.elapsed());
+            if let Err(e) = r {
+                self.host.lock().unwrap().out.push(Out::Print(format!("[{}] error: {e}", d.res)));
+            }
+        }
     }
 
     /// Once a second: what each resource took in it becomes its resmon numbers.
@@ -1788,6 +1867,22 @@ fn luaval_two_u16(a: u16, b: u16) -> Vec<u8> {
     v
 }
 
+fn move_suspicious_args(id: u16, speed: f64, from: [f32; 3], to: [f32; 3]) -> Vec<u8> {
+    fn vec3(out: &mut Vec<u8>, p: [f32; 3]) {
+        out.extend_from_slice(&[0xc7, 12, 21]); // msgpack ext8, CfxLua vector3
+        for n in p {
+            out.extend_from_slice(&n.to_le_bytes());
+        }
+    }
+    let mut out = vec![0x94, 0xcd];
+    out.extend_from_slice(&id.to_be_bytes());
+    out.push(0xcb);
+    out.extend_from_slice(&speed.to_be_bytes());
+    vec3(&mut out, from);
+    vec3(&mut out, to);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1804,6 +1899,64 @@ mod tests {
         Resource { name: name.into(), dir, manifest: parse_manifest(&m) }
     }
 
+    #[test]
+    fn perform_http_request_answers_by_callback_and_await() {
+        use std::io::{BufRead, Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (s, _) = l.accept().unwrap();
+                let mut r = std::io::BufReader::new(s.try_clone().unwrap());
+                let mut len = 0usize;
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).unwrap();
+                    let h = h.trim_end().to_ascii_lowercase();
+                    if h.is_empty() {
+                        break;
+                    }
+                    if let Some(v) = h.strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0u8; len];
+                r.read_exact(&mut body).unwrap();
+                let answer = format!("HTTP/1.1 200 OK\r\nX-Echo: {len}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n");
+                let mut s = s;
+                s.write_all(answer.as_bytes()).unwrap();
+                s.write_all(&body).unwrap();
+            }
+        });
+        let root = tmp("http");
+        let script = format!(
+            r#"
+            PerformHttpRequest('http://127.0.0.1:{port}/hook', function(status, body, headers, err)
+                print('callback', status, body, headers['X-Echo'], err)
+            end, 'POST', '{{"content":"hola"}}', {{ ['Content-Type'] = 'application/json' }})
+            CreateThread(function()
+                local status, body = PerformHttpRequestAwait('http://127.0.0.1:{port}/hook', 'POST', 'second')
+                print('await', status, body)
+            end)
+            PerformHttpRequest('file:///C:/Windows/win.ini', function(status, body, headers, err) print('refused', status, body, err) end)
+            "#
+        );
+        let r = res(&root, "logs", &[("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"), ("s.lua", &script)]);
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&r).unwrap();
+        let mut seen = prints(&mut rt);
+        let until = Instant::now() + Duration::from_secs(30);
+        while seen.iter().filter(|l| l.starts_with("[logs] callback") || l.starts_with("[logs] await")).count() < 2 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+            rt.tick();
+            seen.extend(prints(&mut rt));
+        }
+        server.join().unwrap();
+        assert!(seen.contains(&"[logs] refused 0 nil Failure handling HTTP request".to_string()), "{seen:?}");
+        assert!(seen.contains(&r#"[logs] callback 200 {"content":"hola"} 18 nil"#.to_string()), "{seen:?}");
+        assert!(seen.contains(&"[logs] await 200 second".to_string()), "{seen:?}");
+    }
+
     fn prints(rt: &mut Runtime) -> Vec<String> {
         rt.take_out()
             .into_iter()
@@ -1815,6 +1968,44 @@ mod tests {
         let d = std::env::temp_dir().join(format!("vimp-script-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn movement_event_and_teleport_api_are_resource_visible() {
+        let root = tmp("movement-api");
+        let resource = res(&root, "movement", &[
+            ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
+            ("s.lua", r#"
+                AddEventHandler('playerMoveSuspicious', function(id, speed, from, to)
+                    SetConvar('test_move_event', table.concat({
+                        tostring(id), tostring(speed), type(from), tostring(from.x),
+                        tostring(from.y), tostring(from.z), type(to), tostring(to.x)
+                    }, ':'))
+                end)
+                RegisterCommand('allowmove', function()
+                    local ok, err = VimpAllowTeleport(7, 2500)
+                    SetConvar('test_move_allow', tostring(ok) .. ':' .. tostring(err))
+                    local bad, why = VimpAllowTeleport(7, 60001)
+                    SetConvar('test_move_bad_allow', tostring(bad) .. ':' .. tostring(why))
+                end, false)
+            "#),
+        ]);
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&resource).unwrap();
+        rt.player_joined(7, "Ana", "127.0.0.1:10007", None);
+
+        rt.player_move_suspicious(7, 300.0, [0.0, 1.0, 2.0], [10.0, 11.0, 12.0]);
+        let event = rt.convar("test_move_event").unwrap();
+        assert!(event.starts_with("7:") && event.contains(":vector3:0.0:1.0:2.0:vector3:10.0"), "{event}");
+
+        assert!(rt.command("allowmove", 0));
+        assert_eq!(rt.convar("test_move_allow").as_deref(), Some("true:nil"));
+        assert_eq!(
+            rt.convar("test_move_bad_allow").as_deref(),
+            Some("false:ms must be from 1 to 60000")
+        );
+        assert!(rt.take_out().contains(&Out::AllowTeleport { id: 7, ms: 2500 }));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// The oxmysql resource that comes with the server, copied into `root`.
@@ -2577,6 +2768,7 @@ mod tests {
         rt.net_event(1, "a:ping", &[0x90]);
         assert!(rt.command("acmd", 0));
         rt.tick();
+        rt.tick();
         let p = prints(&mut rt);
         assert!(p.iter().any(|s| s == "[a] a started") && p.iter().any(|s| s == "[a] a got ping") && p.iter().any(|s| s == "[a] a thread"), "{p:#?}");
         assert!(rt.stop("a"));
@@ -2600,6 +2792,42 @@ mod tests {
         let p = prints(&mut rt);
         assert_eq!(p.iter().filter(|s| *s == "[a] a got ping").count(), 1, "{p:#?}");
         assert!(p.iter().any(|s| s == "[a] a started"), "{p:#?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn createthread_starts_on_the_next_tick() {
+        let root = tmp("cttick");
+        let a = res(
+            &root,
+            "a",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
+                (
+                    "s.lua",
+                    r#"
+                    local order = {}
+                    CreateThread(function()
+                        order[#order + 1] = 'thread'
+                        print('after:' .. table.concat(order, ','))
+                    end)
+                    CreateThreadNow(function()
+                        order[#order + 1] = 'now'
+                    end)
+                    order[#order + 1] = 'sync'
+                    print('before:' .. table.concat(order, ','))
+                    "#,
+                ),
+            ],
+        );
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&a).unwrap();
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|s| s == "[a] before:now,sync"), "{p:#?}");
+        assert!(!p.iter().any(|s| s.starts_with("[a] after:")), "{p:#?}");
+        rt.tick();
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|s| s == "[a] after:now,sync,thread"), "{p:#?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2765,6 +2993,78 @@ mod tests {
         luaval::install(&lua).unwrap();
         let v: mlua::LuaString = lua.load(lua_src).eval().unwrap();
         v.as_bytes().to_vec()
+    }
+
+    #[test]
+    fn a_nil_in_the_self_place_of_an_export_call_is_not_an_argument() {
+        let root = tmp("export-self");
+        // How many arguments arrived, and the first one.
+        let a = res(
+            &root,
+            "a",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'a.lua'\n"),
+                ("a.lua", "exports('seen', function(...) return select('#', ...) .. ' ' .. tostring((...)) end)"),
+            ],
+        );
+        let b = res(
+            &root,
+            "b",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'b.lua'\n"),
+                (
+                    "b.lua",
+                    r#"
+                    exports('mine', function(...) return select('#', ...) .. ' ' .. tostring((...)) end)
+                    -- oxmysql's lib/MySQL.lua calls its exports this way: exports.oxmysql[method](nil, query, ...)
+                    print('dot nil ' .. exports.a.seen(nil, 'q'))
+                    print('dot ' .. exports.a.seen('q'))
+                    print('colon ' .. exports.a:seen('q'))
+                    print('colon nil ' .. exports.a:seen(nil, 'q'))
+                    print('own ' .. exports.b.mine(nil, 'q'))
+                    "#,
+                ),
+            ],
+        );
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&a).unwrap();
+        rt.start(&b).unwrap();
+        let p = prints(&mut rt);
+        for line in ["[b] dot nil 1 q", "[b] dot 1 q", "[b] colon 1 q", "[b] colon nil 2 nil", "[b] own 1 q"] {
+            assert!(p.iter().any(|x| x == line), "{line}: {p:#?}");
+        }
+    }
+
+    #[test]
+    fn a_null_first_argument_from_javascript_reaches_a_lua_export() {
+        if !node_here() {
+            return;
+        }
+        let root = tmp("export-null");
+        let a = res(
+            &root,
+            "a",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'a.lua'\n"),
+                ("a.lua", "exports('seen', function(...) return select('#', ...) .. ' ' .. tostring((...)) end)"),
+            ],
+        );
+        let j = res(
+            &root,
+            "j",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'server.js'\n"),
+                ("server.js", "console.log(`from js ${exports.a.seen(null, 'q')}`);"),
+            ],
+        );
+        let mut conv = HashMap::new();
+        conv.insert("vimp_js".to_string(), ("1".to_string(), false));
+        let mut rt = Runtime::new(conv);
+        rt.start(&a).unwrap();
+        rt.start(&j).unwrap();
+        let (mut seen, mut out) = (Vec::new(), Vec::new());
+        run_until(&mut rt, &mut seen, &mut out, |p, _| p.iter().any(|s| s.contains("from js")));
+        assert!(seen.iter().any(|s| s == "[j] from js 2 nil"), "{seen:#?}");
     }
 
     #[test]
@@ -2946,6 +3246,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn javascript_server_scripts_have_commonjs_module_and_paths() {
+        if !node_here() {
+            return;
+        }
+        let root = tmp("jscjs");
+        let r = res(
+            &root,
+            "r",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_scripts { 'a.js', 'sub/b.js' }\n"),
+                (
+                    "a.js",
+                    r#"
+                    module.exports = { fromA: 1 };
+                    exports('ping', () => 'pong');
+                    console.log(`a:${module.exports.fromA}:${typeof exports}:${__filename.endsWith('a.js')}:${__dirname.endsWith('r')}`);
+                    "#,
+                ),
+                (
+                    "sub/b.js",
+                    r#"
+                    console.log(`b:${module.exports.fromA === undefined}:${__filename.endsWith('b.js')}:${__dirname.endsWith('sub')}`);
+                    "#,
+                ),
+            ],
+        );
+        let mut conv = HashMap::new();
+        conv.insert("vimp_js".to_string(), ("1".to_string(), false));
+        let mut rt = Runtime::new(conv);
+        rt.start(&r).unwrap();
+        let p = prints(&mut rt);
+        let has = |s: &str| p.iter().any(|x| x.contains(s));
+        assert!(has("[r] a:1:function:true:true"), "{p:#?}");
+        assert!(has("[r] b:true:true:true"), "{p:#?}");
+        assert!(!p.iter().any(|x| x.contains("ReferenceError")), "{p:#?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     fn csharp_built() -> Option<PathBuf> {
         static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
         BUILT
@@ -3077,5 +3416,117 @@ mod tests {
         let p = prints(&mut rt);
         assert!(p.iter().any(|s| s.contains("[r] its C# does not run: the C# host is not there")), "{p:#?}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_caller_gets_the_results_of_an_export_or_function_that_waits() {
+        let root = tmp("await");
+        let a = res(
+            &root,
+            "a",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'a.lua'\n"),
+                (
+                    "a.lua",
+                    r#"
+                    exports('later', function(x) Wait(20) return x * 2, 'done' end)
+                    exports('refused', function() Wait(20) return false, 'no money' end)
+                    exports('broken', function() Wait(20) error('broken export') end)
+                    exports('run', function(cb) CreateThread(function() print('callback gave ' .. tostring(cb(1))) end) end)
+                    exports('mark', function() return (__vimp_reffunc(print):match(':(%d+)$')) end)
+                    exports('gone', function(id) return not pcall(__vimp_callref, id, msgpack.pack_args()) end)
+                    exports('self_ref', function(cb)
+                        print('self ref ' .. tostring(type(cb) == 'table' and type(cb.__cfx_functionReference) == 'string' and cb(4)))
+                    end)
+                    exports.a:self_ref(function(n) return n + 1 end)
+                    "#,
+                ),
+            ],
+        );
+        let b = res(
+            &root,
+            "b",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'b.lua'\n"),
+                (
+                    "b.lua",
+                    r#"
+                    local n, s = exports.a:later(21)
+                    print('later ' .. tostring(n) .. ' ' .. tostring(s))
+                    local ok, why = exports.a:refused()
+                    print('refused ' .. tostring(ok) .. ' ' .. tostring(why))
+                    local fine, err = pcall(function() return exports.a:broken() end)
+                    print('broken ' .. tostring(fine) .. ' ' .. tostring(tostring(err):find('broken export') ~= nil))
+                    -- The two references a waiting call makes are used once and then let go.
+                    local mine = tonumber(__vimp_reffunc(print):match(':(%d+)$'))
+                    local theirs = tonumber(exports.a:mark())
+                    exports.a:later(1)
+                    print('let go ' .. tostring(not pcall(__vimp_callref, mine + 1, msgpack.pack_args())) .. ' ' .. tostring(exports.a:gone(theirs + 1)))
+                    exports.a:run(function(n) Wait(20) return n + 1 end)
+                    "#,
+                ),
+            ],
+        );
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&a).unwrap();
+        rt.start(&b).unwrap();
+        let (mut seen, mut out) = (Vec::new(), Vec::new());
+        run_until(&mut rt, &mut seen, &mut out, |p, _| p.iter().any(|s| s.contains("callback gave")));
+        for line in ["[b] later 42 done", "[b] refused false no money", "[b] broken false true", "[b] let go true true", "[a] callback gave 2", "[a] self ref 5"] {
+            assert!(seen.iter().any(|x| x == line), "{line}: {seen:#?}");
+        }
+        // The error is also shown where it happened, as a thread's is.
+        assert!(seen.iter().any(|x| x.contains("[a]") && x.contains("broken export")), "{seen:#?}");
+    }
+
+    #[test]
+    fn javascript_and_lua_wait_for_each_others_exports_and_functions() {
+        if !node_here() {
+            return;
+        }
+        let root = tmp("await-js");
+        let a = res(
+            &root,
+            "a",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'a.lua'\n"),
+                (
+                    "a.lua",
+                    r#"
+                    exports('later', function(x) Wait(20) return x * 2 end)
+                    exports('use', function(fn) CreateThread(function() print('js function gave ' .. tostring(fn(1))) end) end)
+                    "#,
+                ),
+            ],
+        );
+        let j = res(
+            &root,
+            "j",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_scripts { 'same.lua', 'server.js' }\n"),
+                // Lua of the same resource, which gets a JavaScript function of it.
+                ("same.lua", "AddEventHandler('give', function(fn) print('own js function gave ' .. tostring(fn(1))) end)\n"),
+                (
+                    "server.js",
+                    r#"
+                    setImmediate(async () => {
+                        emit('give', async (x) => { await new Promise((r) => setTimeout(r, 20)); return x + 2; });
+                        console.log(`lua later ${await exports.a.later(21)}`);
+                        exports.a.use(async (x) => { await new Promise((r) => setTimeout(r, 20)); return x + 1; });
+                    });
+                    "#,
+                ),
+            ],
+        );
+        let mut conv = HashMap::new();
+        conv.insert("vimp_js".to_string(), ("1".to_string(), false));
+        let mut rt = Runtime::new(conv);
+        rt.start(&a).unwrap();
+        rt.start(&j).unwrap();
+        let (mut seen, mut out) = (Vec::new(), Vec::new());
+        run_until(&mut rt, &mut seen, &mut out, |p, _| p.iter().filter(|s| s.contains("js function gave") || s.contains("lua later")).count() == 3);
+        for line in ["[j] lua later 42", "[a] js function gave 2", "[j] own js function gave 3"] {
+            assert!(seen.iter().any(|x| x == line), "{line}: {seen:#?}");
+        }
     }
 }

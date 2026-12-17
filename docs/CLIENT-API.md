@@ -53,7 +53,8 @@ print(('pos=(%.2f, %.2f, %.2f) h=%.1f'):format(pos.x, pos.y, pos.z, heading))
 - **Direct invocation & pointers:**
   - `Citizen.InvokeNative(hash, ...)`
   - Output pointer markers (up to 8 per call; written values are returned as extra Lua results):
-    `Citizen.PointerValueInt()`, `Citizen.PointerValueIntInitialized(v)`, `Citizen.PointerValueFloat()`, `Citizen.PointerValueFloatInitialized(v)`, `Citizen.PointerValueVector()`.
+    `Citizen.PointerValueInt()`, `Citizen.PointerValueIntInitialized(v)`, `Citizen.PointerValueFloat()`, `Citizen.PointerValueFloatInitialized(v)`, `Citizen.PointerValueVector()`, `Citizen.PointerValueEntity()`.
+  - `Citizen.PointerValueEntity()` is for a native that writes an entity through a pointer (GTA VI writes a 16-byte reference there, which `PointerValueInt()` would cut to 4 bytes): the result is the entity's handle, `0` for none. Example: `local found, ped = GetEntityPlayerIsFreeAimingAt(PlayerId(), Citizen.PointerValueEntity())`.
   - Untyped return markers: `Citizen.ResultAsString()`, `Citizen.ResultAsInteger()`, `Citizen.ResultAsFloat()`, `Citizen.ResultAsVector()`, `Citizen.ResultAsLong()`, `Citizen.ReturnResultAnyway()`.
 
 See [NATIVES.md](NATIVES.md) or browse all 6,829 entries interactively at **[vimp.app/natives](https://vimp.app/natives)**.
@@ -87,12 +88,16 @@ See [NATIVES.md](NATIVES.md) or browse all 6,829 entries interactively at **[vim
 | `NetworkIsSessionStarted()` | — | `boolean` | Always `true` once client scripts start. |
 | `IsPlayerDead(playerIdx)` | `playerIdx: integer` | `boolean` | Checks local player death (`IsEntityDead(GetPlayerPed(p))` for remote peds). |
 | `IsPauseMenuActive()` | — | `boolean` | **VI:MP wrapper:** detects Escape pause menu (GTA VI has no native for this). |
+| `PressVimpPhoneButton()` | — | `boolean` | **VI:MP extension:** the game sees its phone button (the arrow up) pressed for 150 ms, so the player takes out the game's own phone (or puts it away: it toggles, as the button does). `false` when the client cannot (no module of the game reads the keyboard through VI:MP's filter). `SET_CONTROL_VALUE_NEXT_FRAME` with `INPUT_PHONE` does not do it. Check `IsPedRunningMobilePhoneTask` before and after. |
+| `DisableControlAction(pad, control, disable)` | `control: 199 \| 200` | — | **VI:MP wrapper:** keeps Escape (and the pad's pause) from the game for this frame, so a resource's own pause menu opens instead. Other controls: nothing. |
+| `ActivateFrontendMenu(menu, pause, component)` | `menu: hash` | — | **VI:MP wrapper:** opens GTA's settings screen for `FE_MENU_VERSION_LANDING_MENU` / `FE_MENU_VERSION_LANDING_KEYMAPPING_MENU`, and GTA's pause menu for any other menu. Game build 1.0.2.1 only. |
 
 ### VI:MP game helpers (GTA VI wrappers & extensions)
 
 | Function | Arguments & units | Returns | Notes |
 |---|---|---|---|
 | `CreateVehicle(model, x, y, z [, heading])` | `model: int\|string` (**64-bit model key**), coords (**meters**, or `vector3`), `heading` (**degrees**, default `0`) | `entity` (`0` on fail) | **Must be called inside a thread** — yields until GTA VI finishes async vehicle creation. |
+| `CreateObject(model, x, y, z [, isNetwork, netMissionEntity, dynamic])`, `CreateObjectNoOffset` | `model: int\|string` (**64-bit model key**, or a name such as `'prop_bench_01a'`), coords (**meters**, or `vector3`), `dynamic` (default `false`: frozen) | `entity` (`0` on fail) | **Must be called inside a thread**, as `CreateVehicle`. Local to this game (`isNetwork` is ignored). `GetModelKey(name)` gives a name's key. Map files: docs/MAPS.md. |
 | `GiveWeaponToPed(ped, weapon [, ammo])` | `ped` (must be `PlayerPedId()`), `weapon` (`'WEAPONSPEC_...'` name or joaat hash), `ammo` (default `120`) | `ok: bool, reason?: string` | Adds a GTA VI inventory weapon item. |
 | `SetPlayerModel(player, model)` | `player`, `model` (**64-bit hex key** `'0x...'` or int) | `started: boolean` | **On foot only.** Spawns target ped and transfers control over several frames. Poll with `GetPlayerModelChangeState()`. |
 | `GetPlayerModelChangeState()` | — | `integer` | **VI:MP extension:** `0` idle, `1` in progress, `2` done, `-1` failed (check `vimp.log`). |
@@ -108,6 +113,7 @@ See [NATIVES.md](NATIVES.md) or browse all 6,829 entries interactively at **[vim
 | `GetLoadedVehicleModels()` | — | `{ { key, nameHash, count }, ... }` | Every vehicle model in the game's vehicle pool now, once each: 64-bit `key`, name joaat `nameHash`, `count` vehicles using it. Read-only. |
 | `GetGroundZFor_3dCoord(x, y, z)` / `GetGroundZFor3dCoord` | `x, y, z` (**meters**, or `vector3`; `z` default `1000.0`) | `found: bool, groundZ: number` (**meters**) | Probes ground elevation below `(x, y, z)`. |
 | `GetVehiclePedIsIn(ped [, last])` | `ped: entity`, `last?: boolean` | `entity` (`0` if none) | Current vehicle or local player's last vehicle. |
+| `TakeVimpScreenshot([options,] cb)` | `options.width` (most **pixels** wide, default `1280`, never wider than the game), `options.quality` (JPEG, `0..1`, default `0.92`); `cb(data, err)` | `integer` (the request's number) | **VI:MP extension:** a picture of the game's frame **without the resource pages on it** (a phone's camera app). `data` is `"data:image/jpeg;base64,..."`; on failure it is `nil` and `err` says why. Works only while the pages are drawn in the game's frame (not in the overlay window fallback), and not when the game outputs HDR10. The copy is made at the next frame and encoded on a thread of its own; `cb` runs a few frames later, or with an error after 5 s. A picture is a few hundred KB: send it to the server with `TriggerLatentServerEvent`. |
 
 ### Resource drawing
 
@@ -228,8 +234,11 @@ VI:MP carries 48 kHz Opus voice over UDP; the voice chat itself is a resource th
 ## Input, key mappings & reserved keys
 
 - **`RegisterKeyMapping(cmd, desc, 'keyboard', key)`:** binds a keyboard key to a `RegisterCommand` command. Prefix `+` (e.g. `'+radio'`) runs `+radio` on press and `-radio` on release.
+- **While VI:MP's chat, its F8 console, its settings menu or a resource page (`SetNuiFocus(true, ...)` without `SetNuiFocusKeepInput`) has the keyboard**, key mappings (`RegisterKeyMapping`, `RegisterRawKeymap`) wait, as on FiveM: typing "merci" in the chat does not run the command bound to `M`, and the Enter or Escape that closes the chat or the page is not taken as a press. A key that was already down then (or while the game was not in front) counts again only once it has been released.
 - **`RegisterRawKeymap(name, onDown, onUp, vkCode)`:** binds direct press/release callbacks on a Windows virtual-key code (e.g. `0x4B` for `K`).
-- **`SetGameKeyboardBlocked(on)`** (VI:MP): while `true` the game reads no keyboard (and not the pad's d-pad, A and B), every frame until `false` or the resource stops; keys bound with `RegisterKeyMapping` / `RegisterRawKeymap` still work. For a page that takes only the cursor (`SetNuiFocusKeepInput(true)` + `SetNuiFocus(false, true)`, so the game window stays in front and nothing hitches) but must not let the player walk or shoot while it is up. The mouse still turns the camera: ViceHook blocks the keyboard only.
+- **`SetGameKeyboardBlocked(on)`** (VI:MP): while `true` the game reads no keyboard (and not the pad's d-pad, A and B), every frame until `false` or the resource stops; keys bound with `RegisterKeyMapping` / `RegisterRawKeymap` still work. For a page that takes only the cursor (`SetNuiFocusKeepInput(true)` + `SetNuiFocus(false, true)`, so the game window stays in front and nothing hitches) but must not let the player walk or shoot while it is up. It blocks the keyboard only: for the mouse, add `SetGameMouseBlocked(true)`.
+- **`GetGamepadButtons()`** (VI:MP): the controller's buttons as XInput's `wButtons` bits (`XINPUT_GAMEPAD_*`: d-pad up `0x1`, down `0x2`, left `0x4`, right `0x8`, Start `0x10`, Back `0x20`, LB `0x100`, RB `0x200`, A `0x1000`, B `0x2000`, X `0x4000`, Y `0x8000`), or `nil` when no controller is connected or the game is not in front. Every pad ViceHook reads, merged (XInput pads, and under larp the SDL ones, PlayStation pads included), never blocked: it works while a page holds the keyboard, when the game's d-pad, A and B are blocked and `IsControlPressed` sees nothing. Poll it each frame to drive a menu with the pad. `pad=` in `vimp.ini` does not apply to it.
+- **`SetGameMouseBlocked(on)`** (VI:MP): while `true` the game reads no mouse: the camera does not turn, and clicks and the wheel do not reach it, from the next frame until `false` or the resource stops. The page's own cursor keeps moving. A page that holds the cursor *without* `SetNuiFocusKeepInput` gets this without asking; call it for a page that keeps the game's input (`SetNuiFocusKeepInput(true)` + `SetNuiFocus(false, true)`, with `SetGameKeyboardBlocked(true)` for the keys) or for a resource that drags or aims with the mouse itself. VI:MP filters what the game reads: its raw mouse (`GetRawInputData`, `GetRawInputBuffer`) and its button polls (`GetAsyncKeyState`), in the game's and the layer's modules; `vimp.log` says which of these the game used and what was held back ([NUI.md](NUI.md#in-game-mode-always-on), point 4). Guard the call (`if SetGameMouseBlocked then ... end`) for older clients.
 
 ### Keys reserved by ViceHook / game layers (avoid binding these in resources)
 
@@ -269,7 +278,7 @@ Press **F8** (configurable via `console_key` in `vimp.ini`) to open the live log
 | `settings` | — | Lists all live-tunable client settings and their current values. |
 | `cmdlist` | — | Lists console, chat, client resource, and server commands. |
 | `say <text>` | text or `/cmd` | Sends a chat message or `/command` to the server. |
-| `quit` | — | Closes the game cleanly. |
+| `quit` | — | Closes the game cleanly. A client script can run it as on FiveM, `ExecuteCommand('quit')` (a custom pause menu's Quit button), unless a resource registered a `quit` command of its own. |
 
 ### Live settings in F8 console (last until game exit; persist in `vimp.ini`)
 
@@ -327,7 +336,7 @@ Located in `<game-layer>\mods\vimp.ini` beside `vimp.asi` (see `client/vimp.ini.
 | `tags` / `tag_range` / `tag_height` | `1` / `150` / `1.0` | bool / **m** / **m** | Overhead name tag visibility, range, and height offset. |
 | `ui_scale` | `1` | `0.5..3.0` | Built-in and resource drawing UI scale factor. |
 | `notices` | `1` | `0` \| `1` | Top-left connection/drop notices. |
-| `conn_lost_after` / `conn_lost_countdown` / `conn_lost_quit` | `3` / `15` / `0` | **s** / **s** / bool | Disconnect banner timing and auto-exit behavior. |
+| `conn_lost_after` / `conn_lost_countdown` | `3` / `15` | **s** / **s** | Disconnect banner timing (at 0 the client disconnects and stays in the game). |
 
 ### Voice chat
 
@@ -344,7 +353,6 @@ Located in `<game-layer>\mods\vimp.ini` beside `vimp.asi` (see `client/vimp.ini.
 | Key | Default | Units / values | Description |
 |---|---|---|---|
 | `delay_ms` / `delay_max_ms` / `adaptive_delay` | `70` / `400` / `1` | **ms** / **ms** / bool | Remote player interpolation buffer bounds. |
-| `interp` | `hermite` | `hermite` \| `linear` | Curve vs linear position interpolation. |
 | `teleport_m` | `8` | **meters** | Distance threshold to snap a lagging remote ped. |
 | `players_only` / `empty_world` | `1` / `1` | bool | Suppress local single-player ambient peds/traffic/generators. |
 | `world_sweep` / `world_sweep_radius` | `2` / `300` | **s** / **meters** | Periodic cleanup of stray local entities when `players_only=1`. |

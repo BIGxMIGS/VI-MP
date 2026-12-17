@@ -37,7 +37,7 @@ fn usage() -> ! {
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
-         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_allowed_files, vimp_blocked_files, vimp_client_logs, vimp_server_log, vimp_vehicle_keep, vimp_world, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys, vimp_js, vimp_js_node, vimp_csharp, vimp_dotnet, vimp_csharp_host and vimp_resources); resources come from
+         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_allowed_files, vimp_blocked_files, vimp_client_logs, vimp_server_log, vimp_vehicle_keep, vimp_world, vimp_move_max_speed, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys, vimp_js, vimp_js_node, vimp_csharp, vimp_dotnet, vimp_csharp_host and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to).
@@ -63,6 +63,15 @@ fn parse_spawn(s: &str) -> Option<[f32; 4]> {
         return None;
     }
     Some([n[0], n[1], n[2], n.get(3).copied().unwrap_or(0.0)])
+}
+
+fn movement_config(c: &mut Config, max_speed: Option<&str>) {
+    if let Some(v) = max_speed.filter(|s| !s.trim().is_empty()) {
+        match v.trim().parse::<f32>() {
+            Ok(n) if n.is_finite() && n > 0.0 => c.move_max_speed = n,
+            _ => log(&format!("server.cfg: vimp_move_max_speed {v} is not a finite number above 0: keeping {}", c.move_max_speed)),
+        }
+    }
 }
 
 fn config() -> (String, Config, Opts) {
@@ -119,12 +128,10 @@ fn config() -> (String, Config, Opts) {
                         None => log(&format!("server.cfg: vimp_pvp {r} is not off, opt-in, on or teams: keeping {}", c.pvp.name())),
                     }
                 }
-                if let Some(r) = cfg.var("vimp_relay").filter(|s| !s.trim().is_empty()) {
-                    match r.trim().to_ascii_lowercase().as_str() {
-                        "instant" => c.relay_instant = true,
-                        "tick" => c.relay_instant = false,
-                        _ => log(&format!("server.cfg: vimp_relay {r} is not instant or tick: keeping {}", if c.relay_instant { "instant" } else { "tick" })),
-                    }
+                // Poses and events always go on as they come; relaying them with the tick (vimp_relay tick, as before
+                // 0.2.7) was the old way and its setting is gone.
+                if cfg.var("vimp_relay").is_some_and(|s| !s.trim().is_empty()) {
+                    log("server.cfg: vimp_relay is ignored: poses and events always go on as they come");
                 }
                 if let Some(b) = cfg.var("vimp_relay_batch_ms").filter(|s| !s.trim().is_empty()) {
                     match b.trim().parse::<u64>() {
@@ -182,6 +189,7 @@ fn config() -> (String, Config, Opts) {
                         _ => log(&format!("server.cfg: vimp_world {d} is not on or off: keeping {}", if c.world { "on" } else { "off" })),
                     }
                 }
+                movement_config(&mut c, cfg.var("vimp_move_max_speed"));
                 for name in vimp_server::world::CONVARS {
                     if let Some(v) = cfg.var(name).filter(|s| !s.trim().is_empty()) {
                         c.world_settings.push((name.to_string(), v.trim().to_string()));
@@ -191,6 +199,17 @@ fn config() -> (String, Config, Opts) {
                     match v.trim().parse::<usize>() {
                         Ok(n) if (1..=vimp_server::MAX_NPC_CLAIMS).contains(&n) => c.npc_max = n,
                         _ => log(&format!("server.cfg: vimp_npc_max {v} is not 1 to {}: keeping {}", vimp_server::MAX_NPC_CLAIMS, c.npc_max)),
+                    }
+                }
+                for (key, slot) in [
+                    ("vimp_stream_max_file_mb", &mut c.stream_limits.max_file),
+                    ("vimp_stream_max_total_mb", &mut c.stream_limits.max_total),
+                ] {
+                    if let Some(v) = cfg.var(key).filter(|s| !s.trim().is_empty()) {
+                        match v.trim().parse::<u64>() {
+                            Ok(mb) if (1..=65536).contains(&mb) => *slot = mb << 20,
+                            _ => log(&format!("server.cfg: {key} {v} is not a size in MB: keeping {}", *slot >> 20)),
+                        }
                     }
                 }
                 for (key, slot) in [
@@ -587,6 +606,11 @@ fn handle_out_with_dropped(s: &mut Scripts, core: &mut Core, dropped: &HashSet<u
                         log(&format!("SetEntityRoutingBucket: no entity {net}"));
                     }
                 }
+                Out::AllowTeleport { id, ms } => {
+                    if dropped.contains(&id) || !core.allow_player_teleport(id, ms) {
+                        log(&format!("VimpAllowTeleport: player {id} disconnected before the request was applied"));
+                    }
+                }
                 Out::Resource { verb, name } => manage.push((verb, name)),
             }
         }
@@ -641,6 +665,7 @@ fn handle_in_batch(scripts: Option<&mut Scripts>, core: &mut Core, ins: Vec<Scri
                 // With no scripts there are no access lists: no player may.
                 ScriptIn::Command { from, .. } => core.tell(from, "Access denied: this server has no admins."),
                 ScriptIn::Resmon { from } => core.send_blob(from as i32, blob::KIND_RESMON, &blob::resmon(blob::RESMON_NO_SCRIPTS, &[])),
+                ScriptIn::Devtools { from } => core.send_blob(from as i32, blob::KIND_DEVTOOLS, &[0]),
                 ScriptIn::WeaponDamage { from, target, damage, weapon } => core.deliver_hurt(from, target, damage, weapon),
                 ScriptIn::Chat { from, name, line } if !dropped.contains(&from) => core.deliver_chat(from, &name, &line),
                 _ => {}
@@ -678,6 +703,10 @@ fn handle_in_batch(scripts: Option<&mut Scripts>, core: &mut Core, ins: Vec<Scri
             ScriptIn::Command { from, line } => {
                 rt.command(&line, from);
             }
+            ScriptIn::Devtools { from } => {
+                let may = rt.player_may(from, "vimp.nui_devtools");
+                core.send_blob(from as i32, blob::KIND_DEVTOOLS, &[may as u8]);
+            }
             ScriptIn::Resmon { from } => {
                 let body = if rt.player_may(from, "command.resmon") {
                     blob::resmon(blob::RESMON_OK, &rt.resmon())
@@ -711,6 +740,7 @@ fn handle_in_batch(scripts: Option<&mut Scripts>, core: &mut Core, ins: Vec<Scri
                 }
             }
             ScriptIn::Life { id, dead, killer, weapon } => rt.player_life(id, dead, killer, weapon),
+            ScriptIn::MoveSuspicious { id, speed, from, to } => rt.player_move_suspicious(id, speed, from, to),
         }
         handle_out_with_dropped(s, core, &dropped);
     }
@@ -1161,6 +1191,7 @@ fn main() {
                 banner: banner.clone(),
                 chat_commands: core.chat_commands(),
                 files: core.file_index(),
+                stream: core.stream_index(),
                 password: core.password(),
             });
         }
@@ -1561,4 +1592,25 @@ mod resource_key_tests {
         assert!(line.contains("WARNING") && line.contains(&path.display().to_string()), "{line}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[cfg(test)]
+    mod movement_config_tests {
+        use super::super::{movement_config, Config};
+
+        #[test]
+        fn movement_speed_threshold_has_a_default_and_rejects_invalid_values() {
+            let mut c = Config::default();
+            assert_eq!(c.move_max_speed, 150.0);
+
+            movement_config(&mut c, Some("175.5"));
+            assert_eq!(c.move_max_speed, 175.5);
+
+            movement_config(&mut c, Some("NaN"));
+            assert_eq!(c.move_max_speed, 175.5);
+
+            movement_config(&mut c, Some("0"));
+            assert_eq!(c.move_max_speed, 175.5);
+        }
+    }
+
 }

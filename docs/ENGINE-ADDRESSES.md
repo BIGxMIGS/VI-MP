@@ -26,6 +26,9 @@ and `client/pendingguard.h`, which carry their own notes today.)
 
 ## Scaleform: a movie of our own in the game's UI
 
+Not used by the client any more: the name tags drawn this way (`native_tags`, a test that stayed off) were removed
+with their code (`client/gfx.h`). The addresses stay here for whoever tries it again; git history has the code.
+
 Shows an AS3 SWF/GFX that VI:MP carries as one more movie of the game's interface: the game advances and draws it
 every frame inside its own picture (so it is in screenshots, recordings and under the game's post effects that
 apply to the HUD). We only call into its ActionScript when something changes.
@@ -191,6 +194,17 @@ bytes of each function below before any of them is used; a mismatch keeps both p
 | `UI_APP_MANAGER` | `0x0999ABD8` | global (`.data`): the UIAppManager pointer; apps at `+0x20` (16-byte entries, hash first), count `u16` at `+0x28`. Checked non-null | — |
 | `FOW_VOLUMES_CAP` | `0x0AB5D228` | global (`.data`): capacity of the loaded map-volume table, a power of two | — |
 | `FOW_VOLUMES` | `0x0AB5D230` | global (`.data`): the table, 16-byte entries, the volume id at `+0` (0: empty); each id goes to native `0xD914996C71387FF6(id, 0x36548962)` after `_SET_MINIMAP_FOW_SHOULD_UPDATE` (`0x0815AC2C9CD55EF4`) | — |
+
+## The game's pause menu and settings screen (`client/frontend.h`)
+
+`ActivateFrontendMenu` launches two more UI apps through the same
+`UI_APP_INIT`, `UI_APP_PARAMS_INIT` and `LAUNCH_UI_APP` as the map above, after the same build and first-bytes
+check (`mapreveal::badSite`), inside an SEH guard that turns it off on a fault:
+
+| App | Hash (joaat) | Opened for |
+|---|---|---|
+| `pause_menu` | `0x01C46AD2` | any menu but the two below |
+| `settings_menu` | `0x72417E17` | `FE_MENU_VERSION_LANDING_MENU`, `FE_MENU_VERSION_LANDING_KEYMAPPING_MENU` |
 
 ## The player's Interface settings (`client/gamehud.h`)
 

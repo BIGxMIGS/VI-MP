@@ -106,7 +106,7 @@ local function spawn(fn, src, ...)
 end
 
 Citizen = {}
-function Citizen.CreateThread(fn) spawn(fn, nil) end
+function Citizen.CreateThread(fn) threads[#threads + 1] = { co = coroutine.create(fn), src = nil, wake = 0 } end
 function Citizen.CreateThreadNow(fn) spawn(fn, nil) end
 function Citizen.Wait(ms)
 	if not current or coroutine.running() ~= current.co then
@@ -159,15 +159,58 @@ function Citizen.Await(p)
 	return p.value
 end
 
+-- Functions that are called only once: their reference is let go with that call.
+local once = setmetatable({}, { __mode = 'k' })
+
 local function settle(...)
 	local first = ...
 	if select('#', ...) ~= 1 or type(first) ~= 'table' or rawget(first, '__cfx_async_retval') == nil then return ... end
 	if not current or coroutine.running() ~= current.co or not coroutine.isyieldable() then return ... end
 	local p = promise.new()
-	first.__cfx_async_retval(function(r, e)
+	local function deliver(r, e)
 		if r then p:resolve(r) elseif e then p:reject(e) end
-	end)
+	end
+	once[deliver] = true
+	first.__cfx_async_retval(deliver)
 	return table.unpack(Citizen.Await(p))
+end
+__vimp_settle = settle -- for the second layer (prelude_runtimes.lua)
+
+-- An export or a function called from outside this runtime runs in a coroutine of ours: it may Wait, as in
+-- FiveM. If it does, it carries on as a thread here and the caller gets what FiveM gives it, a table whose
+-- `__cfx_async_retval(cb)` delivers the results later (`settle` waits for them, as do JavaScript and C#).
+local function run_remote(fn, args)
+	local result, callback, waited
+	local function deliver()
+		if result[1] then callback({ table.unpack(result, 2, result.n) }) else callback(nil, result[2]) end
+	end
+	local t = { src = source, wake = 0, co = coroutine.create(function()
+		local function trace(e) return debug.traceback(tostring(e), 2) end
+		result = table.pack(xpcall(fn, trace, table.unpack(args, 1, args.n)))
+		if waited then
+			-- The caller has gone on, so nothing else would report an error from here.
+			if not result[1] then host.error(result[2]) end
+			if callback then deliver() end
+		end
+	end) }
+	local prev = current
+	current = t
+	local ok, ms = coroutine.resume(t.co)
+	current = prev
+	if not ok then error(debug.traceback(t.co, tostring(ms)), 0) end
+	if result then
+		if not result[1] then error(result[2], 0) end
+		return msgpack.pack_args(table.unpack(result, 2, result.n))
+	end
+	waited = true
+	t.wake = host.now() + (tonumber(ms) or 0)
+	threads[#threads + 1] = t
+	local function retval(cb)
+		callback = cb
+		if result then deliver() end
+	end
+	once[retval] = true
+	return msgpack.pack_args({ __cfx_async_retval = retval })
 end
 
 -- ---- function references -------------------------------------------------------------------------
@@ -181,7 +224,8 @@ end
 function __vimp_callref(id, payload)
 	local fn = refs[tonumber(id)]
 	if not fn then error('no such function reference ' .. tostring(id)) end
-	return msgpack.pack_args(fn(msgpack.unpack_args(payload)))
+	if once[fn] then refs[tonumber(id)] = nil end
+	return run_remote(fn, table.pack(msgpack.unpack_args(payload)))
 end
 local ref_mt = {
 	__call = function(self, ...)
@@ -324,22 +368,10 @@ function __vimp_export(name, payload, invoker)
 	if not fn then error(('no such export %s in resource %s'):format(name, RES)) end
 	local prev = invoking
 	invoking = invoker
-	-- In a coroutine of ours: an export may Wait (FiveM allows it). If it does, it carries on as a
-	-- thread here and the caller gets no results.
-	local t = { co = coroutine.create(fn), src = source, wake = 0 }
-	local args = table.pack(msgpack.unpack_args(payload))
-	local prevCur = current
-	current = t
-	local r = table.pack(coroutine.resume(t.co, table.unpack(args, 1, args.n)))
-	current = prevCur
+	local ok, packed = pcall(run_remote, fn, table.pack(msgpack.unpack_args(payload)))
 	invoking = prev
-	if not r[1] then error(debug.traceback(t.co, tostring(r[2])), 0) end
-	if coroutine.status(t.co) ~= 'dead' then
-		t.wake = host.now() + (tonumber(r[2]) or 0)
-		threads[#threads + 1] = t
-		return msgpack.pack_args()
-	end
-	return msgpack.pack_args(table.unpack(r, 2, r.n))
+	if not ok then error(packed, 0) end
+	return packed
 end
 local proxies = {}
 exports = setmetatable({}, {
@@ -355,6 +387,13 @@ exports = setmetatable({}, {
 					if res == RES then
 						local fn = myExports[fname]
 						if not fn then error(('no such export %s in resource %s'):format(fname, res), 2) end
+						-- As in FiveM, a function passed to an export arrives as a callable table, on a self call too.
+						for i = 1, args.n do
+							local a = args[i]
+							if type(a) == 'function' then
+								args[i] = setmetatable({ __cfx_functionReference = __vimp_reffunc(a) }, { __call = function(_, ...) return a(...) end })
+							end
+						end
 						return settle(fn(table.unpack(args, 1, args.n)))
 					end
 					return settle(msgpack.unpack_args(host.call_export(res, fname, msgpack.pack_args(table.unpack(args, 1, args.n)))))
@@ -525,6 +564,15 @@ if IS_SERVER then
 		if not actor or actor < 0 or actor > 65535 then return false, 'invalid actor id' end
 		return chat_mute(id, m, actor)
 	end
+	function VimpAllowTeleport(id, ms)
+		local n = (type(id) == 'number' or type(id) == 'string') and tonumber(id)
+		id = n and math.tointeger(n)
+		if not id or id < 1 or id > 65535 then return false, 'invalid player id' end
+		local duration = (type(ms) == 'number' or type(ms) == 'string') and tonumber(ms)
+		duration = duration and math.tointeger(duration)
+		if not duration or duration < 1 or duration > 60000 then return false, 'ms must be from 1 to 60000' end
+		return host.allow_teleport(id, duration)
+	end
 end
 
 -- ---- players, voice, keys, NUI (client) ----------------------------------------------------------
@@ -573,7 +621,13 @@ if not IS_SERVER then
 	function SetControlNormal(_, control, value)
 		if control == 249 and (value or 0) > 0 and host.voice_ptt then host.voice_ptt() end
 	end
-	function DisableControlAction() end
+	function DisableControlAction(_, control, disable)
+		if (control == 199 or control == 200) and disable ~= false and host.block_pause then host.block_pause() end
+	end
+	function ActivateFrontendMenu(menu)
+		if not host.open_frontend then return end
+		host.open_frontend(menu == GetHashKey('FE_MENU_VERSION_LANDING_KEYMAPPING_MENU') or menu == GetHashKey('FE_MENU_VERSION_LANDING_MENU'))
+	end
 	function IsPlayerDead(p)
 		if isMe(p) then
 			local f = nat('IsPlayerDead')
@@ -640,8 +694,33 @@ if not IS_SERVER then
 	-- serverMuted, monitor), or nil while voice does not run (no resource uses it, or the player turned it off).
 	function GetVimpVoiceState() return host.voice_state and host.voice_state() or nil end
 
+	-- VI:MP extension: a picture of the game's frame, without the resource pages on it (a phone's camera). `options`:
+	-- `width` (most pixels wide, 1280 by default, never wider than the game) and `quality` (JPEG, 0..1, 0.92).
+	-- `cb(data, err)`: data is "data:image/jpeg;base64,...", or nil and err says why (the pages are not drawn in the
+	-- game's frame, HDR10, no frame in 5 s...). Returns the request's number.
+	local shots = {}
+	function TakeVimpScreenshot(options, cb)
+		if type(options) == 'function' then options, cb = nil, options end
+		options = type(options) == 'table' and options or {}
+		if not host.screenshot then
+			if cb then spawn(cb, nil, nil, 'this VI:MP cannot take pictures') end
+			return 0
+		end
+		local id = host.screenshot(tonumber(options.width) or 1280, tonumber(options.quality) or 0.92)
+		shots[id] = cb or false
+		return id
+	end
+	function __vimp_shot(id, data, err)
+		local cb = shots[id]
+		shots[id] = nil
+		if cb then spawn(cb, nil, data, err) end
+	end
+
 	-- GTA VI has no IS_PAUSE_MENU_ACTIVE: the client tells it from the game asking to pause (Escape's menu).
 	function IsPauseMenuActive() return host.pause_menu and host.pause_menu() or false end
+	-- VI:MP extension: the game sees its phone button (the arrow up) pressed for a moment, so the player takes out
+	-- the game's own phone as if they had pressed it. It toggles, as the button does. False when it cannot.
+	function PressVimpPhoneButton() return host.press_phone and host.press_phone() or false end
 	function MumbleSetVolumeOverrideByServerId(id, v) voice.overrides[id] = v; changed() end
 	MumbleSetVolumeOverride = function(p, v) MumbleSetVolumeOverrideByServerId(GetPlayerServerId(p), v) end
 	-- Any effect a script puts on a speaker plays as a radio (band-limited) voice.
@@ -795,6 +874,36 @@ if not IS_SERVER then
 			Wait(0)
 		end
 	end
+	-- A prop, frozen where it is asked unless `dynamic` (FiveM's 7th argument of CreateObject is doorFlag and is
+	-- ignored). The model is the game's 64-bit key, or the model's name ('prop_bench_01a'), turned into its key here.
+	-- Waits as CreateVehicle does; 0 if the game would not make it. Props are local to this game: isNetwork is ignored.
+	function GetModelKey(name) return host.model_key(tostring(name)) end
+	local function propKey(model)
+		if type(model) == 'string' and not model:match('^%-?%d+$') and not model:match('^0[xX]%x+$') then
+			return host.model_key(model)
+		end
+		if type(model) == 'string' and model:match('^%d+$') then
+			-- A key as map tools write it: unsigned decimal, past what a Lua integer literal holds. Wraps to the same 64 bits.
+			local n = 0
+			for d in model:gmatch('%d') do n = n * 10 + math.tointeger(d) end
+			return n
+		end
+		return math.tointeger(tonumber(model)) or 0
+	end
+	function CreateObjectNoOffset(model, x, y, z, isNetwork, netMissionEntity, dynamic)
+		if type(x) == 'table' or type(x) == 'vector3' then
+			x, y, z, isNetwork, netMissionEntity, dynamic = x.x, x.y, x.z, y, z, isNetwork
+		end
+		if not host.spawn_object then return 0 end
+		local ticket = host.spawn_object(propKey(model), x + 0.0, y + 0.0, z + 0.0, dynamic and true or false)
+		if not ticket then return 0 end
+		while true do
+			local r = host.object_result(ticket)
+			if r ~= nil then return r or 0 end
+			Wait(0)
+		end
+	end
+	CreateObject = CreateObjectNoOffset
 	-- GTA VI keeps weapons as inventory items: `weapon` is the item's hash (joaat of its WEAPONSPEC_* name, or
 	-- that name), not a GTA V weapon hash. Only the player's own ped can be given one; the others see it once
 	-- it is in the hand, as any weapon. Returns true, or false and why ("unknown weapon", "refused", "not allowed").
@@ -873,6 +982,13 @@ if not IS_SERVER then
 	-- VI:MP: the game reads no keyboard while true (a page that takes only the mouse, so the game window stays in
 	-- front: an inventory, a phone, a chat whose keys come through RegisterRawKeymap). Keys bound by scripts still work.
 	function SetGameKeyboardBlocked(on) host.block_keys(on and true or false) end
+	-- VI:MP: the pad's buttons (XINPUT_GAMEPAD_* bits, A = 0x1000), or nil (no pad, game not in front).
+	-- Works while a page holds the keyboard, when the game's own pad controls are blocked.
+	function GetGamepadButtons() return host.pad_buttons() end
+	-- VI:MP: the game reads no mouse while true (the camera does not turn, clicks do not reach it), for a page that
+	-- keeps the game's input (SetNuiFocusKeepInput) or a resource that drags or aims with the mouse itself. A page
+	-- that holds the cursor without SetNuiFocusKeepInput gets this without asking.
+	function SetGameMouseBlocked(on) host.block_mouse(on and true or false) end
 	local rawKeys = {}
 	function RegisterRawKeymap(name, onDown, onUp, vk)
 		rawKeys[name] = { down = onDown, up = onUp }
@@ -1045,6 +1161,30 @@ if IS_SERVER then
 		end
 		local ok, why = host.db_transaction(list)
 		return ok, why
+	end
+
+	local httpDispatch = {}
+	function __vimp_http(token, status, body, headers, errorData)
+		local cb = httpDispatch[token]
+		if not cb then return end
+		httpDispatch[token] = nil
+		spawn(cb, nil, status, body, headers, errorData)
+	end
+	function PerformHttpRequest(url, cb, method, data, headers, options)
+		local followLocation = true
+		if type(options) == 'table' and options.followLocation ~= nil then followLocation = options.followLocation and true or false end
+		local id = host.http_request(tostring(url), tostring(method or 'GET'), tostring(data or ''), type(headers) == 'table' and headers or nil, followLocation)
+		if id ~= -1 then
+			httpDispatch[id] = cb
+		elseif cb then
+			cb(0, nil, {}, 'Failure handling HTTP request')
+		end
+	end
+	function PerformHttpRequestAwait(url, method, data, headers, options)
+		local p = promise.new()
+		PerformHttpRequest(url, function(...) p:resolve(table.pack(...)) end, method, data, headers, options)
+		local r = Citizen.Await(p)
+		return table.unpack(r, 1, r.n)
 	end
 end
 function GetResourceState(res) return host.resource_state(res) end

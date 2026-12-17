@@ -16,6 +16,7 @@ pub mod db;
 pub mod deferral;
 pub mod entities;
 pub mod features;
+pub mod fetch;
 pub mod drops;
 pub mod http;
 pub mod ident;
@@ -29,6 +30,7 @@ pub mod ratelimit;
 pub mod spatial;
 pub mod resources;
 pub mod script;
+pub mod stream;
 pub mod sync;
 pub mod traffic;
 pub mod world;
@@ -162,8 +164,9 @@ pub struct Config {
     pub server_log_dir: String,
     /// vimp_server_log_total_mb: no more is written once the folder holds this much (default 500).
     pub server_log_total_mb: u64,
-    /// vimp_relay instant (default): a pose goes on to the players who see its entity as it comes, and a reliable item
-    /// (an event, a node) as soon as it is queued, not at the next tick (up to 50 ms later at 20 Hz). tick: as before.
+    /// Always true on a real server (the vimp_relay convar is gone): a pose goes on to the players who see its entity
+    /// as it comes, and a reliable item (an event, a node) as soon as it is queued, not at the next tick (up to 50 ms
+    /// later at 20 Hz). false, the old tick relay, is kept only for the tests and netbench to compare against.
     pub relay_instant: bool,
     /// vimp_relay_batch_ms: with relay_instant, a player is sent poses at most once in this many ms: a pose goes at
     /// once if the last went that long ago, else with the others at the end of the wait, one datagram (up to
@@ -187,6 +190,10 @@ pub struct Config {
     /// vimp_world (on by default): the server's clock and weather go to every game that takes them
     /// (KIND_HELLO_WORLD), so all show the same time and sky. Off: each game keeps its own, as before.
     pub world: bool,
+    /// vimp_stream_max_file_mb / vimp_stream_max_total_mb.
+    pub stream_limits: stream::Limits,
+    /// vimp_move_max_speed: report player movement over this speed in metres per second (default 150).
+    pub move_max_speed: f32,
     /// server.cfg's world convars (`world::CONVARS`: vimp_time, vimp_weather, ...), in order, applied at the start.
     pub world_settings: Vec<(String, String)>,
     /// vimp_recv_batch: datagrams read in one pass of the server's loop, those already waiting after the first
@@ -243,6 +250,12 @@ pub struct Config {
 
 /// A death is put down to the last player who hurt the victim this long before it, at most.
 pub const KILL_CREDIT_MS: u64 = 10_000;
+/// Player movement is compared over windows of at least this much server time.
+pub const MOVE_SAMPLE_INTERVAL_MS: u64 = 1_000;
+/// A revive is allowed this long to settle before movement is reported.
+pub const MOVE_REVIVE_GRACE_MS: u64 = 5_000;
+/// The longest explicit teleport allowance a resource may request.
+pub const MAX_MOVE_GRACE_MS: u64 = 60_000;
 
 impl Default for Config {
     fn default() -> Self {
@@ -275,6 +288,8 @@ impl Default for Config {
             npc_damage: true,
             vehicle_keep_ms: DEFAULT_VEHICLE_KEEP_MS,
             world: true,
+            stream_limits: stream::Limits::default(),
+            move_max_speed: 150.0,
             world_settings: Vec::new(),
             flood: ratelimit::FloodConfig::default(),
             bulk_kbps: 8192,
@@ -346,6 +361,10 @@ struct Player {
     /// The name a script gave it to be shown by (SetPlayerDisplayName); None: `name`, what HELLO said.
     shown: Option<String>,
     last_seen: u64,
+    /// Last player pose used by the movement check, measured with the server clock.
+    move_sample: Option<([f32; 3], u64)>,
+    /// Player poses are not reported as suspicious before this server time.
+    move_grace_until: u64,
     tx: RelSend,
     rx: RelRecv,
     /// The entities this player has been told about and still sees.
@@ -374,6 +393,10 @@ struct Player {
     roster: bool,
     /// It supports global map blips (HELLO_GLOBAL_BLIPS): it is sent periodic GLOBAL_BLIPS snapshots when enabled.
     global_blips: bool,
+    /// It takes changed streamed files while it plays (HELLO_STREAM_LIVE): it is sent STREAM_CHANGED.
+    stream_live: bool,
+    /// Its HELLO_STREAM was checked once: later ones (after a live change) are only logged, never put it out.
+    stream_checked: bool,
     /// When its last chat lines arrived (for the rate limit).
     said: VecDeque<u64>,
     /// Voice: the channel this player is in (0: none), the ones they listen to, and the rate limit
@@ -443,6 +466,33 @@ struct Player {
     crime: bool,
 }
 
+impl Player {
+    fn sample_move(&mut self, now: u64, pos: [f32; 3], max_speed: f64) -> Option<(f64, [f32; 3], [f32; 3])> {
+        if !pos.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        if self.move_grace_until > now {
+            self.move_sample = Some((pos, now));
+            return None;
+        }
+        let Some((from, sampled_at)) = self.move_sample else {
+            self.move_sample = Some((pos, now));
+            return None;
+        };
+        let elapsed_ms = now.saturating_sub(sampled_at);
+        if elapsed_ms < MOVE_SAMPLE_INTERVAL_MS {
+            return None;
+        }
+        self.move_sample = Some((pos, now));
+        let distance = (0..3)
+            .map(|axis| (f64::from(pos[axis]) - f64::from(from[axis])).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        let speed = distance * 1000.0 / elapsed_ms as f64;
+        (speed.is_finite() && speed > max_speed).then_some((speed, from, pos))
+    }
+}
+
 /// What happened, for the script runtime to take (`Core::take_script_in`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScriptIn {
@@ -470,6 +520,7 @@ pub enum ScriptIn {
     Command { from: u16, line: String },
     /// A player's F8 console asked what the resources use (KIND_RESMON_ASK): answered with KIND_RESMON.
     Resmon { from: u16 },
+    Devtools { from: u16 },
     /// A hit that passed the caps and the PvP rule, for the scripts' weaponDamageEvent (FiveM: cancelable).
     /// Delivered with `Core::deliver_hurt` unless a handler cancelled it.
     WeaponDamage { from: u16, target: u16, damage: u16, weapon: u64 },
@@ -488,6 +539,8 @@ pub enum ScriptIn {
     /// A player's HEALTH node said they died (`killer`: who the kill is credited to, if anyone) or that they
     /// are alive again, for the scripts' playerDied and playerRevived.
     Life { id: u16, dead: bool, killer: Option<u16>, weapon: u64 },
+    /// An accepted player pose exceeded the configured movement speed, for playerMoveSuspicious.
+    MoveSuspicious { id: u16, speed: f64, from: [f32; 3], to: [f32; 3] },
     /// An entity was removed: its state bag goes (its network id will be reused).
     EntityRemoved { net: u16 },
     /// `for_player` came to see entity `net`: it is sent the entity's replicated state.
@@ -503,6 +556,8 @@ pub struct ClientResource {
     pub name: String,
     pub files: Vec<ClientFile>,
     pub scripts: Vec<String>,
+    /// The resource's folder, for its `stream/` (stream.rs). Empty: none.
+    pub dir: std::path::PathBuf,
     /// What each file is in the cache, in the order of `files`: the SHA-256 the clients get (KIND_FILE_REF) and the
     /// bytes HTTP gives for it, sealed under the server's key (`seal`) when it has one. Left empty, the Core works
     /// them out when it takes the resource (`prepare`).
@@ -713,6 +768,9 @@ pub struct Core {
     /// The client side of the started resources, in start order: their files, then they start.
     client_resources: Vec<ClientResource>,
     files: Arc<FileIndex>,
+    /// The streamed files of the started resources (stream.rs), for HTTP and HELLO_STREAM.
+    stream: Arc<stream::StreamIndex>,
+    stream_hashes: stream::HashCache,
     /// The key the client files are sealed with for the cache and HTTP (`set_file_key`); None: they go plain.
     file_key: Option<[u8; 32]>,
     script_in: Vec<ScriptIn>,
@@ -849,6 +907,8 @@ impl Core {
             log: Vec::new(),
             client_resources: Vec::new(),
             files: Arc::new(FileIndex::default()),
+            stream: Arc::new(stream::StreamIndex::default()),
+            stream_hashes: stream::HashCache::default(),
             file_key: None,
             script_in: Vec::new(),
             now: 0,
@@ -1277,6 +1337,7 @@ impl Core {
         res.iter_mut().for_each(|c| c.prepare(self.file_key.as_ref()));
         self.client_resources = res;
         self.files = Arc::new(FileIndex::of(&self.client_resources));
+        self.reindex_stream();
         let ids: Vec<u16> = self.players.iter().filter(|(_, p)| p.scripts).map(|(&id, _)| id).collect();
         for id in ids {
             self.send_resources(id);
@@ -1304,6 +1365,7 @@ impl Core {
             None => self.client_resources.push(cr),
         }
         self.files = Arc::new(FileIndex::of(&self.client_resources));
+        self.reindex_stream();
     }
 
     /// A resource stopped: players that run scripts get its STOP, and players who join later do
@@ -1312,6 +1374,7 @@ impl Core {
         let Some(i) = self.client_resources.iter().position(|c| c.name == name) else { return false };
         self.client_resources.remove(i);
         self.files = Arc::new(FileIndex::of(&self.client_resources));
+        self.reindex_stream();
         self.send_blob(-1, blob::KIND_STOP, &blob::stop(name));
         true
     }
@@ -1330,6 +1393,53 @@ impl Core {
     /// sv_password, for HTTP (`http::Info::password`): the client files need it too.
     pub fn password(&self) -> Option<String> {
         self.cfg.password.clone().filter(|p| !p.is_empty())
+    }
+
+    /// The streamed files again (the `stream/` folders of the started resources), after the started resources changed. Players already in keep what
+    /// they loaded: a changed list reaches them when they join again.
+    fn reindex_stream(&mut self) {
+        let res: Vec<(String, std::path::PathBuf)> = self
+            .client_resources
+            .iter()
+            .filter(|c| !c.dir.as_os_str().is_empty())
+            .map(|c| (c.name.clone(), c.dir.clone()))
+            .collect();
+        let mut log = Vec::new();
+        let next = stream::StreamIndex::build(&res, self.cfg.stream_limits, &mut self.stream_hashes, &mut log);
+        for l in log {
+            self.log.push(l);
+        }
+        if next.revision != self.stream.revision {
+            if next.revision.is_some() {
+                self.log.push(format!(
+                    "stream: {} files ({:.1} MB) from the started resources; players join with them from the launcher",
+                    next.files.len(),
+                    next.bytes() as f64 / 1048576.0
+                ));
+            }
+            // Players already in: those that take changes live (HELLO_STREAM_LIVE) are told the new revision and
+            // download it while they play; the others get it when they join again.
+            let live: Vec<u16> = self.players.iter().filter(|(_, p)| p.stream_live).map(|(id, _)| *id).collect();
+            let others = self.players.len() - live.len();
+            let body: Vec<u8> = next.revision.map(|r| r.to_vec()).unwrap_or_default();
+            self.stream = Arc::new(next);
+            for id in &live {
+                self.blob_to(*id, blob::KIND_STREAM_CHANGED, &body);
+            }
+            if !live.is_empty() {
+                self.log.push(format!("stream: the streamed files changed; {} player(s) take them now", live.len()));
+            }
+            if others > 0 {
+                self.log.push(format!("stream: the streamed files changed; {others} player(s) get them when they join again"));
+            }
+            return;
+        }
+        self.stream = Arc::new(next);
+    }
+
+    /// The streamed files, for HTTP (`http::Info::stream`).
+    pub fn stream_index(&self) -> Arc<stream::StreamIndex> {
+        self.stream.clone()
     }
 
     /// The client files by their hash, for HTTP (`http::Info::files`).
@@ -1451,6 +1561,17 @@ impl Core {
     /// A player's last known position (GetEntityCoords(GetPlayerPed(id)) on the server).
     pub fn player_pos(&self, id: u16) -> Option<[f32; 3]> {
         self.entities.get(&id).and_then(|e| e.pose).map(|(_, p)| p.pos)
+    }
+
+    /// Allow a connected player's next movement to settle without reporting it as suspicious.
+    pub fn allow_player_teleport(&mut self, id: u16, ms: u64) -> bool {
+        if !(1..=MAX_MOVE_GRACE_MS).contains(&ms) {
+            return false;
+        }
+        let Some(player) = self.players.get_mut(&id) else { return false };
+        player.move_sample = None;
+        player.move_grace_until = self.now.saturating_add(ms);
+        true
     }
 
     /// A player's measured round-trip time in whole milliseconds (GetPlayerPing on the server):
@@ -1718,6 +1839,18 @@ impl Core {
                 if first {
                     let name = self.players[&id].name.clone();
                     self.log.push(format!("{name} (id {id}) first pose {:.1} {:.1} {:.1}", pose.pos[0], pose.pos[1], pose.pos[2]));
+                }
+                if net == id && kind == ENTITY_PLAYER {
+                    let max_speed = f64::from(self.cfg.move_max_speed);
+                    let suspicious = self.players.get_mut(&id).and_then(|player| player.sample_move(now, pose.pos, max_speed));
+                    if let Some((speed, from, to)) = suspicious {
+                        let name = self.players[&id].name.clone();
+                        self.log.push(format!(
+                            "suspicious movement: {name} (id {id}) {speed:.1} m/s from {:.1} {:.1} {:.1} to {:.1} {:.1} {:.1}",
+                            from[0], from[1], from[2], to[0], to[1], to[2]
+                        ));
+                        self.script_in.push(ScriptIn::MoveSuspicious { id, speed, from, to });
+                    }
                 }
                 if instant {
                     // On to everyone who sees it (a player who does not yet gets it, with the entity, at the tick):
@@ -2157,6 +2290,8 @@ impl Core {
                 name: name.clone(),
                 shown: None,
                 last_seen: now,
+                move_sample: None,
+                move_grace_until: 0,
                 tx,
                 rx: RelRecv::default(),
                 sees: HashSet::new(),
@@ -2174,6 +2309,8 @@ impl Core {
                 chat: false,
                 roster: false,
                 global_blips: false,
+                stream_live: false,
+                stream_checked: false,
                 said: VecDeque::new(),
                 voice_channel: 0,
                 voice_listens: HashSet::new(),
@@ -2273,6 +2410,11 @@ impl Core {
                 if e.nodes.get(&node).is_some_and(|(v, _)| !newer16(version, *v)) {
                     return;
                 }
+                let player_vehicle = node == NODE_VEHICLE && net == id && e.kind == ENTITY_PLAYER;
+                if player_vehicle && self.names_a_held_seat(id, &data) {
+                    return;
+                }
+                let Some(e) = self.entities.get_mut(&net) else { return };
                 // A player's weapon, when it changes (not its aim flag): one console line, for the sync audit's reader.
                 let weapon_change = if node == NODE_WEAPON && net == id && e.kind == ENTITY_PLAYER {
                     let was = e.nodes.get(&node).and_then(|(_, d)| sync::read_weapon_node(d)).map(|h| h.weapon);
@@ -2300,7 +2442,6 @@ impl Core {
                     let name = self.players.get(&id).map(|p| p.name.clone()).unwrap_or_default();
                     self.log.push(if w == 0 { format!("weapon: {name} (id {id}) holds nothing") } else { format!("weapon: {name} (id {id}) holds 0x{w:08X}") });
                 }
-                let player_vehicle = node == NODE_VEHICLE && net == id && e.kind == ENTITY_PLAYER;
                 let player_health = node == NODE_HEALTH && net == id && e.kind == ENTITY_PLAYER;
                 if player_vehicle {
                     self.on_vehicle_node(id, &data);
@@ -2424,10 +2565,36 @@ impl Core {
                     }
                     blob::KIND_CHAT => self.on_chat(id, &body),
                     blob::KIND_RESMON_ASK => self.script_in.push(ScriptIn::Resmon { from: id }),
+                    blob::KIND_DEVTOOLS_ASK => self.script_in.push(ScriptIn::Devtools { from: id }),
                     blob::KIND_HELLO_PLAYERS if !p.roster => {
                         p.roster = true;
                         let body = self.roster();
                         self.blob_to(id, blob::KIND_PLAYERS, &body);
+                    }
+                    blob::KIND_HELLO_STREAM_LIVE => p.stream_live = true,
+                    blob::KIND_HELLO_STREAM if p.stream_checked => {
+                        // After a live change (STREAM_CHANGED): the game says what it took. It stays either way: a
+                        // file it could not take now is its own to take when it joins again.
+                        let name = p.name.clone();
+                        let ok = stream::check_hello(&self.stream, &body).is_none();
+                        self.log.push(format!(
+                            "stream: {name} (id {id}) took the changed streamed files{}",
+                            if ok { "" } else { " (not this revision: it gets the rest when it joins again)" }
+                        ));
+                    }
+                    blob::KIND_HELLO_STREAM => {
+                        p.stream_checked = true;
+                        let name = p.name.clone();
+                        match stream::check_hello(&self.stream, &body) {
+                            Some(text) => {
+                                self.log.push(format!("stream: {name} (id {id}) has other streamed files: put out"));
+                                self.put_out(id, "streamed files out of date", &text, "streamed files out of date");
+                            }
+                            None if self.stream.revision.is_some() => {
+                                self.log.push(format!("stream: {name} (id {id}) has this server's streamed files"));
+                            }
+                            None => {}
+                        }
                     }
                     blob::KIND_HELLO_GLOBAL_BLIPS if !p.global_blips => {
                         p.global_blips = true;
@@ -2898,6 +3065,8 @@ impl Core {
         if !dead {
             if was {
                 p.last_hurt = None;  // alive again: an old hit kills no one
+                p.move_sample = None;
+                p.move_grace_until = now.saturating_add(MOVE_REVIVE_GRACE_MS);
                 self.script_in.push(ScriptIn::Life { id, dead: false, killer: None, weapon: 0 });
             }
             return;
@@ -3357,17 +3526,6 @@ impl Core {
                 vnet = 0;
             }
         }
-        // A seat another player holds (as a seat request would refuse it: taken) is not this player's, and neither
-        // is the vehicle: its game may have mistaken that vehicle for one of its own (a parked car of the same model
-        // close by), and taking it would hand the car over and wreck it for the one who drives it.
-        let held = self.entities.get(&vnet).and_then(|e| e.seats.get(&seat)).and_then(|&(h, since, said)| {
-            (h != id && self.players.contains_key(&h) && (said || now.saturating_sub(since) < SEAT_HOLD_MS)).then_some(h)
-        });
-        if let Some(h) = held {
-            let (who, holder) = (self.who(id), self.who(h));
-            self.log.push(format!("vehicle {vnet}: {who} says it sits in seat {seat}, held by {holder}: ignored"));
-            vnet = 0;
-        }
         // A seat of a vehicle that is not its own, not given by a request (which checks the distance), is believed only if the player is within
         // SEAT_REACH of the vehicle's last pose: a node cannot name a car across the map.
         if vnet != 0 && !self.entities.get(&vnet).is_some_and(|e| e.owner == id || e.seats.get(&seat).is_some_and(|h| h.0 == id)) {
@@ -3406,6 +3564,24 @@ impl Core {
         for net in left_driving {
             self.driver_left(net);
         }
+    }
+
+    fn names_a_held_seat(&mut self, id: u16, data: &[u8]) -> bool {
+        let Some((vnet, seat)) = read_vehicle(data) else { return false };
+        let now = self.now;
+        if self.entities.get(&vnet).is_some_and(|e| e.jacked.get(&seat).is_some_and(|j| j.0 == id && now < j.1)) {
+            return false;
+        }
+        // A seat another player holds (as a seat request would refuse it: taken) is not this player's, and neither
+        // is the vehicle: its game may have mistaken that vehicle for one of its own (a parked car of the same model
+        // close by), and taking it would hand the car over and wreck it for the one who drives it.
+        let held = self.entities.get(&vnet).and_then(|e| e.seats.get(&seat)).and_then(|&(h, since, said)| {
+            (h != id && self.players.contains_key(&h) && (said || now.saturating_sub(since) < SEAT_HOLD_MS)).then_some(h)
+        });
+        let Some(h) = held else { return false };
+        let (who, holder) = (self.who(id), self.who(h));
+        self.log.push(format!("vehicle {vnet}: {who} says it sits in seat {seat}, held by {holder}: ignored"));
+        true
     }
 
     /// Whether player `id`'s last pose is within SEAT_REACH of vehicle `net`'s last pose, and in its routing bucket

@@ -80,6 +80,7 @@ RelRecv g_rx;
 std::vector<uint8_t> g_blob;
 uint8_t g_blobKind = 0;
 int g_errors = 0;
+int g_shotAnswers = 0;  // TakeVimpScreenshot answers seen by the drawing test
 int g_blobs[32] = {};
 int g_rels = 0;
 int g_prompts = 0;  // prompts the scripts registered (native_prompts saw them)
@@ -175,11 +176,35 @@ void startTestResource(const std::string& name, const std::string& code) {
     scripts::onBlob(4, start);
 }
 
+int g_quits = 0;
+
+int quitTest() {
+    scripts::Env env;
+    env.log = [](const char* line) {
+        std::printf("%s\n", line);
+        if (std::strstr(line, "script error")) ++g_errors;
+    };
+    env.quit = []() { ++g_quits; };
+    scripts::init(env, ".");
+    startTestResource("quitter", "ExecuteCommand('quit')");
+    if (g_quits != 1) ++g_errors;
+    startTestResource("own_quit", R"lua(
+        RegisterCommand('quit', function() print('own quit ran') end, false)
+        ExecuteCommand('quit')
+    )lua");
+    if (g_quits != 1) ++g_errors;
+    scripts::reset();
+    std::printf(g_errors ? "quit test failed: %d (quit %d times)\n" : "quit test passed\n", g_errors, g_quits);
+    return g_errors ? 1 : 0;
+}
+
 int drawingTest() {
     scripts::Env env;
     env.log = [](const char* line) {
         std::printf("%s\n", line);
         if (std::strstr(line, "script error")) ++g_errors;
+        // TakeVimpScreenshot with no game frame drawn on: answered through its callback, with no picture.
+        if (std::strstr(line, "shot answer: nil not drawn")) ++g_shotAnswers;
     };
     env.measureResourceText = [](const std::string& text, float size) { return static_cast<float>(text.size()) * size; };
     env.enabled = false;
@@ -193,6 +218,7 @@ int drawingTest() {
     scripts::beginDrawFrame();
     startTestResource("first", R"lua(
         assert(MeasureVimpText("abc", 10, "plain") == 30)
+        assert(PressVimpPhoneButton() == false)  -- no game: nothing to press
         assert(not pcall(MeasureVimpText, "x", 10, "plain\0bad"))
         assert(not pcall(MeasureVimpText, string.rep("a", 257), 10, "plain"))
         assert(not pcall(DrawVimpText, "a\0b", 0, 0, 10, "plain", 0, 1, 0))
@@ -227,7 +253,51 @@ int drawingTest() {
     if (cmds.size() != 256) ++g_errors;
     scripts::reset();
     if (!cmds.empty()) ++g_errors;
+
+    // Screenshots: no game here, so each one is answered with an error, once, to the resource that asked.
+    startTestResource("camera", R"lua(
+        local function answer(data, err)
+            print("shot answer: " .. tostring(data) .. " " .. ((err or ""):find("not drawn") and "not drawn" or tostring(err)))
+        end
+        assert(TakeVimpScreenshot({ width = 640, quality = 0.8 }, answer) > 0)
+        assert(TakeVimpScreenshot(answer) > 0)
+        TakeVimpScreenshot()  -- no callback: answered and forgotten
+    )lua");
+    scripts::tick();
+    scripts::tick();
+    if (g_shotAnswers != 2) {
+        std::printf("screenshots: %d answers, 2 expected\n", g_shotAnswers);
+        ++g_errors;
+    }
+    scripts::reset();
     std::printf(g_errors ? "drawing test failed: %d\n" : "drawing test passed\n", g_errors);
+    return g_errors ? 1 : 0;
+}
+
+int g_blocked = 0, g_settings = 0, g_pauses = 0;
+
+int pauseTest() {
+    scripts::Env env;
+    env.log = [](const char* line) {
+        std::printf("%s\n", line);
+        if (std::strstr(line, "script error")) ++g_errors;
+    };
+    env.blockPause = []() { ++g_blocked; };
+    env.openFrontend = [](bool settings) { ++(settings ? g_settings : g_pauses); };
+    scripts::init(env, ".");
+    startTestResource("pause", R"lua(
+        DisableControlAction(0, 200, true)
+        DisableControlAction(0, 199, true)
+        DisableControlAction(0, 200, false)
+        DisableControlAction(0, 21, true)
+        ActivateFrontendMenu(GetHashKey('FE_MENU_VERSION_LANDING_KEYMAPPING_MENU'), false, -1)
+        ActivateFrontendMenu(GetHashKey('FE_MENU_VERSION_LANDING_MENU'), false, -1)
+        ActivateFrontendMenu(GetHashKey('FE_MENU_VERSION_MP_PAUSE'), false, -1)
+    )lua");
+    if (g_blocked != 2 || g_settings != 2 || g_pauses != 1) ++g_errors;
+    scripts::reset();
+    std::printf(g_errors ? "pause test failed: %d (blocked %d, settings %d, pause %d)\n" : "pause test passed\n", g_errors,
+                g_blocked, g_settings, g_pauses);
     return g_errors ? 1 : 0;
 }
 
@@ -235,7 +305,9 @@ int drawingTest() {
 
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc > 1 && std::strcmp(argv[1], "--quit-test") == 0) return quitTest();
     if (argc > 1 && std::strcmp(argv[1], "--draw-test") == 0) return drawingTest();
+    if (argc > 1 && std::strcmp(argv[1], "--pause-test") == 0) return pauseTest();
     std::string addr = argc > 1 ? argv[1] : "127.0.0.1:7799";
     int seconds = argc > 2 ? atoi(argv[2]) : 12;
     WSADATA wsa;

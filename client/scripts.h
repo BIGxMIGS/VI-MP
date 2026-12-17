@@ -31,10 +31,18 @@ struct Env {
         Entity ped;
     };
     std::vector<Remote> (*remotes)() = nullptr;
+    bool (*keysTaken)() = nullptr;
     // CreateVehicle: asks the game for a vehicle (made over a few frames, off the script's pass); a ticket, 0
     // refused. Its result: 0 still being made, 1 made (in `out`), -1 the game would not make it.
     int (*askVehicle)(uint64_t model, float x, float y, float z, float heading) = nullptr;
     int (*vehicleResult)(int ticket, Entity* out) = nullptr;
+    // CreateObject: the same for a prop (made frozen where it is asked; `dynamic` false keeps it frozen).
+    int (*askObject)(uint64_t model, float x, float y, float z, bool dynamic) = nullptr;
+    int (*objectResult)(int ticket, Entity* out) = nullptr;
+    // A resource's map file (its `map` entries in fxmanifest.lua, client/mapper.h): its props are placed by distance
+    // until the resource stops. False, with `why`, when the file holds nothing to place.
+    bool (*mapLoad)(const std::string& res, const std::string& path, const std::string& text, std::string* why) = nullptr;
+    void (*mapUnload)(const std::string& res) = nullptr;
     // GetEntityModelNameHash: the joaat of the name of an entity's model (the game keeps it beside the 64-bit key,
     // model info +0x68), e.g. joaat("dinghy"); 0 if the entity does not resolve. Read-only, every read guarded.
     uint32_t (*modelNameHash)(Entity e) = nullptr;
@@ -66,6 +74,7 @@ struct Env {
     // GetPlayerOutfit: what the player's own ped wears as last read (outfitsync.h, once a second): the item's hash,
     // its variant and its category, each.
     std::vector<std::array<uint32_t, 3>> (*myOutfit)() = nullptr;
+    void (*quit)() = nullptr;
     // The vimp.exe that shows resource pages (nui.h); empty: none.
     std::string nuiHost;
     // In-game pages: drawn in the game's window (nui_surface.h). On; false only in tests.
@@ -74,11 +83,16 @@ struct Env {
     int nuiCursor = 0;
     // Frame (true) or overlay: how in-game pages are drawn first (nui.h); the frame falls back to the overlay itself.
     bool nuiFrame = true;
+    bool (*devtoolsOff)() = nullptr;
     // A convar the client itself sets (vimp_client_*, what it does on its own, e.g. player blips); "": not one.
     // GetConvar reads it before the server's.
     std::string (*clientConvar)(const std::string& name) = nullptr;
     // IsPauseMenuActive: the game's pause menu is up (pausekeep.h sees the game ask to pause); null: never.
     bool (*pauseMenu)() = nullptr;
+    // PressVimpPhoneButton: the game sees its phone button pressed for a moment (phone.h); false when it cannot.
+    bool (*pressPhone)() = nullptr;
+    void (*blockPause)() = nullptr;
+    void (*openFrontend)(bool settings) = nullptr;
     float (*measureResourceText)(const std::string& text, float size) = nullptr;
     // scripts=0 in vimp.ini: onBlob takes nothing.
     bool enabled = true;
@@ -104,6 +118,8 @@ bool csharp();
 void onBlob(uint8_t kind, const std::vector<uint8_t>& body);
 // Every frame: threads due, key mappings.
 void tick();
+// SetGameMouseBlocked(true): the first resource that has it set (empty: none), for mouseblock.h.
+std::string gameMouseBlockedBy();
 void beginDrawFrame();
 const std::vector<resource_draw::Command>& drawCommands();
 // The server dropped us or we joined again: stop every resource (the server sends them again).
