@@ -365,12 +365,8 @@ line (`docs/ENGINE-ADDRESSES.md`). Clients older than this ignore the convars.
 ### A server with a pause menu of its own
 
 On FiveM a resource draws its own pause menu by calling `DisableControlAction(0, 200, true)` every frame, so Escape
-does not open the game's, and opens the game's screens from its buttons with `ActivateFrontendMenu`. On VI:MP that
-works once the server says so:
-
-```
-setr vimp_custom_pause on
-```
+does not open the game's, and opens the game's screens from its buttons with `ActivateFrontendMenu`. On VI:MP it
+works the same way, with nothing to turn on:
 
 - `DisableControlAction(0, 200, true)` (or `199`) keeps Escape, and the pad's pause, from the game for that frame.
   While the game's own pause menu is up, Escape still reaches it, so it can be closed.
@@ -380,7 +376,8 @@ setr vimp_custom_pause on
   (`docs/ENGINE-ADDRESSES.md`), on game build 1.0.2.1 only; elsewhere nothing opens and `vimp.log` says why in one
   `pause:` line.
 
-Not set, or `off`: both do nothing, as before. Clients older than this ignore the convar.
+A resource that never calls them changes nothing: Escape opens the game's pause menu, as before. Clients older than
+this ignore both calls.
 
 ## Server events from the players' games
 

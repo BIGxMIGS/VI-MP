@@ -194,7 +194,7 @@ bytes of each function below before any of them is used; a mismatch keeps both p
 
 ## The game's pause menu and settings screen (`client/frontend.h`)
 
-Off by default (`setr vimp_custom_pause on`). `ActivateFrontendMenu` launches two more UI apps through the same
+`ActivateFrontendMenu` launches two more UI apps through the same
 `UI_APP_INIT`, `UI_APP_PARAMS_INIT` and `LAUNCH_UI_APP` as the map above, after the same build and first-bytes
 check (`mapreveal::badSite`), inside an SEH guard that turns it off on a fault:
 

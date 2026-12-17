@@ -1729,18 +1729,11 @@ int convarInt(const char* name, int lo, int hi) {
 // the values above; nothing off once we leave (the convars go with the server).
 serverui::Off g_srvUi;
 uint8_t g_gamePacksOff = 0;
-bool g_customPause = false;
 void applyServerUi() {
     uint8_t packs = 0;
     for (int p = 0; p < gamehud::kPackCount; ++p)
         if (serverui::says(scripts::serverConvar(gamehud::kPackConvar[p])) == 0) packs |= static_cast<uint8_t>(1u << p);
     g_gamePacksOff = packs;
-    const bool customPause = serverui::says(scripts::serverConvar("vimp_custom_pause")) == 1;
-    if (customPause != g_customPause) {
-        g_customPause = customPause;
-        logf(customPause ? "pause: this server has a pause menu of its own (vimp_custom_pause on): DisableControlAction(0, 200) keeps Escape from the game, ActivateFrontendMenu opens the game's screens"
-                         : "pause: the game's own pause menu again (vimp_custom_pause off)");
-    }
     serverui::Off o = serverui::read([](const char* name) { return scripts::serverConvar(name); });
     if (o == g_srvUi) return;
     if (o.any()) logf("ui: off on this server: %s (resources it does not run, or its vimp_builtin_ui / vimp_ui_* convars)", o.list().c_str());
@@ -8904,12 +8897,11 @@ void scriptMain() {
         env.nuiHost = iniString("nui_host", "");
         env.pauseMenu = []() { return pausekeep::menuUp(); };
         env.blockPause = []() {
-            if (!g_customPause || pausekeep::menuUp()) return;
+            if (pausekeep::menuUp()) return;
             keyfilter::g_escHideUntil.store(GetTickCount64() + 150, std::memory_order_relaxed);
         };
         env.openFrontend = [](bool settings) {
-            if (g_customPause) frontend::open(settings);
-            else logf("pause: ActivateFrontendMenu ignored: it works with setr vimp_custom_pause on");
+            frontend::open(settings);
         };
         env.measureResourceText = [](const std::string& text, float size) {
             return kit::plainMeasure(text, kit::u(size)) / kit::U;
