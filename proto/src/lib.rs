@@ -22,6 +22,7 @@ pub mod rec;
 pub mod seal;
 pub mod sha256;
 pub mod sim;
+pub mod streamfile;
 mod timeline;
 pub use timeline::Timeline;
 

@@ -43,6 +43,7 @@ extern "C" {
 #include "prelude_compat_lua.h"  // kPreludeCompatLua: server/src/prelude_compat.lua
 #include "prelude_runtimes_lua.h"
 #include "latent.h"
+#include "mapper.h"
 
 namespace scripts {
 namespace {
@@ -53,6 +54,7 @@ enum : uint8_t { KIND_HELLO_SCRIPTS = 1, KIND_EVENT = 2, KIND_FILE = 3, KIND_STA
 constexpr int kFromServer = 65535;
 // The file that holds a resource's ui_page path (server/src/manager.rs, UI_PAGE_FILE).
 const char* const kUiPageFile = "__vimp_ui_page";  // `source` of an event from the server, as in FiveM
+const char* const kMapsFile = "__vimp_maps";  // the paths of its `map` files, one a line (server/src/manager.rs)
 
 struct NativeDef {
     const char* name;
@@ -1724,6 +1726,29 @@ int h_spawn_result(lua_State* L) {
     else lua_pushinteger(L, handleOf(e));
     return 1;
 }
+// CreateObject: as CreateVehicle, for a prop.
+int h_spawn_object(lua_State* L) {
+    if (!g_env.askObject) { lua_pushnil(L); return 1; }
+    int t = g_env.askObject(static_cast<uint64_t>(luaL_checkinteger(L, 1)), static_cast<float>(luaL_checknumber(L, 2)),
+                            static_cast<float>(luaL_checknumber(L, 3)), static_cast<float>(luaL_checknumber(L, 4)),
+                            lua_toboolean(L, 5) != 0);
+    if (t <= 0) lua_pushnil(L);
+    else lua_pushinteger(L, t);
+    return 1;
+}
+int h_object_result(lua_State* L) {
+    Entity e{};
+    int r = g_env.objectResult ? g_env.objectResult(static_cast<int>(luaL_checkinteger(L, 1)), &e) : -1;
+    if (r == 0) lua_pushnil(L);
+    else if (r < 0 || !e.valid()) lua_pushboolean(L, 0);
+    else lua_pushinteger(L, handleOf(e));
+    return 1;
+}
+// The game's 64-bit key of a model name (mapper::name64), as the integer Lua keeps it.
+int h_model_key(lua_State* L) {
+    lua_pushinteger(L, static_cast<lua_Integer>(mapper::name64(luaL_checkstring(L, 1))));
+    return 1;
+}
 // GiveWeaponToPed(ped, item, ammo): true once the game took the request; false and why otherwise.
 int h_give_weapon(lua_State* L) {
     Entity e = entityOf(luaL_checkinteger(L, 1));
@@ -2002,6 +2027,27 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
             if (script_guard::validResourceFile(page)) nui::page(name, page, files);
             else logLine("scripts: " + name + ": ui_page refused");
         }
+        // Its map files: placed by distance from now on (vimp.cpp), until it stops.
+        auto mp = files.find(kMapsFile);
+        if (mp != files.end() && g_env.mapLoad) {
+            const std::string& list = mp->second;
+            size_t at = 0;
+            int n = 0;
+            while (at < list.size() && n < 64) {
+                size_t nl = list.find('\n', at);
+                std::string path = list.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+                at = nl == std::string::npos ? list.size() : nl + 1;
+                while (!path.empty() && (path.back() == '\r' || path.back() == ' ')) path.pop_back();
+                if (path.empty()) continue;
+                ++n;
+                auto f = files.find(path);
+                std::string why;
+                if (!script_guard::validResourceFile(path) || f == files.end())
+                    logLine("scripts: " + name + ": map " + path + " is not among its files");
+                else if (!g_env.mapLoad(name, path, f->second, &why))
+                    logLine("scripts: " + name + ": map " + path + " left out: " + why);
+            }
+        }
     }
     auto vm = std::make_unique<Vm>();
     vm->name = name;
@@ -2038,7 +2084,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"nui_cursor_pos", h_nui_cursor_pos}, {"nui_set_cursor", h_nui_set_cursor}, {"nui_reply", h_nui_reply},
         {"set_outfit_piece", h_set_outfit_piece},
         {"replace_outfit_item", h_replace_outfit_item},
-        {"nui_has_page", h_nui_has_page}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"set_player_outfit", h_set_player_outfit}, {"get_player_outfit", h_get_player_outfit}, {"spawn_result", h_spawn_result},
+        {"nui_has_page", h_nui_has_page}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"set_player_outfit", h_set_player_outfit}, {"get_player_outfit", h_get_player_outfit}, {"spawn_result", h_spawn_result}, {"spawn_object", h_spawn_object}, {"object_result", h_object_result}, {"model_key", h_model_key},
         {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model}, {"entity_model_name_hash", h_entity_model_name_hash},
         {"loaded_vehicle_models", h_loaded_vehicle_models},
         {"set_player_model", h_set_player_model}, {"player_model_state", h_player_model_state}, {"rt_ref", h_rt_ref},
@@ -2207,6 +2253,7 @@ void stopResource(const std::string& nameIn) {
     it = std::find_if(g_vms.begin(), g_vms.end(), [&](auto& v) { return v->name == name; });
     if (it == g_vms.end()) return;
     g_drawFrame.remove(name);
+    if (g_env.mapUnload) g_env.mapUnload(name);
     if ((*it)->kvpDirty) kvpSave(it->get());
     nui::drop(name);
     deletePrompts(name);
@@ -2246,7 +2293,7 @@ bool fileAllowed(const std::string& res, const std::string& path) {
         refusedName(res);
         return false;
     }
-    if (path != kUiPageFile && !script_guard::validResourceFile(path)) {
+    if (path != kUiPageFile && path != kMapsFile && !script_guard::validResourceFile(path)) {
         logLine("scripts: " + res + ": a file with a path that is not allowed was left out");
         return false;
     }
