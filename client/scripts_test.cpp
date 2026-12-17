@@ -176,6 +176,28 @@ void startTestResource(const std::string& name, const std::string& code) {
     scripts::onBlob(4, start);
 }
 
+int g_quits = 0;
+
+int quitTest() {
+    scripts::Env env;
+    env.log = [](const char* line) {
+        std::printf("%s\n", line);
+        if (std::strstr(line, "script error")) ++g_errors;
+    };
+    env.quit = []() { ++g_quits; };
+    scripts::init(env, ".");
+    startTestResource("quitter", "ExecuteCommand('quit')");
+    if (g_quits != 1) ++g_errors;
+    startTestResource("own_quit", R"lua(
+        RegisterCommand('quit', function() print('own quit ran') end, false)
+        ExecuteCommand('quit')
+    )lua");
+    if (g_quits != 1) ++g_errors;
+    scripts::reset();
+    std::printf(g_errors ? "quit test failed: %d (quit %d times)\n" : "quit test passed\n", g_errors, g_quits);
+    return g_errors ? 1 : 0;
+}
+
 int drawingTest() {
     scripts::Env env;
     env.log = [](const char* line) {
@@ -283,6 +305,7 @@ int pauseTest() {
 
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc > 1 && std::strcmp(argv[1], "--quit-test") == 0) return quitTest();
     if (argc > 1 && std::strcmp(argv[1], "--draw-test") == 0) return drawingTest();
     if (argc > 1 && std::strcmp(argv[1], "--pause-test") == 0) return pauseTest();
     std::string addr = argc > 1 ? argv[1] : "127.0.0.1:7799";

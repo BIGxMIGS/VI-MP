@@ -1182,7 +1182,10 @@ void runCommand(const std::string& line) {
     std::string cmd = l.substr(0, l.find(' '));
     std::transform(cmd.begin(), cmd.end(), cmd.begin(), [](unsigned char c) { return static_cast<char>(tolower(c)); });
     auto f = g_commands.find(cmd);
-    if (f == g_commands.end()) return;
+    if (f == g_commands.end()) {
+        if (cmd == "quit" && g_env.quit) g_env.quit();
+        return;
+    }
     if (Vm* vm = findVm(f->second)) {
         callIn(vm, "__vimp_command", [&](lua_State* L) {
             lua_pushstring(L, cmd.c_str());

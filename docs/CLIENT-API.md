@@ -276,7 +276,7 @@ Press **F8** (configurable via `console_key` in `vimp.ini`) to open the live log
 | `settings` | — | Lists all live-tunable client settings and their current values. |
 | `cmdlist` | — | Lists console, chat, client resource, and server commands. |
 | `say <text>` | text or `/cmd` | Sends a chat message or `/command` to the server. |
-| `quit` | — | Closes the game cleanly. |
+| `quit` | — | Closes the game cleanly. A client script can run it as on FiveM, `ExecuteCommand('quit')` (a custom pause menu's Quit button), unless a resource registered a `quit` command of its own. |
 
 ### Live settings in F8 console (last until game exit; persist in `vimp.ini`)
 
