@@ -341,8 +341,7 @@ struct Settings {
     // world_sweep_new (clearworld.h), with players_only=1 and empty_world=1: every frame, a person the game has just
     // made (a pointer new in its ped pool) is deleted at once, wherever it is, before it is seen walking about.
     // The server's vimp_world_sweep_new sets it for everyone.
-    // npc_sync=1 (npcsync.h), with a server that says HELLO_NPCS: the game's own people near us are shared, and the
-    // others' shown. 0: each game keeps its people, as before.
+    // npcsync.h, with a server that says HELLO_NPCS: the game's own people near us are shared, and the others' shown.
     bool npcSync = true;  // no setting; where two players meet one game makes the people (npcowner.h)
     bool npcDamage = true;                   // npc_damage=0: copies of shared people stay invincible, as before
     bool npcOutfit = true;                   // npc_outfit=0: shared people's clothes are not sent or put on, as before
