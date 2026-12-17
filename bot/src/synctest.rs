@@ -133,6 +133,8 @@ const JUMP_MS: u64 = 700;
 const JUMP_HEIGHT: f32 = 0.55;
 const JUMP_EVERY_MS: u64 = 3_000;
 const RUNJUMP_EVERY_MS: u64 = 2_500;
+/// runjump: its first jump this long after it sets off (it is at its running speed by then).
+const RUNJUMP_FIRST_MS: u64 = 1_200;
 const PISTOL: u64 = 0x362C_337E;
 /// While aiming, the WEAPON node goes 5 times a second, as a player's client sends it.
 const AIM_RESEND_MS: u64 = 200;
@@ -478,6 +480,9 @@ impl Lane {
                     self.heading = if to_far { lane_h } else { heading_of(-f.fwd[0], -f.fwd[1]) };
                 }
                 if now >= until {
+                    // runjump: its first jump once it runs (the clock ran on through the pause: it jumped from a
+                    // standstill on the first step of every leg, a standing jump the copy played as a running one).
+                    self.next_jump = now + RUNJUMP_FIRST_MS;
                     self.step = Step::Go { to: if to_far { f.length } else { 0.0 } };
                     self.say(if to_far { "off to the far end" } else { "back to the near end" });
                 }
@@ -506,7 +511,15 @@ impl Lane {
                     (flags, mstate) = (0, MOTION_IDLE);
                     self.step = Step::Pause { until: now + PAUSE_MS, to_far: to <= 0.0 };
                 }
-                if k == Kind::RunJump && now >= self.next_jump && self.jump_at == 0 && (to - self.along).abs() > 3.0 {
+                // runjump: only at its running speed, and early enough to land before it starts to brake (a jump 3 m
+                // from the end came down after it had stopped: the copy's running jump carried it past the end).
+                let land_in = self.foot_speed * JUMP_MS as f32 / 1000.0 + self.foot_speed * self.foot_speed / (2.0 * FOOT_BRAKE);
+                if k == Kind::RunJump
+                    && now >= self.next_jump
+                    && self.jump_at == 0
+                    && self.foot_speed >= 0.9 * k.speed()
+                    && (to - self.along).abs() > land_in + 1.0
+                {
                     self.next_jump = now + RUNJUMP_EVERY_MS;
                     self.jump_at = now;
                     cl.event(id, EVENT_JUMP, vec![], now);
@@ -715,6 +728,31 @@ mod tests {
         // Heading 0 faces north: the right is east (+x).
         assert!(f.at(LANES.len() - 1, 0.0)[0] > 100.0);
         assert!(f.at(0, 0.0)[0] < 100.0);
+    }
+
+    /// runjump jumps only while it runs at its speed, never on the first step of a leg, and is down again before it
+    /// brakes for the end of its lane.
+    #[test]
+    fn runjump_jumps_only_while_running() {
+        let f = field();
+        let mut cl = Client::new("t");
+        let i = LANES.iter().position(|k| *k == Kind::RunJump).unwrap();
+        let mut l = Lane::new(i, 1);
+        l.go(&mut cl, 1, f, 0);
+        let mut jumps = 0;
+        let mut was = 0;
+        for s in 1..=3_000u64 {
+            l.step(&mut cl, 1, s * 50);
+            if l.jump_at > 0 {
+                if l.jump_at != was {
+                    jumps += 1;
+                    was = l.jump_at;
+                }
+                assert!(matches!(l.step, Step::Go { .. }), "step {s}: in the air while it stands");
+                assert!(l.foot_speed >= 0.9 * RUN_SPEED, "step {s}: in the air at {:.2} m/s", l.foot_speed);
+            }
+        }
+        assert!(jumps >= 10, "only {jumps} jumps");
     }
 
     /// Each lane runs a while, its bot never jumps along the ground faster than it can move (getting in and out of a
