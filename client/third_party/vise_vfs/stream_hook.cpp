@@ -24,6 +24,7 @@
 #include <limits>
 #include <new>
 #include <thread>
+#include <unordered_set>
 
 namespace vise_vfs {
 
@@ -1025,10 +1026,12 @@ StreamSyncSummary sync_stream_entries(StreamIndex& stream_index, RegisterStreami
                                     "exception during SetObjectHandle/SetResourceFlag");
                 }
             } else if (plan.action == StreamSyncAction::SkipLoaded) {
-                index->mark_entry_state_if_generation(
-                    gen, i, StreamEntryState::SkippedLoaded, plan.str_index);
-                index->record_skipped_loaded();
+                // VI:MP: the entry stays BoundToRaw, so a later sync replaces it late once the game has unloaded the
+                // asset (the player went away); it was marked SkippedLoaded and never looked at again. Logged once.
                 ++summary.skipped_loaded;
+                static std::unordered_set<std::string> told;
+                if (!told.insert(entry.local_utf8_path).second) return false;
+                index->record_skipped_loaded();
 
                 char detail[160];
                 std::snprintf(detail, sizeof(detail),

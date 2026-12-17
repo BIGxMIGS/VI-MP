@@ -132,7 +132,12 @@ extern "C" __declspec(dllexport) int vimp_stream_sync() {
         const auto c = g_index->state_counts();
         if (c.pending > 0 || c.bound_to_raw > 0) {
             const auto r = g_hook->sync_pending_on_main_thread();
-            if (r.bound_now || r.addons_registered || r.late_replacements || r.skipped_loaded || r.failures)
+            // Assets the game has loaded are looked at again every sync until it unloads them: said when that count
+            // changes, not every time.
+            static size_t lastKept = 0;
+            const bool keptChanged = r.skipped_loaded != lastKept;
+            lastKept = r.skipped_loaded;
+            if (r.bound_now || r.addons_registered || r.late_replacements || keptChanged || r.failures)
                 logLine("stream: sync: " + std::to_string(r.bound_now) + " bound, " + std::to_string(r.addons_registered) + " added, " +
                         std::to_string(r.late_replacements) + " replaced late, " + std::to_string(r.skipped_loaded) +
                         " already loaded (kept the game's), " + std::to_string(r.failures) + " failed");
