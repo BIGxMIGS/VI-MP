@@ -1190,7 +1190,8 @@ void meleeGuard(Ped me, uint64_t now) {
         g.who = me;
         if (g.lines < 20) {
             ++g.lines;
-            logf("melee: guard %s", want ? "on: a copy fights us with the game's AI; its blows cannot hurt us here" : "off: civilians can hurt us again");
+            logf("melee: guard %s", want ? "on: a copy fights us or fires its own weapon; its blows and bullets cannot hurt us here"
+                                        : "off: civilians can hurt us again");
         }
     }
     if (!g.on) return;
