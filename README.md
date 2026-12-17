@@ -1,3 +1,11 @@
+## Discord role whitelisting on join
+
+When a player connects to a configured server and authorizes Discord access, VI:MP makes their verified
+Discord user ID available during `playerConnecting`. A whitelist resource can use that ID to check the
+player's current Discord roles and decide whether to let them join, before they take a server slot.
+
+[Set up Discord verification and see the Lua example](docs/DISCORD.md)
+
 <p align="center">
   <img src="design/screenshots/banner.png" alt="VI:MP multiplayer: dedicated servers, FiveM-style resources" width="820">
 </p>
