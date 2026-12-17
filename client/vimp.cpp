@@ -1422,6 +1422,7 @@ struct Remote {
     int jumpVariant = -1;      // the way of jumping tried last (jump test), -1: none pending
     float jumpZ = 0;           // the ped's height when told to jump
     float jumpX = 0, jumpY = 0;  // and where it stood
+    float jumpToX = 0, jumpToY = 0, jumpToH = 0;  // a standing jump: where its player took off, and their heading
     float jumpTravel = 0;      // the farthest it got from there sideways during the jump (a jump up: ~0; the walking jump: ~0.5 m)
     bool jumpSeen = false;
     bool jumpAnim = false;
@@ -5058,7 +5059,7 @@ const char* kJumpWays[kJumpWayCount] = {"TASK_JUMP(ped,0)", "TASK_JUMP(ped,1)", 
                                         "18, a standing copy holds no task (move blend ratio 0), not TASK_STAND_STILL",
                                         "sixm: a standing copy holds no task; standing, put at the take-off pose, then TASK_JUMP; height after 200 ms",
                                         "21, a standing copy's tasks cleared when it stops (no TASK_STAND_STILL)",
-                                        "18; standing: FORCE_PED_MOTION_STATE walk, TASK_JUMP the next frame",
+                                        "18; standing: FORCE_PED_MOTION_STATE walk, _TASK_JUMP_TO_COORD to its take-off spot the next frame",
                                         "23; standing: the game's own jump task (0xD55E176AFBCE32A7) first, 23's walk + TASK_JUMP if none in 120 ms",
                                         "23; standing: SET_PED_DESIRED_MOVE_BLEND_RATIO 0 right after TASK_JUMP"};
 struct JumpStats { int tried = 0, jumped = 0, anim = 0; } g_jumps[kJumpWayCount];
@@ -5523,6 +5524,9 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         rm.jumpZ = cur.z;
         rm.jumpX = cur.x;
         rm.jumpY = cur.y;
+        rm.jumpToX = p.pos[0];
+        rm.jumpToY = p.pos[1];
+        rm.jumpToH = p.heading;
         rm.jumpTravel = 0;
         rm.jumpRise = 0;
         rm.jumpPrevAt = 0;
@@ -5548,7 +5552,19 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     } else if (rm.delayedJumpAt && now >= rm.delayedJumpAt) {
         rm.delayedJumpAt = 0;
         bb(id, "jump-order", p.pos, static_cast<float>(rm.jumpWay));
-        if (rm.jumpWay == 23) {
+        if (rm.jumpWay == 23 && rm.jumpSpeed < 0.5f && pedOrdersOk(rm.ped)) {
+            // 23 standing: the jump aimed at its player's take-off spot. TASK_JUMP builds the jump-or-climb task (439)
+            // with no target, and that task then aims the jump at a point ahead of the ped, as far as its motion carries
+            // it (game+0x40E3740: position + forward x game+0x40DE9F0): in the walk motion state this needs, 1.6-3.0 m
+            // ahead (jump test, 0.3.5-beta.2, 17-12). _TASK_JUMP_TO_COORD (rage.tools; _TASK_JUMP_2 here) builds the same
+            // task with a target (+0x10C set, the point at +0x110), and the task aims at it when it is within 12 m
+            // (game+0x140754C -> game+0x40E38A0). A point 5 cm ahead, not on the spot: the aim is taken from the way to it.
+            float h = rm.jumpToH * 0.017453292f;
+            Vector3 to = vec(rm.jumpToX - std::sin(h) * 0.05f, rm.jumpToY + std::cos(h) * 0.05f, rm.jumpZ);
+            PED::SET_PED_MOVE_RATE_OVERRIDE(rm.ped, 1.0f);
+            TASK::_TASK_JUMP_2(rm.ped, to, Entity{});
+            if (rm.jumpStill) TASK::SET_PED_DESIRED_MOVE_BLEND_RATIO(rm.ped, 0.0f);
+        } else if (rm.jumpWay == 23) {
             jumpWay15(id, rm);
             // 25: the walk motion state gets the jump started (TASK_JUMP on a standing ped starts only task 439, never
             // the jump, 437), but it plays the walking jump, forward. A player's own standing jump is task 437 alone

@@ -28,7 +28,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | F4 | Stairs, slopes, rough ground | Partial | The height is taken as it arrives | 50 |
 | F5 | Crouching, stealth | Done | Seen in the game | 100 |
 | F6 | Lying down, crawling (if the game has it) | Missing | | 0 |
-| F7 | Jumping (standing, running) | Partial | A running jump is right; a standing jump still moves forward | 80 |
+| F7 | Jumping (standing, running) | Partial | A running jump is right; a standing jump is now aimed at the spot its player took off from (it moved 1.6-3 m forward), not yet checked in the game | 80 |
 | F8 | Vaulting a fence, climbing a wall, a ladder | Done | Walls and fences seen in the game; ladders not yet checked | 80 |
 | F9 | Falling, landing, rolling | Untested | The copy falls on its own with its player's speed and lands with the game's animation | 65 |
 | F10 | Ragdoll (run over, explosion, tripping) | Partial | The copy falls and gets up with its player; only short ragdolls checked | 70 |
