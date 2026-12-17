@@ -115,6 +115,9 @@ set vimp_spawn "-2283.9,-5936.5,2.9,0"
 #set vimp_stream_max_file_mb 64
 #set vimp_stream_max_total_mb 2048
 # Every player on everyone's map (not only those in range) is Config.Global in resources/playerblips/config.lua.
+# Report player movement faster than this server-side threshold to resources and the server log.
+# Always on, detection only: suspicious poses are still relayed. Default threshold: 150 m/s.
+#set vimp_move_max_speed 150
 # Poses and events go on as they come (the least delay). Poses that come within this many ms go on together, one
 # datagram per player (with 32 players, at most 100 a second per player instead of ~620). 0 to 50; 0: each pose at
 # once. Default: 10.

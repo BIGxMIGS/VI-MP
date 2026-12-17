@@ -403,6 +403,9 @@ but should not pay out or punish on them alone.
 | `entityCreated` | entity, owner, kind | a player claims a vehicle or a shared person (FiveM gives only the entity) |
 | `playerDied` | player, killer (0: nobody credited), weapon hash (0: a vehicle) | a player's health says they died |
 | `playerRevived` | player | alive again after that |
+| `playerMoveSuspicious` | player, speed (m/s), from (vector3), to (vector3) | An accepted player pose exceeds `vimp_move_max_speed` (150 m/s by default), measured over at least one second of server time. Detection only: the pose is still relayed; no kick or correction is applied. |
+
+Movement reporting is always on. `vimp_move_max_speed` tunes its threshold; it defaults to 150 m/s. The first pose and five seconds after a revive are grace periods. Resources that teleport a player can call `VimpAllowTeleport(playerId, ms)` for a one-to-60000 ms grace period; see [Server API](SERVER-API.md). The detector only reports anomalies: it does not kick players, correct poses, or reject relays.
 
 Clients get `SetPlayerOutfit(items)` and `GetPlayerOutfit()` for the player's own clothes ([NUI.md](NUI.md)).
 
