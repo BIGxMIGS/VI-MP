@@ -25,6 +25,7 @@ constexpr float kSettle = 0.002f;   // how fast the standing height comes down a
 struct Head {
     float stand = 0;      // the head's height over the ped's position, standing
     bool have = false;    // stand is known
+    bool upright = false;
     bool on = false;      // crouched
     uint64_t lowSince = 0;
 
@@ -33,6 +34,7 @@ struct Head {
     // offset: the head bone's height over the ped's position this frame; onFoot: walking, standing or running (not in a
     // vehicle, jumping, falling, climbing, swimming or ragdoll). dropOn: duck_drop_m. Returns whether it crouches.
     bool step(float offset, bool onFoot, uint64_t now, float dropOn = kDropOn) {
+        upright = false;
         if (!onFoot || offset < kMinOff || offset > kMaxOff) {
             on = false;
             lowSince = 0;
@@ -41,10 +43,12 @@ struct Head {
         if (!have) {
             stand = offset;
             have = true;
+            upright = true;
             return on = false;
         }
         if (offset > stand) stand = offset;
         float drop = stand - offset;
+        upright = drop < kDropOff;
         if (on) {
             if (drop < kDropOff) {
                 on = false;
@@ -88,7 +92,7 @@ struct Toggle {
             on = !on;
             since = now;
         }
-        if (on && sprintHeld && speedMps > kSprintUpMps) on = false;
+        if (on && sprintHeld && speedMps > kSprintUpMps && headKnown && !headLow) on = false;
         if (headKnown) {
             if (headLow) return true;
             if (on && now - since >= kHeadCheckMs) {

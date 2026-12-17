@@ -3736,7 +3736,7 @@ uint8_t duckWatch(Ped me, uint8_t f, uint64_t now) {
         g_duckTaps = 0;
         bool by = false;
         for (int i = 0; i < (taps ? taps : 1); ++i)
-            by = toggle.step(i < taps, onFoot, g_sprintHeld, g_mySpeed, now, haveHead && head.have, headDuck);
+            by = toggle.step(i < taps, onFoot, g_sprintHeld, g_mySpeed, now, haveHead && head.have && (head.upright || headDuck), headDuck);
         g_duckOnByInput = by;
         if (onFoot && g_cfg.duckDetect == 4 && by) f |= F_DUCK;
         static int droppedSaid = 0;
