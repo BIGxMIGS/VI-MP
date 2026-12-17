@@ -2768,6 +2768,78 @@ mod tests {
     }
 
     #[test]
+    fn a_nil_in_the_self_place_of_an_export_call_is_not_an_argument() {
+        let root = tmp("export-self");
+        // How many arguments arrived, and the first one.
+        let a = res(
+            &root,
+            "a",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'a.lua'\n"),
+                ("a.lua", "exports('seen', function(...) return select('#', ...) .. ' ' .. tostring((...)) end)"),
+            ],
+        );
+        let b = res(
+            &root,
+            "b",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'b.lua'\n"),
+                (
+                    "b.lua",
+                    r#"
+                    exports('mine', function(...) return select('#', ...) .. ' ' .. tostring((...)) end)
+                    -- oxmysql's lib/MySQL.lua calls its exports this way: exports.oxmysql[method](nil, query, ...)
+                    print('dot nil ' .. exports.a.seen(nil, 'q'))
+                    print('dot ' .. exports.a.seen('q'))
+                    print('colon ' .. exports.a:seen('q'))
+                    print('colon nil ' .. exports.a:seen(nil, 'q'))
+                    print('own ' .. exports.b.mine(nil, 'q'))
+                    "#,
+                ),
+            ],
+        );
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&a).unwrap();
+        rt.start(&b).unwrap();
+        let p = prints(&mut rt);
+        for line in ["[b] dot nil 1 q", "[b] dot 1 q", "[b] colon 1 q", "[b] colon nil 2 nil", "[b] own 1 q"] {
+            assert!(p.iter().any(|x| x == line), "{line}: {p:#?}");
+        }
+    }
+
+    #[test]
+    fn a_null_first_argument_from_javascript_reaches_a_lua_export() {
+        if !node_here() {
+            return;
+        }
+        let root = tmp("export-null");
+        let a = res(
+            &root,
+            "a",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'a.lua'\n"),
+                ("a.lua", "exports('seen', function(...) return select('#', ...) .. ' ' .. tostring((...)) end)"),
+            ],
+        );
+        let j = res(
+            &root,
+            "j",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'server.js'\n"),
+                ("server.js", "console.log(`from js ${exports.a.seen(null, 'q')}`);"),
+            ],
+        );
+        let mut conv = HashMap::new();
+        conv.insert("vimp_js".to_string(), ("1".to_string(), false));
+        let mut rt = Runtime::new(conv);
+        rt.start(&a).unwrap();
+        rt.start(&j).unwrap();
+        let (mut seen, mut out) = (Vec::new(), Vec::new());
+        run_until(&mut rt, &mut seen, &mut out, |p, _| p.iter().any(|s| s.contains("from js")));
+        assert!(seen.iter().any(|s| s == "[j] from js 2 nil"), "{seen:#?}");
+    }
+
+    #[test]
     fn javascript_resources_share_events_exports_and_commands_with_lua() {
         if !node_here() {
             return;
