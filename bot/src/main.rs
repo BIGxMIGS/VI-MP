@@ -88,7 +88,8 @@ fn usage() -> ! {
          \x20        [--drops [--gun 0x362C337E]]   (drop a weapon every 15 s, pick up the others')\n\
          \x20        [--jumptest]   (one bot that jumps in front of you when the jumptest resource says /jumptest)\n\
          \x20        [--synctest [--center x,y,z --heading deg]]   (a row of bots, each walking, running, jumping, aiming,\n\
-         \x20                       shooting, fighting or driving on its own lane; the synctest resource says /synctest)\n\
+         \x20                       shooting, fighting, drawing a rifle, driving, steering or sounding a siren on its own\n\
+         \x20                       lane; the synctest resource says /synctest)\n\
          \x20        [--ghost <player name> [--delay 3] [--offset 1.5,0]]   (one bot that repeats that player)
 \n                  [--replay vimp-rec-<name>.csv [--offset 1.5,0]]   (one bot that plays a recording, in a loop)\n\
          \x20        --scenario car --for <player> [--name botcar] [--path line|circle|park] [--speed 5] [--drive 30] [--car-model 0x..] [--wait 300]"

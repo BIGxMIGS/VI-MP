@@ -4,7 +4,7 @@
 //!
 //! The lanes run straight ahead of the player, from `START_M` in front of them to `length` metres farther, `gap`
 //! metres apart, left to right in the order of `LANES`. Each bot is named after its lane (`sync-walk`...), so the
-//! name tags say which is which. The people's lanes come first, the two car lanes last, a little farther apart:
+//! name tags say which is which. The people's lanes come first, the car lanes last, a little farther apart:
 //!
 //!   walk      walks to the far end, stops, turns and walks back
 //!   run       the same, running
@@ -16,21 +16,27 @@
 //!   shoot     stands at the near end and shoots bursts down its lane (0-damage shots at a point at the far end)
 //!   melee     stands at the near end and fights sync-shoot, its neighbour, for a few seconds, then stops, again and
 //!             again (a fight with no one is not played on the copies: the game's fighting needs someone to fight)
+//!   rifle     stands at the near end with its back to the player and an assault rifle on its back: draws it, aims
+//!             down its lane, fires a burst, lowers it and puts it on its back again
 //!   car       sits in its car and drives it to the far end, stops, and backs it up to the near end
 //!   carride   walks to its car, gets in, drives to the far end, backs up, gets out and walks off, again and again
+//!   steer     sits in its parked car (handbrake on) and turns the wheel all the way left, then all the way right
+//!   ambulance sits in a parked ambulance with its lights on: the siren lights alone, then with the siren sound, the
+//!             horn, the hazard lights and a flash of the high beams, again and again
 //!
 //! `synctest:go` [player, x, y, z, heading (degrees), length, gap] places the lanes in front of a player standing at
 //! x, y, z facing that way and starts them over; `synctest:stop` stops every bot where it is. All of it is what a
 //! player's game sends: poses at 20 a second with the gait flags, the MOTION node, EVENT_JUMP, the WEAPON node with
-//! the point aimed at, EVENT_SHOOT, EVENT_MELEE, a car of its own (CLAIM), EVENT_ENTER_VEHICLE /
-//! EVENT_LEAVE_VEHICLE, the VEHICLE node and the car's CONTROLS.
+//! the point aimed at, the LOADOUT node (what it carries), EVENT_SHOOT, EVENT_MELEE, a car of its own (CLAIM),
+//! EVENT_ENTER_VEHICLE / EVENT_LEAVE_VEHICLE, the VEHICLE node, the car's CONTROLS and its VEHSTATE (lights, siren,
+//! horn, indicators, engine).
 
 use vimp_proto::client::Client;
 use vimp_proto::{
     appearance, controls, melee, motion, shot, vehicle, weapon, Pose, ENTITY_VEHICLE, EVENT_ENTER_VEHICLE,
     EVENT_JUMP, EVENT_LEAVE_VEHICLE, EVENT_MELEE, EVENT_SHOOT, F_DUCK, F_JUMP, F_VEHICLE, MB_DUCK, MB_ENTERING,
     MOTION_IDLE, MOTION_JUMP, MOTION_RUN, MOTION_SPRINT, MOTION_VEHICLE, MOTION_WALK, NODE_APPEARANCE, NODE_CONTROLS,
-    NODE_MOTION, NODE_VEHICLE, NODE_WEAPON,
+    NODE_LOADOUT, NODE_MOTION, NODE_VEHICLE, NODE_VEHSTATE, NODE_WEAPON,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -44,12 +50,15 @@ pub enum Kind {
     Aim,
     Shoot,
     Melee,
+    Rifle,
     Car,
     CarRide,
+    Steer,
+    Ambulance,
 }
 
 /// Left to right, as the player sees them.
-pub const LANES: [Kind; 11] = [
+pub const LANES: [Kind; 14] = [
     Kind::Walk,
     Kind::Run,
     Kind::Sprint,
@@ -59,8 +68,11 @@ pub const LANES: [Kind; 11] = [
     Kind::Aim,
     Kind::Shoot,
     Kind::Melee,
+    Kind::Rifle,
     Kind::Car,
     Kind::CarRide,
+    Kind::Steer,
+    Kind::Ambulance,
 ];
 
 impl Kind {
@@ -75,12 +87,23 @@ impl Kind {
             Kind::Aim => "aim",
             Kind::Shoot => "shoot",
             Kind::Melee => "melee",
+            Kind::Rifle => "rifle",
             Kind::Car => "car",
             Kind::CarRide => "carride",
+            Kind::Steer => "steer",
+            Kind::Ambulance => "ambulance",
         }
     }
     fn has_car(self) -> bool {
-        matches!(self, Kind::Car | Kind::CarRide)
+        matches!(self, Kind::Car | Kind::CarRide | Kind::Steer | Kind::Ambulance)
+    }
+    /// Its car stays where it is (the wheel and the lights are what to watch).
+    fn parked(self) -> bool {
+        matches!(self, Kind::Steer | Kind::Ambulance)
+    }
+    /// It stays on its spot at the near end.
+    fn stands(self) -> bool {
+        matches!(self, Kind::Jump | Kind::Shoot | Kind::Melee | Kind::Rifle)
     }
     /// Its speed on foot along the lane (0: it stands).
     fn speed(self) -> f32 {
@@ -157,6 +180,127 @@ const RIDE_AWAY_M: f32 = 4.0;
 /// The bots' number for their car (CLAIM's `local`).
 const CAR_LOCAL: u16 = 1;
 
+/// rifle: the item hash of WEAPONSPEC_AUTORIFLE_ASSAULT_DEFAULT (joaat of its name; client/speclists.h, and kRifle in
+/// client/arm_test.cpp).
+const ASSAULT_RIFLE: u64 = 0x5DD5_E66D;
+/// rifle: one round of on its back, drawn, aimed and fired, lowered, on its back again (ms from the round's start).
+const RIFLE_ROUND_MS: u64 = 10_000;
+const RIFLE_DRAW_AT: u64 = 3_000;
+const RIFLE_AIM_AT: u64 = 4_500;
+const RIFLE_FIRE_AT: u64 = 5_200;
+const RIFLE_SHOTS: u64 = 6;
+const RIFLE_SHOT_GAP_MS: u64 = 130;
+const RIFLE_LOWER_AT: u64 = 7_000;
+const RIFLE_HOLSTER_AT: u64 = 8_000;
+
+/// What the rifle bot holds `t` ms into a round: the weapon in hand (0: on its back) and whether it aims, and how
+/// many shots of the round are due by then.
+fn rifle_at(t: u64) -> (u64, bool, u64) {
+    let t = t % RIFLE_ROUND_MS;
+    let held = if (RIFLE_DRAW_AT..RIFLE_HOLSTER_AT).contains(&t) { ASSAULT_RIFLE } else { 0 };
+    let aiming = (RIFLE_AIM_AT..RIFLE_LOWER_AT).contains(&t);
+    let shots = if t < RIFLE_FIRE_AT { 0 } else { ((t - RIFLE_FIRE_AT) / RIFLE_SHOT_GAP_MS + 1).min(RIFLE_SHOTS) };
+    (held, aiming, shots)
+}
+
+/// LOADOUT node: every weapon it carries (u8 format 1, u8 n, u16 0, n x u32 item hash, sorted).
+fn loadout(items: &[u32]) -> Vec<u8> {
+    let mut items = items.to_vec();
+    items.sort_unstable();
+    items.dedup();
+    let mut v = vec![1, items.len() as u8, 0, 0];
+    for i in items {
+        v.extend_from_slice(&i.to_le_bytes());
+    }
+    v
+}
+
+/// steer: one round of the wheel (ms): straight, all the way left, all the way right, straight again. The wheel turns
+/// over about half a second, as a player's does with the keys.
+const STEER_ROUND_MS: u64 = 8_000;
+
+/// The steering `t` ms into a round (-1 full left .. 1 full right), in steps of 100 ms (a player's game sends the
+/// controls at most 10 times a second).
+fn steer_at(t: u64) -> f32 {
+    let t = (t % STEER_ROUND_MS) / 100 * 100;
+    let ramp = |t: u64, from: u64, to: u64, a: f32, b: f32| a + (b - a) * (t - from) as f32 / (to - from) as f32;
+    match t {
+        0..1_000 => 0.0,
+        1_000..1_600 => ramp(t, 1_000, 1_600, 0.0, -1.0),
+        1_600..3_500 => -1.0,
+        3_500..4_700 => ramp(t, 3_500, 4_700, -1.0, 1.0),
+        4_700..6_500 => 1.0,
+        6_500..7_100 => ramp(t, 6_500, 7_100, 1.0, 0.0),
+        _ => 0.0,
+    }
+}
+
+/// ambulance: the model key of `ambulance` (the low 64 bits of MurmurHash3 x64_128 of the name, as every model key;
+/// ViceHook's spawn list has the same).
+const AMBULANCE: u64 = 0x3B06_70BE_A710_2573;
+/// ambulance: one round (ms).
+const SIREN_ROUND_MS: u64 = 18_000;
+// VEHSTATE (docs/PROTOCOL.md, client/vehstate.h): flags, and flags2 after the 11 bytes.
+const VS_LIGHTS: u8 = 2;
+const VS_HIGH_BEAMS: u8 = 4;
+const VS_SIREN: u8 = 8;
+const VS_INDICATOR_LEFT: u8 = 16;
+const VS_INDICATOR_RIGHT: u8 = 32;
+const VS_LIGHTS_KNOWN: u8 = 64;
+const VS2_HORN: u8 = 2;
+const VS2_ENGINE_ON: u8 = 4;
+const VS2_SIREN_AUDIO: u8 = 8;
+
+/// The ambulance's VEHSTATE flags and flags2 `t` ms into a round: headlights and engine on all along; the siren lights
+/// alone 4 s, then with the sound 5 s; three presses of the horn; the hazard lights 2.5 s; the high beams 1.5 s (a
+/// copy sets its lights at most once a second, its siren every 1.5 s).
+fn siren_at(t: u64) -> (u8, u8) {
+    let t = t % SIREN_ROUND_MS;
+    let mut flags = VS_LIGHTS | VS_LIGHTS_KNOWN;
+    let mut flags2 = VS2_ENGINE_ON;
+    if (1_000..10_000).contains(&t) {
+        flags |= VS_SIREN;
+    }
+    if (5_000..10_000).contains(&t) {
+        flags2 |= VS2_SIREN_AUDIO;
+    }
+    if [10_500..11_000, 11_300..11_800, 12_100..12_900].iter().any(|r| r.contains(&t)) {
+        flags2 |= VS2_HORN;
+    }
+    if (13_500..16_000).contains(&t) {
+        flags |= VS_INDICATOR_LEFT | VS_INDICATOR_RIGHT;
+    }
+    if (16_300..17_800).contains(&t) {
+        flags |= VS_HIGH_BEAMS;
+    }
+    (flags, flags2)
+}
+
+/// What the ambulance shows, for the log.
+fn describe_siren(flags: u8, flags2: u8) -> String {
+    let mut on = vec!["headlights"];
+    for (bit, what) in [(VS_SIREN, "siren lights"), (VS_HIGH_BEAMS, "high beams"), (VS_INDICATOR_LEFT, "hazards")] {
+        if flags & bit != 0 {
+            on.push(what);
+        }
+    }
+    for (bit, what) in [(VS2_SIREN_AUDIO, "siren sound"), (VS2_HORN, "horn")] {
+        if flags2 & bit != 0 {
+            on.push(what);
+        }
+    }
+    format!("on: {}", on.join(", "))
+}
+
+/// VEHSTATE node of a whole car: nothing open or broken, body and engine at 250, `flags`, no preset, then `flags2`.
+fn vehstate(flags: u8, flags2: u8) -> Vec<u8> {
+    let mut v = vec![0, 0, 0, 0, 250, 250, flags, 0, 0, 0, 0];
+    if flags2 != 0 {
+        v.push(flags2);
+    }
+    v
+}
+
 /// GTA heading (radians, 0 = north (+y), counter-clockwise) of a direction.
 fn heading_of(dx: f32, dy: f32) -> f32 {
     (-dx).atan2(dy)
@@ -230,6 +374,8 @@ enum Step {
     Sit { until: u64, to: f32 },
     Drive { to: f32 },
     GetOut { until: u64 },
+    /// steer, ambulance: in the seat of its parked car, turning the wheel or sounding the siren.
+    Parked,
 }
 
 struct Car {
@@ -259,9 +405,13 @@ pub struct Lane {
     shots: u32,
     melee_on: bool,
     melee_at: u64,
+    /// rifle, steer, ambulance: when its rounds started.
+    since: u64,
     /// melee: the net id of the one it fights (sync-shoot), set by main.rs once it sees it; 0 until then.
     pub partner: u16,
     weapon_sent: (u64, bool),
+    /// ambulance: the VEHSTATE flags last sent (to say what changed).
+    vehstate_sent: (u8, u8),
     weapon_at: u64,
     motion_sent: (u8, u8, u16),
     car: Car,
@@ -287,12 +437,14 @@ impl Lane {
             shots: 0,
             melee_on: false,
             melee_at: 0,
+            since: 0,
             partner: 0,
             weapon_sent: (u64::MAX, false),
+            vehstate_sent: (0, 0),
             weapon_at: 0,
             motion_sent: (255, 0, 0),
             car: Car { net: None, model_set: false, along: 0.0, speed: 0.0, seated: false },
-            car_model,
+            car_model: if LANES[index % LANES.len()] == Kind::Ambulance { AMBULANCE } else { car_model },
             claimed: false,
         }
     }
@@ -332,10 +484,11 @@ impl Lane {
         self.foot_speed = 0.0;
         self.jump_at = 0;
         self.melee_on = false;
+        self.since = now + 1_000;
         let k = self.kind;
         self.step = match k {
-            Kind::Jump | Kind::Shoot | Kind::Melee => {
-                if k != Kind::Shoot {
+            _ if k.stands() => {
+                if k == Kind::Jump || k == Kind::Melee {
                     // Facing the player.
                     self.heading = heading_of(-field.fwd[0], -field.fwd[1]);
                 }
@@ -344,7 +497,7 @@ impl Lane {
                 self.melee_at = now + 1_000;
                 Step::Stand
             }
-            Kind::Car => Step::ToDoor,
+            Kind::Car | Kind::Steer | Kind::Ambulance => Step::ToDoor,
             Kind::CarRide => {
                 self.side = -RIDE_AWAY_M;
                 Step::Away { until: now + PAUSE_MS }
@@ -354,7 +507,7 @@ impl Lane {
                 Step::Pause { until: now + PAUSE_MS, to_far: true }
             }
         };
-        if k == Kind::Car {
+        if matches!(k, Kind::Car | Kind::Steer | Kind::Ambulance) {
             // It starts at its door, so it gets in at once.
             self.side = -1.4;
         }
@@ -463,16 +616,18 @@ impl Lane {
         let mut vel = [0.0f32; 3];
         let mut flags = 0u8;
         let (mut mstate, mut mbits, mut mcar) = (MOTION_IDLE, 0u8, 0u16);
-        let mut controls_now: Option<(f32, f32, f32)> = None;
+        let mut controls_now: Option<(f32, f32, f32, f32)> = None;
         let mut aim_at: Option<[f32; 3]> = None;
         let mut armed = false;
+        // rifle: the weapon in its hand (0: on its back).
+        let mut armed_with = 0u64;
 
         match self.step {
             Step::Idle => {
                 if self.car.seated {
                     flags = F_VEHICLE;
                     (mstate, mcar) = (MOTION_VEHICLE, car);
-                    controls_now = Some((0.0, 0.0, 1.0));
+                    controls_now = Some((0.0, 0.0, 0.0, 1.0));
                 }
             }
             Step::Pause { until, to_far } => {
@@ -544,6 +699,24 @@ impl Lane {
                         self.next_shot = now + if self.shots.is_multiple_of(3) { BURST_EVERY_MS } else { BURST_GAP_MS };
                     }
                 }
+                Kind::Rifle => {
+                    // Its back to the player (facing down its lane), so the rifle on it shows.
+                    let (held, aiming, due) = rifle_at(now.saturating_sub(self.since));
+                    armed_with = held;
+                    if aiming {
+                        let target = f.at(self.index, f.length);
+                        aim_at = Some([target[0], target[1], target[2] + 0.3]);
+                    }
+                    let round = now.saturating_sub(self.since) / RIFLE_ROUND_MS;
+                    let want = round * RIFLE_SHOTS + due;
+                    if (self.shots as u64) < round * RIFLE_SHOTS {
+                        self.shots = (round * RIFLE_SHOTS) as u32;
+                    }
+                    if let (Some(at), true) = (aim_at, (self.shots as u64) < want) {
+                        cl.event(id, EVENT_SHOOT, shot(at), now);
+                        self.shots += 1;
+                    }
+                }
                 Kind::Melee => {
                     if now >= self.melee_at {
                         self.melee_on = !self.melee_on;
@@ -600,14 +773,19 @@ impl Lane {
                 if now >= until {
                     cl.set_node(id, NODE_VEHICLE, vehicle(car, -1));
                     self.car.seated = true;
-                    self.step = Step::Sit { until: now + SETTLE_MS, to: f.length };
+                    if k.parked() {
+                        self.since = now + SETTLE_MS;
+                        self.step = Step::Parked;
+                    } else {
+                        self.step = Step::Sit { until: now + SETTLE_MS, to: f.length };
+                    }
                     self.say("in the car");
                 }
             }
             Step::Sit { until, to } => {
                 flags = F_VEHICLE;
                 (mstate, mcar) = (MOTION_VEHICLE, car);
-                controls_now = Some((0.0, 0.0, 1.0));
+                controls_now = Some((0.0, 0.0, 0.0, 1.0));
                 if now >= until {
                     self.step = Step::Drive { to };
                     self.say(if to > 0.0 { "driving to the far end" } else { "backing up" });
@@ -617,7 +795,7 @@ impl Lane {
                 flags = F_VEHICLE;
                 (mstate, mcar) = (MOTION_VEHICLE, car);
                 let (t, b, there) = self.drive(to, dt);
-                controls_now = Some((t, b, 0.0));
+                controls_now = Some((0.0, t, b, 0.0));
                 if there {
                     if to > 0.0 {
                         self.step = Step::Sit { until: now + PAUSE_MS, to: 0.0 };
@@ -636,6 +814,13 @@ impl Lane {
                     self.step = Step::Away { until: now + 2 * PAUSE_MS };
                 }
             }
+            Step::Parked => {
+                flags = F_VEHICLE;
+                (mstate, mcar) = (MOTION_VEHICLE, car);
+                // The handbrake held, so the copy stays put whatever the wheel does.
+                let steer = if k == Kind::Steer { steer_at(now.saturating_sub(self.since)) } else { 0.0 };
+                controls_now = Some((steer, 0.0, 0.0, 1.0));
+            }
         }
 
         // The weapon: a pistol for aim (up at the player's chest the whole time) and shoot (up at its target).
@@ -643,7 +828,11 @@ impl Lane {
             armed = true;
             aim_at = Some([f.origin[0], f.origin[1], f.origin[2] + 0.5]);
         }
-        let want = (if armed { PISTOL } else { 0 }, aim_at.is_some());
+        if k == Kind::Rifle {
+            // What it carries, its rifle on its back when not in hand (a copy shows a carried weapon there).
+            cl.set_node(id, NODE_LOADOUT, loadout(&[ASSAULT_RIFLE as u32]));
+        }
+        let want = (if armed { PISTOL } else { armed_with }, aim_at.is_some());
         if want != self.weapon_sent || (aim_at.is_some() && now.saturating_sub(self.weapon_at) >= AIM_RESEND_MS) {
             let mut w = weapon(want.0, want.1);
             if let Some(a) = aim_at {
@@ -654,6 +843,9 @@ impl Lane {
                 }
             }
             cl.set_node(id, NODE_WEAPON, w);
+            if k == Kind::Rifle && want.0 != self.weapon_sent.0 && self.weapon_sent.0 != u64::MAX {
+                self.say(if want.0 != 0 { "rifle in hand" } else { "rifle on its back" });
+            }
             self.weapon_sent = want;
             self.weapon_at = now;
         }
@@ -682,11 +874,20 @@ impl Lane {
         cl.send_move(id, Pose { pos, heading: self.heading, vel, flags, rot: [0.0; 2], spin: None }, now);
 
         if let Some(net) = self.car.net {
-            if let Some((t, b, hb)) = controls_now {
+            if let Some((steer, t, b, hb)) = controls_now {
                 // Said again every second, as a player's game does (a copy uses them for 2 s after the last): a node
                 // goes only when its bytes change, so every other second the handbrake is one step (1/255) off.
                 let nudge = if (now / 1000) % 2 == 1 { if hb >= 0.5 { -1.0 / 255.0 } else { 1.0 / 255.0 } } else { 0.0 };
-                cl.set_node(net, NODE_CONTROLS, controls(0.0, t, b, hb + nudge));
+                cl.set_node(net, NODE_CONTROLS, controls(steer, t, b, hb + nudge));
+            }
+            if k == Kind::Ambulance && self.car.seated {
+                // Quiet (engine and headlights on) while it is stopped.
+                let (fl, fl2) = if self.step == Step::Parked { siren_at(now.saturating_sub(self.since)) } else { siren_at(0) };
+                if (fl, fl2) != self.vehstate_sent {
+                    self.vehstate_sent = (fl, fl2);
+                    self.say(&describe_siren(fl, fl2));
+                }
+                cl.set_node(net, NODE_VEHSTATE, vehstate(fl, fl2));
             }
             let v = [f.fwd[0] * self.car.speed, f.fwd[1] * self.car.speed, 0.0];
             let pose = Pose { pos: self.car_pos(), heading: lane_h, vel: v, flags: 0, rot: [0.0; 2], spin: None };
@@ -778,9 +979,10 @@ mod tests {
                 prev = p;
                 far = far.max(l.along).max(l.car.along);
             }
-            let standing = matches!(l.kind, Kind::Jump | Kind::Shoot | Kind::Melee);
+            let standing = l.kind.stands() || l.kind.parked();
             assert!(standing || far >= f.length - 0.01, "{:?} only got {far:.1} m along", l.kind);
             assert!(!standing || far == 0.0, "{:?} moved off its spot", l.kind);
+            assert!(!l.kind.parked() || (l.car.seated && l.step == Step::Parked), "{:?} is not in its seat", l.kind);
         }
     }
 
@@ -839,6 +1041,70 @@ mod tests {
     #[test]
     fn names() {
         assert_eq!(bot_name(Kind::RunJump), "sync-runjump");
-        assert_eq!(LANES.len(), 11);
+        assert_eq!(bot_name(Kind::Ambulance), "sync-ambulance");
+        assert_eq!(LANES.len(), 14);
+    }
+
+    /// The rifle goes from its back to its hand, is aimed and fired, lowered and put back, every round.
+    #[test]
+    fn rifle_round() {
+        assert_eq!(rifle_at(0), (0, false, 0));
+        assert_eq!(rifle_at(RIFLE_DRAW_AT), (ASSAULT_RIFLE, false, 0));
+        assert_eq!(rifle_at(RIFLE_AIM_AT), (ASSAULT_RIFLE, true, 0));
+        assert_eq!(rifle_at(RIFLE_FIRE_AT), (ASSAULT_RIFLE, true, 1));
+        assert_eq!(rifle_at(RIFLE_LOWER_AT - 1), (ASSAULT_RIFLE, true, RIFLE_SHOTS));
+        assert_eq!(rifle_at(RIFLE_LOWER_AT), (ASSAULT_RIFLE, false, RIFLE_SHOTS));
+        assert_eq!(rifle_at(RIFLE_HOLSTER_AT), (0, false, RIFLE_SHOTS));
+        assert_eq!(rifle_at(RIFLE_ROUND_MS + RIFLE_DRAW_AT), (ASSAULT_RIFLE, false, 0));
+        // The item hash is joaat("WEAPONSPEC_AUTORIFLE_ASSAULT_DEFAULT").
+        assert_eq!(loadout(&[ASSAULT_RIFLE as u32]), vec![1, 1, 0, 0, 0x6D, 0xE6, 0xD5, 0x5D]);
+
+        // In a run: every round's shots go, all while it aims.
+        let f = field();
+        let mut cl = Client::new("t");
+        let mut l = Lane::new(LANES.iter().position(|k| *k == Kind::Rifle).unwrap(), 1);
+        l.go(&mut cl, 1, f, 0);
+        for s in 1..=(3 * RIFLE_ROUND_MS + 1_000) / 50 {
+            l.step(&mut cl, 1, s * 50);
+        }
+        assert_eq!(l.shots as u64, 3 * RIFLE_SHOTS);
+    }
+
+    /// The wheel goes all the way left, then all the way right, and back to straight, a step at a time.
+    #[test]
+    fn steer_round() {
+        let v: Vec<f32> = (0..STEER_ROUND_MS / 50).map(|i| steer_at(i * 50)).collect();
+        assert_eq!(v[0], 0.0);
+        assert!(v.iter().any(|s| *s == -1.0) && v.iter().any(|s| *s == 1.0));
+        let first_left = v.iter().position(|s| *s == -1.0).unwrap();
+        let first_right = v.iter().position(|s| *s == 1.0).unwrap();
+        assert!(first_left < first_right, "left first");
+        assert_eq!(*v.last().unwrap(), 0.0);
+        for w in v.windows(2) {
+            assert!((w[1] - w[0]).abs() <= 0.2, "the wheel jumped {} -> {}", w[0], w[1]);
+        }
+    }
+
+    /// The ambulance's round has the siren lights alone, then with sound, the horn, the hazards and the high beams,
+    /// with its headlights and engine on all along.
+    #[test]
+    fn ambulance_round() {
+        let all: Vec<(u8, u8)> = (0..SIREN_ROUND_MS / 50).map(|i| siren_at(i * 50)).collect();
+        assert!(all.iter().all(|(f, f2)| f & VS_LIGHTS_KNOWN != 0 && f & VS_LIGHTS != 0 && f2 & VS2_ENGINE_ON != 0));
+        assert!(all.iter().any(|(f, f2)| f & VS_SIREN != 0 && f2 & VS2_SIREN_AUDIO == 0));
+        assert!(all.iter().any(|(f, f2)| f & VS_SIREN != 0 && f2 & VS2_SIREN_AUDIO != 0));
+        assert!(all.iter().all(|(f, f2)| f2 & VS2_SIREN_AUDIO == 0 || f & VS_SIREN != 0), "sound only with the lights");
+        let honks = all.windows(2).filter(|w| w[0].1 & VS2_HORN == 0 && w[1].1 & VS2_HORN != 0).count();
+        assert_eq!(honks, 3);
+        assert!(all.iter().any(|(f, _)| f & (VS_INDICATOR_LEFT | VS_INDICATOR_RIGHT) == VS_INDICATOR_LEFT | VS_INDICATOR_RIGHT));
+        assert!(all.iter().any(|(f, _)| f & VS_HIGH_BEAMS != 0));
+        // 11 bytes and flags2 (the client reads flags2 after the 11).
+        let d = vehstate(VS_LIGHTS | VS_LIGHTS_KNOWN | VS_SIREN, VS2_ENGINE_ON | VS2_SIREN_AUDIO);
+        assert_eq!(d.len(), 12);
+        assert_eq!((d[4], d[5], d[6], d[11]), (250, 250, 74, 12));
+        // Its car is an ambulance, the others' the one given.
+        let i = LANES.iter().position(|k| *k == Kind::Ambulance).unwrap();
+        assert_eq!(Lane::new(i, 1).car_model, AMBULANCE);
+        assert_eq!(Lane::new(i - 1, 1).car_model, 1);
     }
 }
