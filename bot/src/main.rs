@@ -648,6 +648,13 @@ fn main() {
                 cl.remotes.get(&net).and_then(|r| r.nodes.get(&NODE_IDENTITY)).map(|n| String::from_utf8_lossy(&n.1).into_owned())
             };
             if c.synctest {
+                if b.lane.kind == synctest::Kind::Melee && b.lane.partner == 0 {
+                    let want = synctest::bot_name(synctest::Kind::Shoot);
+                    if let Some(&n) = b.cl.remotes.keys().find(|&&n| name_of(&b.cl, n).as_deref() == Some(want.as_str())) {
+                        b.lane.partner = n;
+                        println!("{}: fights {want} (#{n})", b.cl.name);
+                    }
+                }
                 if let (Some(ctr), false) = (c.center, b.lane.placed()) {
                     let f = synctest::Field::new(ctr, c.heading.to_radians(), synctest::LENGTH_M, synctest::GAP_M);
                     b.lane.go(&mut b.cl, id, f, now);

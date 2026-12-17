@@ -14,7 +14,8 @@
 //!   crouch    walks crouched (the duck flag and bit)
 //!   aim       walks to the far end and back holding a pistol up at the player
 //!   shoot     stands at the near end and shoots bursts down its lane (0-damage shots at a point at the far end)
-//!   melee     stands at the near end and fights the air for a few seconds, then stops, again and again
+//!   melee     stands at the near end and fights sync-shoot, its neighbour, for a few seconds, then stops, again and
+//!             again (a fight with no one is not played on the copies: the game's fighting needs someone to fight)
 //!   car       sits in its car and drives it to the far end, stops, and backs it up to the near end
 //!   carride   walks to its car, gets in, drives to the far end, backs up, gets out and walks off, again and again
 //!
@@ -118,6 +119,12 @@ const WALK_SPEED: f32 = 1.4;
 const CROUCH_SPEED: f32 = 1.0;
 const RUN_SPEED: f32 = 4.0;
 const SPRINT_SPEED: f32 = 6.5;
+/// On foot, m/s per second: a player in the game takes about a second and a half to reach a sprint from standing,
+/// and stops in about a second. Not at once: a copy cannot start or stop at once either, and fell 8 m behind.
+const FOOT_ACCEL: f32 = 4.5;
+const FOOT_BRAKE: f32 = 6.5;
+/// Never slower than this while going (so it always gets there).
+const MIN_FOOT_SPEED: f32 = 0.4;
 /// Standing at each end before going back.
 const PAUSE_MS: u64 = 2_000;
 /// The end of a pause in which it already faces its way (a player turns before setting off).
@@ -241,6 +248,8 @@ pub struct Lane {
     along: f32,
     side: f32,
     heading: f32,
+    /// On foot: how fast it goes now (it speeds up and slows down as a player does, not from 0 to a sprint at once).
+    foot_speed: f32,
     last: Option<u64>,
     jump_at: u64,
     next_jump: u64,
@@ -248,6 +257,8 @@ pub struct Lane {
     shots: u32,
     melee_on: bool,
     melee_at: u64,
+    /// melee: the net id of the one it fights (sync-shoot), set by main.rs once it sees it; 0 until then.
+    pub partner: u16,
     weapon_sent: (u64, bool),
     weapon_at: u64,
     motion_sent: (u8, u8, u16),
@@ -266,6 +277,7 @@ impl Lane {
             along: 0.0,
             side: 0.0,
             heading: 0.0,
+            foot_speed: 0.0,
             last: None,
             jump_at: 0,
             next_jump: 0,
@@ -273,6 +285,7 @@ impl Lane {
             shots: 0,
             melee_on: false,
             melee_at: 0,
+            partner: 0,
             weapon_sent: (u64::MAX, false),
             weapon_at: 0,
             motion_sent: (255, 0, 0),
@@ -314,6 +327,7 @@ impl Lane {
         self.car.along = 0.0;
         self.car.speed = 0.0;
         self.heading = heading_of(field.fwd[0], field.fwd[1]);
+        self.foot_speed = 0.0;
         self.jump_at = 0;
         self.melee_on = false;
         let k = self.kind;
@@ -403,7 +417,8 @@ impl Lane {
         let stop_in = v * v / (2.0 * CAR_BRAKE);
         let (throttle, brake);
         let nv = if left.abs() <= stop_in + v * dt {
-            (throttle, brake) = (0.0, 1.0);
+            // Stopping: the brake going forward, the throttle backing up (the brake there would back it up more).
+            (throttle, brake) = if dir > 0.0 { (0.0, 1.0) } else { (1.0, 0.0) };
             (v - CAR_BRAKE * dt).max(0.0)
         } else {
             // Backing up is the brake held, as in the game.
@@ -415,7 +430,7 @@ impl Lane {
         if mv.abs() >= left.abs() || (nv == 0.0 && left.abs() < 0.5) {
             c.along = to;
             c.speed = 0.0;
-            return (0.0, 1.0, true);
+            return (0.0, 0.0, true);
         }
         c.along += mv;
         (throttle, brake, false)
@@ -468,8 +483,16 @@ impl Lane {
                 }
             }
             Step::Go { to } => {
-                let speed = k.speed();
                 let dir = (to - self.along).signum();
+                let left = (to - self.along).abs();
+                // Up to its speed at FOOT_ACCEL, and down to a stop at FOOT_BRAKE by the end of the lane.
+                let stop_in = self.foot_speed * self.foot_speed / (2.0 * FOOT_BRAKE);
+                self.foot_speed = if left <= stop_in + self.foot_speed * dt {
+                    (self.foot_speed - FOOT_BRAKE * dt).max(MIN_FOOT_SPEED)
+                } else {
+                    (self.foot_speed + FOOT_ACCEL * dt).min(k.speed())
+                };
+                let speed = self.foot_speed.max(MIN_FOOT_SPEED);
                 self.along += dir * speed * dt;
                 let (g, m) = k.gait();
                 flags = g;
@@ -478,6 +501,7 @@ impl Lane {
                 self.heading = heading_of(vel[0], vel[1]);
                 if (to - self.along) * dir <= 0.0 {
                     self.along = to;
+                    self.foot_speed = 0.0;
                     vel = [0.0; 3];
                     (flags, mstate) = (0, MOTION_IDLE);
                     self.step = Step::Pause { until: now + PAUSE_MS, to_far: to <= 0.0 };
@@ -513,7 +537,7 @@ impl Lane {
                         self.melee_at = now + if self.melee_on { MELEE_ON_MS } else { MELEE_OFF_MS };
                         let p = self.pos();
                         let ahead = [p[0] - f.fwd[0], p[1] - f.fwd[1], p[2]];
-                        cl.event(id, EVENT_MELEE, melee(self.melee_on as u8, 0, 0, ahead), now);
+                        cl.event(id, EVENT_MELEE, melee(self.melee_on as u8, self.partner, 0, ahead), now);
                     }
                 }
                 _ => {}
@@ -646,7 +670,10 @@ impl Lane {
 
         if let Some(net) = self.car.net {
             if let Some((t, b, hb)) = controls_now {
-                cl.set_node(net, NODE_CONTROLS, controls(0.0, t, b, hb));
+                // Said again every second, as a player's game does (a copy uses them for 2 s after the last): a node
+                // goes only when its bytes change, so every other second the handbrake is one step (1/255) off.
+                let nudge = if (now / 1000) % 2 == 1 { if hb >= 0.5 { -1.0 / 255.0 } else { 1.0 / 255.0 } } else { 0.0 };
+                cl.set_node(net, NODE_CONTROLS, controls(0.0, t, b, hb + nudge));
             }
             let v = [f.fwd[0] * self.car.speed, f.fwd[1] * self.car.speed, 0.0];
             let pose = Pose { pos: self.car_pos(), heading: lane_h, vel: v, flags: 0, rot: [0.0; 2], spin: None };
@@ -716,6 +743,27 @@ mod tests {
             let standing = matches!(l.kind, Kind::Jump | Kind::Shoot | Kind::Melee);
             assert!(standing || far >= f.length - 0.01, "{:?} only got {far:.1} m along", l.kind);
             assert!(!standing || far == 0.0, "{:?} moved off its spot", l.kind);
+        }
+    }
+
+    /// On foot it speeds up and slows down as a player does: no step changes its speed by more than a braking step,
+    /// and the sprinter still reaches its sprint.
+    #[test]
+    fn people_speed_up_and_slow_down() {
+        let f = field();
+        let mut cl = Client::new("t");
+        for k in [Kind::Walk, Kind::Run, Kind::Sprint, Kind::Crouch] {
+            let mut l = Lane::new(LANES.iter().position(|x| *x == k).unwrap(), 1);
+            l.go(&mut cl, 1, f, 0);
+            let (mut prev, mut v0, mut top) = (l.along, 0.0f32, 0.0f32);
+            for s in 1..=1_200u64 {
+                l.step(&mut cl, 1, s * 50);
+                let v = (l.along - prev).abs() / 0.05;
+                assert!((v - v0).abs() <= 1.0, "{k:?} step {s}: {v0:.2} -> {v:.2} m/s");
+                top = top.max(v);
+                (prev, v0) = (l.along, v);
+            }
+            assert!(top >= k.speed() - 0.01, "{k:?} only reached {top:.2} m/s");
         }
     }
 
