@@ -33,6 +33,9 @@ communication is not covered.
 | S4 | always on | on | `objects:` | Break a street object; second player joins late and sees it broken |
 | S5 | always on | on | `activity:` | A resource starts a scenario on the player (`TaskStartScenarioInPlaceHash`); the copy plays it where it stands and stops when the player leaves it |
 | S6 | always on | on | `veh polish:` | Honk, toggle indicators, engine on remote car copy |
+| D6 | always on | on | `veh polish:` | The driver honks: a short tap, then a long press. The others hear the copy's horn for as long as it is held (`ours: horn pressed` on the driver's side) |
+| D15 | always on | on | `veh polish:` | In a convertible: lower the roof, then raise it. The others see the copy's roof go down and up (`roof lowered`, `roof raised`); a player who comes later sees it as it is. The driver's log says the roof states read (`convertible roof state`): 1 and 3 while it moves are what to confirm |
+| D17 | always on | on | `veh polish:` | Drive a clean car off-road until it is dirty, then wash it. The others see the copy as dirty and as clean |
 | D7 | always on | on | `veh polish:` | In a police car: siren on, then lights alone (sound off), then off. The others see and hear the copy's siren the same (`siren on with sound`, `on, lights alone`, `off`) |
 | S7 | always on | on | `veh polish:` | Switch radio station as driver; verify station synced |
 | S8 | always on | on | `veh polish:` | Lock/unlock doors, open hood/trunk; verify copy matches |
