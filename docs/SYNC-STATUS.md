@@ -48,13 +48,13 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | L2 | Clothes, changing clothes | Done | | 90 |
 | L3 | Hats, glasses, masks, props in the hand, hair | Partial | Hats and glasses travel with the outfit; props in the hand do not | 40 |
 | L4 | Tattoos, hair colour, face, body shape | Missing | | 0 |
-| L5 | Weapon in the hand, switching weapons | Done | | 100 |
+| L5 | Weapon in the hand, switching weapons | Done | A new weapon is sent once it has lasted 200 ms, so a passenger's game flipping it every frame is not seen | 100 |
 | L6 | Weapons carried on the body | Untested | | 90 |
 | L7 | Flashlight on, fishing rod, binoculars | Untested | | 90 |
 | L8 | Pointing | Untested | | 90 |
 | L9 | Emotes and scenarios (sitting on a bench, leaning, smoking) | Partial | Scenarios started by a resource are seen; those the game offers are not | 60 |
 | L10 | Phone in the hand, calls, camera | Missing | | 0 |
-| L11 | Talking on voice chat | Built, untested in game | Voice works; the copy of a player who talks gets the game's talking face (`moodtalking`) | 80 |
+| L11 | Talking on voice chat | Untested | Voice works; the copy of a player who talks gets the game's talking face (`moodtalking`) | 80 |
 | L12 | Head and eyes looking at a point | Done | The copy's head follows its player's camera | 90 |
 | L13 | Carrying a body or a person | Untested | | 90 |
 | L14 | Wet, dirty or bloody clothes | Partial | Wet and bloody clothes reach the copy, not yet checked in the game; dirt does not | 50 |
