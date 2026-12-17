@@ -40,6 +40,17 @@ int main() {
         bool by1 = reaches(p1, at, r) && !yields(1, p1, at, two, r), by2 = reaches(p2, at, r) && !yields(2, p2, at, one, r);
         if (reaches(p1, at, r) || reaches(p2, at, r)) check(by1 != by2, "one maker for a place either reaches");
     }
+    // Cars: traffic_radius 150, kept to 175 m (trafficsync.h).
+    const float cr = 150.0f, cm = 25.0f;
+    float car[3] = {200, 0, 0};
+    check(yields(5, me, car, others, cr, cm) == false, "a car 200 m from the lower id, 100 m from us: we reach it, it does not");
+    float car2[3] = {-160, 0, 0};
+    check(yields(5, me, car2, others, cr, cm), "a car 160 m from the lower id: within its 175 m, ours too far: its");
+    for (float x = -400; x <= 500; x += 25) {
+        float at[3] = {x, 40, 0};
+        bool by1 = reaches(p1, at, cr, cm) && !yields(1, p1, at, two, cr, cm), by2 = reaches(p2, at, cr, cm) && !yields(2, p2, at, one, cr, cm);
+        if (reaches(p1, at, cr, cm) || reaches(p2, at, cr, cm)) check(by1 != by2, "one maker for a car either reaches");
+    }
 
     Sharers s;
     check(!s.is(4, 1000), "never seen: not a sharer");

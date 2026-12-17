@@ -1,4 +1,5 @@
-// Whose game makes the people where two players' areas meet (npcsync.h), with no game: npcowner_test.exe checks it.
+// Whose game makes the people (npcsync.h) and the cars (trafficsync.h) where two players' areas meet, with no game:
+// npcowner_test.exe checks it.
 //
 // Each game makes its own people around its player, and on the same save two games make much the same ones. Shared
 // as they were, each game showed its own people and the other's copies of theirs: everyone twice (22 people within
@@ -26,19 +27,21 @@ struct Sharer {
     float pos[3] = {};
 };
 
-inline bool reaches(const float from[3], const float at[3], float radius) {
-    const float keep = radius + kMargin;
+inline bool reaches(const float from[3], const float at[3], float radius, float margin = kMargin) {
+    const float keep = radius + margin;
     float dx = at[0] - from[0], dy = at[1] - from[1], dz = at[2] - from[2];
     return dx * dx + dy * dy + dz * dz <= keep * keep;
 }
 
 // Whether the people at `at` are another game's to make: a sharer keeps people there, and it has a lower id than
-// `me` or our own keep range (from `mine`, where we are) does not reach the place.
-inline bool yields(int me, const float mine[3], const float at[3], const std::vector<Sharer>& others, float radius) {
+// `me` or our own keep range (from `mine`, where we are) does not reach the place. margin: how far past `radius` a
+// game keeps sharing (20 m for people, 25 m for cars).
+inline bool yields(int me, const float mine[3], const float at[3], const std::vector<Sharer>& others, float radius,
+                   float margin = kMargin) {
     if (me < 0) return false;
-    const bool ours = reaches(mine, at, radius);
+    const bool ours = reaches(mine, at, radius, margin);
     for (const Sharer& s : others) {
-        if (static_cast<int>(s.id) == me || !reaches(s.pos, at, radius)) continue;
+        if (static_cast<int>(s.id) == me || !reaches(s.pos, at, radius, margin)) continue;
         if (!ours || static_cast<int>(s.id) < me) return true;
     }
     return false;

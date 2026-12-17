@@ -238,7 +238,7 @@ bool start(Ped me, bool peds, bool cars, const char* why, float radius = kRadius
                 ++j.skipMission;
                 continue;
             }
-            if (sharingVeh && (d > trafficsync::radius() || !trafficsync::full())) {
+            if (sharingVeh && (d > trafficsync::radius() || !trafficsync::full()) && !trafficsync::yieldsAt(x, y, z)) {
                 ++j.skipShared;
                 continue;
             }
