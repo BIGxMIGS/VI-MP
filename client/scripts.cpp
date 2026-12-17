@@ -1880,6 +1880,80 @@ int h_get_player_outfit(lua_State* L) {
     }
     return 1;
 }
+// true, or false and why.
+int bodyResult(lua_State* L, const char* reason) {
+    lua_pushboolean(L, !reason);
+    if (!reason) return 1;
+    lua_pushstring(L, reason);
+    return 2;
+}
+Entity bodyPed(lua_State* L) { return lua_isnumber(L, 1) ? entityOf(lua_tointeger(L, 1)) : Entity{}; }
+// SetPedBodyShape(ped, { [id] = offset, ... }): an id is a uint32 or its hex text.
+int h_set_ped_body_shape(lua_State* L) {
+    const Entity e = bodyPed(L);
+    if (!lua_istable(L, 2)) return bodyResult(L, "bad value");
+    std::vector<bodyshape::Control> offsets;
+    for (lua_pushnil(L); lua_next(L, 2); lua_pop(L, 1)) {
+        bodyshape::Control c;
+        if (lua_type(L, -2) == LUA_TSTRING) {
+            if (!bodyshape::parseId(lua_tostring(L, -2), c.id)) return bodyResult(L, "bad control id");
+        } else {
+            int whole = 0;
+            const lua_Integer id = lua_tointegerx(L, -2, &whole);
+            if (!whole || id == 0 || id < INT32_MIN || id > UINT32_MAX) return bodyResult(L, "bad control id");
+            c.id = static_cast<uint32_t>(id);
+        }
+        if (lua_type(L, -1) != LUA_TNUMBER) return bodyResult(L, "bad value");
+        c.value = static_cast<float>(lua_tonumber(L, -1));
+        if (offsets.size() >= bodyshape::kMaxControls) return bodyResult(L, "too many controls");
+        offsets.push_back(c);
+    }
+    return bodyResult(L, g_env.setBodyShape ? g_env.setBodyShape(e, offsets, vmOf(L)->name) : "unsupported");
+}
+void bodyIdText(lua_State* L, uint32_t id) {
+    char text[9];
+    std::snprintf(text, sizeof text, "%08x", id);
+    lua_pushstring(L, text);
+}
+// { ["334633c1"] = offset, ... }, or nil when nothing is held on the ped.
+int h_get_ped_body_shape(lua_State* L) {
+    std::vector<bodyshape::Control> offsets;
+    if (!g_env.bodyShape || !g_env.bodyShape(bodyPed(L), offsets)) return 0;
+    lua_createtable(L, 0, static_cast<int>(offsets.size()));
+    for (const auto& c : offsets) {
+        bodyIdText(L, c.id);
+        lua_pushnumber(L, c.value);
+        lua_rawset(L, -3);
+    }
+    return 1;
+}
+// { { id = "334633c1", value = own }, ... }, or nil and why.
+int h_get_ped_body_controls(lua_State* L) {
+    std::vector<bodyshape::Control> own;
+    const char* reason = g_env.bodyControls ? g_env.bodyControls(bodyPed(L), own) : "unsupported";
+    if (reason) {
+        lua_pushnil(L);
+        lua_pushstring(L, reason);
+        return 2;
+    }
+    lua_createtable(L, static_cast<int>(own.size()), 0);
+    lua_Integer i = 0;
+    for (const auto& c : own) {
+        lua_createtable(L, 0, 2);
+        bodyIdText(L, c.id);
+        lua_setfield(L, -2, "id");
+        lua_pushnumber(L, c.value);
+        lua_setfield(L, -2, "value");
+        lua_rawseti(L, -2, ++i);
+    }
+    return 1;
+}
+int h_set_ped_body_scale(lua_State* L) {
+    if (lua_type(L, 2) != LUA_TNUMBER) return bodyResult(L, "bad value");
+    const float scale = static_cast<float>(lua_tonumber(L, 2));
+    return bodyResult(L, g_env.setBodyScale ? g_env.setBodyScale(bodyPed(L), scale, vmOf(L)->name) : "unsupported");
+}
+int h_reset_ped_body(lua_State* L) { return bodyResult(L, g_env.resetBody ? g_env.resetBody(bodyPed(L)) : "unsupported"); }
 // DELETE_ENTITY takes the reference by pointer (FiveM's Lua hides that).
 int h_delete_entity(lua_State* L) {
     Entity e = entityOf(luaL_checkinteger(L, 1));
@@ -2146,6 +2220,9 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"nui_cursor_pos", h_nui_cursor_pos}, {"nui_set_cursor", h_nui_set_cursor}, {"nui_reply", h_nui_reply},
         {"set_outfit_piece", h_set_outfit_piece},
         {"replace_outfit_item", h_replace_outfit_item},
+        {"set_ped_body_shape", h_set_ped_body_shape}, {"get_ped_body_shape", h_get_ped_body_shape},
+        {"get_ped_body_controls", h_get_ped_body_controls}, {"set_ped_body_scale", h_set_ped_body_scale},
+        {"reset_ped_body", h_reset_ped_body},
         {"nui_has_page", h_nui_has_page}, {"screenshot", h_screenshot}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"set_player_outfit", h_set_player_outfit}, {"get_player_outfit", h_get_player_outfit}, {"spawn_result", h_spawn_result}, {"spawn_object", h_spawn_object}, {"object_result", h_object_result}, {"model_key", h_model_key},
         {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"press_phone", h_press_phone}, {"block_pause", h_block_pause}, {"open_frontend", h_open_frontend}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model}, {"entity_model_name_hash", h_entity_model_name_hash},
         {"loaded_vehicle_models", h_loaded_vehicle_models},
@@ -2323,6 +2400,7 @@ void stopResource(const std::string& nameIn) {
     if ((*it)->cs) cs::stop(name);
     lua_close((*it)->L);
     g_vms.erase(it);
+    if (g_env.bodyResourceStopped) g_env.bodyResourceStopped(name);
     if (name == g_voiceOwner) {  // its voice goes with it: no resource drives voice, the microphone closes
         voice::scripted() = voice::Scripted{};
         g_voiceOwner.clear();
