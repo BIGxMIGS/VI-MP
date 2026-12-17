@@ -36,9 +36,11 @@
 #include "interp.h"
 #include "blend.h"
 #include "crouch.h"
+#include "throwsync.h"
 #include "gait.h"
 #include "taskgate.h"
 #include "netlost.h"
+#include "burst.h"
 #include "roster.h"
 #include "gamehud.h"
 #include "screenproj.h"
@@ -1422,6 +1424,7 @@ struct Remote {
     int jumpVariant = -1;      // the way of jumping tried last (jump test), -1: none pending
     float jumpZ = 0;           // the ped's height when told to jump
     float jumpX = 0, jumpY = 0;  // and where it stood
+    float jumpToX = 0, jumpToY = 0, jumpToH = 0;  // a standing jump: where its player took off, and their heading
     float jumpTravel = 0;      // the farthest it got from there sideways during the jump (a jump up: ~0; the walking jump: ~0.5 m)
     bool jumpSeen = false;
     bool jumpAnim = false;
@@ -2481,6 +2484,7 @@ bool chute(Ped copy, int state);
 void injuredRemote(uint16_t net, Ped copy, bool injured);
 void drivebyRemote(uint16_t net, Ped copy, bool aiming, const float at[3], uint64_t now);
 bool isInjured();
+void onBoom(const std::vector<uint8_t>& d);
 }  // namespace polishsync
 namespace npcsync {
 void onReactNode(uint16_t net, const std::vector<uint8_t>& d);
@@ -2929,6 +2933,7 @@ void onItem(const Item& it, uint64_t now) {
     case ITEM_EVENT: {
         if (it.event == 7) {  // EVENT_EXPLOSION: shown at once, with or without a copy of whoever told it
             boom::play(it.net, it.data, now);
+            polishsync::onBoom(it.data);  // a thrown projectile's stand-in near it ends (C9, C10)
             break;
         }
         if (it.event == 8 || it.event == 9) {  // EVENT_RELOAD (S22), EVENT_PROJECTILE (S30)
@@ -5058,7 +5063,7 @@ const char* kJumpWays[kJumpWayCount] = {"TASK_JUMP(ped,0)", "TASK_JUMP(ped,1)", 
                                         "18, a standing copy holds no task (move blend ratio 0), not TASK_STAND_STILL",
                                         "sixm: a standing copy holds no task; standing, put at the take-off pose, then TASK_JUMP; height after 200 ms",
                                         "21, a standing copy's tasks cleared when it stops (no TASK_STAND_STILL)",
-                                        "18; standing: FORCE_PED_MOTION_STATE walk, TASK_JUMP the next frame",
+                                        "18; standing: FORCE_PED_MOTION_STATE walk, _TASK_JUMP_TO_COORD to its take-off spot the next frame",
                                         "23; standing: the game's own jump task (0xD55E176AFBCE32A7) first, 23's walk + TASK_JUMP if none in 120 ms",
                                         "23; standing: SET_PED_DESIRED_MOVE_BLEND_RATIO 0 right after TASK_JUMP"};
 struct JumpStats { int tried = 0, jumped = 0, anim = 0; } g_jumps[kJumpWayCount];
@@ -5225,8 +5230,17 @@ void playShot(uint16_t id, Remote& rm, const Remote::Ev& ev, uint64_t now) {
     if (ev.data.size() >= 12) {
         float at[3];
         std::memcpy(at, ev.data.data(), 12);
+        uint32_t prevT = rm.sync.shotT;
         rm.sync.shotT = ev.t;
+        uint32_t shownBefore = rm.sync.shown;
         csync::shotPlay(id, rm, at, now);
+        // C3 (burst.h): the shots this SHOOT stands for besides its own, spread over the time its player took. Only
+        // after a shot that was shown (not one skipped: its copy dead, missing or in a car with shot_vehicle=0).
+        int count = ev.data.size() >= 13 ? ev.data[12] : 1;
+        if (count > 1 && rm.sync.shown != shownBefore) {
+            uint32_t gap = prevT && tdiff(ev.t, prevT) > 0 ? static_cast<uint32_t>(tdiff(ev.t, prevT)) : 0;
+            csync::burstStart(id, rm, count, gap, at, now);
+        }
     } else if (id != kMirrorId && rm.kind == ENTITY_PLAYER) {
         csync::shotSkipped(id, rm, SKIP_BAD);
     }
@@ -5523,6 +5537,9 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         rm.jumpZ = cur.z;
         rm.jumpX = cur.x;
         rm.jumpY = cur.y;
+        rm.jumpToX = p.pos[0];
+        rm.jumpToY = p.pos[1];
+        rm.jumpToH = p.heading;
         rm.jumpTravel = 0;
         rm.jumpRise = 0;
         rm.jumpPrevAt = 0;
@@ -5548,7 +5565,19 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     } else if (rm.delayedJumpAt && now >= rm.delayedJumpAt) {
         rm.delayedJumpAt = 0;
         bb(id, "jump-order", p.pos, static_cast<float>(rm.jumpWay));
-        if (rm.jumpWay == 23) {
+        if (rm.jumpWay == 23 && rm.jumpSpeed < 0.5f && pedOrdersOk(rm.ped)) {
+            // 23 standing: the jump aimed at its player's take-off spot. TASK_JUMP builds the jump-or-climb task (439)
+            // with no target, and that task then aims the jump at a point ahead of the ped, as far as its motion carries
+            // it (game+0x40E3740: position + forward x game+0x40DE9F0): in the walk motion state this needs, 1.6-3.0 m
+            // ahead (jump test, 0.3.5-beta.2, 17-12). _TASK_JUMP_TO_COORD (rage.tools; _TASK_JUMP_2 here) builds the same
+            // task with a target (+0x10C set, the point at +0x110), and the task aims at it when it is within 12 m
+            // (game+0x140754C -> game+0x40E38A0). A point 5 cm ahead, not on the spot: the aim is taken from the way to it.
+            float h = rm.jumpToH * 0.017453292f;
+            Vector3 to = vec(rm.jumpToX - std::sin(h) * 0.05f, rm.jumpToY + std::cos(h) * 0.05f, rm.jumpZ);
+            PED::SET_PED_MOVE_RATE_OVERRIDE(rm.ped, 1.0f);
+            TASK::_TASK_JUMP_2(rm.ped, to, Entity{});
+            if (rm.jumpStill) TASK::SET_PED_DESIRED_MOVE_BLEND_RATIO(rm.ped, 0.0f);
+        } else if (rm.jumpWay == 23) {
             jumpWay15(id, rm);
             // 25: the walk motion state gets the jump started (TASK_JUMP on a standing ped starts only task 439, never
             // the jump, 437), but it plays the walking jump, forward. A player's own standing jump is task 437 alone
@@ -6575,6 +6604,23 @@ int askScriptProp(uint64_t model, float x, float y, float z, bool dynamic) {
     p.item.pos[2] = z;
     p.item.frozen = !dynamic;
     p.item.invincible = false;
+    g_scriptProps.push_back(p);
+    return p.ticket;
+}
+
+// A thrown projectile's stand-in (polishsync.h, C9 and C10): made as a script prop with no collision, frozen (it is
+// put on its curve every frame) and invincible.
+int askStandIn(uint64_t model, const float pos[3]) {
+    if (g_scriptProps.size() > 32 || !model) return 0;
+    ScriptProp p;
+    p.ticket = ++g_scriptPropTicket;
+    p.item.model = model;
+    p.item.pos[0] = pos[0];
+    p.item.pos[1] = pos[1];
+    p.item.pos[2] = pos[2];
+    p.item.frozen = true;
+    p.item.collision = false;
+    p.item.invincible = true;
     g_scriptProps.push_back(p);
     return p.ticket;
 }
@@ -7662,16 +7708,20 @@ void sendStage2(Ped me, uint64_t now) {
         }
     }
 
-    // Shots: where they went, at most 8 a second. Nothing is hit: the others show them.
+    // Shots: where they went, at most 8 a second, each saying how many shots it stands for (C3, burst.h: an
+    // automatic weapon fires faster). Nothing is hit: the others show them.
     static bool wasShooting = false;
+    static burst::Count shotCount;
     bool shooting = PED::IS_PED_SHOOTING(me) != 0;
-    if (shooting && !wasShooting && now - g_lastShotSent < 120 && connected) ++g_ownShots.capped;  // faster than 8 a second: not sent
+    if (shooting && !wasShooting) shotCount.fired();
+    if (shooting && !wasShooting && now - g_lastShotSent < burst::kSendEveryMs && connected) ++g_ownShots.capped;  // in the next SHOOT
     wasShooting = shooting;
-    if (shooting && now - g_lastShotSent >= 120) {
+    if ((shooting && now - g_lastShotSent >= burst::kSendEveryMs) || shotCount.flushDue(shooting, now - g_lastShotSent)) {
         float at[3];
         aimPoint(at);
-        std::vector<uint8_t> d(12);
+        std::vector<uint8_t> d(13);
         std::memcpy(d.data(), at, 12);
+        d[12] = shotCount.take();
         if (connected) pushEvent(EVENT_SHOOT, d, now);
         if (connected) {
             ++g_ownShots.sent;
@@ -7679,7 +7729,7 @@ void sendStage2(Ped me, uint64_t now) {
         }
         static uint32_t sent = 0;
         if (connected && (++sent <= 8 || (sent & (sent - 1)) == 0))
-            logf("shot: ours sent, at %.1f %.1f %.1f (%u so far)", at[0], at[1], at[2], sent);
+            logf("shot: ours sent, at %.1f %.1f %.1f, %u shot%s (%u so far)", at[0], at[1], at[2], d[12], d[12] == 1 ? "" : "s", sent);
         if (mirror) mirror->events.push_back({static_cast<uint32_t>(now), EVENT_SHOOT, d});
         g_lastShotSent = now;
         ++g_mtotal.shotsOut;
@@ -9696,6 +9746,7 @@ void scriptMain() {
         env.nuiCursor = 0;
         env.nuiFrame = true;
         env.pauseMenu = []() { return pausekeep::menuUp(); };
+        env.pressPhone = []() { return keyfilter::press(VK_UP, keyfilter::kPressMs); };
         env.measureResourceText = [](const std::string& text, float size) {
             return kit::plainMeasure(text, kit::u(size)) / kit::U;
         };
