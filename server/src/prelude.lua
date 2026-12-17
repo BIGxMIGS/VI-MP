@@ -943,6 +943,19 @@ if not IS_SERVER then
 	function GetPlayerOutfit()
 		return host.get_player_outfit and host.get_player_outfit() or {}
 	end
+	-- The body of any ped here, ours or another player's copy, only on this client. SetPedBodyShape holds offsets on the
+	-- ped's own values of its body controls, { ['334633c1'] = 0.4, ... } (a control's id as hex text, a number or a name such as neck_fat), and
+	-- replaces what was held on the ped; {} gives it its own body back. SetPedBodyScale: 1.0 = its own size. Both return
+	-- true, or false and why. Held until the ped is gone or the resource stops: a new ped needs them again.
+	-- GetPedBodyShape: the offsets on the ped now, or nil. GetPedBodyControls: { { id = , value = }, ... }, the controls
+	-- the ped has with its own values, or nil and why. Not defined in a client older than this.
+	if host.set_ped_body_shape then
+		function SetPedBodyShape(ped, controls) return host.set_ped_body_shape(ped, controls) end
+		function GetPedBodyShape(ped) return host.get_ped_body_shape(ped) end
+		function GetPedBodyControls(ped) return host.get_ped_body_controls(ped) end
+		function SetPedBodyScale(ped, scale) return host.set_ped_body_scale(ped, scale) end
+		function ResetPedBody(ped) return host.reset_ped_body(ped) end
+	end
 	function DeleteEntity(e) host.delete_entity(e) end
 	DeleteVehicle = DeleteEntity
 	DeletePed = DeleteEntity
