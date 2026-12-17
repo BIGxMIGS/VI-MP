@@ -13,9 +13,9 @@ VI:MP exposes **6,829** GTA VI game natives (build `1.0.2.1`) to client Lua scri
 |---|---:|---|
 | CFX / VI:MP scripting API | 167 | Server, client, and shared framework functions (`prelude.lua` / `prelude_compat.lua`) |
 | Built-in events | 19 | Server & client lifecycle, player, combat, entity, and NUI events |
-| Confirmed GTA VI natives | 1,502 | Reviewed names exposed in FiveM PascalCase (`GET_ENTITY_COORDS` -> `GetEntityCoords`), including 6 named by VI:MP |
+| Confirmed GTA VI natives | 1,505 | Reviewed names exposed in FiveM PascalCase (`GET_ENTITY_COORDS` -> `GetEntityCoords`), including 9 named by VI:MP |
 | Guide-named GTA VI natives | 552 | Unreviewed community guide names (`_...` in NativeDB), also callable in PascalCase |
-| Unnamed GTA VI natives | 4,775 | Callable as `N_0x<16-hex-id>(...)` or via `Citizen.InvokeNative(0x..., ...)` |
+| Unnamed GTA VI natives | 4,772 | Callable as `N_0x<16-hex-id>(...)` or via `Citizen.InvokeNative(0x..., ...)` |
 
 ## How GTA VI natives work in VI:MP
 
@@ -67,11 +67,11 @@ Where GTA VI differs from GTA V (async spawning, 64-bit model keys, inventory we
 |---|---:|---:|---:|---:|---:|
 | `PED` | 383 | 262 | 121 | 337 | 720 |
 | `TASK` | 248 | 205 | 43 | 159 | 407 |
-| `VEHICLE` | 210 | 194 | 16 | 234 | 444 |
+| `VEHICLE` | 212 | 196 | 16 | 233 | 445 |
 | `ENTITY` | 167 | 133 | 34 | 141 | 308 |
 | `GRAPHICS` | 87 | 63 | 24 | 70 | 157 |
 | `PLAYER` | 79 | 59 | 20 | 403 | 482 |
-| `MISC` | 76 | 56 | 20 | 104 | 180 |
+| `MISC` | 77 | 57 | 20 | 103 | 180 |
 | `CAM` | 71 | 65 | 6 | 67 | 138 |
 | `WEAPON` | 69 | 43 | 26 | 28 | 97 |
 | `AUDIO` | 64 | 53 | 11 | 161 | 225 |
@@ -118,7 +118,7 @@ Where GTA VI differs from GTA V (async spawning, 64-bit model keys, inventory we
 | `DLC` | 1 | 1 | 0 | 0 | 1 |
 | `LOCALIZATION` | 1 | 1 | 0 | 0 | 1 |
 | `UIAPPS` | 1 | 0 | 1 | 0 | 1 |
-| `_UNNAMED` | 0 | 0 | 0 | 2830 | 2830 |
+| `_UNNAMED` | 0 | 0 | 0 | 2829 | 2829 |
 
 ## Confidence levels
 
