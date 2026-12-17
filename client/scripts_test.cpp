@@ -80,6 +80,7 @@ RelRecv g_rx;
 std::vector<uint8_t> g_blob;
 uint8_t g_blobKind = 0;
 int g_errors = 0;
+int g_shotAnswers = 0;  // TakeVimpScreenshot answers seen by the drawing test
 int g_blobs[32] = {};
 int g_rels = 0;
 int g_prompts = 0;  // prompts the scripts registered (native_prompts saw them)
@@ -174,8 +175,6 @@ void startTestResource(const std::string& name, const std::string& code) {
     putTestString(start, "client.lua");
     scripts::onBlob(4, start);
 }
-
-int g_shotAnswers = 0;
 
 int drawingTest() {
     scripts::Env env;
