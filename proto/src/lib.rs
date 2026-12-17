@@ -2399,6 +2399,10 @@ mod tests {
         assert_eq!(read_health(&health(-5, true)), Some((-5, true)));
         assert_eq!(read_shot(&shot([1.5, -2.0, 3.25])), Some([1.5, -2.0, 3.25]));
         assert_eq!(read_shot(&[0, 1]), None);
+        // C3: a newer client adds u8 count after the 12 bytes; the server still reads the target.
+        let mut counted = shot([1.5, -2.0, 3.25]);
+        counted.push(3);
+        assert_eq!(read_shot(&counted), Some([1.5, -2.0, 3.25]));
     }
 
     #[test]

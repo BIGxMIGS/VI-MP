@@ -65,7 +65,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 |---|---|---|---|---|
 | C1 | Aiming (weapon up, where to) | Done | Sent 5 times a second: a fast sweep lags behind | 80 |
 | C2 | Firing (every shot) | Done | A standing copy fires its own weapon (firing animation and muzzle flash); not yet checked in the game | 90 |
-| C3 | Automatic fire | Partial | Capped at 20 shots a second | 60 |
+| C3 | Automatic fire | Partial | A SHOOT goes out at most 8 times a second and now says how many shots it stands for; the copy fires the rest as bullets from its muzzle, at its player's rate. Not yet checked in the game | 60 |
 | C4 | A shot hits a player | Done | | 100 |
 | C5 | Hit reactions (flinch, stagger, fall) | Untested | The copy flinches and steps back from the hit | 75 |
 | C6 | Headshots, death | Done | | 100 |
