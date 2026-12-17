@@ -194,6 +194,17 @@ fn config() -> (String, Config, Opts) {
                     }
                 }
                 for (key, slot) in [
+                    ("vimp_stream_max_file_mb", &mut c.stream_limits.max_file),
+                    ("vimp_stream_max_total_mb", &mut c.stream_limits.max_total),
+                ] {
+                    if let Some(v) = cfg.var(key).filter(|s| !s.trim().is_empty()) {
+                        match v.trim().parse::<u64>() {
+                            Ok(mb) if (1..=65536).contains(&mb) => *slot = mb << 20,
+                            _ => log(&format!("server.cfg: {key} {v} is not a size in MB: keeping {}", *slot >> 20)),
+                        }
+                    }
+                }
+                for (key, slot) in [
                     ("vimp_flood_move", &mut c.flood.move_rate),
                     ("vimp_flood_move_entity", &mut c.flood.move_entity_rate),
                     ("vimp_flood_node", &mut c.flood.node_rate),
@@ -1161,6 +1172,7 @@ fn main() {
                 banner: banner.clone(),
                 chat_commands: core.chat_commands(),
                 files: core.file_index(),
+                stream: core.stream_index(),
                 password: core.password(),
             });
         }

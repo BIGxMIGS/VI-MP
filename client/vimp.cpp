@@ -52,6 +52,7 @@
 #include "concore.h"
 #include "native_prompts.h"
 #include "scripts.h"
+#include "mapper.h"
 #include "nui.h"
 #include "personal.h"
 #include "voice.h"
@@ -552,6 +553,35 @@ bool logServerTime(uint32_t& ms);
 
 // What the F8 console shows (console.h): every line of the log as it is written.
 concore::Log g_conLog;
+
+// The revision of the server's streamed files that the launcher put in place before the game started
+// (VIMP_STREAM_REV, 64 hex digits; cli/src/streamcache.rs), as KIND_HELLO_STREAM sends it: 32 bytes, none, or one 0.
+// The revision taken while playing (KIND_STREAM_CHANGED, streamTick), which wins over the one the game started with;
+// set and read on the game's thread only.
+std::vector<uint8_t> g_streamLiveRev;
+std::vector<uint8_t> streamRevision() {
+    if (!g_streamLiveRev.empty()) return g_streamLiveRev;
+    char hex[80] = {};
+    DWORD n = GetEnvironmentVariableA("VIMP_STREAM_REV", hex, sizeof hex);
+    std::vector<uint8_t> out;
+    if (n != 64) return out;
+    // Only a game that took them says so: without vimp_stream.dll, or with its hook off (another game build), the
+    // one byte 0 tells the server why this game does not have its files.
+    using SyncFn = int (*)();
+    HMODULE m = GetModuleHandleA("vimp_stream.dll");
+    SyncFn sync = m ? reinterpret_cast<SyncFn>(GetProcAddress(m, "vimp_stream_state")) : nullptr;
+    if (!sync || sync() != 2) return {0};
+    auto nib = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
+    for (int i = 0; i < 64; i += 2) {
+        int h = nib(hex[i]), l = nib(hex[i + 1]);
+        if (h < 0 || l < 0) return {};
+        out.push_back(static_cast<uint8_t>(h * 16 + l));
+    }
+    return out;
+}
+
+// KIND_STREAM_CHANGED: the server's streamed files changed while we play (streamTick takes them).
+void streamChanged(const std::vector<uint8_t>& body);
 
 void logf(const char* fmt, ...) {
     char line[1024];
@@ -2847,6 +2877,7 @@ void onItem(const Item& it, uint64_t now) {
                 logf("blips: global player positions negotiated");
             }
             else if (it.blobKind == 37) console::onResmon(body);  // KIND_RESMON
+            else if (it.blobKind == 57) streamChanged(body);      // KIND_STREAM_CHANGED
             else if (vehicleBlob(it.blobKind, body, now)) {
             }
             else if (csync::onBlob(it.blobKind, body, now)) {
@@ -3281,6 +3312,8 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             if (g_cfg.netQuant) g_netWant |= NET_QUANT;
             if (g_cfg.netSessionToken) g_netWant |= NET_TOKEN;
             if (g_netWant != 0) sendBlob(41, {g_netWant});
+            sendBlob(55, streamRevision());      // KIND_HELLO_STREAM: the streamed files the launcher got (none: empty)
+            sendBlob(56, {});                    // KIND_HELLO_STREAM_LIVE: tell us when they change (STREAM_CHANGED)
             if (g_cfg.scripts) {
                 sendBlob(14, {});                 // KIND_HELLO_LATENT: before the scripts, so none is sent whole
                 if (scripts::caching()) sendBlob(32, {});  // KIND_HELLO_CACHE: the files' hashes, not the files
@@ -6459,6 +6492,208 @@ void scriptCarStep() {
     while (g_scriptCarsDone.size() > 32) g_scriptCarsDone.erase(g_scriptCarsDone.begin());  // never asked for
 }
 
+// ---- props: CreateObject from resources, and the map files of resources (mapper.h) -----------------------------
+// spawnObject waits frames, as spawnVehicle does, so props are made on fibers of their own: a resource's
+// CreateObject on spawnWorker's (in the order asked, the script waiting for its ticket), a map's on mapWorker's.
+// Angles are radians for SET_ENTITY_ROTATION in this build (order 2), as IMZ Map Editor found; map files keep degrees.
+constexpr uint64_t kCreateModelHideExcludingScriptObjects = 0x65554E822EC9F6F5ull;  // (pos, radius, model, bool)
+constexpr uint64_t kRemoveModelHide = 0x8909DEC5C0C7567Aull;                         // (pos, radius, model, bool)
+
+bool guardedModelValid(uint64_t model, bool& out) {
+    __try {
+        out = vh::invoke<BOOL>(0xF848F103C6D37271ull, model) != 0;  // IS_MODEL_VALID
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool guardedSpawnObject(uint64_t model, Vector3 pos, Object* out) {
+    __try {
+        return spawnObject(model, pos, out) && out->valid();
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool guardedModelHide(uint64_t native, Vector3 pos, float radius, uint64_t model) {
+    __try {
+        if (native == kCreateModelHideExcludingScriptObjects) vh::invoke<void>(native, pos, radius, model, TRUE);
+        else vh::invoke<void>(native, pos, radius, model, FALSE);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// How a prop is left once made: where it should be, turned, frozen or not, and kept until we delete it.
+void settleProp(Object o, const mapper::Item& it) {
+    constexpr float kRad = 3.14159265f / 180.0f;
+    ENTITY::SET_ENTITY_AS_MISSION_ENTITY(o, TRUE, TRUE);
+    ENTITY::SET_ENTITY_ROTATION(o, vec(it.rot[0] * kRad, it.rot[1] * kRad, it.rot[2] * kRad), 2, TRUE);
+    ENTITY::FREEZE_ENTITY_POSITION(o, it.frozen ? TRUE : FALSE);
+    ENTITY::SET_ENTITY_COLLISION(o, it.collision ? TRUE : FALSE, it.collision ? TRUE : FALSE, FALSE);
+    if (it.collision) ENTITY::SET_ENTITY_LOAD_COLLISION_FLAG(o, TRUE);
+    ENTITY::SET_ENTITY_INVINCIBLE(o, it.invincible ? TRUE : FALSE);
+    ENTITY::SET_ENTITY_CAN_BE_DAMAGED(o, it.invincible ? FALSE : TRUE);
+    if (!it.visible) ENTITY::SET_ENTITY_VISIBLE(o, FALSE);
+    if (it.lod > 0) ENTITY::SET_ENTITY_LOD_DIST(o, it.lod);
+}
+
+void deleteProp(Object o) {
+    if (!o.valid() || !ENTITY::DOES_ENTITY_EXIST(o)) return;
+    ENTITY::SET_ENTITY_AS_MISSION_ENTITY(o, TRUE, TRUE);
+    Entity ref = o;
+    OBJECT::DELETE_OBJECT(reinterpret_cast<Any>(&ref));
+    if (ENTITY::DOES_ENTITY_EXIST(o)) {
+        ref = o;
+        ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&ref));
+    }
+}
+
+// A model asked for and not in yet: 1 in, 0 still loading (asked again), -1 no such model or the natives failed.
+int propModelState(uint64_t model) {
+    bool valid = false, in = false;
+    if (!guardedModelValid(model, valid)) return -1;
+    if (!valid) return -1;
+    if (!guardedHasModel(model, in)) return -1;
+    if (in) return 1;
+    guardedRequestModel(model);
+    return 0;
+}
+
+struct ScriptProp {
+    int ticket = 0;
+    mapper::Item item;
+    int state = 0;  // 0 asked, 1 made, -1 refused
+    Object out{};
+    uint64_t since = 0;
+};
+std::deque<ScriptProp> g_scriptProps;
+std::map<int, ScriptProp> g_scriptPropsDone;
+int g_scriptPropTicket = 0, g_scriptPropMaking = 0;
+
+int askScriptProp(uint64_t model, float x, float y, float z, bool dynamic) {
+    if (g_scriptProps.size() > 32 || !model) return 0;
+    ScriptProp p;
+    p.ticket = ++g_scriptPropTicket;
+    p.item.model = model;
+    p.item.pos[0] = x;
+    p.item.pos[1] = y;
+    p.item.pos[2] = z;
+    p.item.frozen = !dynamic;
+    p.item.invincible = false;
+    g_scriptProps.push_back(p);
+    return p.ticket;
+}
+
+int scriptPropResult(int ticket, Entity* out) {
+    auto f = g_scriptPropsDone.find(ticket);
+    if (f == g_scriptPropsDone.end()) {
+        if (ticket == g_scriptPropMaking) return 0;
+        for (auto& p : g_scriptProps)
+            if (p.ticket == ticket) return 0;
+        return -1;
+    }
+    *out = f->second.out;
+    int st = f->second.state;
+    g_scriptPropsDone.erase(f);
+    return st;
+}
+
+void scriptPropStep() {
+    if (g_scriptProps.empty()) return;
+    ScriptProp p = g_scriptProps.front();
+    g_scriptProps.pop_front();
+    g_scriptPropMaking = p.ticket;
+    const uint64_t t0 = nowMs();
+    int m = propModelState(p.item.model);
+    while (m == 0 && nowMs() - t0 < 10000) {
+        WAIT(0);
+        m = propModelState(p.item.model);
+    }
+    if (m <= 0) {
+        logf("script prop %d: model 0x%016llX %s", p.ticket, (unsigned long long)p.item.model, m < 0 ? "is no model" : "did not load in 10 s");
+        p.state = -1;
+    } else if (guardedSpawnObject(p.item.model, vec(p.item.pos[0], p.item.pos[1], p.item.pos[2]), &p.out)) {
+        settleProp(p.out, p.item);
+        p.state = 1;
+        logf("script prop %d: 0x%016llX made in %llu ms", p.ticket, (unsigned long long)p.item.model, (unsigned long long)(nowMs() - t0));
+    } else {
+        logf("script prop %d: spawnObject 0x%016llX refused", p.ticket, (unsigned long long)p.item.model);
+        p.state = -1;
+    }
+    g_scriptPropsDone[p.ticket] = p;
+    g_scriptPropMaking = 0;
+    while (g_scriptPropsDone.size() > 64) g_scriptPropsDone.erase(g_scriptPropsDone.begin());
+}
+
+// The maps of resources: loaded when a resource starts (scripts.cpp), placed by distance on mapWorker's fiber.
+mapper::Runtime g_maps;
+
+struct MapGame {
+    int create(const mapper::Item& it, mapper::Handle& h) {
+        int m = propModelState(it.model);
+        if (m <= 0) return m;
+        Object o{};
+        if (!guardedSpawnObject(it.model, vec(it.pos[0], it.pos[1], it.pos[2]), &o)) return -1;
+        settleProp(o, it);
+        h.a = o.a;
+        h.b = o.b;
+        return 1;
+    }
+    void remove(mapper::Handle& h) {
+        Object o;
+        o.a = h.a;
+        o.b = h.b;
+        deleteProp(o);
+        h = {};
+    }
+    bool exists(const mapper::Handle& h) {
+        Object o;
+        o.a = h.a;
+        o.b = h.b;
+        return ENTITY::DOES_ENTITY_EXIST(o) != 0;
+    }
+    void hide(const mapper::Hide& x) {
+        guardedModelHide(kCreateModelHideExcludingScriptObjects, vec(x.pos[0], x.pos[1], x.pos[2]), x.radius, x.model);
+    }
+    void restore(const mapper::Hide& x) { guardedModelHide(kRemoveModelHide, vec(x.pos[0], x.pos[1], x.pos[2]), x.radius, x.model); }
+};
+
+bool loadMap(const std::string& res, const std::string& path, const std::string& text, std::string* why) {
+    if (text.size() > mapper::kMaxFileBytes) {
+        if (why) *why = "over " + std::to_string(mapper::kMaxFileBytes >> 20) + " MB";
+        return false;
+    }
+    mapper::Map m = mapper::parse(path, text);
+    const size_t items = m.items.size(), hides = m.hides.size(), vehicles = m.vehicles;
+    const std::string err = m.error;
+    if (!g_maps.load(res, path, std::move(m), why)) return false;
+    logf("maps: %s/%s: %zu props, %zu hides%s%s%s", res.c_str(), path.c_str(), items, hides,
+         vehicles ? (", " + std::to_string(vehicles) + " vehicles or people left out").c_str() : "", err.empty() ? "" : "; ",
+         err.c_str());
+    return true;
+}
+
+void mapWorker() {
+    MapGame game;
+    uint64_t said = 0;
+    mapper::Counters last{};
+    while (true) {
+        if (g_maps.maps() || g_maps.live() || g_maps.waiting()) {
+            Ped me = PLAYER::PLAYER_PED_ID();
+            if (me.valid()) {
+                Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+                const float pos[3] = {at.x, at.y, at.z};
+                g_maps.tick(game, pos);
+            }
+            const uint64_t now = nowMs();
+            const auto& c = g_maps.count;
+            if (now - said >= 60000 && (c.made != last.made || c.removed != last.removed || c.failed != last.failed)) {
+                said = now;
+                last = c;
+                logf("maps: %zu maps, %zu props, %zu made now; %llu made, %llu removed, %llu refused, %llu displaced",
+                     g_maps.maps(), g_maps.items(), g_maps.live(), (unsigned long long)c.made,
+                     (unsigned long long)c.removed, (unsigned long long)c.failed, (unsigned long long)c.displaced);
+            }
+        }
+        WAIT(0);
+    }
+}
+
 // ---- SetPlayerModel (scripts): the player's own body becomes another model -------------------------------
 // GTA VI's SET_PLAYER_MODEL only queues a request that nothing in free roam applies, so the body cannot change
 // model in place. What works, as Kerosene's model changer found and documents (ACDevkit/Kerosene, src/game.cpp,
@@ -6627,6 +6862,7 @@ void spawnWorker() {
     while (true) {
         if (g_carAsk && g_carMe.valid()) carStep(g_carMe);
         scriptCarStep();
+        scriptPropStep();
         spawnJobStep();
         playerModelStep();
         WAIT(0);
@@ -7054,7 +7290,10 @@ bool line(const std::string& l, uint64_t now) {
         help(l, srv);
         return !chatcmd::has(srv.commands, "help");
     }
-    switch (chatcmd::route(w, srv)) {
+    const chatcmd::Route r = chatcmd::route(w, srv);
+    // A command a client script registered (RegisterCommand): run here, as FiveM's chat does, before the server's.
+    if (r != chatcmd::RUN_HERE && scripts::command(l)) return true;
+    switch (r) {
     case chatcmd::RUN_HERE: return run(w, l, srv, now);
     case chatcmd::TO_SERVER: return false;
     case chatcmd::UNKNOWN:
@@ -8656,6 +8895,195 @@ void personalStep(Ped me, uint64_t now) {
 
 void tickBody();
 // A pass of ours over 500 ms: the game stood still for it (a copy being made waits up to 300 ticks).
+// vimp_stream.dll (the server's streamed files, vimp_stream.cpp), when the launcher put it in the mods folder: what
+// loads after the game started is bound on the game's thread, from here. Its state goes to our log when it changes.
+// The server's streamed files changed while we play (KIND_STREAM_CHANGED: the new revision, or empty for none). The
+// launcher's own code downloads them (`vimp stream-fetch`, the vimp.exe that started the game: VIMP_NUI_HOST) on a
+// thread of ours; vimp_stream.dll then takes the files of new names (vimp_stream_add) and binds them on the game's
+// thread (vimp_stream_sync). Files the game already has under another content, and files gone, wait for the next
+// join: the player is told so. Then KIND_HELLO_STREAM again with the revision taken.
+namespace streamlive {
+std::mutex lock;
+bool running = false, again = false;
+struct Result {
+    bool ready = false;
+    std::string text;       // for the notice
+    bool ok = false;        // the files were taken: say the revision
+    std::vector<uint8_t> rev;
+};
+std::vector<Result> done;
+bool watching = false;  // a live change was given to vimp_stream.dll: its next sync summary goes to the chat
+
+std::string runFetch() {
+    char host[MAX_PATH];
+    DWORD got = GetEnvironmentVariableA("VIMP_NUI_HOST", host, sizeof host);
+    if (!got || got >= sizeof host) return "error\tno vimp.exe to download them with (VIMP_NUI_HOST)";
+    SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return "error\tcannot make a pipe";
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    std::string cmd = std::string("\"") + host + "\" stream-fetch";
+    STARTUPINFOA si{};
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = wr;
+    si.hStdError = wr;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(rd);
+        CloseHandle(wr);
+        return "error\tcannot start " + std::string(host);
+    }
+    CloseHandle(wr);
+    std::string out;
+    char buf[4096];
+    DWORD n = 0;
+    while (ReadFile(rd, buf, sizeof buf, &n, nullptr) && n) out.append(buf, n);
+    CloseHandle(rd);
+    WaitForSingleObject(pi.hProcess, 10 * 60 * 1000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    // The answer is its last line (the rest, if any, is what it printed on the way).
+    while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+    const size_t nl = out.find_last_of('\n');
+    return nl == std::string::npos ? out : out.substr(nl + 1);
+}
+
+std::vector<std::string> split(const std::string& s) {
+    std::vector<std::string> v;
+    size_t at = 0;
+    for (;;) {
+        size_t t = s.find('\t', at);
+        v.push_back(s.substr(at, t == std::string::npos ? std::string::npos : t - at));
+        if (t == std::string::npos) return v;
+        at = t + 1;
+    }
+}
+
+std::vector<uint8_t> unhex(const std::string& h) {
+    std::vector<uint8_t> out;
+    auto nib = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
+    if (h.size() != 64) return out;
+    for (size_t i = 0; i < 64; i += 2) {
+        int a = nib(h[i]), b = nib(h[i + 1]);
+        if (a < 0 || b < 0) return {};
+        out.push_back(static_cast<uint8_t>(a * 16 + b));
+    }
+    return out;
+}
+
+void work() {
+    for (;;) {
+        Result r;
+        r.ready = true;
+        const std::string line = runFetch();
+        const auto f = split(line);
+        using AddFn = int (*)(const char*, char*, int);
+        HMODULE m = GetModuleHandleA("vimp_stream.dll");
+        AddFn add = m ? reinterpret_cast<AddFn>(GetProcAddress(m, "vimp_stream_add")) : nullptr;
+        if (f.size() >= 3 && f[0] == "ready" && add) {
+            char res[1024] = {};
+            const int n = add(f[1].c_str(), res, sizeof res);
+            const auto parts = split(res);
+            const std::string rejoin = parts.size() >= 5 ? parts[4] : "";
+            if (n < 0) {
+                r.text = "this server's custom models changed: join again from the VI:MP launcher to get them";
+            } else {
+                r.ok = true;
+                r.rev = unhex(f[2]);
+                r.text = (n ? std::to_string(n) + " new file(s) received" + (parts.size() >= 4 && !parts[3].empty() ? " (" + parts[3] + ")" : "")
+                            : std::string("no new files to load")) +
+                         (rejoin.empty() ? "" : "; join again to get the changed ones (" + rejoin + ")");
+            }
+        } else if (f.size() >= 1 && f[0] == "none") {
+            r.text = "the server streams nothing now; what was loaded stays until you join again";
+        } else if (!add) {
+            r.text = "this server's custom models changed: join again from the VI:MP launcher to get them";
+        } else {
+            r.text = "could not download the changed files: " + (f.size() >= 2 ? f[1] : line);
+        }
+        std::lock_guard<std::mutex> l(lock);
+        done.push_back(r);
+        if (!again) {
+            running = false;
+            return;
+        }
+        again = false;
+    }
+}
+}  // namespace streamlive
+
+void streamChanged(const std::vector<uint8_t>& body) {
+    logf("stream: the server's streamed files changed (%s): getting them", body.empty() ? "none now" : "new revision");
+    std::lock_guard<std::mutex> l(streamlive::lock);
+    if (streamlive::running) {
+        streamlive::again = true;
+        return;
+    }
+    streamlive::running = true;
+    std::thread(streamlive::work).detach();
+}
+
+void streamLiveTick() {
+    std::vector<streamlive::Result> got;
+    {
+        std::lock_guard<std::mutex> l(streamlive::lock);
+        got.swap(streamlive::done);
+    }
+    for (auto& r : got) {
+        kit::chatNote("custom models", r.text, r.ok ? kit::kSun : kit::kDanger);
+        logf("stream: live change: %s", r.text.c_str());
+        if (r.ok) streamlive::watching = true;
+        if (r.ok && r.rev.size() == 32) {
+            g_streamLiveRev = r.rev;
+            sendBlob(55, g_streamLiveRev);  // KIND_HELLO_STREAM again: the revision we took
+        }
+    }
+}
+
+void streamTick() {
+    streamLiveTick();
+    using SyncFn = int (*)();
+    using StatusFn = const char* (*)();
+    static SyncFn sync = nullptr;
+    static StatusFn status = nullptr;
+    static int looked = 0, last = 0;
+    if (!sync) {
+        if (looked++ % 300) return;  // once every 300 frames until it is there (it never is without streamed files)
+        HMODULE m = GetModuleHandleA("vimp_stream.dll");
+        if (!m) return;
+        sync = reinterpret_cast<SyncFn>(GetProcAddress(m, "vimp_stream_sync"));
+        status = reinterpret_cast<StatusFn>(GetProcAddress(m, "vimp_stream_status"));
+        if (!sync) return;
+    }
+    const int s = sync();
+    // After a live change, what the game did with the files (vimp_stream.dll's sync summary), in words.
+    static std::string lastStatus;
+    if (status) {
+        const std::string st = status();
+        if (st != lastStatus) {
+            lastStatus = st;
+            unsigned bound = 0, added = 0, late = 0, kept = 0, failed = 0;
+            if (streamlive::watching &&
+                sscanf(st.c_str(), "stream: sync: %u bound, %u added, %u replaced late, %u already loaded (kept the game's), %u failed", &bound,
+                       &added, &late, &kept, &failed) == 5) {
+                streamlive::watching = false;
+                std::string t = std::to_string(added + late) + " in use now";
+                if (kept) t += "; " + std::to_string(kept) + " already shown by the game, taken when it unloads them (go far away and back) or when you join again";
+                if (failed) t += "; " + std::to_string(failed) + " failed (vimp_stream.log)";
+                kit::chatNote("custom models", t, failed ? kit::kDanger : kit::kSun);
+                logf("stream: live change: %s", t.c_str());
+            }
+        }
+    }
+    if (s != last) {
+        last = s;
+        logf("stream: %s (%s)", s == 2 ? "on" : s == 1 ? "waiting for the game" : s < 0 ? "off" : "no streamed files",
+             status ? status() : "");
+    }
+}
+
 // Every frame: the crouch button's taps (IS_CONTROL_JUST_PRESSED, INPUT_DUCK) and the sprint button, for duckWatch.
 // The first crouch tap, the first climb and the first cover press (or start of the cover task) of the session also
 // start the task probe for 20 s ("tasks:" in the log, actionprobe.h; task_probe=0: not), so a game shows which of the
@@ -8712,6 +9140,7 @@ void inputFrame(Ped me, uint64_t now) {
 }
 
 void tick() {
+    streamTick();
     uint64_t t0 = nowMs();
     static uint64_t lastStart = 0;
     g_passGap = lastStart ? t0 - lastStart : 0;
@@ -9187,6 +9616,10 @@ void scriptMain() {
         };
         env.askVehicle = askScriptCar;
         env.vehicleResult = scriptCarResult;
+        env.askObject = askScriptProp;
+        env.objectResult = scriptPropResult;
+        env.mapLoad = loadMap;
+        env.mapUnload = [](const std::string& res) { g_maps.unload(res); };
         env.modelNameHash = [](Entity e) { return modelNameHashOf(e); };
         env.loadedVehicleModels = []() {
             int used = 0, valid = 0;
@@ -9307,6 +9740,7 @@ void scriptMain() {
     }).detach();
     integrity::start(g_self, &g_keepAlive);  // scans only once a server asks (HELLO_INTEGRITY)
     scriptRegister(g_self, spawnWorker);  // the test car, the scripts' cars and the remotes' copies, on a fiber of their own
+    scriptRegister(g_self, mapWorker);    // the props of resources' map files (mapper.h)
     while (true) {
         tick();
         WAIT(0);
