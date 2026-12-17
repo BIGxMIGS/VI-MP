@@ -296,13 +296,6 @@ std::vector<Opt>& opts() {
     o.push_back(toggle("native_tags", "Interface", "Native name tags (test)",
                        "Names drawn by the game's own interface, inside its picture. Game build 1.0.2.1 only; else as before.",
                        &ui::s.nativeTags));
-    {
-        Opt c{"chat_style", "Interface", "Chat look", "New: plates, wrapped lines, times and commands. Classic: as before.",
-              {{"new", "New"}, {"classic", "Classic"}}, false, false};
-        c.get = [] { return std::string(ui::g_chatNew ? "new" : "classic"); };
-        c.set = [](const std::string& v) { ui::g_chatNew = v != "classic"; };
-        o.push_back(c);
-    }
     o.push_back(toggle("disable_phone", "Interface", "Game phone off",
                        "On: the game's phone does not open (INPUT_PHONE disabled, and the T key kept from the game).",
                        &g_phoneOff));
