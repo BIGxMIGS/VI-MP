@@ -25,6 +25,9 @@ bool ingame();
 // In-game mode: a page holds the keyboard without SetNuiFocusKeepInput: the game must not act on keys
 // (scripts.cpp blocks them every frame; key mappings and voice PTT wait), as when the page window was in front.
 bool keyboardTaken();
+// A page holds the cursor without SetNuiFocusKeepInput (either mode): the game must not read the mouse, so its camera
+// does not turn and its clicks do not land under the page (mouseblock.h).
+bool cursorTaken();
 // A resource with a page started: its files go over and the page opens (the helper starts the first time).
 void page(const std::string& res, const std::string& path, const std::map<std::string, std::string>& files);
 // It stopped: its page goes, and with it the focus it held.

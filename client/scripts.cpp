@@ -82,6 +82,9 @@ struct Vm {
     // SetGameKeyboardBlocked(true): the game reads no keyboard (nor the pad's d-pad, A and B) while this is set,
     // from the next frame until false or the resource stops. Keys bound by scripts still work.
     bool blockKeys = false;
+    // SetGameMouseBlocked(true): the game reads no mouse (the camera does not turn, clicks do not reach it) while
+    // this is set, from the next frame until false or the resource stops (mouseblock.h).
+    bool blockMouse = false;
 };
 
 // resmon: QueryPerformanceCounter ticks, and the frames in the second being counted.
@@ -1951,6 +1954,11 @@ int h_block_keys(lua_State* L) {
     return 0;
 }
 
+int h_block_mouse(lua_State* L) {
+    vmOf(L)->blockMouse = lua_toboolean(L, 1) != 0;
+    return 0;
+}
+
 int h_raw_keymap(lua_State* L) {
     int vk = static_cast<int>(luaL_checkinteger(L, 2));
     if (vk) g_keys.push_back(KeyMap{luaL_checkstring(L, 1), vmOf(L)->name, vk, true, false});
@@ -2096,7 +2104,8 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"load_file", h_load_file}, {"resource_state", h_resource_state}, {"resource_path", h_resource_path},
         {"resources", h_resources}, {"joaat", h_joaat}, {"my_server_id", h_my_server_id},
         {"voice", h_voice}, {"voice_ptt", h_voice_ptt}, {"voice_talking", h_voice_talking}, {"voice_state", h_voice_state},
-        {"key_mapping", h_key_mapping}, {"raw_keymap", h_raw_keymap}, {"block_keys", h_block_keys}, {"kvp_get", h_kvp_get}, {"kvp_set", h_kvp_set},
+        {"key_mapping", h_key_mapping}, {"raw_keymap", h_raw_keymap}, {"block_keys", h_block_keys},
+        {"block_mouse", h_block_mouse}, {"kvp_get", h_kvp_get}, {"kvp_set", h_kvp_set},
         {"nui_message", h_nui_message}, {"nui_focus", h_nui_focus}, {"nui_keep_input", h_nui_keep_input},
         {"nui_is_focused", h_nui_is_focused}, {"nui_is_keeping_input", h_nui_is_keeping_input},
         {"nui_cursor_pos", h_nui_cursor_pos}, {"nui_set_cursor", h_nui_set_cursor}, {"nui_reply", h_nui_reply},
@@ -2660,6 +2669,12 @@ void reset() {
 }
 
 size_t running() { return g_vms.size(); }
+
+std::string gameMouseBlockedBy() {
+    for (auto& v : g_vms)
+        if (v->blockMouse) return v->name;
+    return "";
+}
 
 std::vector<Usage> usage() {
     std::vector<Usage> out;

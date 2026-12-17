@@ -920,6 +920,10 @@ if not IS_SERVER then
 	-- VI:MP: the game reads no keyboard while true (a page that takes only the mouse, so the game window stays in
 	-- front: an inventory, a phone, a chat whose keys come through RegisterRawKeymap). Keys bound by scripts still work.
 	function SetGameKeyboardBlocked(on) host.block_keys(on and true or false) end
+	-- VI:MP: the game reads no mouse while true (the camera does not turn, clicks do not reach it), for a page that
+	-- keeps the game's input (SetNuiFocusKeepInput) or a resource that drags or aims with the mouse itself. A page
+	-- that holds the cursor without SetNuiFocusKeepInput gets this without asking.
+	function SetGameMouseBlocked(on) host.block_mouse(on and true or false) end
 	local rawKeys = {}
 	function RegisterRawKeymap(name, onDown, onUp, vk)
 		rawKeys[name] = { down = onDown, up = onUp }
