@@ -54,10 +54,10 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | L8 | Pointing | Untested | | 90 |
 | L9 | Emotes and scenarios (sitting on a bench, leaning, smoking) | Partial | Scenarios started by a resource are seen; those the game offers are not | 60 |
 | L10 | Phone in the hand, calls, camera | Missing | | 0 |
-| L11 | Talking on voice chat | Partial | Voice works; lips do not move | 50 |
+| L11 | Talking on voice chat | Built, untested in game | Voice works; the copy of a player who talks gets the game's talking face (`moodtalking`) | 80 |
 | L12 | Head and eyes looking at a point | Done | The copy's head follows its player's camera | 90 |
 | L13 | Carrying a body or a person | Untested | | 90 |
-| L14 | Wet, dirty or bloody clothes | Missing | | 0 |
+| L14 | Wet, dirty or bloody clothes | Partial | Wet and bloody clothes reach the copy, not yet checked in the game; dirt does not | 50 |
 
 ## Weapons and combat
 
@@ -78,7 +78,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | C13 | Shooting or hitting a shared NPC | Done | | 100 |
 | C14 | Running a player over | Untested | Damage works; the car is now drawn in the present | 70 |
 | C15 | Weapons dropped and picked up | Done | | 100 |
-| C16 | Body armour, broken armour | Partial | The armour does not travel | 50 |
+| C16 | Body armour, broken armour | Untested | Armour takes another player's hits before health; a broken vest is not shown | 70 |
 | C17 | Tasers, weapons that knock down | Missing | | 0 |
 | C18 | Friendly fire, passive mode, teams | Done | | 100 |
 | C19 | Bullet impacts on the world (marks, glass) | Partial | The copy's harmless bullet makes them | 60 |
@@ -111,7 +111,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | D3 | Doors locked and unlocked | Untested | | 75 |
 | D4 | Headlights, high beams | Done | | 100 |
 | D5 | Indicators, hazard lights | Untested | | 75 |
-| D6 | Horn | Partial | The copy does not sound it yet | 25 |
+| D6 | Horn | Untested | The copy sounds its horn while its driver presses it | 70 |
 | D7 | Siren lights and sound | Untested | The copy's siren as its driver's: off, lights alone, lights and sound | 75 |
 | D8 | Engine on and off | Untested | | 75 |
 | D9 | Radio station | Untested | | 75 |
@@ -119,10 +119,10 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | D11 | Dents, bumpers and panels falling off | Untested | | 75 |
 | D12 | Burst tyres, broken windows | Done | | 100 |
 | D13 | The car blows up | Done | | 100 |
-| D14 | A car on fire | Partial | | 50 |
-| D15 | Convertible roof up or down | Missing | | 0 |
+| D14 | A car on fire | Untested | The copy burns while its driver's car does | 70 |
+| D15 | Convertible roof up or down | Untested | The copy lowers and raises its roof with its driver | 70 |
 | D16 | Car alarm | Untested | | 75 |
-| D17 | Dirt, a washed car | Missing | | 0 |
+| D17 | Dirt, a washed car | Untested | The copy takes its driver's dirt, in 16 steps | 75 |
 | D18 | Fuel, battery (if the game has them) | Missing | | 0 |
 
 ## Kinds of vehicle
@@ -156,7 +156,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | ID | Situation | State | Notes | % |
 |---|---|---|---|---|
 | N1 | Pedestrians walking near a player | Done | Up to 24 | 100 |
-| N2 | Two players on the same street, both games made people | Off | | 75 |
+| N2 | Two players on the same street, both games made people | Untested | One game makes the people where two players meet (the lower id); the other removes its own and shows those copies, so nobody sees them twice | 70 |
 | N3 | The owner walks away or leaves | Off | | 75 |
 | N4 | An NPC in a scenario (sitting, smoking, on the phone) | Off | | 75 |
 | N5 | An NPC reacts to a player (flinch, hands up, flee, cower) | Off | | 75 |
@@ -175,13 +175,13 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 
 | ID | Situation | State | Notes | % |
 |---|---|---|---|---|
-| T1 | Moving traffic near a player | Off | Up to 12 cars within 150 m | 75 |
-| T2 | Parked cars | Off | | 75 |
-| T3 | A player takes a car from the traffic (pulls the NPC driver out) | Partial | | 50 |
+| T1 | Moving traffic near a player | Untested | Up to 12 cars within 150 m; the driver rides along when it is among the people shared | 75 |
+| T2 | Parked cars | Untested | Up to 16 | 75 |
+| T3 | A player takes a car from the traffic (pulls the NPC driver out) | Partial | Shown once: the car becomes that player's, no longer traffic | 50 |
 | T4 | Traffic reacts to a player (horn, swerve, brake, crash) | Partial | Seen through the cars' poses | 50 |
 | T5 | Traffic lights | Missing | | 0 |
 | T6 | Police, ambulances, fire trucks answering a call | Off | | 75 |
-| T7 | The traffic of two games overlaps | Missing | | 0 |
+| T7 | The traffic of two games overlaps | Untested | One game makes the cars where two players meet (the lower id); the other removes its own and shows those copies | 70 |
 
 ## The world
 
@@ -190,10 +190,10 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | W1 | Explosions (any cause) | Done | | 100 |
 | W2 | Spreading fire (molotov, petrol, a burning car) | Missing | | 0 |
 | W3 | Particle effects from scripts (smoke, sparks, flares) | Missing | | 0 |
-| W4 | Breakable objects (street lights, hydrants, fences, glass) | Untested | | 75 |
+| W4 | Breakable objects (street lights, hydrants, fences, glass) | Untested | Only what the game says is broken; broken again when it streams back in | 75 |
 | W5 | Water from a broken hydrant, gas leaks | Untested | | 75 |
 | W6 | Loose objects knocked over (dumpsters, cones, boxes) | Missing | Only whether they are broken | 0 |
-| W7 | Doors (houses, shops, gates, garages) open, shut or locked | Missing | | 0 |
+| W7 | Doors (houses, shops, gates, garages) open, shut or locked | Missing | Not built: per rage.tools, the game's door registry faulted when scanned and the door natives were not run | 0 |
 | W8 | Pickups (money, health, ammo, weapons on the map) | Partial | Only dropped weapons | 40 |
 | W9 | Time of day and weather | Done | Set by the server | 100 |
 | W10 | Blood, bullet holes, tyre marks | Partial | Bullet impacts only | 40 |
