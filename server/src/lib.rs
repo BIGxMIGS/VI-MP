@@ -3419,6 +3419,13 @@ impl Core {
             self.log.push(format!("vehicle {net}: {who} is not within {SEAT_REACH} m of it: it does not take the wheel"));
             return;
         }
+        // A traffic or parked car a player drives is that player's car from now on: handed to whoever is near when
+        // its driver walks off, and kept when its driver leaves, like any player's car.
+        if self.traffic.kind(net) != traffic::TRAFFIC_PLAYER {
+            self.traffic.set_kind(net, traffic::TRAFFIC_PLAYER);
+            let who = self.who(id);
+            self.log.push(format!("vehicle {net}: {who} drives it: a player's car now, no longer traffic"));
+        }
         self.hand_over(net, id, blob::OWNER_DRIVER);
     }
 

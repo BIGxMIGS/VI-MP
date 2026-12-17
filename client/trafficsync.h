@@ -151,8 +151,32 @@ inline bool onEntity(uint16_t net, uint16_t local) {
     return true;
 }
 
-// S16: Server handed a traffic vehicle to us via KIND_OWNER, or took one of ours away.
+// We got into a car we share as traffic or parked: it becomes our own car (the caller claims it). Its traffic share
+// goes first (GONE), or the others saw it twice: the traffic copy, standing still, and our car's copy driving off.
+void takenByUs(Vehicle v) {
+    if (!g.active || !ENTITY::DOES_ENTITY_EXIST(v)) return;
+    uintptr_t ptr = resolveEntity(&v);
+    auto b = g.byPtr.find(ptr);
+    if (!ptr || b == g.byPtr.end()) return;
+    auto it = g.mine.find(b->second);
+    g.byPtr.erase(b);
+    if (it == g.mine.end()) return;
+    if (it->second.net) {
+        Item gi;
+        gi.kind = ITEM_GONE;
+        gi.net = it->second.net;
+        g_relSend.push(gi);
+    }
+    logf("traffic: we got into %s car %u we shared: it is our own car now",
+         it->second.kind == TRAFFIC_PARKED ? "parked" : "driven", it->second.net);
+    g.mine.erase(it);
+}
+
+// S16: Server handed a traffic vehicle to us via KIND_OWNER, or took one of ours away. With no handover a shared
+// traffic or parked car changes hands only when a player takes it (or the server keeps it when its owner left): it is
+// no game's traffic any more, and its new owner does not share cars because of it (lookAtSharers).
 inline bool onOwner(uint16_t net, uint16_t owner) {
+    if (!g.handover) g.remoteKind.erase(net);
     if (static_cast<int>(owner) == g_myId) {
         if (!g.handover) return false;
         auto rk = g.remoteKind.find(net);
