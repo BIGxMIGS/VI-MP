@@ -398,6 +398,11 @@ fn main() {
         let now = ms();
         if c.seconds.is_some_and(|s| now / 1000 >= s) {
             for b in bots.iter_mut() {
+                // --synctest: its car goes with it (else the server keeps it, and the next run's bots add theirs).
+                b.lane.release_car(&mut b.cl);
+                for d in b.cl.tick(now) {
+                    let _ = b.sock.send_to(&d, c.server);
+                }
                 let _ = b.sock.send_to(&b.cl.bye(), c.server);
             }
             println!("done: bye sent");

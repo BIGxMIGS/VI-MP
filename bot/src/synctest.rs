@@ -291,11 +291,23 @@ impl Lane {
         println!("synctest: {} {what}", self.kind.name());
     }
 
-    /// `synctest:go`: the lanes in front of a player at `origin` facing `heading`; this lane starts over.
+    /// Lets its car go (GONE): the server removes it for everyone. A new one is claimed at the next step.
+    pub fn release_car(&mut self, cl: &mut Client) {
+        if self.claimed {
+            cl.release(CAR_LOCAL);
+            self.claimed = false;
+            self.car.net = None;
+            self.car.model_set = false;
+        }
+    }
+
+    /// `synctest:go`: the lanes in front of a player at `origin` facing `heading`; this lane starts over. A car lane
+    /// lets its old car go and takes a new one (the resource hides every car on the lanes first, its own too).
     pub fn go(&mut self, cl: &mut Client, id: u16, field: Field, now: u64) {
         if self.car.seated {
             self.leave_car(cl, id, now);
         }
+        self.release_car(cl);
         self.field = Some(field);
         self.along = 0.0;
         self.side = 0.0;
