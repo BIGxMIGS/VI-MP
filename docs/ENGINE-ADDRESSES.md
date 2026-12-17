@@ -214,7 +214,8 @@ them.
 
 Source: [Modmee Character Editor](https://github.com/Modmee/modmee-character-editor) (GPL-3.0-or-later),
 `source/src/plugin.cpp`, commit a6634d8, which runs this on 1.0.2.1 on the story characters and on people of the
-world. The chain to the controls and the setter come from Z-ROX (`bodyshape.rs`): credit **KLVS and Z-ROX**. Status: *source*, not seen in a game by VI:MP yet.
+world. The chain to the controls and the setter come from Z-ROX (`bodyshape.rs`): credit **KLVS and Z-ROX**. Status: *checked* against the 1.0.2.1 exe by VI:MP (2026-12-17: the PE timestamp, the three
+functions' first bytes and their call targets, the three globals in `.data`); not seen in a game by VI:MP yet.
 
 | Name | RVA | Signature and notes | First bytes |
 |---|---|---|---|
