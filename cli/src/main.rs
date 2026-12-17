@@ -688,6 +688,39 @@ fn cmd_status(ctx: &Ctx, a: &mut Args) -> ExitCode {
 
 // ---- servers ------------------------------------------------------------------------------------
 
+/// `vimp stream-fetch`: the server's streamed files changed while the game runs (KIND_STREAM_CHANGED). Downloads
+/// the new list into the stream cache as `vimp play` does, keeping the folders the game reads from, and says on
+/// stdout, one line: `ready<TAB>folder<TAB>revision`, `none`, or `error<TAB>why`. The server and its password are
+/// the game's own (VIMP_SERVER, VIMP_PASSWORD: the game started this and passes its environment on).
+fn cmd_stream_fetch() -> ExitCode {
+    let server = std::env::var("VIMP_SERVER").unwrap_or_default();
+    let password = std::env::var("VIMP_PASSWORD").ok().filter(|p| !p.is_empty());
+    let Some(addr) = resolve(&server) else {
+        println!("error\tcannot resolve the server ({server})");
+        return ExitCode::from(1);
+    };
+    match streamcache::fetch_live(&addr, &server, password.as_deref(), &streamcache::base()) {
+        Ok(d) => match (d.unreachable, d.ready) {
+            (Some(why), _) => {
+                println!("error\tthe server did not answer ({why})");
+                ExitCode::from(1)
+            }
+            (None, Some((dir, rev))) => {
+                println!("ready\t{}\t{}", dir.display(), vimp_proto::sha256::hex(&rev));
+                ExitCode::SUCCESS
+            }
+            (None, None) => {
+                println!("none");
+                ExitCode::SUCCESS
+            }
+        },
+        Err(e) => {
+            println!("error\t{e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn resolve(addr: &str) -> Option<SocketAddr> {
     let a = if addr.contains(':') { addr.to_string() } else { format!("{addr}:{DEFAULT_PORT}") };
     a.to_socket_addrs().ok()?.find(|s| s.is_ipv4())
@@ -2011,6 +2044,8 @@ fn main() -> ExitCode {
         "play" | "connect" => cmd_play(&ctx, &mut a),
         // Started by `vimp play` to take the client out after the game; not for people.
         "mods-guard" => cmd_mods_guard(&mut a),
+        // Started by vimp.asi when the server's streamed files change while the game runs; not for people.
+        "stream-fetch" => cmd_stream_fetch(),
         "host" => cmd_host(&mut a),
         "bots" => run_beside("vimp-bot.exe", &a.0.clone()),
         "config" => cmd_config(&mut ctx, &mut a),

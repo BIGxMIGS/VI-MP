@@ -378,6 +378,10 @@ struct Player {
     roster: bool,
     /// It supports global map blips (HELLO_GLOBAL_BLIPS): it is sent periodic GLOBAL_BLIPS snapshots when enabled.
     global_blips: bool,
+    /// It takes changed streamed files while it plays (HELLO_STREAM_LIVE): it is sent STREAM_CHANGED.
+    stream_live: bool,
+    /// Its HELLO_STREAM was checked once: later ones (after a live change) are only logged, never put it out.
+    stream_checked: bool,
     /// When its last chat lines arrived (for the rate limit).
     said: VecDeque<u64>,
     /// Voice: the channel this player is in (0: none), the ones they listen to, and the rate limit
@@ -1368,9 +1372,22 @@ impl Core {
                     next.bytes() as f64 / 1048576.0
                 ));
             }
-            if !self.players.is_empty() {
-                self.log.push("stream: the streamed files changed; players already in get them when they join again".into());
+            // Players already in: those that take changes live (HELLO_STREAM_LIVE) are told the new revision and
+            // download it while they play; the others get it when they join again.
+            let live: Vec<u16> = self.players.iter().filter(|(_, p)| p.stream_live).map(|(id, _)| *id).collect();
+            let others = self.players.len() - live.len();
+            let body: Vec<u8> = next.revision.map(|r| r.to_vec()).unwrap_or_default();
+            self.stream = Arc::new(next);
+            for id in &live {
+                self.blob_to(*id, blob::KIND_STREAM_CHANGED, &body);
             }
+            if !live.is_empty() {
+                self.log.push(format!("stream: the streamed files changed; {} player(s) take them now", live.len()));
+            }
+            if others > 0 {
+                self.log.push(format!("stream: the streamed files changed; {others} player(s) get them when they join again"));
+            }
+            return;
         }
         self.stream = Arc::new(next);
     }
@@ -2222,6 +2239,8 @@ impl Core {
                 chat: false,
                 roster: false,
                 global_blips: false,
+                stream_live: false,
+                stream_checked: false,
                 said: VecDeque::new(),
                 voice_channel: 0,
                 voice_listens: HashSet::new(),
@@ -2477,7 +2496,19 @@ impl Core {
                         let body = self.roster();
                         self.blob_to(id, blob::KIND_PLAYERS, &body);
                     }
+                    blob::KIND_HELLO_STREAM_LIVE => p.stream_live = true,
+                    blob::KIND_HELLO_STREAM if p.stream_checked => {
+                        // After a live change (STREAM_CHANGED): the game says what it took. It stays either way: a
+                        // file it could not take now is its own to take when it joins again.
+                        let name = p.name.clone();
+                        let ok = stream::check_hello(&self.stream, &body).is_none();
+                        self.log.push(format!(
+                            "stream: {name} (id {id}) took the changed streamed files{}",
+                            if ok { "" } else { " (not this revision: it gets the rest when it joins again)" }
+                        ));
+                    }
                     blob::KIND_HELLO_STREAM => {
+                        p.stream_checked = true;
                         let name = p.name.clone();
                         match stream::check_hello(&self.stream, &body) {
                             Some(text) => {

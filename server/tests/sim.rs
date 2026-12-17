@@ -4173,6 +4173,48 @@ fn streamed_files_are_checked_on_hello_stream() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Streamed files changed while playing: a game that said HELLO_STREAM_LIVE is told the new revision (STREAM_CHANGED)
+/// and stays when it says HELLO_STREAM again with it, or even with another; one that did not is told nothing and stays.
+#[test]
+fn changed_streamed_files_reach_live_games() {
+    use vimp_proto::blob;
+    let dir = std::env::temp_dir().join(format!("vimp-sim-stream-live-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("plaza/stream")).unwrap();
+    std::fs::write(dir.join("plaza/stream/plaza_bench.zdr"), b"RSC8bench").unwrap();
+    let plaza = || vimp_server::ClientResource { name: "plaza".into(), dir: dir.join("plaza"), ..Default::default() };
+    let mut w = World::with(Config::default(), Conditions::PERFECT, 55);
+    w.core.set_client_resources(vec![plaza()]);
+    let rev = w.core.stream_index().revision.unwrap();
+    let (live, old) = (w.add("Ana"), w.add("Beto"));
+    for c in [live, old] {
+        w.cl[c].send_blob(blob::KIND_HELLO_STREAM, &rev);
+    }
+    w.cl[live].send_blob(blob::KIND_HELLO_STREAM_LIVE, &[]);
+    w.run(1_000, |_| {});
+    // Another resource with a stream/ folder starts.
+    std::fs::create_dir_all(dir.join("hotel/stream")).unwrap();
+    std::fs::write(dir.join("hotel/stream/hotel.zdr"), b"RSC8hotel").unwrap();
+    let hotel = vimp_server::ClientResource { name: "hotel".into(), dir: dir.join("hotel"), ..Default::default() };
+    w.core.set_client_resources(vec![plaza(), hotel]);
+    let rev2 = w.core.stream_index().revision.unwrap();
+    assert_ne!(rev, rev2);
+    w.run(1_000, |_| {});
+    let told = |c: &Client| c.blobs.iter().filter(|(k, _)| *k == blob::KIND_STREAM_CHANGED).map(|(_, b)| b.clone()).collect::<Vec<_>>();
+    assert_eq!(told(&w.cl[live]), vec![rev2.to_vec()]);
+    assert!(told(&w.cl[old]).is_empty(), "a client that never said HELLO_STREAM_LIVE is told nothing");
+    // It took them, and says so; a second HELLO_STREAM of another revision does not put it out either.
+    w.cl[live].send_blob(blob::KIND_HELLO_STREAM, &rev2);
+    w.cl[live].send_blob(blob::KIND_HELLO_STREAM, &[7u8; 32]);
+    w.run(1_000, |_| {});
+    assert!(w.cl[live].refused.is_none() && w.cl[old].refused.is_none());
+    // Nothing streamed any more: an empty STREAM_CHANGED.
+    w.core.set_client_resources(vec![]);
+    w.run(1_000, |_| {});
+    assert_eq!(told(&w.cl[live]).last().map(|b| b.is_empty()), Some(true));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Game files (integrity.rs): one game from another machine against a server, by hand.
 struct Remote {
     core: Core,

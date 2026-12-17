@@ -23,6 +23,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "stream_hook.hpp"
 #include "stream_index.hpp"
@@ -138,6 +139,100 @@ extern "C" __declspec(dllexport) int vimp_stream_sync() {
         }
     }
     return 2;
+}
+
+namespace {
+std::filesystem::path fromUtf8(const std::string& s) {
+    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
+}
+
+bool sameBytes(const std::filesystem::path& a, const std::filesystem::path& b) {
+    std::error_code ec;
+    if (std::filesystem::equivalent(a, b, ec)) return true;
+    const auto na = std::filesystem::file_size(a, ec);
+    if (ec) return false;
+    const auto nb = std::filesystem::file_size(b, ec);
+    if (ec || na != nb) return false;
+    FILE* fa = _wfopen(a.c_str(), L"rb");
+    FILE* fb = _wfopen(b.c_str(), L"rb");
+    bool same = fa && fb;
+    static char ba[1 << 16], bb[1 << 16];
+    while (same) {
+        const size_t ra = fread(ba, 1, sizeof ba, fa), rb = fread(bb, 1, sizeof bb, fb);
+        if (ra != rb || memcmp(ba, bb, ra) != 0) same = false;
+        if (ra < sizeof ba) break;
+    }
+    if (fa) fclose(fa);
+    if (fb) fclose(fb);
+    return same;
+}
+
+void addTo(std::string& list, const std::string& name) {
+    if (list.size() > 300) return;
+    list += (list.empty() ? "" : ", ") + name;
+}
+}  // namespace
+
+// The server's streamed files changed while the game runs (vimp.asi: KIND_STREAM_CHANGED, then `vimp stream-fetch`
+// laid out the new revision in `dir`, UTF-8). Files of a name the game does not have yet go in as new entries, bound
+// and registered by vimp_stream_sync on the game's thread, as the ones found late at start are; a model of one is
+// made once its archetype is known. A file of a name already given with other bytes, and one the server no longer
+// streams, cannot be swapped under the game: they wait for the next join. Only with the hook on (2).
+// Writes "added<TAB>changed<TAB>removed<TAB>names of the new ones<TAB>names to join again for" into `out`.
+// Returns the number added, or -1 (no hook: the game started without streamed files or could not take them).
+extern "C" __declspec(dllexport) int vimp_stream_add(const char* dir, char* out, int outLen) {
+    if (out && outLen > 0) out[0] = 0;
+    if (g_state.load() != 2 || !g_index || !dir) return -1;
+    try {
+        const std::filesystem::path root = fromUtf8(dir);
+        std::error_code ec;
+        if (!std::filesystem::is_directory(root, ec)) return -1;
+        const auto have = g_index->snapshot_entries();
+        int added = 0, changed = 0, removed = 0;
+        std::string addedNames, rejoinNames;
+        std::vector<std::string> seen;
+        for (std::filesystem::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+            if (!it->is_regular_file(ec)) continue;
+            const auto rel = it->path().filename();
+            std::string stem, ext;
+            if (!vise_vfs::parse_stream_relative_path(rel, stem, ext) || vise_vfs::is_ignored_stream_file(stem, ext)) continue;
+            const std::string name = stem + "." + ext;
+            seen.push_back(name);
+            const vise_vfs::StreamEntry* old = nullptr;
+            for (const auto& e : have)
+                if (e.stem == stem && e.ext == ext) old = &e;
+            if (old) {
+                if (!sameBytes(fromUtf8(old->local_utf8_path), it->path())) {
+                    ++changed;
+                    addTo(rejoinNames, name);
+                }
+                continue;
+            }
+            const auto u8 = it->path().u8string();
+            if (g_index->add_entry(std::string(reinterpret_cast<const char*>(u8.data()), u8.size()), stem, ext, it->file_size(ec))) {
+                ++added;
+                addTo(addedNames, name);
+            }
+        }
+        for (const auto& e : have) {
+            const std::string name = e.stem + "." + e.ext;
+            bool still = false;
+            for (const auto& n : seen) still = still || n == name;
+            if (!still) {
+                ++removed;
+                addTo(rejoinNames, name);
+            }
+        }
+        logLine("stream: live change from " + root.string() + ": " + std::to_string(added) + " new (" + addedNames + "), " +
+                std::to_string(changed) + " changed and " + std::to_string(removed) + " gone wait for the next join" +
+                (rejoinNames.empty() ? "" : " (" + rejoinNames + ")"));
+        if (out && outLen > 0)
+            snprintf(out, outLen, "%d\t%d\t%d\t%s\t%s", added, changed, removed, addedNames.c_str(), rejoinNames.c_str());
+        return added;
+    } catch (...) {
+        logLine("stream: live change: could not read the new files");
+        return -1;
+    }
 }
 
 // The same four states and nothing else: safe from any thread (vimp.asi asks as it says HELLO_STREAM).

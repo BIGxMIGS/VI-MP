@@ -153,8 +153,25 @@ New models are only read while the game starts, so the files go before it opens:
 The launcher refuses to join, saying why, when the list holds a file it will not take (a type it does not know, a
 name that is not allowed, two files of one name): it never starts a game with part of a server's files.
 
-Restarting a resource after changing its streamed files changes the revision; players who join after that get the new
-files, players already in keep theirs until they join again.
+### Changing them while players are in
+
+Starting, stopping or restarting a resource with a `stream/` folder (`ensure`, `start`, `restart`, after `refresh` for
+a new one) changes the revision, and the players already in get it without leaving (`STREAM_CHANGED`, docs/PROTOCOL.md):
+
+1. The server tells every game that can take it the new revision.
+2. The game asks its launcher to download what is new (`vimp stream-fetch`, into the same cache as before a join),
+   keeping the folders it already reads from.
+3. Files of a name the game did not have go in at once, as the ones found late at start do: new models (`zdr`,
+   `zft`...) are registered as add-ons and the map's props that use them are made at their next try. A file that
+   replaces one of the game's goes in while the game has not loaded that asset yet (an area far away).
+4. A file the game already has under the same name with other bytes, and a file the server no longer streams,
+   cannot be swapped under the running game: the chat says which, and they are taken at the next join.
+5. The game tells the server the revision it took. A game already in is never put out for its streamed files; one
+   that joins with an older revision still is, with a message to join from the launcher.
+
+An archetype file (`ztyp`) of a new name is registered the same way, but the game reads most archetypes while it
+starts: if its models do not appear, join again. Older games, and games that started without streamed files (no hook
+in the game), are told nothing and get the new files at their next join.
 
 The streaming layer is VISE's vise-vfs (MIT, https://github.com/letilav0/VISE), in `client/third_party/vise_vfs`.
 OpenVI (https://github.com/TheoBIET/OpenVI) reads the game's RPF9 archives and helps find the names and files to

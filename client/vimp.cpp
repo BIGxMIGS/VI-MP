@@ -558,7 +558,11 @@ concore::Log g_conLog;
 
 // The revision of the server's streamed files that the launcher put in place before the game started
 // (VIMP_STREAM_REV, 64 hex digits; cli/src/streamcache.rs), as KIND_HELLO_STREAM sends it: 32 bytes, none, or one 0.
+// The revision taken while playing (KIND_STREAM_CHANGED, streamTick), which wins over the one the game started with;
+// set and read on the game's thread only.
+std::vector<uint8_t> g_streamLiveRev;
 std::vector<uint8_t> streamRevision() {
+    if (!g_streamLiveRev.empty()) return g_streamLiveRev;
     char hex[80] = {};
     DWORD n = GetEnvironmentVariableA("VIMP_STREAM_REV", hex, sizeof hex);
     std::vector<uint8_t> out;
@@ -577,6 +581,9 @@ std::vector<uint8_t> streamRevision() {
     }
     return out;
 }
+
+// KIND_STREAM_CHANGED: the server's streamed files changed while we play (streamTick takes them).
+void streamChanged(const std::vector<uint8_t>& body);
 
 void logf(const char* fmt, ...) {
     char line[1024];
@@ -2880,6 +2887,7 @@ void onItem(const Item& it, uint64_t now) {
                 logf("blips: global player positions negotiated");
             }
             else if (it.blobKind == 37) console::onResmon(body);  // KIND_RESMON
+            else if (it.blobKind == 57) streamChanged(body);      // KIND_STREAM_CHANGED
             else if (vehicleBlob(it.blobKind, body, now)) {
             }
             else if (csync::onBlob(it.blobKind, body, now)) {
@@ -3315,6 +3323,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             if (g_cfg.netSessionToken) g_netWant |= NET_TOKEN;
             if (g_netWant != 0) sendBlob(41, {g_netWant});
             sendBlob(55, streamRevision());      // KIND_HELLO_STREAM: the streamed files the launcher got (none: empty)
+            sendBlob(56, {});                    // KIND_HELLO_STREAM_LIVE: tell us when they change (STREAM_CHANGED)
             if (g_cfg.scripts) {
                 sendBlob(14, {});                 // KIND_HELLO_LATENT: before the scripts, so none is sent whole
                 if (scripts::caching()) sendBlob(32, {});  // KIND_HELLO_CACHE: the files' hashes, not the files
@@ -8887,7 +8896,151 @@ void tickBody();
 // A pass of ours over 500 ms: the game stood still for it (a copy being made waits up to 300 ticks).
 // vimp_stream.dll (the server's streamed files, vimp_stream.cpp), when the launcher put it in the mods folder: what
 // loads after the game started is bound on the game's thread, from here. Its state goes to our log when it changes.
+// The server's streamed files changed while we play (KIND_STREAM_CHANGED: the new revision, or empty for none). The
+// launcher's own code downloads them (`vimp stream-fetch`, the vimp.exe that started the game: VIMP_NUI_HOST) on a
+// thread of ours; vimp_stream.dll then takes the files of new names (vimp_stream_add) and binds them on the game's
+// thread (vimp_stream_sync). Files the game already has under another content, and files gone, wait for the next
+// join: the player is told so. Then KIND_HELLO_STREAM again with the revision taken.
+namespace streamlive {
+std::mutex lock;
+bool running = false, again = false;
+struct Result {
+    bool ready = false;
+    std::string text;       // for the notice
+    bool ok = false;        // the files were taken: say the revision
+    std::vector<uint8_t> rev;
+};
+std::vector<Result> done;
+
+std::string runFetch() {
+    char host[MAX_PATH];
+    DWORD got = GetEnvironmentVariableA("VIMP_NUI_HOST", host, sizeof host);
+    if (!got || got >= sizeof host) return "error\tno vimp.exe to download them with (VIMP_NUI_HOST)";
+    SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return "error\tcannot make a pipe";
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    std::string cmd = std::string("\"") + host + "\" stream-fetch";
+    STARTUPINFOA si{};
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = wr;
+    si.hStdError = wr;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(rd);
+        CloseHandle(wr);
+        return "error\tcannot start " + std::string(host);
+    }
+    CloseHandle(wr);
+    std::string out;
+    char buf[4096];
+    DWORD n = 0;
+    while (ReadFile(rd, buf, sizeof buf, &n, nullptr) && n) out.append(buf, n);
+    CloseHandle(rd);
+    WaitForSingleObject(pi.hProcess, 10 * 60 * 1000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    // The answer is its last line (the rest, if any, is what it printed on the way).
+    while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+    const size_t nl = out.find_last_of('\n');
+    return nl == std::string::npos ? out : out.substr(nl + 1);
+}
+
+std::vector<std::string> split(const std::string& s) {
+    std::vector<std::string> v;
+    size_t at = 0;
+    for (;;) {
+        size_t t = s.find('\t', at);
+        v.push_back(s.substr(at, t == std::string::npos ? std::string::npos : t - at));
+        if (t == std::string::npos) return v;
+        at = t + 1;
+    }
+}
+
+std::vector<uint8_t> unhex(const std::string& h) {
+    std::vector<uint8_t> out;
+    auto nib = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
+    if (h.size() != 64) return out;
+    for (size_t i = 0; i < 64; i += 2) {
+        int a = nib(h[i]), b = nib(h[i + 1]);
+        if (a < 0 || b < 0) return {};
+        out.push_back(static_cast<uint8_t>(a * 16 + b));
+    }
+    return out;
+}
+
+void work() {
+    for (;;) {
+        Result r;
+        r.ready = true;
+        const std::string line = runFetch();
+        const auto f = split(line);
+        using AddFn = int (*)(const char*, char*, int);
+        HMODULE m = GetModuleHandleA("vimp_stream.dll");
+        AddFn add = m ? reinterpret_cast<AddFn>(GetProcAddress(m, "vimp_stream_add")) : nullptr;
+        if (f.size() >= 3 && f[0] == "ready" && add) {
+            char res[1024] = {};
+            const int n = add(f[1].c_str(), res, sizeof res);
+            const auto parts = split(res);
+            const std::string rejoin = parts.size() >= 5 ? parts[4] : "";
+            if (n < 0) {
+                r.text = "this server's custom models changed: join again from the VI:MP launcher to get them";
+            } else {
+                r.ok = true;
+                r.rev = unhex(f[2]);
+                r.text = (n ? std::to_string(n) + " new file(s) loaded" + (parts.size() >= 4 && !parts[3].empty() ? " (" + parts[3] + ")" : "")
+                            : std::string("no new files to load")) +
+                         (rejoin.empty() ? "" : "; join again to get the changed ones (" + rejoin + ")");
+            }
+        } else if (f.size() >= 1 && f[0] == "none") {
+            r.text = "the server streams nothing now; what was loaded stays until you join again";
+        } else if (!add) {
+            r.text = "this server's custom models changed: join again from the VI:MP launcher to get them";
+        } else {
+            r.text = "could not download the changed files: " + (f.size() >= 2 ? f[1] : line);
+        }
+        std::lock_guard<std::mutex> l(lock);
+        done.push_back(r);
+        if (!again) {
+            running = false;
+            return;
+        }
+        again = false;
+    }
+}
+}  // namespace streamlive
+
+void streamChanged(const std::vector<uint8_t>& body) {
+    logf("stream: the server's streamed files changed (%s): getting them", body.empty() ? "none now" : "new revision");
+    std::lock_guard<std::mutex> l(streamlive::lock);
+    if (streamlive::running) {
+        streamlive::again = true;
+        return;
+    }
+    streamlive::running = true;
+    std::thread(streamlive::work).detach();
+}
+
+void streamLiveTick() {
+    std::vector<streamlive::Result> got;
+    {
+        std::lock_guard<std::mutex> l(streamlive::lock);
+        got.swap(streamlive::done);
+    }
+    for (auto& r : got) {
+        kit::chatNote("custom models", r.text, r.ok ? kit::kSun : kit::kDanger);
+        logf("stream: live change: %s", r.text.c_str());
+        if (r.ok && r.rev.size() == 32) {
+            g_streamLiveRev = r.rev;
+            sendBlob(55, g_streamLiveRev);  // KIND_HELLO_STREAM again: the revision we took
+        }
+    }
+}
+
 void streamTick() {
+    streamLiveTick();
     using SyncFn = int (*)();
     using StatusFn = const char* (*)();
     static SyncFn sync = nullptr;

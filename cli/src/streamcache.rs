@@ -173,7 +173,25 @@ fn drop_others(server_dir: &Path, keep: &Path) {
 /// Downloads what the server streams and lays out its folder. `can_load`: this game will load them (vimp_stream.dll
 /// goes into its mods); when not, a server that streams is an error and nothing is downloaded. `progress` gets bytes done, bytes to fetch and the
 /// file (resource/path) before each file, and an empty name at the end.
-pub fn fetch(a: &SocketAddr, server: &str, password: Option<&str>, base: &Path, can_load: bool, mut progress: impl FnMut(u64, u64, &str)) -> Result<Done, String> {
+pub fn fetch(a: &SocketAddr, server: &str, password: Option<&str>, base: &Path, can_load: bool, progress: impl FnMut(u64, u64, &str)) -> Result<Done, String> {
+    fetch_with(a, server, password, base, can_load, true, progress)
+}
+
+/// The same for a game that is running (`vimp stream-fetch`, client/vimp_stream.cpp): the folders of the revisions
+/// before stay, because the game reads its files from them as it needs them.
+pub fn fetch_live(a: &SocketAddr, server: &str, password: Option<&str>, base: &Path) -> Result<Done, String> {
+    fetch_with(a, server, password, base, true, false, |_, _, _| {})
+}
+
+fn fetch_with(
+    a: &SocketAddr,
+    server: &str,
+    password: Option<&str>,
+    base: &Path,
+    can_load: bool,
+    drop_old: bool,
+    mut progress: impl FnMut(u64, u64, &str),
+) -> Result<Done, String> {
     let dir = dir_for(base, server);
     // A server that does not answer at all is not ours to refuse here: the game starts without streamed files and
     // says itself that it cannot connect (a server that streams puts out a game that started without its files).
@@ -182,7 +200,9 @@ pub fn fetch(a: &SocketAddr, server: &str, password: Option<&str>, base: &Path, 
         Err(e) => return Ok(Done { unreachable: Some(e), ..Done::default() }),
     };
     if status == 404 {
-        let _ = std::fs::remove_dir_all(&dir);
+        if drop_old {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
         return Ok(Done::default());
     }
     if status == 401 {
@@ -193,7 +213,9 @@ pub fn fetch(a: &SocketAddr, server: &str, password: Option<&str>, base: &Path, 
     }
     let list = parse_list(&String::from_utf8_lossy(&body)).map_err(|e| format!("{a}: {e}"))?;
     if list.files.is_empty() {
-        let _ = std::fs::remove_dir_all(&dir);
+        if drop_old {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
         return Ok(Done::default());
     }
     // Said before gigabytes are downloaded: the server would put this game out as it joins.
@@ -206,7 +228,9 @@ pub fn fetch(a: &SocketAddr, server: &str, password: Option<&str>, base: &Path, 
     let mut done = Done { files: list.files.len(), ..Default::default() };
     if laid_out(&dir, &list) {
         // As the last game left it: nothing is read or hashed again (gigabytes, at every start).
-        drop_others(&server_dir, &dir);
+        if drop_old {
+            drop_others(&server_dir, &dir);
+        }
         done.ready = Some((dir, list.revision));
         return Ok(done);
     }
@@ -247,7 +271,9 @@ pub fn fetch(a: &SocketAddr, server: &str, password: Option<&str>, base: &Path, 
     }
     progress(done.bytes, total, "");
     lay_out(base, &dir, &list).map_err(|e| format!("cannot lay out the streamed files ({}): {e}", dir.display()))?;
-    drop_others(&server_dir, &dir);
+    if drop_old {
+        drop_others(&server_dir, &dir);
+    }
     rescache::trim(&base.join("blobs"), KEEP_BYTES);
     done.ready = Some((dir, list.revision));
     Ok(done)
@@ -343,6 +369,46 @@ mod tests {
         let a = serve(1, |_| (404, vec![]));
         assert!(fetch(&a, "1.2.3.4:7788", None, &base, true, |_, _, _| {}).unwrap().ready.is_none());
         assert!(!dir.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_running_game_keeps_the_folders_it_reads() {
+        let base = tmp("live");
+        let (zdr, typ) = (b"RSC8model".to_vec(), b"RSC8types".to_vec());
+        let one = |rev: [u8; 32], files: &[&Vec<u8>]| {
+            let items: Vec<String> = files
+                .iter()
+                .enumerate()
+                .map(|(i, b)| format!(r#"{{"resource":"r","path":"f{i}.zdr","sha256":"{}","size":9}}"#, sha256::hex(&sha256::sha256(b))))
+                .collect();
+            format!(r#"{{"revision":"{}","files":[{}]}}"#, sha256::hex(&rev), items.join(","))
+        };
+        let serve_list = |list: String, blobs: Vec<Vec<u8>>| {
+            serve(1 + blobs.len(), move |p: &str| {
+                if p == "/vimp/stream.json" {
+                    return (200, list.clone().into_bytes());
+                }
+                for b in &blobs {
+                    if p == format!("/vimp/stream/{}", sha256::hex(&sha256::sha256(b))) {
+                        return (200, b.clone());
+                    }
+                }
+                (404, vec![])
+            })
+        };
+        let a = serve_list(one([1; 32], &[&zdr]), vec![zdr.clone()]);
+        let (first, _) = fetch(&a, "5.6.7.8:7788", None, &base, true, |_, _, _| {}).unwrap().ready.unwrap();
+        // A resource with more files starts while the game runs: a new folder, and the first one stays.
+        let a = serve_list(one([2; 32], &[&zdr, &typ]), vec![typ.clone()]);
+        let d = fetch_live(&a, "5.6.7.8:7788", None, &base).unwrap();
+        let (second, rev) = d.ready.unwrap();
+        assert_eq!((rev, d.fetched), ([2; 32], 1));
+        assert!(first.join("f0.zdr").is_file() && second.join("f1.zdr").is_file() && first != second);
+        // The server stops streaming: nothing is removed under the game.
+        let a = serve(1, |_| (404, vec![]));
+        assert!(fetch_live(&a, "5.6.7.8:7788", None, &base).unwrap().ready.is_none());
+        assert!(first.is_dir() && second.is_dir());
         let _ = std::fs::remove_dir_all(&base);
     }
 
