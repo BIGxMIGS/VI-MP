@@ -11,6 +11,58 @@ A server can change the world in two ways, and a resource can use either or both
 Both are on for every server and every player: a server that has no `map` entry and no `stream/` folder changes
 nothing.
 
+## A GTA6 Mapper export, step by step
+
+GTA6 Mapper's **Export** writes a folder like this:
+
+```
+Mapping - Export - custom props/
+  manifest.json        what the export holds (game build, each file's SHA-256)
+  mapping.rmp          the placements (MAPLOADER_WORLD 3)
+  placements.json      the same placements, for other tools
+  placements.txt
+  stream/
+    am_chairs.ztyp     archetypes (here they replace the game's files of the same name)
+    am_electronics.ztyp
+    addon/
+      mapper_ced54e56a43267ec6015c6edf5a3.zdr   models of its own (P lines name them)
+```
+
+To put it on a server, make a resource of it:
+
+1. Make a folder in the server's `resources`, for example `resources/my_map`.
+2. Copy `mapping.rmp` into `my_map/maps/` and the whole `stream/` folder into `my_map/` (subfolders such as
+   `addon/` can stay). `manifest.json`, `placements.json` and `placements.txt` are not needed.
+3. Write `my_map/fxmanifest.lua`:
+
+   ```lua
+   fx_version 'cerulean'
+   game 'gta6'
+
+   map 'maps/mapping.rmp'
+   ```
+
+4. Add `ensure my_map` to `server.cfg` and start (or restart) the server. Its log says
+   `stream: N files (... MB) from the started resources`.
+5. Join from the launcher: it downloads the streamed files before the game opens. In the game the props are made
+   as you come near them.
+
+What to look for in the logs:
+
+| Log | Line | Means |
+|---|---|---|
+| Server | `stream: 4 files (1.5 MB) from the started resources` | the `stream/` folder was found |
+| `vimp_stream.log` (in `%LOCALAPPDATA%\ViMP\cache\stream`) | `hooked strPackfileManager::RegisterStreamingFile` | the game took the hook |
+| `vimp_stream.log` | `bound ...ztyp` and `intercepted_at_mount` | a file that replaces one of the game's |
+| `vimp_stream.log` | `registered add-on` | a new file (a model of its own) |
+| `vimp_stream.log` | `sync: X bound, Y added, ... 0 failed` | the summary: nothing failed |
+| The client's log (`mods\vimp-<name>.log`) | `maps: my_map/maps/mapping.rmp: 6 props, 0 hides` | the map was read |
+| The client's log | `maps: 1 maps, 6 props, 4 made now; ... N refused` | props made; a refused one is asked for again later |
+
+Tested in game (December 2026): an export of 4 props of the game and 2 of its own models. The 4 props of the game
+appear and all 4 streamed files load (0 failed). The 2 props of its own models (`P` lines named `mapper_...`) are
+still refused by the game: the model loads but the prop is not made yet. That is being worked on.
+
 ## Map files
 
 ```lua
