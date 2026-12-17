@@ -3187,9 +3187,10 @@ fn utc_dates_and_file_safe_names() {
 
 /// People shared (HELLO_NPCS): a client that says so is answered with the most it may share, may claim that many
 /// ENTITY_PED entities (apart from its vehicles), and the others see them; one that did not say so claims none.
-/// `npc_sync` off (as the server ships for now): no answer, no people.
+/// `npc_sync` is on as the server ships; off (tests only): no answer, no people.
 #[test]
 fn people_are_shared_after_hello_npcs_within_their_own_limit() {
+    assert!(Config::default().npc_sync, "the game's own people are shared by default");
     use vimp_proto::{blob, Item, ENTITY_PED};
     fn items(core: &mut Core, to: SocketAddr) -> Vec<Item> {
         core.take_out()
@@ -4242,13 +4243,13 @@ fn a_game_that_never_reports_is_put_out_but_not_on_the_server_s_own_machine() {
     assert!(not_taken(&r).is_some_and(|s| s.contains("cannot be read")), "{:?}", r.core.log);
 }
 
-/// As the server ships: the game's own people, traffic and parked cars are not shared, and no HELLO for them is
-/// answered (two games on the same save showed everything twice). Players' own vehicles are still handed over.
+/// As the server ships: the game's own people are shared (HELLO_NPCS is answered); traffic and parked cars are not, and
+/// HELLO_TRAFFIC gets no answer (two games on the same save showed them twice). Players' own vehicles are handed over.
 #[test]
-fn ambient_people_and_traffic_are_not_shared_by_default() {
+fn ambient_people_are_shared_and_traffic_is_not_by_default() {
     use vimp_proto::{blob, Item};
     let cfg = Config::default();
-    assert!(!cfg.npc_sync && !cfg.npc_handover && !cfg.traffic_sync && !cfg.parked_sync && !cfg.traffic_handover);
+    assert!(cfg.npc_sync && !cfg.npc_handover && !cfg.traffic_sync && !cfg.parked_sync && !cfg.traffic_handover);
     let mut core = Core::new(cfg);
     core.on_datagram(addr(1), &Msg::hello_with_session("Ana", "", "", 1), 0);
     let _ = core.take_out();
@@ -4269,5 +4270,6 @@ fn ambient_people_and_traffic_are_not_shared_by_default() {
         })
         .collect();
     assert!(answered.contains(&blob::KIND_HELLO_VEHICLES), "players' vehicles are still shared");
-    assert!(!answered.contains(&blob::KIND_HELLO_NPCS) && !answered.contains(&blob::KIND_HELLO_TRAFFIC), "nothing of the game's own is");
+    assert!(answered.contains(&blob::KIND_HELLO_NPCS), "the game's own people are shared (one game makes them where two players meet)");
+    assert!(!answered.contains(&blob::KIND_HELLO_TRAFFIC), "the game's own traffic is not");
 }

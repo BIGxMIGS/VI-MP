@@ -387,10 +387,12 @@ Servers building their own UI or combat systems can turn off VI:MP's built-in el
 
 ### Entity synchronization
 
-The game's own people, traffic and parked cars are not shared between players for now: two games on the same save
-each showed their own and the other's copy. `vimp_npc_sync`, `vimp_npc_handover`, `vimp_npc_in_vehicles`,
-`vimp_traffic_sync`, `vimp_parked_sync` and `vimp_traffic_handover` are ignored (the server logs a line if one is
-set). Players, their vehicles and what scripts create are shared as before.
+The game's own people on foot are shared between players, always: where two players' areas meet, the game of the
+player with the lower id makes the people and the other game removes its own and shows those copies, so nobody sees
+them twice (`docs/PROTOCOL.md`, "The game's own people"). `vimp_npc_sync` is ignored. Traffic and parked cars are not
+shared for now: two games on the same save each showed their own and the other's copy. `vimp_npc_handover`,
+`vimp_npc_in_vehicles`, `vimp_traffic_sync`, `vimp_parked_sync` and `vimp_traffic_handover` are ignored (the server
+logs a line if one is set). Players, their vehicles and what scripts create are shared as before.
 
 | Convar | Default | Units / values | Description |
 |---|---|---|---|

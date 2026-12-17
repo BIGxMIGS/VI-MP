@@ -253,7 +253,7 @@ u16 length and UTF-8. A blob over 4 MB is dropped. Kinds:
 | 24 | PICKED | u32 drop id, u16 player who got it (0: gone, nobody) | server: it is no longer on the ground |
 | 25 | HELLO_LOGS | (none) | both ways: client, I can send my log (`log_upload=1`); server, keep sending it (`vimp_client_logs on`) |
 | 26 | LOG | the next whole lines of the client's log, UTF-8, at most 1024 bytes | client: appended to its file on the server (below) |
-| 27 | HELLO_NPCS | client: (none). Server: u8 the most people one player may share, u8 flags (1: hits on people are passed, `vimp_npc_damage`) | both ways: I share the game's own people (below); the server answers only with `vimp_npc_sync` on |
+| 27 | HELLO_NPCS | client: (none). Server: u8 the most people one player may share, u8 flags (1: hits on people are passed, `vimp_npc_damage`) | both ways: I share the game's own people (below); the server answers (servers from 0.3.5-beta.1 to this change did not) |
 | 28 | NPC_HIT | u16 the person's entity, u16 damage, u64 weapon (as HIT) | client: our shot, blow or car took that much health from the copy of someone's person |
 | 29 | NPC_HURT | u16 the person's entity, u16 player who did it, u16 damage, u64 weapon | server, to the person's owner: hurt it |
 | 30 | HELLO_PLAYERS | (none) | client: I list every player in the server, not only the ones in my range. The server answers with PLAYERS at once. An older server ignores it |
@@ -296,6 +296,13 @@ when it dies, and GONE when its game removes it or it is left behind. The server
 whoever is in range, and away (GONE) when their owner leaves. The others make a copy with that model and drive it as
 a player's copy (no name tag, no blip). Before the answer, or from an older server, a CLAIM of kind 3 is not taken
 and the client keeps its people to itself, as before.
+
+One game makes the people of a place (`client/npcowner.h`). A player shares people when it owns a shared person
+(ENTITY_PED) seen in the last 10 s. Where the keep range (`npc_radius` + 20 m) of another sharing player reaches a
+place, and that player has the lower id or our own keep range does not reach the place, a client does not claim its own people there, drops those it shares (GONE) and removes them and its
+game's own people from its world, and shows that player's copies instead. Before, each game showed its own people and
+the other's copies of theirs: everyone twice. Nothing changed on the wire; a client older than this never yields, and
+one from 0.3.5-beta.1 shares nothing.
 
 Damage: with flag 1 in the answer (and `npc_damage=1`) the copies can be hurt. A drop of a copy's health that is ours
 (as for a player's copy: `damage_by_me`) is sent as NPC_HIT and the copy's health put back. The server passes it to

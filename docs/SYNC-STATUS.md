@@ -156,7 +156,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | ID | Situation | State | Notes | % |
 |---|---|---|---|---|
 | N1 | Pedestrians walking near a player | Done | Up to 24 | 100 |
-| N2 | Two players on the same street, both games made people | Off | | 75 |
+| N2 | Two players on the same street, both games made people | Untested | One game makes the people where two players meet (the lower id); the other removes its own and shows those copies, so nobody sees them twice | 70 |
 | N3 | The owner walks away or leaves | Off | | 75 |
 | N4 | An NPC in a scenario (sitting, smoking, on the phone) | Off | | 75 |
 | N5 | An NPC reacts to a player (flinch, hands up, flee, cower) | Off | | 75 |
