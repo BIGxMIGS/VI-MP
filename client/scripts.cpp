@@ -2241,7 +2241,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         }
         lua_pop(L, 1);  // the error slot (nil)
         // Run it as a thread, so its top level may Wait (as on the server).
-        lua_getglobal(L, "CreateThread");
+        lua_getglobal(L, "CreateThreadNow");
         lua_insert(L, -2);
         const int64_t t0 = qpcNow();
         const int ran = lua_pcall(L, 1, 0, 0);
