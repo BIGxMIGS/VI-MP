@@ -2560,7 +2560,7 @@ fn pump(w: &mut World, rt: &mut vimp_server::script::Runtime, log: &mut Vec<Stri
     rt.tick();
     for i in w.core.take_script_in() {
         match i {
-            ScriptIn::Connecting { id, name, endpoint, license } => rt.player_connecting(id, &name, &endpoint, license.as_deref()),
+            ScriptIn::Connecting { id, name, endpoint, license, .. } => rt.player_connecting(id, &name, &endpoint, license.as_deref()),
             ScriptIn::ConnectingGone { id } => rt.connecting_gone(id),
             ScriptIn::Joined { id, name, old } => rt.player_joined_from(old, id, &name, "127.0.0.1:1", None),
             ScriptIn::Dropped { id, reason } => rt.player_dropped(id, &reason),

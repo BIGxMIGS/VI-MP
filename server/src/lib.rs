@@ -502,7 +502,7 @@ pub enum ScriptIn {
     /// (`by` 0: it lay too long, or made room for a newer one).
     WeaponDropGone { drop: u32, by: u16 },
     /// A player said HELLO and waits to be let in (FiveM: playerConnecting). `id` is temporary.
-    Connecting { id: u16, name: String, endpoint: String, license: Option<String> },
+    Connecting { id: u16, name: String, endpoint: String, license: Option<String>, discord_pass: Option<String> },
     /// A connecting player will not join: it was refused, left or took too long.
     ConnectingGone { id: u16 },
     /// A player joined (FiveM: playerJoining). `old`: the id it was connecting with.
@@ -774,6 +774,8 @@ pub struct Core {
     /// The key the client files are sealed with for the cache and HTTP (`set_file_key`); None: they go plain.
     file_key: Option<[u8; 32]>,
     script_in: Vec<ScriptIn>,
+    /// The Discord pass of the HELLO being handled, for `hold` (docs/DISCORD.md).
+    hello_pass: Option<String>,
     /// The time of the datagram or tick being handled.
     now: u64,
     /// The unix time (seconds) when the server's clock was 0: bans end at a date.
@@ -911,6 +913,7 @@ impl Core {
             stream_hashes: stream::HashCache::default(),
             file_key: None,
             script_in: Vec::new(),
+            hello_pass: None,
             now: 0,
             unix_at_zero: 0,
             bans: bans::Bans::default(),
@@ -1686,6 +1689,7 @@ impl Core {
         }
         let Some(m) = Msg::decode(b) else { return };
         let key = Msg::hello_key(b);
+        self.hello_pass = Msg::hello_discord_pass(b);
         let id = self.by_addr.get(&from).copied();
         if let Some(p) = id.and_then(|id| self.players.get_mut(&id)) {
             if p.session_token != 0 && !matches!(m, Msg::Hello { .. }) {
