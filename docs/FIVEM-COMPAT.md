@@ -215,7 +215,9 @@ are no aliases with GTA V's or RedM's names (no `PromptSetText`, no `CreateVarSt
 documents about GTA VI's natives works in VI:MP as written, and nobody takes a GTA V native for one that behaves
 the same. Natives the NativeDB leaves unnamed are `N_0x<hash>`, as in FiveM; when VI:MP works one out from the
 game's code, it gets its name in `tools/natives_vimp_names.json` (with how it was found) and
-`tools/gen_fivem_natives.py` puts it in the table. What is not a native stays FiveM's: events, exports, state bags,
+`tools/gen_fivem_natives.py` puts it in the table. A name the NativeDB has wrong is corrected in the same file
+(`corrections`, with the evidence): `SetVehicleBurnout` was a native that never makes a burnout, and
+`GetEntityVelocity` was listed as `ViGetEntityBonePositionPacked`. What is not a native stays FiveM's: events, exports, state bags,
 `fxmanifest.lua`. That is the framework, not a conversion.
 
 When the engine needs more than the natives to make something work, `vimp.asi` does it underneath, and the script
