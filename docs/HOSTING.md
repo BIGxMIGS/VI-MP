@@ -284,7 +284,9 @@ masterlist: listed (verified)
 masterlist: heartbeat failed: ...
 ```
 
-If it is listed but not verified, the TCP port is closed: check the firewall and the router. A server drops off the
+If it is listed but not verified, the TCP port is closed: check the firewall and the router. On Linux the
+heartbeat needs `curl` installed (`cannot run curl` in the log means it is missing). The heartbeat goes out over
+IPv4, so the address listed is the server's IPv4 one even on a host that also has IPv6. A server drops off the
 list about two minutes after its last heartbeat. The list is also on [vimp.app](https://vimp.app/#servidores).
 
 ## 6. Resources and resources.key
