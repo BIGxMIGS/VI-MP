@@ -9528,6 +9528,7 @@ void scriptMain() {
             (void)name;  // none now (vimp_client_player_blips went with the playerblips script)
             return std::string();
         };
+        env.keysTaken = []() { return ui::g_typing || ui::g_chatClosingKey != 0 || ui::g_menuOpen || ui::g_consoleOpen; };
         env.enabled = g_cfg.scripts;
         env.js = g_cfg.js;
         env.jsDir = runtimeDir("v8");
