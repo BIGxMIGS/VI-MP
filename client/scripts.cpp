@@ -45,6 +45,7 @@ extern "C" {
 #include "prelude_compat_lua.h"  // kPreludeCompatLua: server/src/prelude_compat.lua
 #include "prelude_runtimes_lua.h"
 #include "latent.h"
+#include "bodynames.h"
 #include "mapper.h"
 #include "keyheld.h"
 
@@ -1843,10 +1844,12 @@ int h_replace_outfit_item(lua_State* L) {
     lua_pushstring(L, reason);
     return 2;
 }
-// SetPlayerOutfit({item, ...}): each an item hash, a number or "0x..." text; at most 64 (outfit.h's kMax).
+// SetPlayerOutfit({item, ...} [, {variant, ...}]): each an item hash, a number or "0x..." text; at most 64 (outfit.h's
+// kMax). The variant at the same place is the style that item is worn in; none, or 0: its plain style.
 int h_set_player_outfit(lua_State* L) {
     luaL_checktype(L, 1, LUA_TTABLE);
-    std::vector<uint32_t> items;
+    const bool styled = lua_istable(L, 2);
+    std::vector<uint32_t> items, variants;
     const lua_Integer n = static_cast<lua_Integer>(lua_rawlen(L, 1));
     for (lua_Integer i = 1; i <= n && items.size() < 64; ++i) {
         lua_rawgeti(L, 1, i);
@@ -1855,9 +1858,17 @@ int h_set_player_outfit(lua_State* L) {
         else if (lua_type(L, -1) == LUA_TSTRING) h = static_cast<uint32_t>(std::strtoull(lua_tostring(L, -1), nullptr, 0));
         else if (lua_isnumber(L, -1)) h = static_cast<uint32_t>(static_cast<int64_t>(lua_tonumber(L, -1)));
         lua_pop(L, 1);
-        if (h) items.push_back(h);
+        if (!h) continue;
+        items.push_back(h);
+        if (!styled) continue;
+        lua_rawgeti(L, 2, i);
+        uint32_t v = 0;
+        if (lua_isinteger(L, -1)) v = static_cast<uint32_t>(lua_tointeger(L, -1));
+        else if (lua_isnumber(L, -1)) v = static_cast<uint32_t>(static_cast<int64_t>(lua_tonumber(L, -1)));
+        lua_pop(L, 1);
+        variants.push_back(v);
     }
-    const int r = g_env.setOutfit ? g_env.setOutfit(items) : -1;
+    const int r = g_env.setOutfit ? g_env.setOutfit(items, variants) : -1;
     lua_pushboolean(L, r == 1);
     if (r == 1) return 1;
     lua_pushstring(L, r == 0 ? "refused" : "not available");
@@ -1880,6 +1891,97 @@ int h_get_player_outfit(lua_State* L) {
     }
     return 1;
 }
+// true, or false and why.
+int bodyResult(lua_State* L, const char* reason) {
+    lua_pushboolean(L, !reason);
+    if (!reason) return 1;
+    lua_pushstring(L, reason);
+    return 2;
+}
+Entity bodyPed(lua_State* L) { return lua_isnumber(L, 1) ? entityOf(lua_tointeger(L, 1)) : Entity{}; }
+// SetPedBodyShape(ped, { [id] = offset, ... }): an id is a uint32 or its hex text.
+int h_set_ped_body_shape(lua_State* L) {
+    const Entity e = bodyPed(L);
+    if (!lua_istable(L, 2)) return bodyResult(L, "bad value");
+    std::vector<bodyshape::Control> offsets;
+    for (lua_pushnil(L); lua_next(L, 2); lua_pop(L, 1)) {
+        bodyshape::Control c;
+        const bodynames::Name* named = nullptr;
+        if (lua_type(L, -2) == LUA_TSTRING) {
+            named = bodynames::find(lua_tostring(L, -2));
+            if (!named && !bodyshape::parseId(lua_tostring(L, -2), c.id)) return bodyResult(L, "bad control id");
+        } else {
+            int whole = 0;
+            const lua_Integer id = lua_tointegerx(L, -2, &whole);
+            if (!whole || id == 0 || id < INT32_MIN || id > UINT32_MAX) return bodyResult(L, "bad control id");
+            c.id = static_cast<uint32_t>(id);
+        }
+        if (lua_type(L, -1) != LUA_TNUMBER) return bodyResult(L, "bad value");
+        c.value = static_cast<float>(lua_tonumber(L, -1));
+        std::vector<bodyshape::Control> some;
+        if (named) bodynames::expand(*named, c.value, some);
+        else some.push_back(c);
+        for (const auto& one : some) {
+            // A control named twice (by its name and by its id): the last one read counts.
+            auto same = std::find_if(offsets.begin(), offsets.end(), [&](const bodyshape::Control& o) { return o.id == one.id; });
+            if (same != offsets.end()) { same->value = one.value; continue; }
+            if (offsets.size() >= bodyshape::kMaxControls) return bodyResult(L, "too many controls");
+            offsets.push_back(one);
+        }
+    }
+    return bodyResult(L, g_env.setBodyShape ? g_env.setBodyShape(e, offsets, vmOf(L)->name) : "unsupported");
+}
+void bodyIdText(lua_State* L, uint32_t id) {
+    char text[9];
+    std::snprintf(text, sizeof text, "%08x", id);
+    lua_pushstring(L, text);
+}
+// { ["334633c1"] = offset, ... }, or nil when nothing is held on the ped.
+int h_get_ped_body_shape(lua_State* L) {
+    std::vector<bodyshape::Control> offsets;
+    if (!g_env.bodyShape || !g_env.bodyShape(bodyPed(L), offsets)) return 0;
+    lua_createtable(L, 0, static_cast<int>(offsets.size()));
+    for (const auto& c : offsets) {
+        bodyIdText(L, c.id);
+        lua_pushnumber(L, c.value);
+        lua_rawset(L, -3);
+    }
+    return 1;
+}
+// { { id = "334633c1", value = own }, ... }, or nil and why.
+int h_get_ped_body_controls(lua_State* L) {
+    std::vector<bodyshape::Control> own;
+    const char* reason = g_env.bodyControls ? g_env.bodyControls(bodyPed(L), own) : "unsupported";
+    if (reason) {
+        lua_pushnil(L);
+        lua_pushstring(L, reason);
+        return 2;
+    }
+    lua_createtable(L, static_cast<int>(own.size()), 0);
+    lua_Integer i = 0;
+    for (const auto& c : own) {
+        lua_createtable(L, 0, 2);
+        bodyIdText(L, c.id);
+        lua_setfield(L, -2, "id");
+        lua_pushnumber(L, c.value);
+        lua_setfield(L, -2, "value");
+        bool less = false;
+        if (const bodynames::Name* n = bodynames::of(c.id, less)) {
+            lua_pushstring(L, n->key);
+            lua_setfield(L, -2, "name");
+            lua_pushboolean(L, less);
+            lua_setfield(L, -2, "less");
+        }
+        lua_rawseti(L, -2, ++i);
+    }
+    return 1;
+}
+int h_set_ped_body_scale(lua_State* L) {
+    if (lua_type(L, 2) != LUA_TNUMBER) return bodyResult(L, "bad value");
+    const float scale = static_cast<float>(lua_tonumber(L, 2));
+    return bodyResult(L, g_env.setBodyScale ? g_env.setBodyScale(bodyPed(L), scale, vmOf(L)->name) : "unsupported");
+}
+int h_reset_ped_body(lua_State* L) { return bodyResult(L, g_env.resetBody ? g_env.resetBody(bodyPed(L)) : "unsupported"); }
 // DELETE_ENTITY takes the reference by pointer (FiveM's Lua hides that).
 int h_delete_entity(lua_State* L) {
     Entity e = entityOf(luaL_checkinteger(L, 1));
@@ -2146,6 +2248,9 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"nui_cursor_pos", h_nui_cursor_pos}, {"nui_set_cursor", h_nui_set_cursor}, {"nui_reply", h_nui_reply},
         {"set_outfit_piece", h_set_outfit_piece},
         {"replace_outfit_item", h_replace_outfit_item},
+        {"set_ped_body_shape", h_set_ped_body_shape}, {"get_ped_body_shape", h_get_ped_body_shape},
+        {"get_ped_body_controls", h_get_ped_body_controls}, {"set_ped_body_scale", h_set_ped_body_scale},
+        {"reset_ped_body", h_reset_ped_body},
         {"nui_has_page", h_nui_has_page}, {"screenshot", h_screenshot}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"set_player_outfit", h_set_player_outfit}, {"get_player_outfit", h_get_player_outfit}, {"spawn_result", h_spawn_result}, {"spawn_object", h_spawn_object}, {"object_result", h_object_result}, {"model_key", h_model_key},
         {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"press_phone", h_press_phone}, {"block_pause", h_block_pause}, {"open_frontend", h_open_frontend}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model}, {"entity_model_name_hash", h_entity_model_name_hash},
         {"loaded_vehicle_models", h_loaded_vehicle_models},
@@ -2323,6 +2428,7 @@ void stopResource(const std::string& nameIn) {
     if ((*it)->cs) cs::stop(name);
     lua_close((*it)->L);
     g_vms.erase(it);
+    if (g_env.bodyResourceStopped) g_env.bodyResourceStopped(name);
     if (name == g_voiceOwner) {  // its voice goes with it: no resource drives voice, the microphone closes
         voice::scripted() = voice::Scripted{};
         g_voiceOwner.clear();

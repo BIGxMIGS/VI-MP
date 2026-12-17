@@ -920,7 +920,8 @@ if not IS_SERVER then
 	function GetPlayerModelChangeState() return host.player_model_state() end
 	-- What the player wears. GTA VI dresses a ped from items of its item database (clothes, hair, beards...), not
 	-- from GTA V's numbered components. SetPlayerOutfit puts a whole list on the player's own ped: item hashes, as
-	-- numbers or "0x..." text, at most 64; what is not in the list comes off. Returns true, or false and why
+	-- numbers or "0x..." text, at most 64; what is not in the list comes off. variants (optional): the style of each item,
+	-- at the same place, as GetPlayerOutfit gives it; without it every item goes on in its plain style. Returns true, or false and why
 	-- ("refused", "not available": a client older than this, or a game build it has no dressing path for). The others
 	-- see the change within a second or two, as any change of clothes. GetPlayerOutfit gives what the ped wears now,
 	-- as the client last read it (once a second): { { hash = , variant = , category = }, ... }.
@@ -934,13 +935,26 @@ if not IS_SERVER then
 		if not host.replace_outfit_item then return false, 'not available' end
 		return host.replace_outfit_item(hash, variant)
 	end
-	function SetPlayerOutfit(items)
+	function SetPlayerOutfit(items, variants)
 		if not host.set_player_outfit then return false, 'not available' end
 		if type(items) ~= 'table' then return false, 'refused' end
-		return host.set_player_outfit(items)
+		return host.set_player_outfit(items, type(variants) == 'table' and variants or nil)
 	end
 	function GetPlayerOutfit()
 		return host.get_player_outfit and host.get_player_outfit() or {}
+	end
+	-- The body of any ped here, ours or another player's copy, only on this client. SetPedBodyShape holds offsets on the
+	-- ped's own values of its body controls, { ['334633c1'] = 0.4, ... } (a control's id as hex text, a number or a name such as neck_fat), and
+	-- replaces what was held on the ped; {} gives it its own body back. SetPedBodyScale: 1.0 = its own size. Both return
+	-- true, or false and why. Held until the ped is gone or the resource stops: a new ped needs them again.
+	-- GetPedBodyShape: the offsets on the ped now, or nil. GetPedBodyControls: { { id = , value = }, ... }, the controls
+	-- the ped has with its own values, or nil and why. Not defined in a client older than this.
+	if host.set_ped_body_shape then
+		function SetPedBodyShape(ped, controls) return host.set_ped_body_shape(ped, controls) end
+		function GetPedBodyShape(ped) return host.get_ped_body_shape(ped) end
+		function GetPedBodyControls(ped) return host.get_ped_body_controls(ped) end
+		function SetPedBodyScale(ped, scale) return host.set_ped_body_scale(ped, scale) end
+		function ResetPedBody(ped) return host.reset_ped_body(ped) end
 	end
 	function DeleteEntity(e) host.delete_entity(e) end
 	DeleteVehicle = DeleteEntity

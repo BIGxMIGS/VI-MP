@@ -280,6 +280,10 @@ target_compile_options(jitter_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(pending_test pending_test.cpp)
 target_compile_options(pending_test PRIVATE /W4 /EHsc /utf-8)
 
+# bodyshape_test: the body shape and size held on peds (bodyshape.h) over a made-up ped, no game.
+add_executable(bodyshape_test bodyshape_test.cpp)
+target_compile_options(bodyshape_test PRIVATE /W4 /EHsc /utf-8)
+
 # logup_test: our log cut into pieces of whole lines and sent within the rate (logup.h), no game.
 add_executable(logup_test logup_test.cpp)
 target_compile_options(logup_test PRIVATE /W4 /EHsc /utf-8)

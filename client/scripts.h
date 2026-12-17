@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "types.h"
+#include "bodyshape.h"
 #include "resource_draw.h"
 
 namespace scripts {
@@ -65,7 +66,7 @@ struct Env {
     // SetPlayerOutfit: dresses the player's own ped in these items of the game's item database, the way the copies
     // of other players are dressed (outfit_metaped.h). 1 asked of the game, 0 the game refused, -1 this game has
     // no dressing path. What the ped wears after is read and sent to the others as any change of clothes is.
-    int (*setOutfit)(const std::vector<uint32_t>& items) = nullptr;
+    int (*setOutfit)(const std::vector<uint32_t>& items, const std::vector<uint32_t>& variants) = nullptr;  // variants: empty, or one per item
     // Null result means the game accepted the request, otherwise a reason.
     const char* (*setOutfitPiece)(uint32_t hash, uint32_t variant, bool remove) = nullptr;
     const char* (*replaceOutfitItem)(uint32_t hash, uint32_t variant) = nullptr;
@@ -73,6 +74,14 @@ struct Env {
     // its variant and its category, each.
     std::vector<std::array<uint32_t, 3>> (*myOutfit)() = nullptr;
     void (*quit)() = nullptr;
+    // SetPedBodyShape and the others (bodyshape.h, pedbody.h), on any ped: null when done, otherwise a reason. What a
+    // resource holds is put back when it stops (bodyResourceStopped).
+    const char* (*setBodyShape)(Entity ped, const std::vector<bodyshape::Control>& offsets, const std::string& resource) = nullptr;
+    bool (*bodyShape)(Entity ped, std::vector<bodyshape::Control>& offsets) = nullptr;
+    const char* (*bodyControls)(Entity ped, std::vector<bodyshape::Control>& own) = nullptr;
+    const char* (*setBodyScale)(Entity ped, float scale, const std::string& resource) = nullptr;
+    const char* (*resetBody)(Entity ped) = nullptr;
+    void (*bodyResourceStopped)(const std::string& resource) = nullptr;
     // The vimp.exe that shows resource pages (nui.h); empty: none.
     std::string nuiHost;
     // In-game pages: drawn in the game's window (nui_surface.h). On; false only in tests.
