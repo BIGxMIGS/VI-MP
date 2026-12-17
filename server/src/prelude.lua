@@ -664,6 +664,9 @@ if not IS_SERVER then
 
 	-- GTA VI has no IS_PAUSE_MENU_ACTIVE: the client tells it from the game asking to pause (Escape's menu).
 	function IsPauseMenuActive() return host.pause_menu and host.pause_menu() or false end
+	-- VI:MP extension: the game sees its phone button (the arrow up) pressed for a moment, so the player takes out
+	-- the game's own phone as if they had pressed it. It toggles, as the button does. False when it cannot.
+	function PressVimpPhoneButton() return host.press_phone and host.press_phone() or false end
 	function MumbleSetVolumeOverrideByServerId(id, v) voice.overrides[id] = v; changed() end
 	MumbleSetVolumeOverride = function(p, v) MumbleSetVolumeOverrideByServerId(GetPlayerServerId(p), v) end
 	-- Any effect a script puts on a speaker plays as a radio (band-limited) voice.
