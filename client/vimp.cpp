@@ -231,7 +231,6 @@ struct Settings {
     int climbFollow = 2;                     // climb_follow: anim (2, its animation plays), pose (1), 0 (animsync.h)
     bool crouchProbe = true;                 // crouch_probe: config flags that change on foot go to the log (nothing changed)
     float duckHeight = 0.70f;                // duck_height: duck_detect=height, crouched below this height above the ground
-    bool meleeSync = true;                   // melee_sync: a remote's punches are played (TASK_COMBAT_PED: real AI); 0 off
     bool copyHitGuard = true;
     bool meleeAtUs = false;
     bool meleeGuarded = false;               // melee_guarded / vimp_melee_guarded: a copy fighting us gets the fighting AI, guarded (animsync.h)
@@ -956,7 +955,6 @@ void loadSettings() {
     }
     // On by default since 0.2.7-beta.5 (punches were not shown at all), with copy_hit_guard: the copy's own blows
     // take nothing from us, only its player's real hits (HURT) do.
-    g_cfg.meleeSync = iniString("melee_sync", "1") == "1";
     g_cfg.copyHitGuard = iniString("copy_hit_guard", "1") != "0";
     g_cfg.meleeAtUs = iniString("melee_at_us", "0") == "1";
     g_cfg.meleeGuarded = iniString("melee_guarded", "0") == "1";
@@ -1182,9 +1180,9 @@ void loadSettings() {
          g_cfg.rateCap, g_cfg.leadGoalMinM, g_cfg.blendGain);
     logf("placing: car_snap_lift %.2f, car_snap_lift_moving %.2f", g_cfg.carSnapLift, g_cfg.carSnapLiftMoving);
     logf("anim options: ped_guard %d, enter_anim %d, enter_keep %d, leave_flags %d, jump_mode %d, jump_vz %.1f, jump_hold_ms %d, "
-         "duck_sync %d, climb_sync %d, melee_sync %d, jack_guard %d",
+         "duck_sync %d, climb_sync %d, jack_guard %d",
          (int)g_cfg.pedGuard, (int)g_cfg.enterAnim, (int)g_cfg.enterKeep, g_cfg.leaveFlags, g_cfg.jumpMode, g_cfg.jumpVz, g_cfg.jumpHoldMs,
-         (int)g_cfg.duckSync, (int)g_cfg.climbSync, (int)g_cfg.meleeSync, (int)g_cfg.jackGuard);
+         (int)g_cfg.duckSync, (int)g_cfg.climbSync, (int)g_cfg.jackGuard);
     logf("jack options: jack_sync %d, jacked_leave %d", (int)g_cfg.jackSync, g_cfg.jackedLeave);
     logf("duck options: duck_detect %s, duck_height %.2f, duck_drop_m %.2f",
          g_cfg.duckDetect == 1 ? "crouch" : g_cfg.duckDetect == 2 ? "height" : g_cfg.duckDetect == 3 ? "headonly" : g_cfg.duckDetect == 4 ? "input" : "isped", g_cfg.duckHeight,
@@ -1481,6 +1479,8 @@ struct Remote {
     bool meleeOn = false;
     uint64_t meleeAt = 0, meleeTasked = 0;
     uint64_t meleeHoldUntil = 0;       // melee_guarded: no fighting AI on this copy until then (it grabbed us)
+    uint32_t moveCheck = 0;            // a move just given to the copy (melee action hash): whether it plays, at moveCheckAt
+    uint64_t moveCheckAt = 0;
     anim::Controls controls;           // a vehicle: its driver's controls (NODE_CONTROLS)
     uint64_t controlsAt = 0;
     // Network sync (jitter.h): how far behind the shared clock it is drawn (adaptive_delay), and the news it had.

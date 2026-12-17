@@ -195,6 +195,25 @@ bytes of each function below before any of them is used; a mismatch keeps both p
 | `FOW_VOLUMES_CAP` | `0x0AB5D228` | global (`.data`): capacity of the loaded map-volume table, a power of two | — |
 | `FOW_VOLUMES` | `0x0AB5D230` | global (`.data`): the table, 16-byte entries, the volume id at `+0` (0: empty); each id goes to native `0xD914996C71387FF6(id, 0x36548962)` after `_SET_MINIMAP_FOW_SHOULD_UPDATE` (`0x0815AC2C9CD55EF4`) | — |
 
+## The move a ped plays in a melee fight (`client/animsync.h`, punches)
+
+There is no native that returns it, only `IS_PED_PERFORMING_MELEE_ACTION(ped, flags, hash)`, which compares it with a
+hash it is given. VI:MP reads it the way that native's handler (`0x04BD1300`) and its worker (`0x04BE73C0`) do, and
+sends it so the copy can be given the same move (`_SET_PED_MELEE_ACTION`). Source: our disassembly of the dump.
+Status: *seen* (2026-12-17, by a test plugin outside VI:MP, on 1.0.2.1: 102 different hashes read during fights, all
+in the game's table of 4,362 actions, and the native said yes to each one; between moves the task is gone and the
+hash is 0). Not yet run by VI:MP itself.
+
+| Name | RVA | Signature and notes | First bytes |
+|---|---|---|---|
+| ped tasks part | `0x04DA10F0` | `u64 (u32 pedId)`; the ped's id is the u32 at the ped's `+0x9C`. Also the ped guard's "tasks" lookup | `89 C8 25 00 00 3E 00 3D 00 00 06 00 75 3A 81 E1` |
+| melee task finder | `0x052F0240` | `u64 (u64 taskManager)`; a stub: `mov edx, 0x8B; jmp` the task finder, so it returns the task of type `0x8B` (0: none) | `BA 8B 00 00 00 E9 F6 E7 C4 FF CC CC CC CC CC CC` |
+
+Structures: the task manager is the u64 at the tasks part `+0x650`; the melee action is the u64 at the melee task
+`+0x128`; its hash is the u32 at the action `+0x10`. The game's table of actions, which `_SET_PED_MELEE_ACTION` looks
+a hash up in (not used by VI:MP): `[[0x0ABB6490] + 8]`, entries at `+0xA0`, a u16 count at `+0xA8`, 16 bytes each,
+sorted by hash.
+
 ## The player's Interface settings (`client/gamehud.h`)
 
 Used by the `vimp_game_*` convars (`docs/RESOURCES.md`, "A server with a HUD of its own"). No script native hides
