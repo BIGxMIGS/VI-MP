@@ -175,11 +175,15 @@ void startTestResource(const std::string& name, const std::string& code) {
     scripts::onBlob(4, start);
 }
 
+int g_shotAnswers = 0;
+
 int drawingTest() {
     scripts::Env env;
     env.log = [](const char* line) {
         std::printf("%s\n", line);
         if (std::strstr(line, "script error")) ++g_errors;
+        // TakeVimpScreenshot with no game frame drawn on: answered through its callback, with no picture.
+        if (std::strstr(line, "shot answer: nil not drawn")) ++g_shotAnswers;
     };
     env.measureResourceText = [](const std::string& text, float size) { return static_cast<float>(text.size()) * size; };
     env.enabled = false;
@@ -227,6 +231,23 @@ int drawingTest() {
     if (cmds.size() != 256) ++g_errors;
     scripts::reset();
     if (!cmds.empty()) ++g_errors;
+
+    // Screenshots: no game here, so each one is answered with an error, once, to the resource that asked.
+    startTestResource("camera", R"lua(
+        local function answer(data, err)
+            print("shot answer: " .. tostring(data) .. " " .. ((err or ""):find("not drawn") and "not drawn" or tostring(err)))
+        end
+        assert(TakeVimpScreenshot({ width = 640, quality = 0.8 }, answer) > 0)
+        assert(TakeVimpScreenshot(answer) > 0)
+        TakeVimpScreenshot()  -- no callback: answered and forgotten
+    )lua");
+    scripts::tick();
+    scripts::tick();
+    if (g_shotAnswers != 2) {
+        std::printf("screenshots: %d answers, 2 expected\n", g_shotAnswers);
+        ++g_errors;
+    }
+    scripts::reset();
     std::printf(g_errors ? "drawing test failed: %d\n" : "drawing test passed\n", g_errors);
     return g_errors ? 1 : 0;
 }

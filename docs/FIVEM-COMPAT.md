@@ -380,7 +380,9 @@ rewriting and HTTP Range requests (`206`). `SendNUIMessage` (table), `SendNuiMes
 `SetNuiFocusKeepInput` (`WS_EX_NOACTIVATE` for cursor-only focus; key mappings and voice PTT active when keeping
 input), `IsNuiFocused`, `IsNuiFocusKeepingInput`, `GetNuiCursorPosition`, `SetCursorLocation`,
 `GetParentResourceName()`, and `invokeNative('openUrl', url)` work. Missing: DUI and `SendLoadingScreenMessage`.
-With no page, callbacks that look like "ready" are still called once.
+With no page, callbacks that look like "ready" are still called once. In place of the `screenshot-basic` resource,
+`TakeVimpScreenshot(options, cb)` gives a JPEG data URI of the game's frame without the pages on it
+(`docs/CLIENT-API.md`); its options are `width` and `quality`, as `screenshot-basic`'s `quality`.
 
 **How it is in FiveM.** A Chromium (CEF) inside the game draws the pages of every resource over the picture.
 `ui_page` declares the page, `SendNUIMessage` sends it a message, the page answers with

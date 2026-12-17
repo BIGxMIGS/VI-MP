@@ -640,6 +640,28 @@ if not IS_SERVER then
 	-- serverMuted, monitor), or nil while voice does not run (no resource uses it, or the player turned it off).
 	function GetVimpVoiceState() return host.voice_state and host.voice_state() or nil end
 
+	-- VI:MP extension: a picture of the game's frame, without the resource pages on it (a phone's camera). `options`:
+	-- `width` (most pixels wide, 1280 by default, never wider than the game) and `quality` (JPEG, 0..1, 0.92).
+	-- `cb(data, err)`: data is "data:image/jpeg;base64,...", or nil and err says why (the pages are not drawn in the
+	-- game's frame, HDR10, no frame in 5 s...). Returns the request's number.
+	local shots = {}
+	function TakeVimpScreenshot(options, cb)
+		if type(options) == 'function' then options, cb = nil, options end
+		options = type(options) == 'table' and options or {}
+		if not host.screenshot then
+			if cb then spawn(cb, nil, nil, 'this VI:MP cannot take pictures') end
+			return 0
+		end
+		local id = host.screenshot(tonumber(options.width) or 1280, tonumber(options.quality) or 0.92)
+		shots[id] = cb or false
+		return id
+	end
+	function __vimp_shot(id, data, err)
+		local cb = shots[id]
+		shots[id] = nil
+		if cb then spawn(cb, nil, data, err) end
+	end
+
 	-- GTA VI has no IS_PAUSE_MENU_ACTIVE: the client tells it from the game asking to pause (Escape's menu).
 	function IsPauseMenuActive() return host.pause_menu and host.pause_menu() or false end
 	function MumbleSetVolumeOverrideByServerId(id, v) voice.overrides[id] = v; changed() end
