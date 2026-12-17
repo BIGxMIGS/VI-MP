@@ -65,7 +65,7 @@ struct Env {
     // SetPlayerOutfit: dresses the player's own ped in these items of the game's item database, the way the copies
     // of other players are dressed (outfit_metaped.h). 1 asked of the game, 0 the game refused, -1 this game has
     // no dressing path. What the ped wears after is read and sent to the others as any change of clothes is.
-    int (*setOutfit)(const std::vector<uint32_t>& items) = nullptr;
+    int (*setOutfit)(const std::vector<uint32_t>& items, const std::vector<uint32_t>& variants) = nullptr;  // variants: empty, or one per item
     // Null result means the game accepted the request, otherwise a reason.
     const char* (*setOutfitPiece)(uint32_t hash, uint32_t variant, bool remove) = nullptr;
     const char* (*replaceOutfitItem)(uint32_t hash, uint32_t variant) = nullptr;
