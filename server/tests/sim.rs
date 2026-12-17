@@ -1318,6 +1318,32 @@ fn a_speaker_learns_who_hears_them() {
     assert_eq!(muted, vec![vimp_proto::VA_MUTED]);
 }
 
+/// Proximity voice stays in the speaker's routing bucket: a player near them in another bucket does not see them and does
+/// not hear them; a player the script names is heard across buckets.
+#[test]
+fn proximity_voice_stays_in_the_routing_bucket() {
+    let mut w = World::new(Conditions::PERFECT, 61);
+    let a = w.add("Ana");
+    let b = w.add("Bea");
+    w.run(1_000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(5.0));
+    });
+    let (ida, idb) = (w.id(a), w.id(b));
+    let heard = |w: &mut World, seq: u16, players: Vec<u16>| -> bool {
+        let frame = Msg::Voice { seq, flags: vimp_proto::VF_PROXIMITY, range: 15.0, channels: vec![], players, data: vec![0xFC; 20] };
+        let now = w.now;
+        w.core.on_datagram(addr(a + 1), &frame.encode(), now);
+        w.core.take_out().iter().any(|(to, bytes)| *to == addr(b + 1) && matches!(Msg::decode(bytes), Some(Msg::VoiceFrom { from, .. }) if from == ida))
+    };
+    assert!(heard(&mut w, 1, vec![]), "5 m away, the same bucket: heard");
+    assert!(w.core.set_player_routing_bucket(idb, 3));
+    assert!(!heard(&mut w, 2, vec![]), "another bucket: not heard");
+    assert!(heard(&mut w, 3, vec![idb]), "named by the script: heard across buckets");
+    assert!(w.core.set_player_routing_bucket(idb, 0));
+    assert!(heard(&mut w, 4, vec![]), "back in the same bucket: heard");
+}
+
 // ---- vehicles handed over by the server, and seats it checks (blob::KIND_OWNER, KIND_SEAT) ---------------
 
 mod handover {
