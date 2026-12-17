@@ -102,10 +102,11 @@ for them, as untrusted.
   entity, vector3 or *any*, and *any* may be a value, a string or a pointer: the table cannot say which. So for
   *any*, a pointer is only one the client made itself: a string (copied into a buffer of its own first, with spare
   room) or `Citizen.PointerValueInt()`, `PointerValueIntInitialized(v)`, `PointerValueFloat()`,
-  `PointerValueFloatInitialized(v)` or `PointerValueVector()`, whose values after the call come back as extra
-  results, as in FiveM. A plain integer is a value, cut to its low 32 bits, as the game's script values are. A
-  string result (`Citizen.ResultAsString()` on an *any* result) is read only from committed, readable memory, at
-  most 4 KB.
+  `PointerValueFloatInitialized(v)`, `PointerValueVector()` or `PointerValueEntity()`, whose values after the call
+  come back as extra results, as in FiveM. `PointerValueEntity()` is VI:MP's own: an entity written through a
+  pointer is a 16-byte reference in GTA VI, and comes back as a handle (`PointerValueInt()` would give 4 bytes
+  of it). A plain integer is a value, cut to its low 32 bits, as the game's script values are. A string result
+  (`Citizen.ResultAsString()` on an *any* result) is read only from committed, readable memory, at most 4 KB.
 
   **Limits.** Cutting integers to 32 bits keeps a script from naming addresses above 4 GB (where the game's image is
   loaded), but an address below 4 GB can still be passed to a native that takes a pointer typed

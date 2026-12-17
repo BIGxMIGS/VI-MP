@@ -840,7 +840,7 @@ int pushResult(lua_State* L, char ret, const uint64_t* r) {
 // Its value after the call is one more result, as in FiveM.
 const char* const kPointerMeta = "vimp.pointer";
 struct PointerArg {
-    char type;  // 'i' int, 'f' float, 'v' vector3
+    char type;  // 'i' int, 'f' float, 'v' vector3, 'e' entity (a 16-byte reference, given back as a handle)
     int32_t i;
     float f;
 };
@@ -1038,6 +1038,14 @@ int callTyped(lua_State* L, const NativeDef* d, int first) {
         const Slot& sl = slots[k];
         if (sl.type == 'i') { int32_t v; memcpy(&v, sl.bytes, 4); lua_pushinteger(L, v); }
         else if (sl.type == 'f') { float v; memcpy(&v, sl.bytes, 4); lua_pushnumber(L, v); }
+        else if (sl.type == 'e') {
+            // The game wrote a 16-byte entity reference: the script gets its handle, as a native that
+            // returns an entity gives it (0 when none).
+            Entity e{};
+            static_assert(sizeof e <= sizeof sl.bytes, "an entity fits a pointer slot");
+            memcpy(&e, sl.bytes, sizeof e);
+            lua_pushinteger(L, handleOf(e));
+        }
         else {
             Vector3 v;
             memcpy(&v, sl.bytes, sizeof v);
@@ -1063,7 +1071,7 @@ int l_result_marker(lua_State* L) {
 }
 
 // Citizen.PointerValueInt(), PointerValueIntInitialized(v), PointerValueFloat(),
-// PointerValueFloatInitialized(v), PointerValueVector(): the type is the closure's upvalue.
+// PointerValueFloatInitialized(v), PointerValueVector(), PointerValueEntity(): the type is the closure's upvalue.
 int l_pointer_value(lua_State* L) {
     char type = static_cast<char>(lua_tointeger(L, lua_upvalueindex(1)));
     auto pa = static_cast<PointerArg*>(lua_newuserdatauv(L, sizeof(PointerArg), 0));
@@ -2173,7 +2181,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
     }
     const std::pair<const char*, char> pointers[] = {{"PointerValueInt", 'i'}, {"PointerValueIntInitialized", 'i'},
                                                      {"PointerValueFloat", 'f'}, {"PointerValueFloatInitialized", 'f'},
-                                                     {"PointerValueVector", 'v'}};
+                                                     {"PointerValueVector", 'v'}, {"PointerValueEntity", 'e'}};
     for (auto& m : pointers) {
         lua_pushinteger(L, m.second);
         lua_pushcclosure(L, l_pointer_value, 1);
