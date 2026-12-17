@@ -11,6 +11,9 @@
 // removed when an explosion is shown near it (the blast itself comes as EVENT_EXPLOSION, boom.h) or after
 // kFlyMaxMs / kRestMaxMs. So nothing is hurt or blown up twice.
 //
+// A copy never keeps a projectile of its own: one it launches here (a copy firing its weapon for its player's shot
+// with a grenade or a launcher in hand) is removed in the next frame with _REMOVE_ALL_PROJECTILES_OWNED_BY_PED.
+//
 // EVENT_PROJECTILE (9) was in the protocol already (S30) with u32 weapon, f32 x, y, z, f32 vx, vy, vz: 28 bytes, that
 // older games sent for any projectile near them, with their own position and no speed, and only counted. The model
 // (u64) and the fall (f32) are added at the end (40 bytes); a message without them is counted and not shown.

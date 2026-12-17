@@ -25,6 +25,9 @@ constexpr uint64_t kIsParachuteFreeFall = 0xF0E3EDFF82317425ull;    // IS_PED_IN
 constexpr uint64_t kTaskParachute = 0x68117E542D0E3AC3ull;          // TASK_PARACHUTE
 constexpr uint64_t kForceOpenParachute = 0xF4B8DDDEE91BD17Full;     // FORCE_PED_TO_OPEN_PARACHUTE
 constexpr uint64_t kProjectileLaunchedBy = 0x45C31B9F8782A497ull;   // _GET_PROJECTILE_LAUNCHED_BY_PED (rage.tools; game+0x4A857D0)
+// _REMOVE_ALL_PROJECTILES_OWNED_BY_PED (rage.tools): its handler (game+0x3E8EF00) goes through the projectiles and
+// removes those whose owner is the ped (game+0x2568410, owner test game+0x7B28D0).
+constexpr uint64_t kRemoveProjectilesOwnedBy = 0x3D5E3D9C92683648ull;
 constexpr uint64_t kSkyDive = 0x1AC94F5F9FE8C930ull;                // TASK_SKY_DIVE (corroborated)
 constexpr uint64_t kTaskDriveBy = 0xD88C5E8ED0750F17ull;            // TASK_DRIVE_BY (corroborated)
 // The one native this build's table names for an injured walk: a third party's name, not checked in game ("guide").
@@ -67,7 +70,8 @@ std::vector<Thrown> g_thrown;
 throwsync::Measure g_measure;
 Entity g_measured{}, g_lastLaunched{};
 bool g_launchBroken = false, g_noModelSaid = false;
-uint32_t g_thrownShown = 0, g_thrownOld = 0, g_thrownBusy = 0, g_thrownRefused = 0;
+uint32_t g_thrownShown = 0, g_thrownOld = 0, g_thrownBusy = 0, g_thrownRefused = 0, g_copyLaunches = 0;
+bool g_copyGuardBroken = false;
 
 inline bool sameEntity(const Entity& a, const Entity& b) { return a.a == b.a && a.b == b.b; }
 
@@ -255,6 +259,37 @@ inline bool guardedLaunched(Ped me, Entity& out) {
     __try { out = vh::invoke<Entity>(kProjectileLaunchedBy, me); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
+inline bool guardedRemoveOwned(Ped p) {
+    __try { vh::invoke<void>(kRemoveProjectilesOwnedBy, p); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// A copy (of a player or of a shared person) never keeps a projectile of its own: a copy firing its weapon for its
+// player's shot (aimsync.h) with a grenade or a launcher in hand would throw a real one here, which would go off
+// besides the blast its player's game tells. Removed in the frame after it leaves; the stand-in shows it instead.
+inline void copiesKeepNoProjectiles() {
+    if (g_copyGuardBroken) return;
+    for (auto& [net, rm] : g_remotes) {
+        if (!rm.spawned || (rm.kind != ENTITY_PLAYER && rm.kind != ENTITY_PED) || !rm.ped.valid()) continue;
+        Entity e{};
+        if (!guardedLaunched(rm.ped, e)) {
+            g_copyGuardBroken = true;
+            logf("throw: _GET_PROJECTILE_LAUNCHED_BY_PED faulted on a copy: copies' projectiles are not looked for this session");
+            return;
+        }
+        if (!e.valid()) continue;
+        uint64_t model = modelKeyOf(e);
+        if (!guardedRemoveOwned(rm.ped)) {
+            g_copyGuardBroken = true;
+            logf("throw: _REMOVE_ALL_PROJECTILES_OWNED_BY_PED faulted: copies' projectiles are left this session");
+            return;
+        }
+        ++g_copyLaunches;
+        if (g_copyLaunches <= 8 || (g_copyLaunches & (g_copyLaunches - 1)) == 0)
+            logf("throw: %s %u's copy launched a projectile of its own (model 0x%016llX): removed, it would go off here (%u so far)",
+                 rm.kind == ENTITY_PLAYER ? "player" : "person", net, (unsigned long long)model, g_copyLaunches);
+    }
+}
+
 // Ends the stand-ins (all, or one player's): removed now, or as soon as one still being made comes.
 void endThrown(bool all, uint16_t net) {
     for (auto it = g_thrown.begin(); it != g_thrown.end();) {
@@ -395,13 +430,14 @@ inline void step(Ped me, uint64_t now) {
     if (now - g.sumAt >= 60000) {
         if (g.sumAt && (g.reloadsTx || g.reloadsRx || g.drivebyCount || g.drivebyRx || g.chuteTx || g.chuteRx || g.projTx || g.projRx ||
                         g.injuredRx || g.errors))
-            logf("polish: reload %u/%u, driveby %u/%u, chute %u/%u, proj %u/%u (shown %u, older %u, not shown %u), injured %u/%u, air %u, dmg %u, props %u, err %u",
-                 g.reloadsTx, g.reloadsRx, g.drivebyCount, g.drivebyRx, g.chuteTx, g.chuteRx, g.projTx, g.projRx, g_thrownShown, g_thrownOld, g_thrownBusy + g_thrownRefused,
+            logf("polish: reload %u/%u, driveby %u/%u, chute %u/%u, proj %u/%u (shown %u, older %u, not shown %u, copies' own removed %u), injured %u/%u, air %u, dmg %u, props %u, err %u",
+                 g.reloadsTx, g.reloadsRx, g.drivebyCount, g.drivebyRx, g.chuteTx, g.chuteRx, g.projTx, g.projRx, g_thrownShown, g_thrownOld, g_thrownBusy + g_thrownRefused, g_copyLaunches,
                  g.injuredCount, g.injuredRx, g.aircraftRx, g.damageRx, g.propsRx, g.errors);
         g.sumAt = now;
     }
     throwSend(me, now);
     throwStep(now);
+    copiesKeepNoProjectiles();
     if (now - g.stepAt < 100) return;
     g.stepAt = now;
     uint16_t myNet = static_cast<uint16_t>(g_myId);
