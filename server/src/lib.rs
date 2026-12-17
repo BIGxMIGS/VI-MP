@@ -2341,6 +2341,11 @@ impl Core {
                 if e.nodes.get(&node).is_some_and(|(v, _)| !newer16(version, *v)) {
                     return;
                 }
+                let player_vehicle = node == NODE_VEHICLE && net == id && e.kind == ENTITY_PLAYER;
+                if player_vehicle && self.names_a_held_seat(id, &data) {
+                    return;
+                }
+                let Some(e) = self.entities.get_mut(&net) else { return };
                 // A player's weapon, when it changes (not its aim flag): one console line, for the sync audit's reader.
                 let weapon_change = if node == NODE_WEAPON && net == id && e.kind == ENTITY_PLAYER {
                     let was = e.nodes.get(&node).and_then(|(_, d)| sync::read_weapon_node(d)).map(|h| h.weapon);
@@ -2368,7 +2373,6 @@ impl Core {
                     let name = self.players.get(&id).map(|p| p.name.clone()).unwrap_or_default();
                     self.log.push(if w == 0 { format!("weapon: {name} (id {id}) holds nothing") } else { format!("weapon: {name} (id {id}) holds 0x{w:08X}") });
                 }
-                let player_vehicle = node == NODE_VEHICLE && net == id && e.kind == ENTITY_PLAYER;
                 let player_health = node == NODE_HEALTH && net == id && e.kind == ENTITY_PLAYER;
                 if player_vehicle {
                     self.on_vehicle_node(id, &data);
@@ -3450,17 +3454,6 @@ impl Core {
                 vnet = 0;
             }
         }
-        // A seat another player holds (as a seat request would refuse it: taken) is not this player's, and neither
-        // is the vehicle: its game may have mistaken that vehicle for one of its own (a parked car of the same model
-        // close by), and taking it would hand the car over and wreck it for the one who drives it.
-        let held = self.entities.get(&vnet).and_then(|e| e.seats.get(&seat)).and_then(|&(h, since, said)| {
-            (h != id && self.players.contains_key(&h) && (said || now.saturating_sub(since) < SEAT_HOLD_MS)).then_some(h)
-        });
-        if let Some(h) = held {
-            let (who, holder) = (self.who(id), self.who(h));
-            self.log.push(format!("vehicle {vnet}: {who} says it sits in seat {seat}, held by {holder}: ignored"));
-            vnet = 0;
-        }
         // A seat of a vehicle that is not its own, not given by a request (which checks the distance), is believed only if the player is within
         // SEAT_REACH of the vehicle's last pose: a node cannot name a car across the map.
         if vnet != 0 && !self.entities.get(&vnet).is_some_and(|e| e.owner == id || e.seats.get(&seat).is_some_and(|h| h.0 == id)) {
@@ -3499,6 +3492,24 @@ impl Core {
         for net in left_driving {
             self.driver_left(net);
         }
+    }
+
+    fn names_a_held_seat(&mut self, id: u16, data: &[u8]) -> bool {
+        let Some((vnet, seat)) = read_vehicle(data) else { return false };
+        let now = self.now;
+        if self.entities.get(&vnet).is_some_and(|e| e.jacked.get(&seat).is_some_and(|j| j.0 == id && now < j.1)) {
+            return false;
+        }
+        // A seat another player holds (as a seat request would refuse it: taken) is not this player's, and neither
+        // is the vehicle: its game may have mistaken that vehicle for one of its own (a parked car of the same model
+        // close by), and taking it would hand the car over and wreck it for the one who drives it.
+        let held = self.entities.get(&vnet).and_then(|e| e.seats.get(&seat)).and_then(|&(h, since, said)| {
+            (h != id && self.players.contains_key(&h) && (said || now.saturating_sub(since) < SEAT_HOLD_MS)).then_some(h)
+        });
+        let Some(h) = held else { return false };
+        let (who, holder) = (self.who(id), self.who(h));
+        self.log.push(format!("vehicle {vnet}: {who} says it sits in seat {seat}, held by {holder}: ignored"));
+        true
     }
 
     /// Whether player `id`'s last pose is within SEAT_REACH of vehicle `net`'s last pose, and in its routing bucket

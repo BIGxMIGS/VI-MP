@@ -1478,6 +1478,44 @@ mod handover {
     }
 
     #[test]
+    fn a_passenger_who_says_it_sits_at_the_held_wheel_keeps_its_seat_and_no_one_sees_it_move() {
+        let xs = [0.0, 3.0, 6.0];
+        let (mut w, ids, car) = setup(Conditions::PERFECT, 1, &xs);
+        let (a, b, c) = (ids[0], ids[1], ids[2]);
+        let (ida, idb) = (w.id(a), w.id(b));
+        w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        w.cl[b].request_seat(car, 0, true);
+        w.cl[b].set_node(idb, NODE_VEHICLE, vehicle(car, 0));
+        w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.seat_holder(car, 0), Some(idb), "{:?}", w.core.log);
+        assert_eq!(w.cl[c].remotes[&idb].nodes[&NODE_VEHICLE].1, vehicle(car, 0));
+        assert_eq!(w.cl[c].seats.get(&(car, 0)), Some(&idb));
+        w.cl[b].set_node(idb, NODE_VEHICLE, vehicle(car, -1));
+        w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert!(w.core.log.iter().any(|l| l.contains("held by") && l.contains("ignored")), "{:?}", w.core.log);
+        assert_eq!(w.core.seat_holder(car, -1), Some(ida));
+        assert_eq!(w.core.vehicle_owner(car), Some((ida, 0)));
+        assert_eq!(w.core.seat_holder(car, 0), Some(idb), "B still sits in its seat: {:?}", w.core.log);
+        assert_eq!(w.cl[c].seats.get(&(car, 0)), Some(&idb), "C is not told B's seat is free");
+        assert_eq!(w.cl[c].remotes[&idb].nodes[&NODE_VEHICLE].1, vehicle(car, 0), "C still sees B in its seat");
+        w.cl[c].request_seat(car, 0, true);
+        w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert!(w.cl[c].refused_seats.contains(&(car, 0, idb, blob::SEAT_TAKEN)), "C's G finds B's seat taken: {:?}", w.cl[c].refused_seats);
+        assert_eq!(w.core.seat_holder(car, 0), Some(idb));
+        let d = w.add("P3");
+        w.cl[d].hello_vehicles();
+        w.run(1500, |w| {
+            tick(w, &ids, &xs, car, 1.0, &[]);
+            w.walk(d, at(9.0));
+        });
+        assert_eq!(w.cl[d].remotes[&idb].nodes[&NODE_VEHICLE].1, vehicle(car, 0), "a late joiner sees B in its seat");
+        w.cl[b].set_node(idb, NODE_VEHICLE, vehicle(0, 0));
+        w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.seat_holder(car, 0), None);
+        assert_eq!(w.cl[c].remotes[&idb].nodes[&NODE_VEHICLE].1, vehicle(0, 0));
+    }
+
+    #[test]
     fn a_distant_player_naming_a_seat_in_its_vehicle_node_gets_neither_the_seat_nor_the_car() {
         // Like sixm's corrected_passenger_pose_and_distant_driver_cannot_transfer_vehicle: B is 500 m away and says it
         // sits at the wheel (and in a rear seat). The server believes neither; once B stands next to it, it does.
