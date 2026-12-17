@@ -78,7 +78,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | C13 | Shooting or hitting a shared NPC | Done | | 100 |
 | C14 | Running a player over | Untested | Damage works; the car is now drawn in the present | 70 |
 | C15 | Weapons dropped and picked up | Done | | 100 |
-| C16 | Body armour, broken armour | Partial | The armour does not travel | 50 |
+| C16 | Body armour, broken armour | Untested | Armour takes another player's hits before health; a broken vest is not shown | 70 |
 | C17 | Tasers, weapons that knock down | Missing | | 0 |
 | C18 | Friendly fire, passive mode, teams | Done | | 100 |
 | C19 | Bullet impacts on the world (marks, glass) | Partial | The copy's harmless bullet makes them | 60 |
