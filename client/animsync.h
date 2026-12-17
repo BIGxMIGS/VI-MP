@@ -1274,8 +1274,10 @@ bool meleeRemote(uint16_t id, Remote& rm, uint64_t now) {
 // ---- 6. a remote car's steering and pedals ----------------------------------------------------
 // The game keeps a vehicle's controls in a store, looked up by the vehicle's id (u32 at its +0x9C). With the
 // script lock held: the vehicle object from its reference, its store, and a float per control key (a joaat << 32).
-// Ours are read and sent (car_controls_send=1). On the copies of the others': car_controls=1 writes them all,
-// car_controls=bias writes only SET_VEHICLE_STEER_BIAS, 0 nothing.
+// Ours are read and sent; the others' are written into their cars' copies, so a copy's wheels turn as its driver's
+// do and its pedals and gearbox go the way its velocity does (until 0.3.5 they were not written by default: a copy
+// kept its wheels turned wherever its physics left them and fought its velocity backing up). Always on; off for the
+// session only if a function does not match the dump or a call fails.
 const GameFn kCarFns[] = {
     {0x4B40, {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x8B, 0x69, 0x1C, 0x48}, "script lock"},
     {0x4D9DAB0, {0x48, 0x8B, 0x01, 0xFF, 0x49, 0x10, 0x75, 0x2A, 0x49, 0xB8, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF}, "script unlock"},
@@ -1367,8 +1369,7 @@ void carControlsBroken(const char* what) {
 }
 
 // Ours, as the driver of a car with a network id: read 10 times a second, sent when they change and once a second
-// besides (NODE_CONTROLS; a copy takes them for 2 s). Whatever car_controls says: that is about the others' copies
-// here, and theirs may want ours.
+// besides (NODE_CONTROLS; a copy takes them for 2 s).
 void carControlsOurs(Ped me, uint64_t now) {
     static uint64_t lastSent = 0, lastLog = 0;
     static std::vector<uint8_t> sent;
@@ -1376,11 +1377,7 @@ void carControlsOurs(Ped me, uint64_t now) {
     static int said = 0, slow = 0;
     if (!said) {
         said = 1;
-        const char* copies = g_cfg.carControls == 1 ? "1" : g_cfg.carControls == 2 ? "bias" : "0";
-        if (!g_cfg.carControlsSend)
-            logf("car controls: sending off: car_controls_send=0 (copies: car_controls=%s)", copies);
-        else if (carFnsReady())
-            logf("car controls: on (sending ours; copies: car_controls=%s)", copies);
+        if (carFnsReady()) logf("car controls: on (sending ours, writing the others' into their copies)");
     }
     static double next = 0;
     // 10 a second, or the server's vimp_controls_hz.
@@ -1426,17 +1423,9 @@ void carControlsOurs(Ped me, uint64_t now) {
 
 // A remote car's copy, every frame: its driver's controls while they are fresh (2 s).
 void carControlsRemote(uint16_t id, Remote& rm, uint64_t now) {
-    if (!g_cfg.carControls || !rm.controlsAt || now - rm.controlsAt > 2000 || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) return;
+    if (!rm.controlsAt || now - rm.controlsAt > 2000 || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) return;
     static uint64_t lastLog = 0;
     bool log = now - lastLog >= 1000;
-    if (g_cfg.carControls == 2) {
-        vh::invoke<void>(0x1611B03C7B2551EEull, rm.ped, rm.controls.steer);  // SET_VEHICLE_STEER_BIAS
-        if (log) {
-            lastLog = now;
-            logf("car controls: vehicle %u steer bias %.2f (SET_VEHICLE_STEER_BIAS)", id, rm.controls.steer);
-        }
-        return;
-    }
     if (!carFnsReady()) return;
     if (!scriptLock()) return carControlsBroken("the script lock");
     uint64_t store = carStore(rm.ped);
