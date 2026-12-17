@@ -1380,6 +1380,8 @@ struct Remote {
     bool left = false;
     Ped ped;
     bool spawned = false;
+    Ped lipsPed{};             // lipsFrame: the copy its mouth was last set on, and whether it was set talking
+    bool lipsTalking = false;
     uint64_t nextSpawnTry = 0;
     int spawnFails = 0;
     uint64_t lastTask = 0;
@@ -3096,6 +3098,65 @@ void voiceFrame(Ped me, uint64_t now, bool focused) {
             }
         }
         g_voice.place(id, p);
+    }
+}
+
+// A remote player's mouth moves while they talk in voice chat: their copy gets the game's facial mood "moodtalking",
+// and "moodnormal" when they stop. Read from the exe (rage.tools names):
+// - _SET_PLAYER_FACIAL_MOOD (ped, mood hash, priority 0..6; game+0x4BDB120) checks the ped's model has that mood in
+//   its facial clip set and does nothing if not (game+0x398F520), and refuses a priority lower than the mood on now.
+//   The priority index maps to 2, 6, 10, 15, 33, 47, 50 (game+0x66E54B8).
+// - The mood hashes are the joaat of their names, and both are in the game's table of facial moods (game+0x6339970),
+//   in the column the setter compares against: moodtalking 0x686AB158, moodnormal 0xD4C40235.
+// - _CLEAR_PLAYER_FACIAL_MOOD (ped; game+0x4BC8770) only lets go of the mood (its owner thread, game+0x4F2EF0): it
+//   does not put the face back, so stopping sets moodnormal first, then lets go, and the game's own moods return.
+// Only on a change (starts or stops talking, or a new copy), never each frame: setting the mood again restarts it.
+constexpr uint64_t kSetFacialMood = 0x59791CA11BEAE9E6ull;    // _SET_PLAYER_FACIAL_MOOD
+constexpr uint64_t kClearFacialMood = 0xCFD4D778F92C407Cull;  // _CLEAR_PLAYER_FACIAL_MOOD
+constexpr int kMoodTalking = 0x686AB158, kMoodNormal = static_cast<int>(0xD4C40235u);
+constexpr int kLipsPriority = 2;  // 10 of 50: above an idle face, below what a mission script would set
+bool g_lipsBroken = false;
+
+bool setLips(Ped p, bool talking) {
+    __try {
+        if (talking) {
+            vh::invoke<void>(kSetFacialMood, p, kMoodTalking, kLipsPriority);
+        } else {
+            vh::invoke<void>(kSetFacialMood, p, kMoodNormal, kLipsPriority);
+            vh::invoke<void>(kClearFacialMood, p);
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Once a frame: each remote copy's mouth follows whether its player's voice arrives now.
+void lipsFrame(uint64_t now) {
+    if (g_lipsBroken) return;
+    static int lines = 0;
+    for (auto& [id, r] : g_remotes) {
+        if (!r.spawned) {
+            r.lipsTalking = false;
+            continue;
+        }
+        if (r.ped != r.lipsPed) {  // a new copy starts with the game's own face
+            r.lipsPed = r.ped;
+            r.lipsTalking = false;
+        }
+        bool want = g_voiceOn && g_voice.talking(id, now);
+        if (want == r.lipsTalking) continue;
+        if (!setLips(r.ped, want)) {
+            g_lipsBroken = true;
+            logf("voice: setting a copy's facial mood faulted: mouths of players who talk stay still from now on");
+            return;
+        }
+        r.lipsTalking = want;
+        if (lines < 20) {
+            ++lines;
+            logf("voice: player %u %s: their copy's mouth %s%s", id, want ? "talks" : "stopped", want ? "moves" : "rests",
+                 lines == 20 ? " (last mouth line)" : "");
+        }
     }
 }
 
@@ -8693,6 +8754,8 @@ void tickBody() {
     g_step = "voice";
     voiceFrame(me, now, nui::ingame() ? gameInFront() && !nui::keyboardTaken()
                                       : gameInFront() || (nui::focused() && nui::keepingInput() && nui::helperFocused()));
+    g_step = "lips";
+    lipsFrame(now);
     g_step = "personal";
     personalStep(me, now);
 
