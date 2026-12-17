@@ -962,6 +962,10 @@ if not IS_SERVER then
 	-- VI:MP: the pad's buttons (XINPUT_GAMEPAD_* bits, A = 0x1000), or nil (no pad, game not in front).
 	-- Works while a page holds the keyboard, when the game's own pad controls are blocked.
 	function GetGamepadButtons() return host.pad_buttons() end
+	-- VI:MP: the game reads no mouse while true (the camera does not turn, clicks do not reach it), for a page that
+	-- keeps the game's input (SetNuiFocusKeepInput) or a resource that drags or aims with the mouse itself. A page
+	-- that holds the cursor without SetNuiFocusKeepInput gets this without asking.
+	function SetGameMouseBlocked(on) host.block_mouse(on and true or false) end
 	local rawKeys = {}
 	function RegisterRawKeymap(name, onDown, onUp, vk)
 		rawKeys[name] = { down = onDown, up = onUp }
