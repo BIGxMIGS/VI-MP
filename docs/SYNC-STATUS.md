@@ -26,7 +26,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | F2 | Walking, jogging, running, sprinting and the changes between them | Done | | 100 |
 | F3 | Sudden stops, 180° turns, strafing | Done | The copy stops within about 5 cm of its player and turns without snapping | 95 |
 | F4 | Stairs, slopes, rough ground | Partial | The height is taken as it arrives | 50 |
-| F5 | Crouching, stealth | Done | Seen in the game | 100 |
+| F5 | Crouching, stealth | Done | Seen in the game. Since 0.3.5-beta.6 a truck's cab or a punch no longer leaves the copy crouched, and running crouched stays crouched (#252, #263) | 100 |
 | F6 | Lying down, crawling (if the game has it) | Missing | | 0 |
 | F7 | Jumping (standing, running) | Partial | A running jump is right; a standing jump is now aimed at the spot its player took off from (it moved 1.6-3 m forward), not yet checked in the game | 80 |
 | F8 | Vaulting a fence, climbing a wall, a ladder | Done | Walls and fences seen in the game; ladders not yet checked | 80 |
@@ -45,9 +45,9 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | ID | Situation | State | Notes | % |
 |---|---|---|---|---|
 | L1 | Model (character, an NPC model set by a script) | Done | | 100 |
-| L2 | Clothes, changing clothes | Done | | 90 |
+| L2 | Clothes, changing clothes | Done | A resource's outfit pieces reach every player, in their own styles (#240) | 90 |
 | L3 | Hats, glasses, masks, props in the hand, hair | Partial | Hats and glasses travel with the outfit; props in the hand do not | 40 |
-| L4 | Tattoos, hair colour, face, body shape | Missing | | 0 |
+| L4 | Tattoos, hair colour, face, body shape | Partial | Body shape and height through a resource, on any ped (`SetPedBodyShape`, #299), not yet checked in the game; tattoos, hair colour and face are not shared | 20 |
 | L5 | Weapon in the hand, switching weapons | Done | A new weapon is sent once it has lasted 200 ms, so a passenger's game flipping it every frame is not seen | 100 |
 | L6 | Weapons carried on the body | Untested | | 90 |
 | L7 | Flashlight on, fishing rod, binoculars | Untested | | 90 |
@@ -88,7 +88,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | ID | Situation | State | Notes | % |
 |---|---|---|---|---|
 | V1 | Walking to a car and getting in (driver, passenger) | Done | | 100 |
-| V2 | Two players race for the same seat | Done | | 100 |
+| V2 | Two players race for the same seat | Done | The server ignores a claim on a seat someone else holds (#244) | 100 |
 | V3 | Pulling a driver out (jacking) | Done | | 100 |
 | V4 | Getting out, jumping out of a moving car | Partial | Getting out works; jumping out at speed does not yet | 70 |
 | V5 | Driving: straights, bends, drifts, handbrake, burnouts | Untested | The car is drawn in the present, predicted along its bend, with corrections eased in | 80 |
@@ -110,7 +110,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | D2 | Doors, hood and trunk open or shut | Done | | 100 |
 | D3 | Doors locked and unlocked | Untested | | 75 |
 | D4 | Headlights, high beams | Done | | 100 |
-| D5 | Indicators, hazard lights | Untested | | 75 |
+| D5 | Indicators, hazard lights | Untested | The copy lights the right side since 0.3.5-beta.3 | 75 |
 | D6 | Horn | Untested | The copy sounds its horn while its driver presses it | 70 |
 | D7 | Siren lights and sound | Untested | The copy's siren as its driver's: off, lights alone, lights and sound | 75 |
 | D8 | Engine on and off | Untested | | 75 |
@@ -199,7 +199,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | W10 | Blood, bullet holes, tyre marks | Partial | Bullet impacts only | 40 |
 | W11 | A player's sounds (whistle, shout, alarm) | Partial | | 20 |
 | W12 | Shops, ATMs, robbed tills | Untested | | 75 |
-| W13 | Entities made by scripts (props, cars, people from resources) | Partial | Cars and people | 50 |
+| W13 | Entities made by scripts (props, cars, people from resources) | Partial | Cars and people. The props of a resource's map file are placed by every game, from the same file (#176); a prop made with `CreateObject` stays in its own game | 60 |
 
 ## Wanted level and police
 
