@@ -434,6 +434,9 @@ struct Player {
     prio: entities::PriorityScheduler,
     /// S4: announced `KIND_HELLO_OBJECTS`.
     objects: bool,
+    /// S4: its HELLO_OBJECTS said `OBJECTS_TRUE_BROKEN`: its OBJ_STATE is believed. An older game's is not (it
+    /// reported objects that do not break as broken, and other games broke them).
+    objects_true: bool,
     /// S13-S16: announced `KIND_HELLO_TRAFFIC`.
     traffic: bool,
     /// S17-S21: announced `KIND_HELLO_CRIME`.
@@ -2198,6 +2201,7 @@ impl Core {
                 quant_seq: 0,
                 prio: entities::PriorityScheduler::default(),
                 objects: false,
+                objects_true: false,
                 traffic: false,
                 crime: false,
             },
@@ -2479,11 +2483,19 @@ impl Core {
                     },
                     blob::KIND_HELLO_OBJECTS if !p.objects => {
                         p.objects = true;
+                        p.objects_true = body.first().is_some_and(|f| f & blob::OBJECTS_TRUE_BROKEN != 0);
+                        if !p.objects_true {
+                            let who = format!("{} (id {id})", p.name);
+                            self.log.push(format!("objects: {who} runs an older game, which reports objects that are not broken: it is shown broken objects, its own reports are ignored"));
+                        }
                         self.blob_to(id, blob::KIND_HELLO_OBJECTS, &[]);
                         let all: Vec<_> = self.world_objects.all().copied().collect();
                         for rec in all {
                             self.blob_to(id, blob::KIND_OBJ_STATE, &blob::obj_state(rec.model, rec.pos, rec.state, rec.frag_idx, rec.flags));
                         }
+                    }
+                    blob::KIND_OBJ_STATE if p.objects && !p.objects_true => {
+                        self.world_objects.refused += 1;
                     }
                     blob::KIND_OBJ_STATE if p.objects => {
                         if let Some((model, pos, state, frag_idx, flags)) = blob::read_obj_state(&body) {
