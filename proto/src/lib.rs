@@ -1202,17 +1202,37 @@ impl Msg {
     /// The per-server key a HELLO may carry after the client's version (server_keys=1, docs/SERVER-KEYS.md): 16 to
     /// 64 letters and digits, as the install's key. Older clients send none; older servers do not read so far.
     pub fn hello_server_key(b: &[u8]) -> Option<String> {
-        Self::hello_session(b)?;
-        let at = 6 + *b.get(5)? as usize;
-        let at = at + 1 + *b.get(at)? as usize;
-        let at = at + 1 + *b.get(at)? as usize + 8;
-        let at = at + 1 + *b.get(at)? as usize;
+        let at = Self::server_key_offset(b)?;
         let n = *b.get(at)? as usize;
         let key = b.get(at + 1..at + 1 + n)?;
         if !(16..=64).contains(&n) || !key.iter().all(|c| c.is_ascii_alphanumeric()) {
             return None;
         }
         Some(String::from_utf8_lossy(key).into_owned())
+    }
+
+    fn server_key_offset(b: &[u8]) -> Option<usize> {
+        Self::hello_session(b)?;
+        let at = 6 + *b.get(5)? as usize;
+        let at = at + 1 + *b.get(at)? as usize;
+        let at = at + 1 + *b.get(at)? as usize + 8;
+        Some(at + 1 + *b.get(at)? as usize)
+    }
+
+    /// Optional Discord proof: authenticated HELLO prefix, ticket handle and HMAC-SHA256.
+    pub fn hello_discord(b: &[u8]) -> Option<(&[u8], &str, &[u8])> {
+        let at = Self::server_key_offset(b)?;
+        let n = *b.get(at)? as usize;
+        if n != 0 {
+            Self::hello_server_key(b)?;
+        }
+        let end = at + 1 + n;
+        let tail = b.get(end..)?.strip_prefix(b"DC1")?;
+        let handle = tail.get(..32)?;
+        if !handle.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        Some((&b[..end], std::str::from_utf8(handle).ok()?, tail.get(32..64)?))
     }
 
     /// The client's version a HELLO carries after the session number, if any (clients before 0.2.9-beta.2 send none).
@@ -2173,6 +2193,22 @@ mod tests {
         assert_eq!(crate::Msg::hello_key(&h).as_deref(), Some("install0123456789"));
         assert_eq!(crate::Msg::hello_client_version(&h).as_deref(), Some("0.3.2"));
         assert_eq!(crate::Msg::hello_server_key(&h).as_deref(), Some(k));
+        for key in ["", k] {
+            let mut packet = crate::Msg::hello_with_server_key("Ana", "", "", 9, "0.3.5", key);
+            let prefix = packet.clone();
+            packet.extend_from_slice(b"DC10123456789abcdef0123456789abcdef");
+            packet.extend_from_slice(&[5; 32]);
+            for i in 0..packet.len() {
+                assert!(crate::Msg::hello_discord(&packet[..i]).is_none());
+            }
+            let (signed, handle, tag) = crate::Msg::hello_discord(&packet).unwrap();
+            assert_eq!(signed, prefix);
+            assert_eq!(handle, "0123456789abcdef0123456789abcdef");
+            assert_eq!(tag, &[5; 32]);
+            assert_eq!(crate::Msg::hello_session(&packet), Some(9));
+            packet[prefix.len() + 3] = b'/';
+            assert!(crate::Msg::hello_discord(&packet).is_none());
+        }
         assert_eq!(crate::Msg::hello_server_key(&crate::Msg::hello_with_version("Ana", "", "", 9, "0.3.1")), None);
         assert_eq!(crate::Msg::hello_server_key(&crate::Msg::hello_with_server_key("Ana", "", "", 9, "0.3.2", "short")), None);
     }

@@ -8834,10 +8834,18 @@ void tickBody() {
         }
         // Then, with server_keys on (the default), this server's own key (docs/SERVER-KEYS.md); an older server reads nothing past
         // the version.
-        if (!keys.serverKey.empty()) {
+        // The launcher obtained this one-use ticket for this start. Repeated HELLOs carry the same proof.
+        static const std::string ticket = [] {
+            char buf[97]{};
+            DWORD n = GetEnvironmentVariableA("VIMP_DISCORD_TICKET", buf, sizeof buf);
+            SetEnvironmentVariableA("VIMP_DISCORD_TICKET", nullptr);
+            return n == 96 ? std::string(buf, n) : std::string();
+        }();
+        if (!keys.serverKey.empty() || !ticket.empty()) {
             w.put<uint8_t>(static_cast<uint8_t>(keys.serverKey.size()));
             for (char c : keys.serverKey) w.put<uint8_t>(static_cast<uint8_t>(c));
         }
+        w.discordProof(ticket);
         sendMsg(w);
         g_lastHello = now;
     }

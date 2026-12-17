@@ -2405,9 +2405,9 @@ fn pump(w: &mut World, rt: &mut vimp_server::script::Runtime, log: &mut Vec<Stri
     rt.tick();
     for i in w.core.take_script_in() {
         match i {
-            ScriptIn::Connecting { id, name, endpoint, license } => rt.player_connecting(id, &name, &endpoint, license.as_deref()),
+            ScriptIn::Connecting { id, name, endpoint, license, discord } => rt.player_connecting_with_discord(id, &name, &endpoint, license.as_deref(), discord),
             ScriptIn::ConnectingGone { id } => rt.connecting_gone(id),
-            ScriptIn::Joined { id, name, old } => rt.player_joined_from(old, id, &name, "127.0.0.1:1", None),
+            ScriptIn::Joined { id, name, old, discord } => rt.player_joined_with_discord(old, id, &name, "127.0.0.1:1", None, discord),
             ScriptIn::Dropped { id, reason } => rt.player_dropped(id, &reason),
             ScriptIn::WeaponDamage { from, target, damage, weapon } => {
                 if rt.weapon_damage_event(from, target, damage, weapon) {
@@ -2426,6 +2426,51 @@ fn pump(w: &mut World, rt: &mut vimp_server::script::Runtime, log: &mut Vec<Stri
             _ => {}
         }
     }
+}
+
+#[test]
+fn discord_identifier_is_scoped_to_the_verified_connection() {
+    use vimp_server::{resources::Resource, script::Runtime};
+    let dir = std::env::temp_dir().join(format!("vimp-sim-discord-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("fxmanifest.lua"), "fx_version 'cerulean'\nserver_script 'server.lua'\n").unwrap();
+    std::fs::write(dir.join("server.lua"), r#"
+        AddEventHandler('playerConnecting', function(name, reason, deferrals)
+            local id = GetPlayerIdentifierByType(source, 'discord')
+            print('connecting ' .. tostring(id))
+            if id ~= 'discord:123456789012345678' then CancelEvent() end
+        end)
+        AddEventHandler('playerJoining', function(old)
+            print('joined ' .. tostring(GetPlayerIdentifierByType(source, 'discord')))
+        end)
+    "#).unwrap();
+    let mut w = World::new(Conditions::PERFECT, 11);
+    w.core.cfg.discord_tickets = Some(dir.clone());
+    w.core.set_unix_time(1000);
+    w.core.ask_before_joining(true);
+    let mut rt = Runtime::new(Default::default());
+    rt.start(&Resource::load("discord", &dir).unwrap()).unwrap();
+    let mut log = Vec::new();
+    let mut hello = Msg::hello_with_server_key("Ana", "", "", 9, "0.3.5", "");
+    std::fs::write(dir.join("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.ticket"),
+        format!("1300 123456789012345678 {}", "a".repeat(64))).unwrap();
+    hello.extend_from_slice(b"DC1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    for byte in b"eee8bb9d77607d7b2b49e2cfa92bd9ab95793ccee89fe91ebb351cfa7b59c004".chunks(2) {
+        hello.push(u8::from_str_radix(std::str::from_utf8(byte).unwrap(), 16).unwrap());
+    }
+    w.core.on_datagram(addr(1), &hello, 0);
+    w.core.on_datagram(addr(1), &hello, 1); // retry before the scripts decide
+    w.core.on_datagram(addr(2), &hello, 2); // same name, same IP, replayed proof
+    w.core.on_datagram(addr(3), &Msg::hello_with_session("Bo", "", "", 10), 3);
+    pump(&mut w, &mut rt, &mut log);
+    pump(&mut w, &mut rt, &mut log);
+    assert_eq!(log.iter().filter(|s| s.contains("connecting discord:123456789012345678")).count(), 1, "{log:?}");
+    assert_eq!(log.iter().filter(|s| s.contains("connecting nil")).count(), 2, "{log:?}");
+    assert_eq!(log.iter().filter(|s| s.contains("joined discord:123456789012345678")).count(), 1, "{log:?}");
+    drop(rt);
+    std::fs::remove_file(dir.join("server.lua")).unwrap();
+    std::fs::remove_file(dir.join("fxmanifest.lua")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }
 
 /// playerConnecting with deferrals: an allow list lets one in and not another, the screen shows what

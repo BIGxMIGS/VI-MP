@@ -24,6 +24,7 @@ Start with the row that describes you. Every document is listed once, under the 
 
 | Document | About |
 |---|---|
+| [DISCORD.md](DISCORD.md) | Optional Discord identifiers before admission and a reference OAuth callback |
 | [HOSTING.md](HOSTING.md) | From the first start to the Public tab: ports, `server.cfg`, admins, bans, resources, backups |
 | [../packaging/server.cfg.example](../packaging/server.cfg.example) | Every setting the server reads, with its default |
 | [SERVER-KEYS.md](SERVER-KEYS.md) | Per-server keys: how players' licenses are protected and what to back up |

@@ -20,6 +20,9 @@
 #set sv_maxclients 32
 # Players must type this to join; the list shows the server as locked. Default: none.
 #set sv_password ""
+# Public Discord application ID for verified identifiers before admission (docs/DISCORD.md).
+# Requires an HTTPS callback and a private ticket directory. Never put an application secret here.
+#sets discord_application "YOUR_APPLICATION_ID"
 
 # Public list. OFF by default: a private server must not show up in the Public tab by accident.
 # 1 sends a heartbeat to the masterlist so the server appears in everyone's Public tab.

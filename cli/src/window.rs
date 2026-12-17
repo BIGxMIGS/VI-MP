@@ -178,7 +178,7 @@ fn probe(known: &[SocketAddr], wait: Duration) -> BTreeMap<SocketAddr, (ServerIn
 
 /// `GET path` of a server's HTTP info (over TCP, on the same port as the game), 400 ms per step at most:
 /// the body of a 200 answer, or None.
-fn http_get(a: &SocketAddr, path: &str) -> Option<String> {
+pub(crate) fn http_get(a: &SocketAddr, path: &str) -> Option<String> {
     http_get_bytes(a, path, 64 * 1024).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 

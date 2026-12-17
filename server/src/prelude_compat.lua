@@ -238,6 +238,8 @@ if IS_SERVER then
 			-- "1.2.3.4:5000" or "[::1]:5000": the address, as FiveM's ip: identifier.
 			local ip = (GetPlayerEndpoint(id) or ''):match('^%[?(.-)%]?:%d+$')
 			if ip then table.insert(ids, 'ip:' .. ip) end
+			local discord = host.player_discord(tonumber(id) or 0)
+			if discord then table.insert(ids, 'discord:' .. discord) end
 			return ids
 		end
 		function GetPlayerIdentifier(id, i) return GetPlayerIdentifiers(id)[(tonumber(i) or 0) + 1] end

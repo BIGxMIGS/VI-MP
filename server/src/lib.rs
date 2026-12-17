@@ -18,6 +18,7 @@ pub mod entities;
 pub mod features;
 pub mod drops;
 pub mod http;
+mod discord;
 pub mod ident;
 pub mod integrity;
 pub mod keys;
@@ -205,6 +206,8 @@ pub struct Config {
     /// vimp_server_keys (on by default): a HELLO that ends with a per-server key is known by it, and a license
     /// linked to one comes in only with it (keys.rs, docs/SERVER-KEYS.md). Off: the key at the end is not read.
     pub server_keys: bool,
+    /// Private directory shared with this server's Discord OAuth callback.
+    pub discord_tickets: Option<std::path::PathBuf>,
     /// Anti-flood: MOVE and NODE token buckets and the budget for replies to addresses outside a session
     /// (`vimp_flood_move`, `vimp_flood_move_entity`, `vimp_flood_node`, `vimp_flood_node_key`,
     /// `vimp_unauth_reply_bps`, `vimp_unauth_reply_total_bps`; 0 = no limit).
@@ -270,6 +273,7 @@ impl Default for Config {
             recv_batch: 64,
             min_client: None,
             server_keys: true,
+            discord_tickets: None,
             npc_sync: true,
             npc_max: DEFAULT_NPC_CLAIMS,
             npc_damage: true,
@@ -452,11 +456,11 @@ pub enum ScriptIn {
     /// (`by` 0: it lay too long, or made room for a newer one).
     WeaponDropGone { drop: u32, by: u16 },
     /// A player said HELLO and waits to be let in (FiveM: playerConnecting). `id` is temporary.
-    Connecting { id: u16, name: String, endpoint: String, license: Option<String> },
+    Connecting { id: u16, name: String, endpoint: String, license: Option<String>, discord: Option<u64> },
     /// A connecting player will not join: it was refused, left or took too long.
     ConnectingGone { id: u16 },
     /// A player joined (FiveM: playerJoining). `old`: the id it was connecting with.
-    Joined { id: u16, name: String, old: Option<u16> },
+    Joined { id: u16, name: String, old: Option<u16>, discord: Option<u64> },
     /// A player left (FiveM: playerDropped).
     Dropped { id: u16, reason: String },
     /// A player's vimp.asi runs scripts: send it the replicated convars and state, then
@@ -1643,7 +1647,7 @@ impl Core {
                         return;
                     }
                 }
-                self.join(from, name, key, Msg::hello_server_key(b), Msg::hello_session(b), replaced, now)
+                self.join(from, name, key, b, replaced, now)
             }
             // A late HELLO of an earlier start (one this session replaced): not ours to answer.
             (Msg::Hello { .. }, Some(id))
@@ -1662,7 +1666,7 @@ impl Core {
                     replaced.drain(..replaced.len() - REPLACED_KEPT);
                 }
                 self.drop_player(id, RECONNECTED);
-                self.join(from, name, key, Msg::hello_server_key(b), Msg::hello_session(b), replaced, now);
+                self.join(from, name, key, b, replaced, now);
             }
             // Our WELCOME was lost, or a repeated HELLO of this start came late: say it again.
             (Msg::Hello { .. }, Some(id)) => self.welcome(from, id, now),
@@ -2059,17 +2063,18 @@ impl Core {
 
     /// A new client's HELLO, past the password: refused, kept connecting, or in.
     #[allow(clippy::too_many_arguments)]
-    fn join(&mut self, from: SocketAddr, name: String, key: Option<String>, server_key: Option<String>, session: Option<u64>, replaced: Vec<u64>, now: u64) {
+    fn join(&mut self, from: SocketAddr, name: String, key: Option<String>, hello: &[u8], replaced: Vec<u64>, now: u64) {
+        let session = Msg::hello_session(hello);
         let name = if name.trim().is_empty() { "player".to_string() } else { name.trim().to_string() };
-        let Some(license) = self.license_of(from, &name, key, server_key) else { return };
+        let Some(license) = self.license_of(from, &name, key, Msg::hello_server_key(hello)) else { return };
         if self.refuse_banned(from, &name, license.as_deref()) {
             return;
         }
         // Not "server full" yet: a resource may keep a queue with deferrals.
         if self.ask {
-            return self.hold(from, name, license, session, replaced, now);
+            return self.hold(from, name, license, hello, replaced, now);
         }
-        self.enter(from, name, license, session, replaced, None, now);
+        self.enter(from, name, license, session, replaced, None, None, now);
     }
 
     /// The license a joining game is known by (keys.rs): from its key as before, or from its per-server key when its
@@ -2111,7 +2116,7 @@ impl Core {
 
     /// The player is in (WELCOME), unless the server is full.
     #[allow(clippy::too_many_arguments)]
-    fn enter(&mut self, from: SocketAddr, name: String, license: Option<String>, session: Option<u64>, replaced: Vec<u64>, old: Option<u16>, now: u64) {
+    fn enter(&mut self, from: SocketAddr, name: String, license: Option<String>, session: Option<u64>, replaced: Vec<u64>, old: Option<u16>, discord: Option<u64>, now: u64) {
         // Coming back after a crash or a lost connection: the old session would linger until it times
         // out (TIMEOUT_MS), as a frozen copy that also takes a slot. FiveM drops it at once
         // ("Reconnecting"); so do we. Same install key AND same name, so two games on one PC (one
@@ -2213,7 +2218,7 @@ impl Core {
         let key = self.pvp_key(id);
         self.pvp.join(&key, now);
         self.roster_news();
-        self.script_in.push(ScriptIn::Joined { id, name, old });
+        self.script_in.push(ScriptIn::Joined { id, name, old, discord });
         self.by_addr.insert(from, id);
         self.welcome(from, id, now);
         // Per-server keys: how this server knows the game (its HELLO ended with a server key).

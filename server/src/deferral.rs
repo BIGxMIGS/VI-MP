@@ -108,6 +108,7 @@ pub(crate) struct Pending {
     pub(crate) name: String,
     pub(crate) license: Option<String>,
     pub(crate) session: Option<u64>,
+    discord: Option<u64>,
     /// The session numbers this address had before (see Player::replaced).
     pub(crate) replaced: Vec<u64>,
     started: u64,
@@ -155,7 +156,7 @@ impl Core {
 
     /// Keeps a new player waiting for the scripts. Past the limits its HELLO is not answered (it
     /// sends another in a second).
-    pub(crate) fn hold(&mut self, from: SocketAddr, name: String, license: Option<String>, session: Option<u64>, replaced: Vec<u64>, now: u64) {
+    pub(crate) fn hold(&mut self, from: SocketAddr, name: String, license: Option<String>, hello: &[u8], replaced: Vec<u64>, now: u64) {
         let from_here = self.pending.values().filter(|p| p.addr.ip() == from.ip()).count();
         if self.pending.len() >= MAX_PENDING || from_here >= MAX_PENDING_PER_IP {
             return;
@@ -166,8 +167,10 @@ impl Core {
         let id = self.next_temp;
         self.next_temp = self.next_temp.wrapping_add(1).max(TEMP_IDS);
         self.log.push(format!("connecting: {name} ({id}) from {from}"));
-        self.script_in.push(ScriptIn::Connecting { id, name: name.clone(), endpoint: from.to_string(), license: license.clone() });
-        self.pending.insert(id, Pending { addr: from, name, license, session, replaced, started: now, seen: now, message: String::new() });
+        let session = Msg::hello_session(hello);
+        let discord = self.cfg.discord_tickets.as_deref().and_then(|dir| crate::discord::redeem(dir, hello, self.unix_time()));
+        self.script_in.push(ScriptIn::Connecting { id, name: name.clone(), endpoint: from.to_string(), license: license.clone(), discord });
+        self.pending.insert(id, Pending { addr: from, name, license, discord, session, replaced, started: now, seen: now, message: String::new() });
     }
 
     fn show_connecting(&mut self, id: u16) {
@@ -191,7 +194,7 @@ impl Core {
                 let Some(p) = self.pending.remove(&id) else { return };
                 // A ban made while it waited counts too.
                 if !self.refuse_banned(p.addr, &p.name, p.license.as_deref()) {
-                    self.enter(p.addr, p.name, p.license, p.session, p.replaced, Some(id), self.now);
+                    self.enter(p.addr, p.name, p.license, p.session, p.replaced, Some(id), p.discord, self.now);
                 }
                 if !self.by_addr.contains_key(&p.addr) {
                     self.script_in.push(ScriptIn::ConnectingGone { id });

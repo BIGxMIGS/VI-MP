@@ -69,6 +69,13 @@ fn config() -> (String, Config, Opts) {
     let mut o = Opts { cfg_path: None, cfg: None, resources: None, master: None };
     let mut bind: Option<String> = None;
     let mut c = Config::default();
+    if let Some(dir) = std::env::var_os("VIMP_DISCORD_TICKETS").map(std::path::PathBuf::from) {
+        if dir.is_absolute() && dir.is_dir() {
+            c.discord_tickets = Some(dir);
+        } else {
+            log("Discord identifiers unavailable: VIMP_DISCORD_TICKETS must name an existing absolute directory");
+        }
+    }
     c.min_client = Some(env!("CARGO_PKG_VERSION").to_string());  // vimp_min_client_version server (see below)
     let (mut name, mut max, mut spawn, mut password) = (None, None, None, None);
     let (mut range, mut hz): (Option<f32>, Option<u16>) = (None, None);
@@ -651,12 +658,12 @@ fn handle_in_batch(scripts: Option<&mut Scripts>, core: &mut Core, ins: Vec<Scri
     for i in ins {
         let rt = &mut s.rt;
         match i {
-            ScriptIn::Connecting { id, name, endpoint, license } => rt.player_connecting(id, &name, &endpoint, license.as_deref()),
+            ScriptIn::Connecting { id, name, endpoint, license, discord } => rt.player_connecting_with_discord(id, &name, &endpoint, license.as_deref(), discord),
             ScriptIn::ConnectingGone { id } => rt.connecting_gone(id),
-            ScriptIn::Joined { id, name, old } => {
+            ScriptIn::Joined { id, name, old, discord } => {
                 let ep = core.player_addr(id).map(|a| a.to_string()).unwrap_or_default();
                 let lic = core.player_license(id).map(str::to_string);
-                rt.player_joined_from(old, id, &name, &ep, lic.as_deref());
+                rt.player_joined_with_discord(old, id, &name, &ep, lic.as_deref(), discord);
             }
             ScriptIn::Dropped { id, reason } => rt.player_dropped(id, &reason),
             ScriptIn::ScriptsReady { id } => {

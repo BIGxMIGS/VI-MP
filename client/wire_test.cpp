@@ -691,6 +691,22 @@ int main(int argc, char** argv) {
     Client a{"A"}, b{"B"}, joiner{"C"};  // C joins at 10 s
     if (!open(a, host.c_str(), port.c_str()) || !open(b, host.c_str(), port.c_str()) || !open(joiner, host.c_str(), port.c_str())) return 2;
     printf("wire_test against %s, %.0f %% loss each way\n", addr.c_str(), g_loss * 100);
+    Writer hello(HELLO);
+    hello.put<uint16_t>(kVersion);
+    hello.str("Ana");
+    hello.put<uint8_t>(0);
+    hello.put<uint8_t>(0);
+    hello.put<uint64_t>(9);
+    hello.str("0.3.5");
+    hello.put<uint8_t>(0);
+    auto before = hello.b;
+    hello.discordProof("123");
+    check(hello.b == before, "no Discord proof for an invalid ticket");
+    hello.discordProof(std::string(96, 'a'));
+    auto expected = serverkeys::hmac(std::string(64, 'a'), std::string(before.begin(), before.end()));
+    check(hello.b.size() == before.size() + 67 && std::equal(expected.begin(), expected.end(), hello.b.end() - 32)
+          && filecache::hex(expected) == "eee8bb9d77607d7b2b49e2cfa92bd9ab95793ccee89fe91ebb351cfa7b59c004",
+          "Discord HELLO matches the server test vector");
     latentChecks();
     vehStateChecks();
     spinChecks();

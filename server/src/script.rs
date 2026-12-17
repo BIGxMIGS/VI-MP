@@ -126,6 +126,7 @@ pub struct PlayerInfo {
     pub ping: i64,
     pub endpoint: String,
     pub license: Option<String>,
+    pub discord: Option<u64>,
 }
 
 struct Connecting {
@@ -785,6 +786,11 @@ impl Runtime {
         )?;
         let h = host.clone();
         t.set(
+            "player_discord",
+            lua.create_function(move |_, id: u16| Ok(h.lock().unwrap().who(id).and_then(|p| p.discord).map(|n| n.to_string())))?,
+        )?;
+        let h = host.clone();
+        t.set(
             "drop_player",
             lua.create_function(move |_, (id, reason): (u16, String)| {
                 h.lock().unwrap().out.push(Out::Drop { id, reason });
@@ -1387,9 +1393,13 @@ impl Runtime {
     /// A player said HELLO (FiveM: playerConnecting, source its temporary id): runs the handlers
     /// and says what they decided, or that they are still at it (Out::Connect).
     pub fn player_connecting(&mut self, id: u16, name: &str, endpoint: &str, license: Option<&str>) {
+        self.player_connecting_with_discord(id, name, endpoint, license, None)
+    }
+
+    pub fn player_connecting_with_discord(&mut self, id: u16, name: &str, endpoint: &str, license: Option<&str>, discord: Option<u64>) {
         {
             let mut h = self.host.lock().unwrap();
-            let info = PlayerInfo { name: name.to_string(), pos: None, ping: 0, endpoint: endpoint.to_string(), license: license.map(str::to_string) };
+            let info = PlayerInfo { name: name.to_string(), pos: None, ping: 0, endpoint: endpoint.to_string(), license: license.map(str::to_string), discord };
             h.connecting.insert(id, Connecting { info, deferrals: Deferrals::default(), ran: false });
             h.cancel.push(false);
         }
@@ -1415,11 +1425,15 @@ impl Runtime {
 
     /// `old`: the temporary id it was connecting with.
     pub fn player_joined_from(&mut self, old: Option<u16>, id: u16, name: &str, endpoint: &str, license: Option<&str>) {
+        self.player_joined_with_discord(old, id, name, endpoint, license, None)
+    }
+
+    pub fn player_joined_with_discord(&mut self, old: Option<u16>, id: u16, name: &str, endpoint: &str, license: Option<&str>, discord: Option<u64>) {
         self.host
             .lock()
             .unwrap()
             .players
-            .insert(id, PlayerInfo { name: name.to_string(), pos: None, ping: 0, endpoint: endpoint.to_string(), license: license.map(str::to_string) });
+            .insert(id, PlayerInfo { name: name.to_string(), pos: None, ping: 0, endpoint: endpoint.to_string(), license: license.map(str::to_string), discord });
         // FiveM: playerJoining, source the new id, argument the old (temporary) one.
         Self::dispatch(&self.host, &self.vms, "playerJoining", &luaval_args(&old.unwrap_or(id).to_string()), Some(id), false, None);
     }

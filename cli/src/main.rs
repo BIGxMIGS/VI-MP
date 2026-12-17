@@ -19,6 +19,8 @@ mod audio;
 mod client_digest;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod discord;
+#[cfg(windows)]
+mod discord_join;
 mod hostcfg;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod hub;
@@ -1118,7 +1120,7 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     );
     if dry {
         for (k, v) in &env {
-            println!("  {k}={}", if k == "VIMP_PASSWORD" && !v.is_empty() { "***" } else { v });
+            println!("  {k}={}", if matches!(k.as_str(), "VIMP_PASSWORD" | "VIMP_DISCORD_TICKET") && !v.is_empty() { "***" } else { v });
         }
         println!("{} {args} > {}", quote(&larp_exe.display().to_string()), quote(&log.display().to_string()));
         return ExitCode::SUCCESS;
@@ -1178,6 +1180,14 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
             return fail(format!("cannot use {}: {e}", log.display()));
         }
     };
+    // A launch ticket belongs only to this game process, never to the saved configuration or the command line.
+    #[cfg(windows)]
+    {
+        let share = discord::Mode::parse(ctx.get("discord").as_deref()) == discord::Mode::On;
+        let ticket = if share { discord_join::request(&server) } else { None };
+        // An empty value also clears any stale ticket inherited from a parent process.
+        env.insert("VIMP_DISCORD_TICKET".into(), ticket.unwrap_or_default());
+    }
     // Our own stdout/stderr may be a pipe a caller reads to the end: the game must not inherit it, or the
     // caller waits until the game closes.
     no_inherit_std();

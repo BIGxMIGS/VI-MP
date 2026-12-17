@@ -44,7 +44,7 @@ A v1 client (HELLO with version 1) is answered REFUSE "protocol 1, server speaks
 
 | Type | Name | Body | Direction, when |
 |---|---|---|---|
-| 1 | HELLO | u16 version (2), string name; then (each optional, in this order) u8 + install key, u8 + password, u64 session number, u8 + client version, u8 + per-server key ([below](#per-server-keys)) | client: every 1 s until WELCOME or REFUSE. The name and the password are UTF-8; one that is not is read as Windows-1252, which is what clients up to 0.3.5-beta.1 sent for a name with an accent (they were dropped unanswered before) |
+| 1 | HELLO | u16 version (2), string name; then (each optional, in this order) u8 + install key, u8 + password, u64 session number, u8 + client version, u8 + per-server key ([below](#per-server-keys)), [Discord proof](#discord-proof) | client: every 1 s until WELCOME or REFUSE. The name and the password are UTF-8; one that is not is read as Windows-1252, which is what clients up to 0.3.5-beta.1 sent for a name with an accent (they were dropped unanswered before) |
 | 16 | CONNECTING | u64 the HELLO's session number (0: it had none), u16 + text (UTF-8, at most 512 bytes) | server: not let in yet (below); an older client ignores it |
 | 2 | MOVE | u16 net, u32 seq, u32 t, pose | client: 20 Hz, for each entity it owns; the server drops a seq not newer than the last |
 | 3 | BYE | (none) | client, on leaving |
@@ -470,9 +470,22 @@ It is always on; an older client or server takes no part.
 - The report is the client's word. It finds a trainer dropped in mods, a changed `vimp.asi` and a DLL injected into
   an unchanged game; a client changed to lie passes. What players may do is decided by the server's own checks.
 
+## Discord proof
+
+Before WELCOME, a game launched with a [Discord ticket](DISCORD.md) appends 67 bytes to HELLO
+after the per-server key (a zero length if absent). The bytes are ASCII `DC1`, a 32-character lowercase
+hex handle and 32 raw bytes of HMAC-SHA256. The key is the ticket's 64 ASCII hex characters. The input
+is the complete packet from `VM` through the per-server key field, including the session, excluding `DC1`.
+No Discord ID or ticket secret travels in HELLO. The trusted callback maps the handle to a user and key.
+
+The launcher discovers support via `info.json` before the game starts. There is no new message or version.
+Older servers ignore the tail and older clients omit it. With scripts enabled, a server consumes a valid
+ticket before `playerConnecting` and retains the ID across deferrals and admission. A repeat of the same
+pending or joined session does not redeem it again. An absent or invalid proof supplies no identifier.
+
 ## Per-server keys
 
-[SERVER-KEYS.md](SERVER-KEYS.md) explains this for server owners. A game with `server_keys` on (the default since 0.3.1-beta.5) ends its HELLO, after
+[SERVER-KEYS.md](SERVER-KEYS.md) explains this for server owners. A game with `server_keys` on (the default since 0.3.1-beta.5) includes in HELLO, after
 the client version, with `u8 length + server key`: 16 to 64 letters and digits (the game sends the first 40 hex
 digits of `HMAC-SHA256(secret, "vimp-server-key:" + address in lower case)`, from a secret that never leaves the PC).
 The install key field keeps its place:

@@ -1,6 +1,7 @@
 // The VI:MP wire protocol, version 2, in C++ (the reference is proto/src/lib.rs; docs/PROTOCOL.md).
 // No game and no socket here: vimp.cpp uses it in the game, wire_test.cpp against a real server.
 #pragma once
+#include "serverkeys.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -102,6 +103,14 @@ struct Writer {
         size_t n = s.size() > 32 ? 32 : s.size();
         put<uint8_t>(static_cast<uint8_t>(n));
         b.insert(b.end(), s.begin(), s.begin() + n);
+    }
+    // After the server key. Authenticate the entire HELLO (including session) without sending the secret.
+    void discordProof(const std::string& ticket) {
+        if (ticket.size() != 96 || ticket.find_first_not_of("0123456789abcdef") != std::string::npos) return;
+        auto mac = serverkeys::hmac(ticket.substr(32), std::string(b.begin(), b.end()));
+        b.insert(b.end(), {'D', 'C', '1'});
+        b.insert(b.end(), ticket.begin(), ticket.begin() + 32);
+        b.insert(b.end(), mac.begin(), mac.end());
     }
     void pose(const Pose& p) {
         for (float v : p.pos) put(v);

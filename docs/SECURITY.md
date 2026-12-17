@@ -115,7 +115,16 @@ in `server.cfg`); versions without it never contact the masterlist.
   no requests to the server for it) or "Off" (the pipe is closed and nothing is sent). In `config.ini`:
   `discord = private` or `discord = off`.
 
-Nothing else is contacted: no analytics, no telemetry, no crash reporting, no accounts.
+#### Discord identifiers on join
+
+When a server advertises a Discord application in its public info, the launcher can open Discord in your
+browser to share your account ID with that community. Check the application before approving. Discord
+can skip consent for a previously approved application. Set Discord to *Private* or *Off* to skip this flow.
+The browser uses the game host's HTTPS callback and a temporary listener on 127.0.0.1. The launcher and
+game get a single-use ticket, never a Discord access token. Server resources can read the ID and may
+require it to join. See [Discord identifiers](DISCORD.md) for the trust boundary and limitations.
+
+There is no analytics, telemetry or crash reporting.
 
 ### Resources and their data (a server you host)
 
