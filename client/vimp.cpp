@@ -7377,7 +7377,18 @@ void sendStage2(Ped me, uint64_t now) {
     }
 
     // Weapon in hand, aiming.
-    uint64_t weapon = wsync::sendable(me, currentWeapon(me));  // its item hash (weaponsync.h), 0 for none
+    // Its item hash (weaponsync.h), 0 for none, once the game has said it for 200 ms (aim.h, OwnWeapon).
+    static aim::OwnWeapon ownWeapon;
+    uint64_t weapon = ownWeapon.step(wsync::sendable(me, currentWeapon(me)), now);
+    static uint64_t flipsLogAt = 0;
+    static uint32_t flipsLogged = 0;
+    if (now - flipsLogAt >= 60000) {
+        if (ownWeapon.flips != flipsLogged)
+            logf("our weapon: %u changes of the game's weapon that did not last 200 ms were not sent (held 0x%08llX)",
+                 ownWeapon.flips - flipsLogged, (unsigned long long)weapon);
+        flipsLogged = ownWeapon.flips;
+        flipsLogAt = now;
+    }
     g_heldItem = weapon;
     int player = vh::invoke<int>(0x26A8372BB81C7A4Full);                   // GET_PLAYER_INDEX
     // IS_PLAYER_FREE_AIMING, held through its drops of a frame or two (aim.h, OwnAim). Binoculars at the eyes count
