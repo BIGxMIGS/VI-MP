@@ -491,6 +491,7 @@ std::atomic<bool> g_copyPickAsk{false};  // Ctrl+C on a picked line: copied by t
 wchar_t g_dead = 0;                    // a dead key (´ ¨ ` ^ ~) waiting for its letter
 int g_chatKey = VK_RETURN;             // chat_key=Enter (Enter, a letter, a digit or F1-F24)
 DWORD g_chatClosingKey = 0;            // the key that sent or closed it, still held: the game must not get it
+DWORD g_chatOpenKey = 0;               // the key that opened it, until let go: its repeats type nothing (chat_key=T)
 int g_chatHoldFrames = 0;              // and a few frames after it is let go
 bool g_menuOpen = false;               // the settings menu (settings.h) has the keyboard
 bool g_consoleOpen = false;            // the F8 console (console.h) has it
@@ -638,6 +639,7 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
     }
     if (isUp) {
         if (g_chatClosingKey && key == g_chatClosingKey) { g_chatClosingKey = 0; g_chatHoldFrames = 6; }
+        if (key == g_chatOpenKey) g_chatOpenKey = 0;
         return;
     }
     if (!chatOn() || g_menuOpen || g_consoleOpen) return;
@@ -653,11 +655,14 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
             g_chatPick = -1;
             g_lastEdit = nowMs();
             g_dead = 0;
+            g_chatOpenKey = key;
             blockGameInput(VH_BLOCK_KEYBOARD);  // from this frame on, not the next draw
         }
         return;
     }
     std::lock_guard<std::mutex> lk(g_editMu);
+    // A letter that opened the chat, held: Windows repeats it, and each repeat would type it into the line.
+    if (wasDown && key == g_chatOpenKey) return;
     if (key == VK_RETURN) {
         if (!wasDown) {  // a held Enter repeating would send the line and open the chat again
             if (!g_line.text.empty()) {

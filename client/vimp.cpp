@@ -2355,7 +2355,7 @@ void onSeat(uint16_t net, int8_t seat, uint16_t player, uint8_t result, uint64_t
         logf("seat: player %u took our seat %d of vehicle %u (a jack): we get out", player, seat, net);
         auto it = g_remotes.find(player);
         std::string who = it != g_remotes.end() ? it->second.name : "#" + std::to_string(player);
-        kit::chatLine("seat", (who + " took your seat").c_str(), kit::kSun);
+        kit::chatNote("seat", who + " took your seat", kit::kSun);
         return;
     }
     if (result != 0) {
@@ -2377,7 +2377,7 @@ void onSeat(uint16_t net, int8_t seat, uint16_t player, uint8_t result, uint64_t
                 }
         char b[96];
         snprintf(b, sizeof b, "that seat is %s", why);
-        kit::chatLine("seat", b, kit::kSun);
+        kit::chatNote("seat", b, kit::kSun);
         return;
     }
     VehInfo& vi = g_vehInfo[net];
@@ -6617,9 +6617,9 @@ void entsStep(Ped me, uint64_t now) {
         if (lines.size() == 1) lines.push_back("no remote players or cars");
         for (auto& l : lines) {
             logf("ents: %s", l.c_str());
-            kit::chatLine("ents", l, kit::kSun);
+            kit::chatNote("ents", l, kit::kSun);
         }
-        kit::chatLine("ents", g_entsShown ? "marks over remote players and cars on (ents again: off)" : "marks off", kit::kSun);
+        kit::chatNote("ents", g_entsShown ? "marks over remote players and cars on (ents again: off)" : "marks off", kit::kSun);
     }
     if (!g_entsShown) return;
     for (auto& [id, rm] : g_remotes) {
@@ -6798,7 +6798,7 @@ void markStep(Ped me) {
     if (g_markAsk.empty()) return;
     Vector3 at = me.valid() ? ENTITY::GET_ENTITY_COORDS(me, FALSE) : vec(0, 0, 0);
     logf("MARK: %s | at %.1f %.1f %.1f | %zu remotes", g_markAsk.c_str(), at.x, at.y, at.z, g_remotes.size());
-    kit::chatLine("mark", "noted in " + g_logName + ": " + g_markAsk, kit::kSun);
+    kit::chatNote("mark", "noted in " + g_logName + ": " + g_markAsk, kit::kSun);
     g_markAsk.clear();
 }
 
