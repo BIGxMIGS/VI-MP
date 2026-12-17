@@ -248,6 +248,10 @@ target_compile_options(throwsync_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(npcowner_test npcowner_test.cpp)
 target_compile_options(npcowner_test PRIVATE /W4 /EHsc /utf-8)
 
+# burst_test: automatic fire at its real rate (burst.h), no game.
+add_executable(burst_test burst_test.cpp)
+target_compile_options(burst_test PRIVATE /W4 /EHsc /utf-8)
+
 # look_test: where a player looks, for its copy's head (look.h), no game.
 add_executable(look_test look_test.cpp)
 target_compile_options(look_test PRIVATE /W4 /EHsc /utf-8)

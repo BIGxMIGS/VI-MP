@@ -40,6 +40,7 @@
 #include "gait.h"
 #include "taskgate.h"
 #include "netlost.h"
+#include "burst.h"
 #include "roster.h"
 #include "gamehud.h"
 #include "screenproj.h"
@@ -5229,8 +5230,17 @@ void playShot(uint16_t id, Remote& rm, const Remote::Ev& ev, uint64_t now) {
     if (ev.data.size() >= 12) {
         float at[3];
         std::memcpy(at, ev.data.data(), 12);
+        uint32_t prevT = rm.sync.shotT;
         rm.sync.shotT = ev.t;
+        uint32_t shownBefore = rm.sync.shown;
         csync::shotPlay(id, rm, at, now);
+        // C3 (burst.h): the shots this SHOOT stands for besides its own, spread over the time its player took. Only
+        // after a shot that was shown (not one skipped: its copy dead, missing or in a car with shot_vehicle=0).
+        int count = ev.data.size() >= 13 ? ev.data[12] : 1;
+        if (count > 1 && rm.sync.shown != shownBefore) {
+            uint32_t gap = prevT && tdiff(ev.t, prevT) > 0 ? static_cast<uint32_t>(tdiff(ev.t, prevT)) : 0;
+            csync::burstStart(id, rm, count, gap, at, now);
+        }
     } else if (id != kMirrorId && rm.kind == ENTITY_PLAYER) {
         csync::shotSkipped(id, rm, SKIP_BAD);
     }
@@ -7698,16 +7708,20 @@ void sendStage2(Ped me, uint64_t now) {
         }
     }
 
-    // Shots: where they went, at most 8 a second. Nothing is hit: the others show them.
+    // Shots: where they went, at most 8 a second, each saying how many shots it stands for (C3, burst.h: an
+    // automatic weapon fires faster). Nothing is hit: the others show them.
     static bool wasShooting = false;
+    static burst::Count shotCount;
     bool shooting = PED::IS_PED_SHOOTING(me) != 0;
-    if (shooting && !wasShooting && now - g_lastShotSent < 120 && connected) ++g_ownShots.capped;  // faster than 8 a second: not sent
+    if (shooting && !wasShooting) shotCount.fired();
+    if (shooting && !wasShooting && now - g_lastShotSent < burst::kSendEveryMs && connected) ++g_ownShots.capped;  // in the next SHOOT
     wasShooting = shooting;
-    if (shooting && now - g_lastShotSent >= 120) {
+    if ((shooting && now - g_lastShotSent >= burst::kSendEveryMs) || shotCount.flushDue(shooting, now - g_lastShotSent)) {
         float at[3];
         aimPoint(at);
-        std::vector<uint8_t> d(12);
+        std::vector<uint8_t> d(13);
         std::memcpy(d.data(), at, 12);
+        d[12] = shotCount.take();
         if (connected) pushEvent(EVENT_SHOOT, d, now);
         if (connected) {
             ++g_ownShots.sent;
@@ -7715,7 +7729,7 @@ void sendStage2(Ped me, uint64_t now) {
         }
         static uint32_t sent = 0;
         if (connected && (++sent <= 8 || (sent & (sent - 1)) == 0))
-            logf("shot: ours sent, at %.1f %.1f %.1f (%u so far)", at[0], at[1], at[2], sent);
+            logf("shot: ours sent, at %.1f %.1f %.1f, %u shot%s (%u so far)", at[0], at[1], at[2], d[12], d[12] == 1 ? "" : "s", sent);
         if (mirror) mirror->events.push_back({static_cast<uint32_t>(now), EVENT_SHOOT, d});
         g_lastShotSent = now;
         ++g_mtotal.shotsOut;
