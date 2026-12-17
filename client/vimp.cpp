@@ -8491,6 +8491,7 @@ void observeStep(Ped me, uint64_t now) {
 #include "population.h"
 #include "clearworld.h"
 #include "mapreveal.h"
+#include "frontend.h"
 #include "pausekeep.h"
 
 gamehud::Hold g_gameHud;
@@ -8996,6 +8997,7 @@ void tickBody() {
     population::step(me, now);
     clearworld::step(me, now);
     mapreveal::step(me, now);
+    frontend::step();
     npcsync::step(me, now);
     carry::step(me, now);
     gearsync::step(me, g_heldItem, now);
@@ -9520,6 +9522,13 @@ void scriptMain() {
         env.devtoolsOff = nuiDevtoolsOff;
         env.pauseMenu = []() { return pausekeep::menuUp(); };
         env.pressPhone = []() { return keyfilter::press(VK_UP, keyfilter::kPressMs); };
+        env.blockPause = []() {
+            if (pausekeep::menuUp()) return;
+            keyfilter::g_escHideUntil.store(GetTickCount64() + 150, std::memory_order_relaxed);
+        };
+        env.openFrontend = [](bool settings) {
+            frontend::open(settings);
+        };
         env.measureResourceText = [](const std::string& text, float size) {
             return kit::plainMeasure(text, kit::u(size)) / kit::U;
         };

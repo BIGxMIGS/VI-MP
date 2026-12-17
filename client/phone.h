@@ -37,6 +37,7 @@ std::vector<HMODULE> g_done;      // modules already pointed at hook
 int g_entries = 0;
 uint64_t g_nextLook = 0;
 int g_looks = 0;
+std::atomic<uint64_t> g_escHideUntil{0};
 
 std::atomic<int> g_pressVk{0};          // a key the game sees held until g_pressUntil (PressVimpPhoneButton)
 std::atomic<uint64_t> g_pressUntil{0};
@@ -155,6 +156,7 @@ void step(const std::vector<int>& keys, bool on, uint64_t now) {
             if (k > 0 && k < 256) want[k] = any = true;
     for (int k : g_extra)
         if (k > 0 && k < 256) want[k] = any = true;
+    if (GetTickCount64() < g_escHideUntil.load(std::memory_order_relaxed)) want[VK_ESCAPE] = any = true;
     for (int k = 0; k < 256; ++k) g_hide[k].store(want[k], std::memory_order_relaxed);
     g_any.store(any, std::memory_order_relaxed);
     // Looked at even with no key to hide: the mouse's buttons go through hook too (mouseblock.h).
@@ -292,6 +294,14 @@ void probe(Ped me, uint64_t now) {
 
 void step(Ped me, uint64_t now) {
     keyfilter::step(g_phoneKeys, g_phoneOff, now);
+    if (GetTickCount64() < keyfilter::g_escHideUntil.load(std::memory_order_relaxed)) {
+        static const uint32_t kPause = joaat("INPUT_FRONTEND_PAUSE"), kPauseAlt = joaat("INPUT_FRONTEND_PAUSE_ALTERNATE");
+        static bool broken = false;
+        if (!broken && !(guardedDisable(kPause) && guardedDisable(kPauseAlt))) {
+            broken = true;
+            logf("pause: DISABLE_CONTROL_ACTION faulted (guarded): the pad's pause is not kept from the game");
+        }
+    }
     int keysNow = g_phoneOff ? static_cast<int>(g_phoneKeys.size()) : 0;
     if (keysNow != g_lastSaidKey) {
         std::string names;
