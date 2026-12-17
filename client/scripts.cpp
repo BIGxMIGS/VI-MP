@@ -1663,6 +1663,11 @@ int h_pause_menu(lua_State* L) {
     return 1;
 }
 
+int h_press_phone(lua_State* L) {
+    lua_pushboolean(L, g_env.pressPhone && g_env.pressPhone());
+    return 1;
+}
+
 // ---- NUI (nui.h) -------------------------------------------------------------------------------------
 int h_nui_message(lua_State* L) {
     nui::message(vmOf(L)->name, luaL_checkstring(L, 1));
@@ -2085,7 +2090,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"set_outfit_piece", h_set_outfit_piece},
         {"replace_outfit_item", h_replace_outfit_item},
         {"nui_has_page", h_nui_has_page}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"set_player_outfit", h_set_player_outfit}, {"get_player_outfit", h_get_player_outfit}, {"spawn_result", h_spawn_result}, {"spawn_object", h_spawn_object}, {"object_result", h_object_result}, {"model_key", h_model_key},
-        {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model}, {"entity_model_name_hash", h_entity_model_name_hash},
+        {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"press_phone", h_press_phone}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model}, {"entity_model_name_hash", h_entity_model_name_hash},
         {"loaded_vehicle_models", h_loaded_vehicle_models},
         {"set_player_model", h_set_player_model}, {"player_model_state", h_player_model_state}, {"rt_ref", h_rt_ref},
     };

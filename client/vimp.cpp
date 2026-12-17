@@ -9696,6 +9696,7 @@ void scriptMain() {
         env.nuiCursor = 0;
         env.nuiFrame = true;
         env.pauseMenu = []() { return pausekeep::menuUp(); };
+        env.pressPhone = []() { return keyfilter::press(VK_UP, keyfilter::kPressMs); };
         env.measureResourceText = [](const std::string& text, float size) {
             return kit::plainMeasure(text, kit::u(size)) / kit::U;
         };

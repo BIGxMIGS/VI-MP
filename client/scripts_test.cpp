@@ -193,6 +193,7 @@ int drawingTest() {
     scripts::beginDrawFrame();
     startTestResource("first", R"lua(
         assert(MeasureVimpText("abc", 10, "plain") == 30)
+        assert(PressVimpPhoneButton() == false)  -- no game: nothing to press
         assert(not pcall(MeasureVimpText, "x", 10, "plain\0bad"))
         assert(not pcall(MeasureVimpText, string.rep("a", 257), 10, "plain"))
         assert(not pcall(DrawVimpText, "a\0b", 0, 0, 10, "plain", 0, 1, 0))
