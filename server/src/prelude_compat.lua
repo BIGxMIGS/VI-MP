@@ -15,7 +15,7 @@ function Citizen.SetTimeout(ms, fn)
 	nextTimer = nextTimer + 1
 	local id = nextTimer
 	timers[id] = true
-	CreateThread(function()
+	CreateThreadNow(function()
 		Wait(ms)
 		if timers[id] then
 			timers[id] = nil
@@ -77,8 +77,10 @@ emt.__index = function(t, res)
 		__index = function(_, name)
 			if type(name) ~= 'string' then error('Invalid export name: ' .. tostring(name), 2) end
 			return function(first, ...)
+				-- The first argument is the `self` of `exports.res:fn()`. FiveM drops whatever is there, so a nil
+				-- in its place (oxmysql's `exports.oxmysql[method](nil, query)`) is not an argument either.
 				local args = table.pack(first, ...)
-				if first == proxy then args = table.pack(...) end
+				if first == proxy or first == nil then args = table.pack(...) end
 				local r = table.pack(pcall(inner[name], table.unpack(args, 1, args.n)))
 				if r[1] then return table.unpack(r, 2, r.n) end
 				local err = tostring(r[2])

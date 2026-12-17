@@ -195,6 +195,17 @@ bytes of each function below before any of them is used; a mismatch keeps both p
 | `FOW_VOLUMES_CAP` | `0x0AB5D228` | global (`.data`): capacity of the loaded map-volume table, a power of two | — |
 | `FOW_VOLUMES` | `0x0AB5D230` | global (`.data`): the table, 16-byte entries, the volume id at `+0` (0: empty); each id goes to native `0xD914996C71387FF6(id, 0x36548962)` after `_SET_MINIMAP_FOW_SHOULD_UPDATE` (`0x0815AC2C9CD55EF4`) | — |
 
+## The game's pause menu and settings screen (`client/frontend.h`)
+
+`ActivateFrontendMenu` launches two more UI apps through the same
+`UI_APP_INIT`, `UI_APP_PARAMS_INIT` and `LAUNCH_UI_APP` as the map above, after the same build and first-bytes
+check (`mapreveal::badSite`), inside an SEH guard that turns it off on a fault:
+
+| App | Hash (joaat) | Opened for |
+|---|---|---|
+| `pause_menu` | `0x01C46AD2` | any menu but the two below |
+| `settings_menu` | `0x72417E17` | `FE_MENU_VERSION_LANDING_MENU`, `FE_MENU_VERSION_LANDING_KEYMAPPING_MENU` |
+
 ## The move a ped plays in a melee fight (`client/animsync.h`, punches)
 
 There is no native that returns it, only `IS_PED_PERFORMING_MELEE_ACTION(ped, flags, hash)`, which compares it with a

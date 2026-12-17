@@ -56,6 +56,7 @@
 #include "scripts.h"
 #include "mapper.h"
 #include "nui.h"
+#include "mouseblock.h"
 #include "personal.h"
 #include "voice.h"
 #include "pending.h"
@@ -418,6 +419,11 @@ std::string keyIniName(int vk) {
 }
 namespace phone { bool command(const std::string& line); }
 namespace console { void onResmon(const std::vector<uint8_t>& body); }  // console.h: KIND_RESMON
+namespace console {
+constexpr uint8_t KIND_DEVTOOLS_ASK = 58, KIND_DEVTOOLS = 59;
+void onDevtools(const std::vector<uint8_t>& body);
+}
+bool nuiDevtoolsOff() { return serverui::says(scripts::serverConvar("vimp_nui_devtools")) == 0; }
 bool gameInFront();
 namespace drops {  // drops.h
 void hello();
@@ -2753,6 +2759,7 @@ void onItem(const Item& it, uint64_t now) {
             }
             else if (it.blobKind == 37) console::onResmon(body);  // KIND_RESMON
             else if (it.blobKind == 57) streamChanged(body);      // KIND_STREAM_CHANGED
+            else if (it.blobKind == console::KIND_DEVTOOLS) console::onDevtools(body);
             else if (vehicleBlob(it.blobKind, body, now)) {
             }
             else if (csync::onBlob(it.blobKind, body, now)) {
@@ -3662,6 +3669,12 @@ bool guardedConfigFlag(Ped p, int i, bool& out) {
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
+bool guardedGettingIntoVehicle(Ped p, bool& out) {
+    __try {
+        out = PED::IS_PED_GETTING_INTO_A_VEHICLE(p) != 0;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
 
 // crouch_probe (on by default): the ped config flags (0..511, a part each frame) that change while on foot go to the
 // log with the head's drop, so one crouch in a game shows whether the game keeps a flag for it ("crouch probe:").
@@ -3695,11 +3708,17 @@ void crouchProbe(Ped me, bool onFoot, float drop, uint64_t now) {
 uint8_t duckWatch(Ped me, uint8_t f, uint64_t now) {
     static crouch::Head head;
     static crouch::Toggle toggle;
-    static bool headBroken = false, heightBroken = false, headSaid = false;
+    static bool headBroken = false, heightBroken = false, headSaid = false, enterBroken = false;
     static int lastDuck = -1, lines = 0;
     static float lastDrop = -1;
     static uint64_t lastLine = 0;
     bool onFoot = !(f & (F_VEHICLE | F_JUMP | F_FALL | F_CLIMB | F_SWIM));
+    bool gettingIn = false;
+    if (onFoot && !enterBroken && !guardedGettingIntoVehicle(me, gettingIn)) {
+        enterBroken = true;
+        logf("crouch: IS_PED_GETTING_INTO_A_VEHICLE failed (guarded): getting in counts as on foot");
+    }
+    if (gettingIn) onFoot = false;
     float off = 0;
     // The head bone is looked for once, standing still on foot (its highest bone is the head then).
     if (g_headBone == -2 && onFoot && (f & GAIT_MASK) == 0 && !g_duckOnByInput) findHeadBone(me);
@@ -3724,7 +3743,7 @@ uint8_t duckWatch(Ped me, uint8_t f, uint64_t now) {
         g_duckTaps = 0;
         bool by = false;
         for (int i = 0; i < (taps ? taps : 1); ++i)
-            by = toggle.step(i < taps, onFoot, g_sprintHeld, g_mySpeed, now, haveHead && head.have, headDuck);
+            by = toggle.step(i < taps, onFoot, g_sprintHeld, g_mySpeed, now, haveHead && head.have && (head.upright || headDuck), headDuck);
         g_duckOnByInput = by;
         if (onFoot && g_cfg.duckDetect == 4 && by) f |= F_DUCK;
         static int droppedSaid = 0;
@@ -8472,6 +8491,7 @@ void observeStep(Ped me, uint64_t now) {
 #include "population.h"
 #include "clearworld.h"
 #include "mapreveal.h"
+#include "frontend.h"
 #include "pausekeep.h"
 
 gamehud::Hold g_gameHud;
@@ -8971,10 +8991,13 @@ void tickBody() {
     freeroam::step(me, now);
     gameHudStep();
     phone::step(me, now);
+    g_step = "mouse";
+    mouseblock::step(nui::cursorTaken(), scripts::gameMouseBlockedBy(), now);  // the mouse under a page
     playerModelKeep(me, now);
     population::step(me, now);
     clearworld::step(me, now);
     mapreveal::step(me, now);
+    frontend::step();
     npcsync::step(me, now);
     carry::step(me, now);
     gearsync::step(me, g_heldItem, now);
@@ -9400,6 +9423,7 @@ void scriptMain() {
         else
             logf("pads: %s", pads::install(choice, reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr))).c_str());
     }
+    mouseblock::init([](const char* line) { logf("%s", line); });
     {
         scripts::Env env;
         env.sendBlob = [](uint8_t kind, const std::vector<uint8_t>& body) { sendBlob(kind, body); };
@@ -9487,6 +9511,10 @@ void scriptMain() {
             for (const outfit::Item& it : osync::mine()) v.push_back({it.hash, it.variant, it.cat});
             return v;
         };
+        env.quit = []() {
+            logf("scripts: quit (ExecuteCommand): the game closes");
+            TerminateProcess(GetCurrentProcess(), 0);
+        };
         // Resource pages (nui.h): the vimp.exe that started the game says where it is (VIMP_NUI_HOST).
         env.nuiHost = iniString("nui_host", "");
         // In-game pages, always on (no vimp.ini switch): drawn into the game's own frame (a Present hook, nui_frame.h),
@@ -9495,8 +9523,16 @@ void scriptMain() {
         env.nuiIngame = true;
         env.nuiCursor = 0;
         env.nuiFrame = true;
+        env.devtoolsOff = nuiDevtoolsOff;
         env.pauseMenu = []() { return pausekeep::menuUp(); };
         env.pressPhone = []() { return keyfilter::press(VK_UP, keyfilter::kPressMs); };
+        env.blockPause = []() {
+            if (pausekeep::menuUp()) return;
+            keyfilter::g_escHideUntil.store(GetTickCount64() + 150, std::memory_order_relaxed);
+        };
+        env.openFrontend = [](bool settings) {
+            frontend::open(settings);
+        };
         env.measureResourceText = [](const std::string& text, float size) {
             return kit::plainMeasure(text, kit::u(size)) / kit::U;
         };
@@ -9505,6 +9541,7 @@ void scriptMain() {
             (void)name;  // none now (vimp_client_player_blips went with the playerblips script)
             return std::string();
         };
+        env.keysTaken = []() { return ui::g_typing || ui::g_chatClosingKey != 0 || ui::g_menuOpen || ui::g_consoleOpen; };
         env.enabled = g_cfg.scripts;
         env.js = g_cfg.js;
         env.jsDir = runtimeDir("v8");
@@ -9575,6 +9612,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         if (!reserved) gameHudRestore();
         if (!reserved) pads::restore();  // unloaded while the game goes on: its imports point back at XInput
         if (!reserved) keyfilter::restore();  // and GetAsyncKeyState's at user32 (phone_key)
+        if (!reserved) mouseblock::restore();  // and GetRawInputData's and GetRawInputBuffer's
         if (!reserved) nui::shutdown();  // and the page window goes (ViceHook's reload: else two of each page)
         if (g_log) fclose(g_log);
         if (!g_sessionMark.empty()) DeleteFileA(g_sessionMark.c_str());  // closed cleanly (keepPreviousLog)

@@ -46,6 +46,7 @@ extern "C" {
 #include "prelude_runtimes_lua.h"
 #include "latent.h"
 #include "mapper.h"
+#include "keyheld.h"
 
 namespace scripts {
 namespace {
@@ -82,6 +83,9 @@ struct Vm {
     // SetGameKeyboardBlocked(true): the game reads no keyboard (nor the pad's d-pad, A and B) while this is set,
     // from the next frame until false or the resource stops. Keys bound by scripts still work.
     bool blockKeys = false;
+    // SetGameMouseBlocked(true): the game reads no mouse (the camera does not turn, clicks do not reach it) while
+    // this is set, from the next frame until false or the resource stops (mouseblock.h).
+    bool blockMouse = false;
 };
 
 // resmon: QueryPerformanceCounter ticks, and the frames in the second being counted.
@@ -127,6 +131,7 @@ struct KeyMap {
     int vk = 0;
     bool raw = false;
     bool down = false;
+    bool stale = false;
 };
 std::vector<KeyMap> g_keys;
 std::string g_lastError;
@@ -840,7 +845,7 @@ int pushResult(lua_State* L, char ret, const uint64_t* r) {
 // Its value after the call is one more result, as in FiveM.
 const char* const kPointerMeta = "vimp.pointer";
 struct PointerArg {
-    char type;  // 'i' int, 'f' float, 'v' vector3
+    char type;  // 'i' int, 'f' float, 'v' vector3, 'e' entity (a 16-byte reference, given back as a handle)
     int32_t i;
     float f;
 };
@@ -1038,6 +1043,14 @@ int callTyped(lua_State* L, const NativeDef* d, int first) {
         const Slot& sl = slots[k];
         if (sl.type == 'i') { int32_t v; memcpy(&v, sl.bytes, 4); lua_pushinteger(L, v); }
         else if (sl.type == 'f') { float v; memcpy(&v, sl.bytes, 4); lua_pushnumber(L, v); }
+        else if (sl.type == 'e') {
+            // The game wrote a 16-byte entity reference: the script gets its handle, as a native that
+            // returns an entity gives it (0 when none).
+            Entity e{};
+            static_assert(sizeof e <= sizeof sl.bytes, "an entity fits a pointer slot");
+            memcpy(&e, sl.bytes, sizeof e);
+            lua_pushinteger(L, handleOf(e));
+        }
         else {
             Vector3 v;
             memcpy(&v, sl.bytes, sizeof v);
@@ -1063,7 +1076,7 @@ int l_result_marker(lua_State* L) {
 }
 
 // Citizen.PointerValueInt(), PointerValueIntInitialized(v), PointerValueFloat(),
-// PointerValueFloatInitialized(v), PointerValueVector(): the type is the closure's upvalue.
+// PointerValueFloatInitialized(v), PointerValueVector(), PointerValueEntity(): the type is the closure's upvalue.
 int l_pointer_value(lua_State* L) {
     char type = static_cast<char>(lua_tointeger(L, lua_upvalueindex(1)));
     auto pa = static_cast<PointerArg*>(lua_newuserdatauv(L, sizeof(PointerArg), 0));
@@ -1169,7 +1182,10 @@ void runCommand(const std::string& line) {
     std::string cmd = l.substr(0, l.find(' '));
     std::transform(cmd.begin(), cmd.end(), cmd.begin(), [](unsigned char c) { return static_cast<char>(tolower(c)); });
     auto f = g_commands.find(cmd);
-    if (f == g_commands.end()) return;
+    if (f == g_commands.end()) {
+        if (cmd == "quit" && g_env.quit) g_env.quit();
+        return;
+    }
     if (Vm* vm = findVm(f->second)) {
         callIn(vm, "__vimp_command", [&](lua_State* L) {
             lua_pushstring(L, cmd.c_str());
@@ -1664,6 +1680,14 @@ int h_pause_menu(lua_State* L) {
     lua_pushboolean(L, g_env.pauseMenu && g_env.pauseMenu());
     return 1;
 }
+int h_block_pause(lua_State*) {
+    if (g_env.blockPause) g_env.blockPause();
+    return 0;
+}
+int h_open_frontend(lua_State* L) {
+    if (g_env.openFrontend) g_env.openFrontend(lua_toboolean(L, 1) != 0);
+    return 0;
+}
 
 int h_press_phone(lua_State* L) {
     lua_pushboolean(L, g_env.pressPhone && g_env.pressPhone());
@@ -1951,6 +1975,25 @@ int h_block_keys(lua_State* L) {
     return 0;
 }
 
+bool gameFocused();
+// GetGamepadButtons (VI:MP): the pad's XINPUT_GAMEPAD_* buttons (A is cross, B circle), or nil with no pad, the game
+// not in front, or a ViceHook without getPadState. ViceHook's merged pads (XInput, and larp's SDL pads), never blocked:
+// while a page holds the keyboard, blockGameInput hides the d-pad, A and B from every other reader of the pad.
+int h_pad_buttons(lua_State* L) {
+    using PadFn = BOOL (*)(VhPad*);  // looked up: getPadState is newer than ViceHook 0.3.2 (sdk/inc/main.h)
+    static const PadFn get = reinterpret_cast<PadFn>(GetProcAddress(GetModuleHandleW(L"ViceHook.dll"), "getPadState"));
+    VhPad pad{};
+    const bool front = nui::ingame() ? gameFocused() : gameFocused() || (nui::focused() && nui::helperFocused());
+    if (front && get && get(&pad)) lua_pushinteger(L, pad.buttons);
+    else lua_pushnil(L);
+    return 1;
+}
+
+int h_block_mouse(lua_State* L) {
+    vmOf(L)->blockMouse = lua_toboolean(L, 1) != 0;
+    return 0;
+}
+
 int h_raw_keymap(lua_State* L) {
     int vk = static_cast<int>(luaL_checkinteger(L, 2));
     if (vk) g_keys.push_back(KeyMap{luaL_checkstring(L, 1), vmOf(L)->name, vk, true, false});
@@ -2096,14 +2139,15 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"load_file", h_load_file}, {"resource_state", h_resource_state}, {"resource_path", h_resource_path},
         {"resources", h_resources}, {"joaat", h_joaat}, {"my_server_id", h_my_server_id},
         {"voice", h_voice}, {"voice_ptt", h_voice_ptt}, {"voice_talking", h_voice_talking}, {"voice_state", h_voice_state},
-        {"key_mapping", h_key_mapping}, {"raw_keymap", h_raw_keymap}, {"block_keys", h_block_keys}, {"kvp_get", h_kvp_get}, {"kvp_set", h_kvp_set},
+        {"key_mapping", h_key_mapping}, {"raw_keymap", h_raw_keymap}, {"block_keys", h_block_keys}, {"pad_buttons", h_pad_buttons},
+        {"block_mouse", h_block_mouse}, {"kvp_get", h_kvp_get}, {"kvp_set", h_kvp_set},
         {"nui_message", h_nui_message}, {"nui_focus", h_nui_focus}, {"nui_keep_input", h_nui_keep_input},
         {"nui_is_focused", h_nui_is_focused}, {"nui_is_keeping_input", h_nui_is_keeping_input},
         {"nui_cursor_pos", h_nui_cursor_pos}, {"nui_set_cursor", h_nui_set_cursor}, {"nui_reply", h_nui_reply},
         {"set_outfit_piece", h_set_outfit_piece},
         {"replace_outfit_item", h_replace_outfit_item},
         {"nui_has_page", h_nui_has_page}, {"screenshot", h_screenshot}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"set_player_outfit", h_set_player_outfit}, {"get_player_outfit", h_get_player_outfit}, {"spawn_result", h_spawn_result}, {"spawn_object", h_spawn_object}, {"object_result", h_object_result}, {"model_key", h_model_key},
-        {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"press_phone", h_press_phone}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model}, {"entity_model_name_hash", h_entity_model_name_hash},
+        {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"press_phone", h_press_phone}, {"block_pause", h_block_pause}, {"open_frontend", h_open_frontend}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model}, {"entity_model_name_hash", h_entity_model_name_hash},
         {"loaded_vehicle_models", h_loaded_vehicle_models},
         {"set_player_model", h_set_player_model}, {"player_model_state", h_player_model_state}, {"rt_ref", h_rt_ref},
     };
@@ -2173,7 +2217,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
     }
     const std::pair<const char*, char> pointers[] = {{"PointerValueInt", 'i'}, {"PointerValueIntInitialized", 'i'},
                                                      {"PointerValueFloat", 'f'}, {"PointerValueFloatInitialized", 'f'},
-                                                     {"PointerValueVector", 'v'}};
+                                                     {"PointerValueVector", 'v'}, {"PointerValueEntity", 'e'}};
     for (auto& m : pointers) {
         lua_pushinteger(L, m.second);
         lua_pushcclosure(L, l_pointer_value, 1);
@@ -2241,7 +2285,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         }
         lua_pop(L, 1);  // the error slot (nil)
         // Run it as a thread, so its top level may Wait (as on the server).
-        lua_getglobal(L, "CreateThread");
+        lua_getglobal(L, "CreateThreadNow");
         lua_insert(L, -2);
         const int64_t t0 = qpcNow();
         const int ran = lua_pcall(L, 1, 0, 0);
@@ -2375,7 +2419,7 @@ void init(const Env& env, const std::string& dataDir) {
     g_env = env;
     g_dataDir = dataDir;
     g_enabled = env.enabled;
-    nui::init(env.nuiHost, env.log, env.nuiIngame, env.nuiCursor, env.nuiFrame);
+    nui::init(env.nuiHost, env.log, env.nuiIngame, env.nuiCursor, env.nuiFrame, env.devtoolsOff);
     if (g_enabled && env.js) {
         js::Env je;
         je.lua = runtimeLua;
@@ -2577,11 +2621,15 @@ void tick() {
     }
     if (g_vms.empty()) return;
     // In-game mode the game stays in front: keys count unless a page holds the keyboard (without keepInput).
-    bool focused = nui::ingame() ? gameFocused() && !nui::keyboardTaken()
-                                 : gameFocused() || (nui::focused() && nui::keepingInput() && nui::helperFocused());
+    static bool wasFocused = false;
+    const bool focused =
+        keyheld::steady((nui::ingame() ? gameFocused() && !nui::keyboardTaken()
+                                       : gameFocused() || (nui::focused() && nui::keepingInput() && nui::helperFocused())) &&
+                            !(g_env.keysTaken && g_env.keysTaken()),
+                        wasFocused);
     for (size_t i = 0; i < g_keys.size(); ++i) {
         KeyMap k = g_keys[i];
-        bool down = focused && (GetAsyncKeyState(k.vk) & 0x8000) != 0;
+        bool down = keyheld::down((GetAsyncKeyState(k.vk) & 0x8000) != 0, focused, g_keys[i].stale);
         if (down == k.down) continue;
         g_keys[i].down = down;
         if (k.raw) {
@@ -2660,6 +2708,12 @@ void reset() {
 }
 
 size_t running() { return g_vms.size(); }
+
+std::string gameMouseBlockedBy() {
+    for (auto& v : g_vms)
+        if (v->blockMouse) return v->name;
+    return "";
+}
 
 std::vector<Usage> usage() {
     std::vector<Usage> out;
