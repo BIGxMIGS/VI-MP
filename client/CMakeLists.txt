@@ -230,6 +230,10 @@ target_compile_options(crouch_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(look_test look_test.cpp)
 target_compile_options(look_test PRIVATE /W4 /EHsc /utf-8)
 
+# grime_test: wet and bloody clothes (grime.h), no game.
+add_executable(grime_test grime_test.cpp)
+target_compile_options(grime_test PRIVATE /W4 /EHsc /utf-8)
+
 # blend_test: blend.h (the error blend of a copy's followed point, the teleport mark), no game.
 add_executable(blend_test blend_test.cpp)
 target_compile_options(blend_test PRIVATE /W4 /EHsc /utf-8)

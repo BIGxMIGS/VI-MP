@@ -474,6 +474,10 @@ namespace lookat {  // lookat.h, after gearsync.h
 bool onNode(uint16_t from, uint8_t node, const std::vector<uint8_t>& d);
 void hello();
 }  // namespace lookat
+namespace grimesync {  // grimesync.h, after lookat.h
+bool onNode(uint16_t from, uint8_t node, const std::vector<uint8_t>& d);
+void hello();
+}  // namespace grimesync
 namespace npcsync {
 bool full();
 float radius();
@@ -2789,6 +2793,7 @@ void onItem(const Item& it, uint64_t now) {
         }
         if (gearsync::onNode(it.net, it.node, it.data)) break;  // LOADOUT, GADGET, POINT (gear.h)
         if (lookat::onNode(it.net, it.node, it.data)) break;    // LOOK (look.h)
+        if (grimesync::onNode(it.net, it.node, it.data)) break; // GRIME (grime.h)
         if (it.node == anim::NODE_CONTROLS) g_controlsVersion[it.net] = it.version;
         auto f = g_remotes.find(it.net);
         if (f == g_remotes.end()) break;
@@ -3236,6 +3241,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             carry::hello();
             gearsync::hello();
             lookat::hello();
+            grimesync::hello();
             if (!g_clock.have) {
                 g_clock.offset = static_cast<int64_t>(serverMs) - static_cast<int64_t>(now);
                 g_clock.have = true;
@@ -8424,6 +8430,7 @@ uint16_t sharedVehicleNet(Vehicle v, bool& shared) {
 #include "carry.h"
 #include "gearsync.h"
 #include "lookat.h"
+#include "grimesync.h"
 #include "slowmo.h"
 #include "actionprobe.h"
 #include "phone.h"
@@ -8659,6 +8666,7 @@ void tickBody() {
     carry::step(me, now);
     gearsync::step(me, g_heldItem, now);
     lookat::step(me, now);
+    grimesync::step(me, now);
     slowmo::step(me, now);
     inputFrame(me, now);
     actionprobe::step(me, now);
