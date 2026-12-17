@@ -1725,7 +1725,7 @@
       "origin": "vimp",
       "params": [
         {"name": "ped", "type": "integer", "desc": "Any ped on this client: the player's own or another player's copy."},
-        {"name": "controls", "type": "table", "desc": "Offsets on the ped's own values, by control id: { ['334633c1'] = 0.4 }. Ids are 1 to 8 hex digits or numbers; at most 256."}
+        {"name": "controls", "type": "table", "desc": "Offsets on the ped's own values, by control id or name: { ['334633c1'] = 0.4 } or { neck_fat = 0.4, biceps = -0.2 }. Ids are 1 to 8 hex digits or numbers; names are listed in docs/CLIENT-API.md; at most 256 controls."}
       ],
       "returns": [
         {"name": "ok", "type": "boolean", "desc": "True once held."},
@@ -1759,7 +1759,7 @@
         {"name": "ped", "type": "integer", "desc": "Any ped on this client: the player's own or another player's copy."}
       ],
       "returns": [
-        {"name": "controls", "type": "table|nil", "desc": "Array of { id = string, value = number }: the controls of this ped with its own values."},
+        {"name": "controls", "type": "table|nil", "desc": "Array of { id = string, value = number, name = string|nil, less = boolean|nil }: the controls of this ped with its own values; name and less for a control that has a name."},
         {"name": "reason", "type": "string|nil", "desc": "Why not, when nil: 'no ped', 'not ready' or 'unsupported'."}
       ],
       "summary": "VI:MP extension: the body controls a ped has, with its own values.",

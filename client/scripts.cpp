@@ -45,6 +45,7 @@ extern "C" {
 #include "prelude_compat_lua.h"  // kPreludeCompatLua: server/src/prelude_compat.lua
 #include "prelude_runtimes_lua.h"
 #include "latent.h"
+#include "bodynames.h"
 #include "mapper.h"
 #include "keyheld.h"
 
@@ -1895,8 +1896,10 @@ int h_set_ped_body_shape(lua_State* L) {
     std::vector<bodyshape::Control> offsets;
     for (lua_pushnil(L); lua_next(L, 2); lua_pop(L, 1)) {
         bodyshape::Control c;
+        const bodynames::Name* named = nullptr;
         if (lua_type(L, -2) == LUA_TSTRING) {
-            if (!bodyshape::parseId(lua_tostring(L, -2), c.id)) return bodyResult(L, "bad control id");
+            named = bodynames::find(lua_tostring(L, -2));
+            if (!named && !bodyshape::parseId(lua_tostring(L, -2), c.id)) return bodyResult(L, "bad control id");
         } else {
             int whole = 0;
             const lua_Integer id = lua_tointegerx(L, -2, &whole);
@@ -1905,8 +1908,16 @@ int h_set_ped_body_shape(lua_State* L) {
         }
         if (lua_type(L, -1) != LUA_TNUMBER) return bodyResult(L, "bad value");
         c.value = static_cast<float>(lua_tonumber(L, -1));
-        if (offsets.size() >= bodyshape::kMaxControls) return bodyResult(L, "too many controls");
-        offsets.push_back(c);
+        std::vector<bodyshape::Control> some;
+        if (named) bodynames::expand(*named, c.value, some);
+        else some.push_back(c);
+        for (const auto& one : some) {
+            // A control named twice (by its name and by its id): the last one read counts.
+            auto same = std::find_if(offsets.begin(), offsets.end(), [&](const bodyshape::Control& o) { return o.id == one.id; });
+            if (same != offsets.end()) { same->value = one.value; continue; }
+            if (offsets.size() >= bodyshape::kMaxControls) return bodyResult(L, "too many controls");
+            offsets.push_back(one);
+        }
     }
     return bodyResult(L, g_env.setBodyShape ? g_env.setBodyShape(e, offsets, vmOf(L)->name) : "unsupported");
 }
@@ -1944,6 +1955,13 @@ int h_get_ped_body_controls(lua_State* L) {
         lua_setfield(L, -2, "id");
         lua_pushnumber(L, c.value);
         lua_setfield(L, -2, "value");
+        bool less = false;
+        if (const bodynames::Name* n = bodynames::of(c.id, less)) {
+            lua_pushstring(L, n->key);
+            lua_setfield(L, -2, "name");
+            lua_pushboolean(L, less);
+            lua_setfield(L, -2, "less");
+        }
         lua_rawseti(L, -2, ++i);
     }
     return 1;

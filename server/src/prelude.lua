@@ -943,7 +943,7 @@ if not IS_SERVER then
 		return host.get_player_outfit and host.get_player_outfit() or {}
 	end
 	-- The body of any ped here, ours or another player's copy, only on this client. SetPedBodyShape holds offsets on the
-	-- ped's own values of its body controls, { ['334633c1'] = 0.4, ... } (a control's id as hex text or as a number), and
+	-- ped's own values of its body controls, { ['334633c1'] = 0.4, ... } (a control's id as hex text, a number or a name such as neck_fat), and
 	-- replaces what was held on the ped; {} gives it its own body back. SetPedBodyScale: 1.0 = its own size. Both return
 	-- true, or false and why. Held until the ped is gone or the resource stops: a new ped needs them again.
 	-- GetPedBodyShape: the offsets on the ped now, or nil. GetPedBodyControls: { { id = , value = }, ... }, the controls

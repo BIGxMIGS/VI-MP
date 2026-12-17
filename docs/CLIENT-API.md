@@ -105,7 +105,7 @@ See [NATIVES.md](NATIVES.md) or browse all 6,829 entries interactively at **[vim
 | `SetPlayerOutfitItem(hash, variant?)` | unsigned 32-bit integers, variant defaults to zero | `ok: bool, reason?: string` | Experimental. Enable `outfit_edit=1` in the client's vimp.ini with outfit sync and body support enabled. Replaces one occupied non-body slot inferred from the item. Captures the current body and keeps unrelated item variants. True means the game accepted a build request. Check the appearance after streaming. Wait at least 1.5 seconds between requests. Disabled by default. |
 | `SetPlayerOutfit(items)` | `items: (int\|string)[]` (max **64** MetaPed item hashes) | `ok: bool, reason?: string` | **VI:MP extension:** dresses local ped in GTA VI MetaPed items (unlisted items come off) and syncs to others within 1–2 s. |
 | `GetPlayerOutfit()` | — | `{hash, variant, category}[]` | **VI:MP extension:** last read MetaPed items worn by local ped (updated 1 Hz). |
-| `SetPedBodyShape(ped, controls)` | any ped, `{ ['334633c1'] = 0.4, ... }` (ids as 1 to 8 hex digits, or numbers; at most **256**) | `ok: bool, reason?: string` | **VI:MP extension**, see [Body shape](#body-shape). |
+| `SetPedBodyShape(ped, controls)` | any ped, `{ ['334633c1'] = 0.4, ... }` or `{ neck_fat = 0.4 }` (ids as 1 to 8 hex digits, or numbers, or names; at most **256**) | `ok: bool, reason?: string` | **VI:MP extension**, see [Body shape](#body-shape). |
 | `GetPedBodyShape(ped)` | any ped | `{ [id] = offset }` or `nil` | The offsets on the ped now; not those of controls it lacks or the game took back. |
 | `GetPedBodyControls(ped)` | any ped | `{ { id, value }, ... }` or `nil, reason` | The body controls this ped has, with its **own** values (without our offsets). |
 | `SetPedBodyScale(ped, scale)` | any ped, `1.0` = its own size | `ok: bool, reason?: string` | **VI:MP extension**, see [Body shape](#body-shape). |
@@ -131,6 +131,10 @@ local function wear(ped, shape, scale)
 end
 ```
 
+- A control is named by its id (`'334633c1'`, or the number) or by a name: `SetPedBodyShape(ped, { neck_fat = 0.4, biceps = -0.2 })`.
+  Most names stand for two controls the game keeps on either side of the ped's own value: a positive value goes to
+  the "more" one and a negative one to the "less" one. `GetPedBodyControls` gives `name` (and `less = true` for the
+  "less" side) for the controls that have one. Names: `chest_fat`, `chest_muscle`, `breast_size`, `breast_height`, `breast_spacing`, `breast_round`, `cleavage`, `chest_height`, `belly_fat`, `belly_muscle`, `belly_round`, `love_handles`, `love_handles_muscle`, `hip_fat`, `hip_muscle`, `hip_width`, `hip_height`, `butt_fat`, `butt_muscle`, `butt_size`, `thigh_fat`, `thigh_muscle`, `calf_fat`, `calf_muscle`, `shoulder_fat`, `shoulder_muscle`, `upper_arm_fat`, `upper_arm_muscle`, `biceps`, `triceps`, `forearm_fat`, `forearm_muscle`, `back_fat`, `back_muscle`, `neck_fat`, `neck_muscle`.
 - A value is an **offset on the ped's own value**; the result stays within -0.5 and 1.5. Which controls exist depends
   on the model: ask `GetPedBodyControls`. One the ped lacks is skipped, and gets its offset if it comes later.
 - `SetPedBodyShape` replaces the whole set held on the ped; what is no longer in it goes back. `{}` gives everything back.

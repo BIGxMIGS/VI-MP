@@ -5,6 +5,7 @@
 #include <map>
 
 #include "bodyshape.h"
+#include "bodynames.h"
 
 using namespace bodyshape;
 
@@ -89,6 +90,26 @@ void ids() {
     check(parseId("0x0B8484E2", id) && id == kHead, "with 0x, capitals");
     check(!parseId("", id) && !parseId("0x", id) && !parseId("334633c10", id) && !parseId("neck", id) && !parseId("0", id) && !parseId(nullptr, id),
           "no ids: empty, nine digits, words, zero");
+}
+
+// Names (bodynames.h): one control, or the two on either side of the ped's own value.
+void names() {
+    const bodynames::Name* neck = bodynames::find("neck_fat");
+    check(neck && neck->more == kNeck, "neck_fat is the neck's control");
+    std::vector<Control> out;
+    bodynames::expand(*neck, 0.4f, out);
+    check(out.size() == 2 && out[0].id == kNeck && same(out[0].value, 0.4f) && same(out[1].value, 0.f), "a positive value goes to more");
+    out.clear();
+    bodynames::expand(*neck, -0.3f, out);
+    check(out.size() == 2 && same(out[0].value, 0.f) && out[1].id == neck->less && same(out[1].value, 0.3f), "a negative one to less, as a positive offset");
+    out.clear();
+    bodynames::expand(*bodynames::find("biceps"), -0.2f, out);
+    check(out.size() == 1 && same(out[0].value, -0.2f), "a control with no less side takes the negative value");
+    bool less = false;
+    check(bodynames::of(neck->less, less) == neck && less && bodynames::of(kNeck, less) == neck && !less, "an id gives its name and side back");
+    check(!bodynames::find("334633c1") && !bodynames::find(nullptr), "an id is not a name");
+    uint32_t id = 0;
+    for (const auto& n : bodynames::kNames) check(!parseId(n.key, id) && !never(n.more) && !never(n.less), "no name reads as an id or is never offered");
 }
 
 void holdAndRestore() {
@@ -291,6 +312,7 @@ void owners() {
 
 int main() {
     ids();
+    names();
     holdAndRestore();
     refuses();
     fights();
