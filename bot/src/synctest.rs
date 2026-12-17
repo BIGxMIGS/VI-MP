@@ -21,6 +21,7 @@
 //!   car       sits in its car and drives it to the far end, stops, and backs it up to the near end
 //!   carride   walks to its car, gets in, drives to the far end, backs up, gets out and walks off, again and again
 //!   steer     sits in its parked car (handbrake on) and turns the wheel all the way left, then all the way right
+//!   hazards   sits in its parked car, engine on: the left indicator, then the right one, then both (hazard lights)
 //!   ambulance sits in a parked ambulance with its lights on: the siren lights alone, then with the siren sound, the
 //!             horn, the hazard lights and a flash of the high beams, again and again
 //!
@@ -54,11 +55,12 @@ pub enum Kind {
     Car,
     CarRide,
     Steer,
+    Hazards,
     Ambulance,
 }
 
 /// Left to right, as the player sees them.
-pub const LANES: [Kind; 14] = [
+pub const LANES: [Kind; 15] = [
     Kind::Walk,
     Kind::Run,
     Kind::Sprint,
@@ -72,6 +74,7 @@ pub const LANES: [Kind; 14] = [
     Kind::Car,
     Kind::CarRide,
     Kind::Steer,
+    Kind::Hazards,
     Kind::Ambulance,
 ];
 
@@ -91,15 +94,16 @@ impl Kind {
             Kind::Car => "car",
             Kind::CarRide => "carride",
             Kind::Steer => "steer",
+            Kind::Hazards => "hazards",
             Kind::Ambulance => "ambulance",
         }
     }
     fn has_car(self) -> bool {
-        matches!(self, Kind::Car | Kind::CarRide | Kind::Steer | Kind::Ambulance)
+        matches!(self, Kind::Car | Kind::CarRide | Kind::Steer | Kind::Hazards | Kind::Ambulance)
     }
     /// Its car stays where it is (the wheel and the lights are what to watch).
     fn parked(self) -> bool {
-        matches!(self, Kind::Steer | Kind::Ambulance)
+        matches!(self, Kind::Steer | Kind::Hazards | Kind::Ambulance)
     }
     /// It stays on its spot at the near end.
     fn stands(self) -> bool {
@@ -278,8 +282,17 @@ fn siren_at(t: u64) -> (u8, u8) {
 
 /// What the ambulance shows, for the log.
 fn describe_siren(flags: u8, flags2: u8) -> String {
-    let mut on = vec!["headlights"];
-    for (bit, what) in [(VS_SIREN, "siren lights"), (VS_HIGH_BEAMS, "high beams"), (VS_INDICATOR_LEFT, "hazards")] {
+    let mut on = if flags & VS_LIGHTS != 0 { vec!["headlights"] } else { vec!["engine"] };
+    let ind = match flags & (VS_INDICATOR_LEFT | VS_INDICATOR_RIGHT) {
+        VS_INDICATOR_LEFT => "left indicator",
+        VS_INDICATOR_RIGHT => "right indicator",
+        0 => "",
+        _ => "hazards",
+    };
+    if !ind.is_empty() {
+        on.push(ind);
+    }
+    for (bit, what) in [(VS_SIREN, "siren lights"), (VS_HIGH_BEAMS, "high beams")] {
         if flags & bit != 0 {
             on.push(what);
         }
@@ -290,6 +303,20 @@ fn describe_siren(flags: u8, flags2: u8) -> String {
         }
     }
     format!("on: {}", on.join(", "))
+}
+
+/// hazards: one round (ms): the left indicator 3 s, the right one 3 s, both 3 s, each followed by 1.5 s off.
+const HAZARDS_ROUND_MS: u64 = 13_500;
+
+/// The hazards car's VEHSTATE flags and flags2 `t` ms into a round (engine on all along).
+fn hazards_at(t: u64) -> (u8, u8) {
+    let ind = match t % HAZARDS_ROUND_MS {
+        0..3_000 => VS_INDICATOR_LEFT,
+        4_500..7_500 => VS_INDICATOR_RIGHT,
+        9_000..12_000 => VS_INDICATOR_LEFT | VS_INDICATOR_RIGHT,
+        _ => 0,
+    };
+    (ind, VS2_ENGINE_ON)
 }
 
 /// VEHSTATE node of a whole car: nothing open or broken, body and engine at 250, `flags`, no preset, then `flags2`.
@@ -497,7 +524,7 @@ impl Lane {
                 self.melee_at = now + 1_000;
                 Step::Stand
             }
-            Kind::Car | Kind::Steer | Kind::Ambulance => Step::ToDoor,
+            Kind::Car | Kind::Steer | Kind::Hazards | Kind::Ambulance => Step::ToDoor,
             Kind::CarRide => {
                 self.side = -RIDE_AWAY_M;
                 Step::Away { until: now + PAUSE_MS }
@@ -507,7 +534,7 @@ impl Lane {
                 Step::Pause { until: now + PAUSE_MS, to_far: true }
             }
         };
-        if matches!(k, Kind::Car | Kind::Steer | Kind::Ambulance) {
+        if matches!(k, Kind::Car | Kind::Steer | Kind::Hazards | Kind::Ambulance) {
             // It starts at its door, so it gets in at once.
             self.side = -1.4;
         }
@@ -880,9 +907,16 @@ impl Lane {
                 let nudge = if (now / 1000) % 2 == 1 { if hb >= 0.5 { -1.0 / 255.0 } else { 1.0 / 255.0 } } else { 0.0 };
                 cl.set_node(net, NODE_CONTROLS, controls(steer, t, b, hb + nudge));
             }
-            if k == Kind::Ambulance && self.car.seated {
+            if matches!(k, Kind::Ambulance | Kind::Hazards) && self.car.seated {
                 // Quiet (engine and headlights on) while it is stopped.
-                let (fl, fl2) = if self.step == Step::Parked { siren_at(now.saturating_sub(self.since)) } else { siren_at(0) };
+                let t = if self.step == Step::Parked { now.saturating_sub(self.since) } else { 0 };
+                let (fl, fl2) = if k == Kind::Ambulance {
+                    siren_at(t)
+                } else if self.step == Step::Parked {
+                    hazards_at(t)
+                } else {
+                    (0, VS2_ENGINE_ON)
+                };
                 if (fl, fl2) != self.vehstate_sent {
                     self.vehstate_sent = (fl, fl2);
                     self.say(&describe_siren(fl, fl2));
@@ -1042,7 +1076,7 @@ mod tests {
     fn names() {
         assert_eq!(bot_name(Kind::RunJump), "sync-runjump");
         assert_eq!(bot_name(Kind::Ambulance), "sync-ambulance");
-        assert_eq!(LANES.len(), 14);
+        assert_eq!(LANES.len(), 15);
     }
 
     /// The rifle goes from its back to its hand, is aimed and fired, lowered and put back, every round.
@@ -1083,6 +1117,22 @@ mod tests {
         for w in v.windows(2) {
             assert!((w[1] - w[0]).abs() <= 0.2, "the wheel jumped {} -> {}", w[0], w[1]);
         }
+    }
+
+    /// The hazards car shows the left indicator, the right one and both, with a pause between.
+    #[test]
+    fn hazards_round() {
+        let all: Vec<u8> = (0..HAZARDS_ROUND_MS / 50).map(|i| hazards_at(i * 50).0).collect();
+        let both = VS_INDICATOR_LEFT | VS_INDICATOR_RIGHT;
+        let mut seen = vec![];
+        for f in &all {
+            if seen.last() != Some(f) {
+                seen.push(*f);
+            }
+        }
+        assert_eq!(seen, vec![VS_INDICATOR_LEFT, 0, VS_INDICATOR_RIGHT, 0, both, 0]);
+        assert!((0..HAZARDS_ROUND_MS).step_by(50).all(|t| hazards_at(t).1 == VS2_ENGINE_ON));
+        assert_eq!(describe_siren(both, VS2_ENGINE_ON), "on: engine, hazards");
     }
 
     /// The ambulance's round has the siren lights alone, then with sound, the horn, the hazards and the high beams,
