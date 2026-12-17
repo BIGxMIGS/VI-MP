@@ -163,8 +163,9 @@ pub struct Config {
     pub server_log_dir: String,
     /// vimp_server_log_total_mb: no more is written once the folder holds this much (default 500).
     pub server_log_total_mb: u64,
-    /// vimp_relay instant (default): a pose goes on to the players who see its entity as it comes, and a reliable item
-    /// (an event, a node) as soon as it is queued, not at the next tick (up to 50 ms later at 20 Hz). tick: as before.
+    /// Always true on a real server (the vimp_relay convar is gone): a pose goes on to the players who see its entity
+    /// as it comes, and a reliable item (an event, a node) as soon as it is queued, not at the next tick (up to 50 ms
+    /// later at 20 Hz). false, the old tick relay, is kept only for the tests and netbench to compare against.
     pub relay_instant: bool,
     /// vimp_relay_batch_ms: with relay_instant, a player is sent poses at most once in this many ms: a pose goes at
     /// once if the last went that long ago, else with the others at the end of the wait, one datagram (up to

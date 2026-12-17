@@ -4,7 +4,7 @@
 // Why a hook of our own: neither ViceHook nor the game has a way to draw a picture inside the game's frame. ViceHook's
 // drawRect / drawText / drawImage are its own layered Direct2D window over the game (its src/overlay.cpp says so: "GTA
 // VI's scripts have no drawing natives"), GTA VI's natives have no DRAW_SPRITE and no runtime texture dictionary
-// (client/natives_fivem.inc), and the Scaleform path of gfx.h shows a movie, not a picture that changes. So
+// (client/natives_fivem.inc), and the game's Scaleform movies (docs/ENGINE-ADDRESSES.md) show a movie, not a picture that changes. So
 // nui_frame.cpp does what FiveM's and ReShade's overlays do: it hooks IDXGISwapChain::Present (and Present1, the
 // ResizeBuffers pair, SetColorSpace1) and ID3D12CommandQueue::ExecuteCommandLists by their vtable slots, and at each
 // Present of the game's swap chain it records one small command list on the game's own Direct3D 12 queue: upload the

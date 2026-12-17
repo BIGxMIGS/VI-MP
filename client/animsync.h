@@ -527,7 +527,7 @@ void jumpWay15(uint16_t id, Remote& rm) {
 // climb_sync; stance_sync=1 all three).
 // The state they act on is the one the copy's timeline has reached (motion_timeline, motionStep): the copy goes down,
 // ducks or climbs where its player did, not where it is drawn when the node comes.
-// duck_moving=motion: the crouched motion states (the joaat of V's names) and which pair crouches a copy in this build:
+// The crouched motion states (the joaat of V's names) and which pair crouches a copy in this build:
 // 0 MotionState_Crouch_*, 1 MotionState_Stealth_*, 2 neither (TASK_DUCK while still). Learned once a session.
 constexpr uint32_t kCrouchIdle = 0x43FB099Eu, kCrouchWalk = 0x08C31A98u, kStealthIdle = 0x422D7A25u, kStealthWalk = 0x042AB6A2u;
 int g_crouchWay = 0;
@@ -759,9 +759,9 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
             bb(id, "get-up");
             vh::invoke<void>(0x1E908484004ADF5Cull, rm.ped, 0);  // _TASK_KNOCKED_OUT_SET_DURATION
             TASK::CLEAR_PED_TASKS(rm.ped, FALSE, FALSE);
-            PED::SET_PED_CAN_RAGDOLL(rm.ped, g_cfg.ragdoll ? TRUE : FALSE);
+            PED::SET_PED_CAN_RAGDOLL(rm.ped, FALSE);
         }
-        clearTo(0, "gets up (knocked out ended, ragdoll back as ragdoll= says)");
+        clearTo(0, "gets up (knocked out ended, ragdoll off again)");
         return false;
     }
     // Falling (after 0.3.4): its player falls (off a roof, a ledge, a long drop). Until now a fall over 1 s
@@ -950,13 +950,13 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         return true;
     }
     rm.prevMotion = m;
-    // duck_moving=motion (default): a crouched player's copy is given the game's crouched motion state
+    // A crouched player's copy is given the game's crouched motion state
     // (FORCE_PED_MOTION_STATE, the hashes of V's names, as MotionState_Walk already answers for the jump): crouched idle
     // still, crouched walk moving, so it crouches standing and walking and keeps its walk orders (no TASK_DUCK, no
     // slide). Given again when it starts or stops moving and every 1.5 s; the normal idle or walk once it stands up.
     // Which states crouch a copy in this build is told by its head, 700 ms after the first: MotionState_Crouch_* first,
     // then MotionState_Stealth_*; if neither lowers it, TASK_DUCK while still, as before ("duck:" in the log).
-    if (g_cfg.duckSync && g_cfg.duckMoving == 2 && g_crouchWay < 2) {
+    if (g_cfg.duckSync && g_crouchWay < 2) {
         if (rm.stance == 2) {  // the old way had it (a stance before the check gave up on it)
             clearTo(0, "stands up (crouched motion from here)");
         }
@@ -1000,9 +1000,8 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
         return false;
     }
     // Ducking while still: TASK_DUCK 2.6 s, renewed every 2 s; cleared when it stands up or moves.
-    // duck_moving=slide: crouched and moving too, the copy stays ducked and is slid along its pose (this build names no
-    // native for a crouched walk). Default: only while still, as before.
-    bool duckStill = ducking && m <= anim::M_WALK && (speed < 0.3f || (g_cfg.duckMoving == 1 && speed < 3.0f));
+    // Only while still (when the crouched motion states did not lower the copy).
+    bool duckStill = ducking && m <= anim::M_WALK && speed < 0.3f;
     if (rm.stance == 2) {
         if (!duckStill) {
             if (pedOrdersOk(rm.ped)) {
@@ -1026,10 +1025,6 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
                     logf("duck: player %u (%s): TASK_DUCK %s its copy's head (%.2f m over it before, %.2f after)", id,
                          rm.name.c_str(), rm.duckHeadBefore - after >= 0.2f ? "lowered" : "did NOT lower", rm.duckHeadBefore, after);
             }
-        }
-        if (g_cfg.duckMoving == 1 && speed >= 0.3f) {
-            ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
-            ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
         }
         return true;
     }
