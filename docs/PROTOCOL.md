@@ -27,7 +27,7 @@ A v1 client (HELLO with version 1) is answered REFUSE "protocol 1, server speaks
   three i16 in thousandths of a radian a second (at most ±32.767 rad/s). Its owner measures it from its last two
   poses, as it does its velocity. It rides after the epoch of the vehicle's MOVE, and in a SNAPSHOT's tail (below).
   A receiver draws the angles between two poses on a curve with the spins as tangents, turns a car on at its spin past
-  its newest pose, and gives the copy the spin as its angular velocity (`car_spin`). A pose without one (a ped, an
+  its newest pose, and pulls the copy toward its pose's angles. A pose without one (a ped, an
   older client, an older server) is drawn as before.
 - **Reliable lane**: REL carries one *item* with a sequence number (from 1, one counter per direction
   and per client). The receiver hands items over once each and in order, and answers ACK. The sender
@@ -52,7 +52,7 @@ A v1 client (HELLO with version 1) is answered REFUSE "protocol 1, server speaks
 | 5 | PONG | u64 the PING's time, u64 server ms | server, answer to PING |
 | 10 | WELCOME | u16 player id, u16 tick rate, u64 server ms; u64 session number, when the HELLO had one | server, answer to HELLO (again if HELLO repeats) |
 | 11 | REFUSE | string reason; then, optionally, u16 + the whole reason (UTF-8, at most 512 bytes) | server: wrong version, server full, banned, kicked |
-| 12 | SNAPSHOT | u32 tick, u8 count, count × (u16 net, u32 t, pose); then, when any entry has a spin, a tail: u8 1 (SNAP_SPIN), u8 n, n × (u8 entry index, spin) | server: 20 Hz, the entities in your range, at most 27 per datagram and at most 1,200 bytes (fewer entries when spins ride along). An older client reads the entries and stops before the tail. An entity may come more than once: the poses that arrived since the last tick (at most 3), oldest first, then its newest. With `vimp_relay instant` (default) each MOVE also goes on at once to the players who see it, and the tick leaves out a pose that already went: a player is sent such a SNAPSHOT at most once in `vimp_relay_batch_ms` (10), the poses that came meanwhile together; reliable items go as soon as they are queued |
+| 12 | SNAPSHOT | u32 tick, u8 count, count × (u16 net, u32 t, pose); then, when any entry has a spin, a tail: u8 1 (SNAP_SPIN), u8 n, n × (u8 entry index, spin) | server: 20 Hz, the entities in your range, at most 27 per datagram and at most 1,200 bytes (fewer entries when spins ride along). An older client reads the entries and stops before the tail. An entity may come more than once: the poses that arrived since the last tick (at most 3), oldest first, then its newest. Each MOVE also goes on at once to the players who see it, and the tick leaves out a pose that already went: a player is sent such a SNAPSHOT at most once in `vimp_relay_batch_ms` (10), the poses that came meanwhile together; reliable items go as soon as they are queued |
 | 25 | GLOBAL_BLIPS | u32 snapshot sequence, u8 part index, u8 part count, u8 player count, count × (u16 player id, f32 x, f32 y, f32 z) | server: once a second, only to clients that sent HELLO_GLOBAL_BLIPS, while the `playerblips` resource runs with `Config.Global = true` in its `config.lua` (it calls `VimpSetGlobalBlips`). Full snapshots are split into at most 8 parts of at most 32 players (255 total); coordinates are finite game metres. Players without a pose newer than 2 s and dead players are omitted. Clients apply only complete, newer snapshots and expire them after 3 s. This deliberately reveals every live player's position server-wide; it does not change proximity replication. |
 | 6 | INFO | u64 asker's time | anyone, no HELLO needed: the server list (`vimp servers`) and freeroam |
 | 13 | INFO_REPLY | u64 the INFO's time, u16 version, string server name, u8 players, u8 max, u8 has spawn, then if 1: f32 x, y, z, heading | server, answer to INFO |
@@ -501,7 +501,7 @@ choice of key was made before HELLO.
 
 ## Rules
 
-- Distance rates (after 0.3.3-beta.3; always on, vehicles too): with `vimp_relay instant` the server passes a
+- Distance rates (after 0.3.3-beta.3; always on, vehicles too): the server passes a
   player every pose of what is within 50 m of it, and of what is farther one every 50 ms of the poses' own times to
   150 m, every 100 ms to 300 m and every 200 ms past it (`entities::rate_interval_ms`, `rate_due`: on average, so 30
   a second thinned to 20 sends two of three), and every pose of what it aims at (its WEAPON node aims within 12 m of

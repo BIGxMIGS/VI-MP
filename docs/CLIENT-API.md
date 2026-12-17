@@ -328,7 +328,7 @@ Located in `<game-layer>\mods\vimp.ini` beside `vimp.asi` (see `client/vimp.ini.
 | `tags` / `tag_range` / `tag_height` | `1` / `150` / `1.0` | bool / **m** / **m** | Overhead name tag visibility, range, and height offset. |
 | `ui_scale` | `1` | `0.5..3.0` | Built-in and resource drawing UI scale factor. |
 | `notices` | `1` | `0` \| `1` | Top-left connection/drop notices. |
-| `conn_lost_after` / `conn_lost_countdown` / `conn_lost_quit` | `3` / `15` / `0` | **s** / **s** / bool | Disconnect banner timing and auto-exit behavior. |
+| `conn_lost_after` / `conn_lost_countdown` | `3` / `15` | **s** / **s** | Disconnect banner timing (at 0 the client disconnects and stays in the game). |
 
 ### Voice chat
 
@@ -345,7 +345,6 @@ Located in `<game-layer>\mods\vimp.ini` beside `vimp.asi` (see `client/vimp.ini.
 | Key | Default | Units / values | Description |
 |---|---|---|---|
 | `delay_ms` / `delay_max_ms` / `adaptive_delay` | `70` / `400` / `1` | **ms** / **ms** / bool | Remote player interpolation buffer bounds. |
-| `interp` | `hermite` | `hermite` \| `linear` | Curve vs linear position interpolation. |
 | `teleport_m` | `8` | **meters** | Distance threshold to snap a lagging remote ped. |
 | `players_only` / `empty_world` | `1` / `1` | bool | Suppress local single-player ambient peds/traffic/generators. |
 | `world_sweep` / `world_sweep_radius` | `2` / `300` | **s** / **meters** | Periodic cleanup of stray local entities when `players_only=1`. |
