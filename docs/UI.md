@@ -62,18 +62,29 @@ without a native that is not tested yet.
 Chat, the player list, the name tags and the player blips have no switch here: the server's resources decide
 them for everyone (`docs/RESOURCES.md`, "The server decides").
 
+The game's keys and the chat's line counts are in the launcher's Settings (*In game* and *Keys*) and in the F2 menu
+(group Keys), which apply a change at once; `console_key` and `big_map_key` are read when the game starts. Every
+`*_key` takes the same names (`keyByName`, client/vimp.cpp): a letter or a digit, F1 to F24, `Enter`, `UP` `DOWN`
+`LEFT` `RIGHT`, `CAPSLOCK`, `LALT`; `none` where a key may be left out (the scoreboard, the minimap, the big map,
+the weapon, passenger and point keys). A key set by hand that the launcher does not list stays a choice there.
+
 | Key | Default | What it does |
 |---|---|---|
 | `tag_range` | 150 | metres up to which tags show |
 | `players_key` | F3 | key for the list (F4 to F10 belong to larp and ViceHook; F11 is the debug panel) |
 | `ui_scale` | 1 | everything bigger or smaller (0.5 to 3) |
-| `chat_key` | Enter | the key that opens the chat: Enter (the main one or the keypad's), a letter, a digit or F1 to F24 |
+| `chat_key` | Enter | the key that opens the chat (Enter: the main one or the keypad's) |
+| `voice_key` | N | push to talk |
+| `scoreboard_key` | F4 | held to show the scoreboard |
+| `map_key` | DOWN | brings the game's minimap up for a few seconds |
+| `console_key`, `big_map_key` | F8, none | the F8 console (docs/CONSOLE.md) and the game's big map; read at start |
+| `weapon_pickup_key`, `weapon_drop_key`, `passenger_key`, `point_key` | E, none, G, B | pick up and drop weapons, get in as a passenger, point |
 | `chat_lines` | 7 | lines shown while not typing (1 to 30) |
 | `chat_lines_typing` | 12 | lines shown while typing (1 to 40) |
 | `disable_phone` | 1 | 1: `phone_action` is disabled every frame and the game never sees `phone_key`, so the phone does not open (F2: Game phone off). 2: also puts the phone away if it comes out anyway; untested. 0: off |
 | `phone_key` | T | Keys kept from the game, comma separated (letters, digits, F1-F24, UP DOWN LEFT RIGHT; `none`). Under larp T is the pad's d-pad up (controls.ini `dpad_up = UP, T`). The chat still gets them |
 | `phone_action` | INPUT_PHONE | The control action disabled: VI's controls are the joaat of V's names (INPUT_PHONE = 0x4CF871D0, seen by `controls`). A name, `0x<hash>`, a number, or -1 for none |
-| `menu_key` | F2 | the key that opens the settings menu: a letter, a digit or F1 to F24 |
+| `menu_key` | F2 | the key that opens the settings menu |
 | `debug` | 0 | the debug panel (`debug_key`, F11, shows and hides it) |
 | `dev` | 0 | 1: the test bench (`mirror`, `probe`, `record`, `autotest`, `observe`, `vista`, `top_cam`, `jump_mode=test`); without it those keys are ignored |
 

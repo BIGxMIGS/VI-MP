@@ -415,11 +415,21 @@ uint32_t joaatName(const std::string& s) {
     return h;
 }
 // One key name of phone_key: a letter or digit, F1-F24, UP DOWN LEFT RIGHT; 0 when not one.
+// A key as vimp.ini names it, for every *_key option (the launcher and the F2 menu write these names): a letter or a
+// digit, F1-F24, Enter, UP DOWN LEFT RIGHT, CAPSLOCK, LALT (or ALT), or a Windows key code of two or three digits.
+// 0: none, or not a key (the caller keeps its default where a key must be there).
 int keyByName(std::string k) {
     while (!k.empty() && k.front() == ' ') k.erase(0, 1);
     while (!k.empty() && k.back() == ' ') k.pop_back();
     for (auto& c : k) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     if (k.size() == 1 && std::isalnum(static_cast<unsigned char>(k[0]))) return k[0];
+    if (k == "ENTER" || k == "RETURN") return VK_RETURN;
+    if (k == "CAPSLOCK") return VK_CAPITAL;
+    if (k == "LALT" || k == "ALT") return VK_LMENU;
+    if (k.size() > 1 && k.size() <= 3 && k.find_first_not_of("0123456789") == std::string::npos) {
+        int code = std::atoi(k.c_str());  // voice_key=20 (a code) worked before this function read it
+        return code > 0 && code < 256 ? code : 0;
+    }
     if (k == "UP") return VK_UP;
     if (k == "DOWN") return VK_DOWN;
     if (k == "LEFT") return VK_LEFT;
@@ -427,6 +437,20 @@ int keyByName(std::string k) {
     if (k.size() > 1 && k[0] == 'F' && std::atoi(k.c_str() + 1) >= 1 && std::atoi(k.c_str() + 1) <= 24)
         return VK_F1 + std::atoi(k.c_str() + 1) - 1;
     return 0;
+}
+// The name keyByName reads back: "Enter", "F3", "T", "CAPSLOCK", "LALT", "DOWN"; "none" for 0; else its code.
+std::string keyIniName(int vk) {
+    if (!vk) return "none";
+    if (vk == VK_RETURN) return "Enter";
+    if (vk >= VK_F1 && vk <= VK_F24) return "F" + std::to_string(vk - VK_F1 + 1);
+    if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) return std::string(1, static_cast<char>(vk));
+    if (vk == VK_CAPITAL) return "CAPSLOCK";
+    if (vk == VK_LMENU) return "LALT";
+    if (vk == VK_UP) return "UP";
+    if (vk == VK_DOWN) return "DOWN";
+    if (vk == VK_LEFT) return "LEFT";
+    if (vk == VK_RIGHT) return "RIGHT";
+    return std::to_string(vk);
 }
 namespace phone { bool command(const std::string& line); }
 namespace console { void onResmon(const std::vector<uint8_t>& body); }  // console.h: KIND_RESMON
@@ -871,15 +895,7 @@ void loadSettings() {
     g_cfg.cs = iniString("cs", "0");
     g_cfg.serverKeys = iniString("server_keys", "1") != "0";
     g_cfg.voice = iniString("voice", "1") != "0";
-    {
-        std::string k = iniString("voice_key", "N");
-        for (auto& c : k) c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
-        if (k.size() == 1) g_cfg.voiceKey = static_cast<unsigned char>(k[0]);
-        else if (k.size() >= 2 && k[0] == 'F' && atoi(k.c_str() + 1) >= 1 && atoi(k.c_str() + 1) <= 12) g_cfg.voiceKey = VK_F1 + atoi(k.c_str() + 1) - 1;
-        else if (k == "CAPSLOCK") g_cfg.voiceKey = VK_CAPITAL;
-        else if (k == "LALT" || k == "ALT") g_cfg.voiceKey = VK_LMENU;
-        else if (atoi(k.c_str()) > 0) g_cfg.voiceKey = atoi(k.c_str());
-    }
+    if (int vk = keyByName(iniString("voice_key", "N"))) g_cfg.voiceKey = vk;
     g_cfg.voiceOpen = iniString("voice_mode", "ptt") == "open";
     g_cfg.voiceVolume = static_cast<float>(atof(iniString("voice_volume", "1").c_str()));
     g_cfg.micGain = static_cast<float>(atof(iniString("mic_gain", "1").c_str()));
@@ -967,11 +983,7 @@ void loadSettings() {
     g_cfg.catchupMovingS = std::max(0.0f, std::min(2.0f, static_cast<float>(std::atof(iniString("catchup_moving_s", "0.6").c_str()))));
     g_cfg.catchupMovingEvery = std::max(1, std::min(10, std::atoi(iniString("catchup_moving_every", "4").c_str())));
     g_cfg.retaskSlow = std::max(0.0f, std::min(1.0f, static_cast<float>(std::atof(iniString("retask_slow", "0").c_str()))));
-    {
-        std::string k = iniString("debug_key", "F11");
-        int fnum = (k.size() > 1 && (k[0] == 'F' || k[0] == 'f')) ? std::atoi(k.c_str() + 1) : 0;
-        if (fnum >= 1 && fnum <= 24) g_cfg.debugKey = VK_F1 + fnum - 1;
-    }
+    if (int vk = keyByName(iniString("debug_key", "F11"))) g_cfg.debugKey = vk;
     {
         std::string m = iniString("move", "lead");
         g_cfg.move = m == "set" ? follow::SET : (m == "task" ? follow::TASK : (m == "lead" ? follow::LEAD : follow::BLEND));

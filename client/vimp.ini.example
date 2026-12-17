@@ -306,6 +306,8 @@ car_spin_pull=4
 ; car_spin_write=1: also give the copy that spin as its angular velocity (SET_ENTITY_ANGULAR_VELOCITY), as 0.2.9-beta.4
 ; did. Off by default: while it was written on a copy nearby, players could not get out of their own cars.
 car_spin_write=0
+; Every *_key is set in the launcher's Settings (Keys) and in the F2 menu; the names they take: a letter or a digit,
+; F1-F24, Enter, UP DOWN LEFT RIGHT, CAPSLOCK, LALT, and none where a key may be left out.
 ; The key that opens the text chat: Enter (default), a letter, a digit or F1-F24. The chat is there while the server
 ; runs its chat resource: the server decides, there is no switch here.
 chat_key=Enter

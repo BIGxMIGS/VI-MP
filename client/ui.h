@@ -33,10 +33,8 @@ void load() {
     s.scale = static_cast<float>(std::atof(iniString("ui_scale", "1").c_str()));
     if (s.scale < 0.5f || s.scale > 3.0f) s.scale = 1.0f;
     s.nativeTags = iniString("native_tags", "0") == "1";
-    std::string k = iniString("players_key", "F3");
-    int fnum = (k.size() > 1 && (k[0] == 'F' || k[0] == 'f')) ? std::atoi(k.c_str() + 1) : 0;
-    if (fnum >= 1 && fnum <= 24) s.listKey = VK_F1 + fnum - 1;
-    logf("ui: list key F%d, tag range %.0f m, scale %.2f, native tags %d", s.listKey - VK_F1 + 1, s.tagRange, s.scale,
+    if (int vk = keyByName(iniString("players_key", "F3"))) s.listKey = vk;
+    logf("ui: list key %s, tag range %.0f m, scale %.2f, native tags %d", keyIniName(s.listKey).c_str(), s.tagRange, s.scale,
          static_cast<int>(s.nativeTags));
 }
 
@@ -456,10 +454,10 @@ void playerList(const std::vector<Row>& rows, bool meValid) {
         r.dist = rows[i].dist;
         out.push_back(r);
     }
-    char sum[48], key[8];
+    char sum[48], key[16];
     if (g_rosterOn) snprintf(sum, sizeof sum, "%zu online · %zu near", g_roster.size(), inRange);
     else snprintf(sum, sizeof sum, "%zu near", inRange);
-    snprintf(key, sizeof key, "F%d", s.listKey - VK_F1 + 1);
+    snprintf(key, sizeof key, "%s", keyIniName(s.listKey).c_str());
     kit::playerList(out, rows.size() - n, "PLAYERS", sum, key);
 }
 
@@ -484,7 +482,7 @@ std::string g_tabBase;                 // Tab pressed again: the next command th
 int g_tabNext = -1;
 std::atomic<bool> g_copyPickAsk{false};  // Ctrl+C on a picked line: copied by the frame (it owns the lines)
 wchar_t g_dead = 0;                    // a dead key (´ ¨ ` ^ ~) waiting for its letter
-int g_chatKey = VK_RETURN;             // chat_key=Enter (Enter, a letter, a digit or F1-F24)
+int g_chatKey = VK_RETURN;             // chat_key=Enter (any name keyByName reads; F2 and the launcher set it)
 DWORD g_chatClosingKey = 0;            // the key that sent or closed it, still held: the game must not get it
 DWORD g_chatOpenKey = 0;               // the key that opened it, until let go: its repeats type nothing (chat_key=T)
 int g_chatHoldFrames = 0;              // and a few frames after it is let go
@@ -769,12 +767,7 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
 
 void chatLoad() {
     std::string k = iniString("chat_key", "Enter");
-    std::string lower;
-    for (char c : k) lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (lower == "enter" || lower == "return") g_chatKey = VK_RETURN;
-    else if (k.size() == 1 && std::isalnum(static_cast<unsigned char>(k[0]))) g_chatKey = std::toupper(static_cast<unsigned char>(k[0]));
-    else if (k.size() > 1 && (k[0] == 'F' || k[0] == 'f') && std::atoi(k.c_str() + 1) >= 1 && std::atoi(k.c_str() + 1) <= 24)
-        g_chatKey = VK_F1 + std::atoi(k.c_str() + 1) - 1;
+    if (int vk = keyByName(k)) g_chatKey = vk;
     keyboardHandlerRegister(onKey);  // always: the server may start its chat resource later
     g_chatLines = std::clamp(std::atoi(iniString("chat_lines", "7").c_str()), 1, 30);
     g_chatLinesTyping = std::clamp(std::atoi(iniString("chat_lines_typing", "12").c_str()), 1, 40);
