@@ -2406,7 +2406,7 @@ void init(const Env& env, const std::string& dataDir) {
     g_env = env;
     g_dataDir = dataDir;
     g_enabled = env.enabled;
-    nui::init(env.nuiHost, env.log, env.nuiIngame, env.nuiCursor, env.nuiFrame);
+    nui::init(env.nuiHost, env.log, env.nuiIngame, env.nuiCursor, env.nuiFrame, env.devtoolsOff);
     if (g_enabled && env.js) {
         js::Env je;
         je.lua = runtimeLua;

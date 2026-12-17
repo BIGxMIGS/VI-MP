@@ -1246,6 +1246,20 @@ fn a_restarted_resource_reaches_players_in_and_later_with_20_percent_loss() {
     assert!(w.core.client_resource_names().is_empty());
 }
 
+#[test]
+fn a_devtools_question_goes_to_the_scripts() {
+    use vimp_proto::blob;
+    use vimp_server::ScriptIn;
+    let mut w = World::new(Conditions::PERFECT, 37);
+    let a = w.add("Lucía");
+    w.run(1_000, |_| {});
+    w.core.take_script_in();
+    w.cl[a].send_blob(blob::KIND_DEVTOOLS_ASK, &[]);
+    w.run(1_000, |_| {});
+    let ida = w.id(a);
+    assert!(w.core.take_script_in().contains(&ScriptIn::Devtools { from: ida }));
+}
+
 /// With scripts running a chat line waits for their chatMessage: it reaches the players only when the caller
 /// delivers it (no handler cancelled it). /passive is a line like any other unless a resource (pvp) registers it.
 #[test]

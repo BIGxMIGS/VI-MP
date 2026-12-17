@@ -420,6 +420,11 @@ std::string keyIniName(int vk) {
 }
 namespace phone { bool command(const std::string& line); }
 namespace console { void onResmon(const std::vector<uint8_t>& body); }  // console.h: KIND_RESMON
+namespace console {
+constexpr uint8_t KIND_DEVTOOLS_ASK = 58, KIND_DEVTOOLS = 59;
+void onDevtools(const std::vector<uint8_t>& body);
+}
+bool nuiDevtoolsOff() { return serverui::says(scripts::serverConvar("vimp_nui_devtools")) == 0; }
 bool gameInFront();
 namespace drops {  // drops.h
 void hello();
@@ -2754,6 +2759,7 @@ void onItem(const Item& it, uint64_t now) {
             }
             else if (it.blobKind == 37) console::onResmon(body);  // KIND_RESMON
             else if (it.blobKind == 57) streamChanged(body);      // KIND_STREAM_CHANGED
+            else if (it.blobKind == console::KIND_DEVTOOLS) console::onDevtools(body);
             else if (vehicleBlob(it.blobKind, body, now)) {
             }
             else if (csync::onBlob(it.blobKind, body, now)) {
@@ -9511,6 +9517,7 @@ void scriptMain() {
         env.nuiIngame = true;
         env.nuiCursor = 0;
         env.nuiFrame = true;
+        env.devtoolsOff = nuiDevtoolsOff;
         env.pauseMenu = []() { return pausekeep::menuUp(); };
         env.pressPhone = []() { return keyfilter::press(VK_UP, keyfilter::kPressMs); };
         env.measureResourceText = [](const std::string& text, float size) {

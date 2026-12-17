@@ -665,6 +665,7 @@ fn handle_in_batch(scripts: Option<&mut Scripts>, core: &mut Core, ins: Vec<Scri
                 // With no scripts there are no access lists: no player may.
                 ScriptIn::Command { from, .. } => core.tell(from, "Access denied: this server has no admins."),
                 ScriptIn::Resmon { from } => core.send_blob(from as i32, blob::KIND_RESMON, &blob::resmon(blob::RESMON_NO_SCRIPTS, &[])),
+                ScriptIn::Devtools { from } => core.send_blob(from as i32, blob::KIND_DEVTOOLS, &[0]),
                 ScriptIn::WeaponDamage { from, target, damage, weapon } => core.deliver_hurt(from, target, damage, weapon),
                 ScriptIn::Chat { from, name, line } if !dropped.contains(&from) => core.deliver_chat(from, &name, &line),
                 _ => {}
@@ -701,6 +702,10 @@ fn handle_in_batch(scripts: Option<&mut Scripts>, core: &mut Core, ins: Vec<Scri
             ScriptIn::State { from, bag, key, value } => rt.client_state(from, &bag, &key, value),
             ScriptIn::Command { from, line } => {
                 rt.command(&line, from);
+            }
+            ScriptIn::Devtools { from } => {
+                let may = rt.player_may(from, "vimp.nui_devtools");
+                core.send_blob(from as i32, blob::KIND_DEVTOOLS, &[may as u8]);
             }
             ScriptIn::Resmon { from } => {
                 let body = if rt.player_may(from, "command.resmon") {
