@@ -494,7 +494,7 @@ bool enterNearest(Ped me, uint64_t now, const EnterOpts& o) {
     if (population::g.posAt == -1) population::findPos(me);
     if (population::g.posAt < 0) {
         logf("passenger: cannot tell where the cars are (an entity's position was not found)");
-        kit::chatLine("seat", "cannot find the cars near you in this game build", kit::kSun);
+        kit::chatNote("seat", "cannot find the cars near you in this game build", kit::kSun);
         return false;
     }
     Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
@@ -544,7 +544,7 @@ bool enterNearest(Ped me, uint64_t now, const EnterOpts& o) {
         return true;
     }
     logf("passenger: no car with a free passenger seat within %.0f m%s", kReachM, sawCar ? " (the near ones are full)" : "");
-    kit::chatLine("seat", sawCar ? (why.empty() ? "no free passenger seat" : "no free seat: " + why).c_str() : "no car near", kit::kSun);
+    kit::chatNote("seat", sawCar ? (why.empty() ? "no free passenger seat" : "no free seat: " + why).c_str() : "no car near", kit::kSun);
     return false;
 }
 

@@ -469,18 +469,13 @@ void playerList(const std::vector<Row>& rows, bool meValid) {
 // the server as a KIND_CHAT blob; what comes back (ours too) is shown by onChat. See docs/PROTOCOL.md.
 // The entry line is a text field (chatedit.h): Left/Right, Home/End, Ctrl for words, Shift to select, Ctrl+A,
 // Ctrl+C/X/V with Windows' clipboard (and Ctrl/Shift+Insert), Up/Down for the lines sent before, Tab completes a
-// command. PgUp/PgDn scroll the lines back, Ctrl+Up/Down pick one, and Ctrl+C copies it. chat_style=classic: the
-// look of before (the keys stay).
+// command. PgUp/PgDn scroll the lines back, Ctrl+Up/Down pick one, and Ctrl+C copies it.
 constexpr size_t kMaxChatChars = 150;  // the server cuts longer lines (proto blob::MAX_CHAT_CHARS)
 bool g_typing = false;
 std::mutex g_editMu;                   // the key handler's thread edits, the frame draws
 chatedit::Line g_line;
 chatedit::History g_hist;
-std::string g_entry;                   // UTF-8: g_line.text as the frame last drew it (for the classic look)
-bool g_chatNew = true;                 // chat_style=new (default) or classic
 int g_chatLines = 7, g_chatLinesTyping = 12;  // chat_lines, chat_lines_typing
-bool g_chatUnknownSend = false;        // chat_unknown_send=1: a command the server does not list goes to it anyway
-bool g_chatCommands = true;            // chat_commands=0: no /help, /players... of ours: every line goes out as before
 int g_chatScroll = 0, g_chatPick = -1; // lines back from the newest; the picked one (-1: none)
 uint64_t g_lastEdit = 0;
 std::string g_flash;                   // "COPIED" a moment in the bar
@@ -491,6 +486,7 @@ std::atomic<bool> g_copyPickAsk{false};  // Ctrl+C on a picked line: copied by t
 wchar_t g_dead = 0;                    // a dead key (´ ¨ ` ^ ~) waiting for its letter
 int g_chatKey = VK_RETURN;             // chat_key=Enter (Enter, a letter, a digit or F1-F24)
 DWORD g_chatClosingKey = 0;            // the key that sent or closed it, still held: the game must not get it
+DWORD g_chatOpenKey = 0;               // the key that opened it, until let go: its repeats type nothing (chat_key=T)
 int g_chatHoldFrames = 0;              // and a few frames after it is let go
 bool g_menuOpen = false;               // the settings menu (settings.h) has the keyboard
 bool g_consoleOpen = false;            // the F8 console (console.h) has it
@@ -638,6 +634,7 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
     }
     if (isUp) {
         if (g_chatClosingKey && key == g_chatClosingKey) { g_chatClosingKey = 0; g_chatHoldFrames = 6; }
+        if (key == g_chatOpenKey) g_chatOpenKey = 0;
         return;
     }
     if (!chatOn() || g_menuOpen || g_consoleOpen) return;
@@ -653,11 +650,14 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
             g_chatPick = -1;
             g_lastEdit = nowMs();
             g_dead = 0;
+            g_chatOpenKey = key;
             blockGameInput(VH_BLOCK_KEYBOARD);  // from this frame on, not the next draw
         }
         return;
     }
     std::lock_guard<std::mutex> lk(g_editMu);
+    // A letter that opened the chat, held: Windows repeats it, and each repeat would type it into the line.
+    if (wasDown && key == g_chatOpenKey) return;
     if (key == VK_RETURN) {
         if (!wasDown) {  // a held Enter repeating would send the line and open the chat again
             if (!g_line.text.empty()) {
@@ -776,14 +776,9 @@ void chatLoad() {
     else if (k.size() > 1 && (k[0] == 'F' || k[0] == 'f') && std::atoi(k.c_str() + 1) >= 1 && std::atoi(k.c_str() + 1) <= 24)
         g_chatKey = VK_F1 + std::atoi(k.c_str() + 1) - 1;
     keyboardHandlerRegister(onKey);  // always: the server may start its chat resource later
-    g_chatNew = iniString("chat_style", "new") != "classic";
     g_chatLines = std::clamp(std::atoi(iniString("chat_lines", "7").c_str()), 1, 30);
     g_chatLinesTyping = std::clamp(std::atoi(iniString("chat_lines_typing", "12").c_str()), 1, 40);
-    g_chatUnknownSend = iniString("chat_unknown_send", "0") == "1";
-    g_chatCommands = iniString("chat_commands", "1") != "0";
-    logf("ui: chat key %s, style %s, %d lines (%d typing), commands %d%s", k.c_str(),
-         g_chatNew ? "new" : "classic", g_chatLines, g_chatLinesTyping, (int)g_chatCommands,
-         g_chatUnknownSend ? ", unknown commands sent to the server" : "");
+    logf("ui: chat key %s, %d lines (%d typing)", k.c_str(), g_chatLines, g_chatLinesTyping);
 }
 
 // /fps: frames a second over the last second, and its counter on screen (fpsShown).
@@ -801,7 +796,7 @@ void countFrame(uint64_t now) {
     }
 }
 
-// The chat, every frame: the new look (chatBox) or the classic one.
+// The chat, every frame (kit::chatBox).
 void drawChat(uint64_t now) {
     // The server's commands again each minute while we are in it (a resource may register one).
     if (g_myId >= 0 && g_serverVerAsked && now - g_srvChatAt > 60000) {
@@ -810,7 +805,6 @@ void drawChat(uint64_t now) {
     }
     if (g_srvUi.part[serverui::kChat]) return;  // the server has a chat of its own: the lines we had are not drawn either
     std::lock_guard<std::mutex> lk(g_editMu);
-    g_entry = g_line.text;
     // Keep the scroll and the picked line among the lines there are.
     const int lines = static_cast<int>(kit::g_chat.size());
     g_chatScroll = std::clamp(g_chatScroll, 0, std::max(0, lines - 1));
@@ -819,10 +813,6 @@ void drawChat(uint64_t now) {
     if (g_copyPickAsk.exchange(false) && g_chatPick >= 0 && g_chatPick < lines) {
         const kit::ChatLine& l = kit::g_chat[kit::g_chat.size() - 1 - g_chatPick];
         if (setClipboard(lineText(l))) { g_flash = "LINE COPIED"; g_flashAt = nowMs(); }
-    }
-    if (!g_chatNew) {
-        kit::chat(g_typing, g_entry);
-        return;
     }
     kit::ChatView v;
     v.typing = g_typing;
@@ -954,10 +944,10 @@ int draw(Ped me, bool meValid, uint64_t now) {
         }
         if (!g_chatClosingKey && g_chatHoldFrames > 0) --g_chatHoldFrames;
     }
-    static bool fontWarm = false;  // chat_font_warm: the chat's face loaded as we join (kit::plainWarm)
-    if (!fontWarm && g_cfg.chatFontWarm && chatOn() && g_myId >= 0) {
+    static bool fontWarm = false;  // the chat's face loaded as we join (kit::plainWarm), not in the frame of its first line
+    if (!fontWarm && chatOn() && g_myId >= 0) {
         fontWarm = true;
-        logf("ui: chat font loaded ahead in %llu ms (chat_font_warm=0: at the first line)", (unsigned long long)kit::plainWarm());
+        logf("ui: chat font loaded ahead in %llu ms", (unsigned long long)kit::plainWarm());
     }
     if (!g_pauseHud) drawChat(now);
     countFrame(now);

@@ -327,7 +327,6 @@ struct Settings {
     int hangLogMs = 5000;                    // hang_log_ms: our pass stopped this long is written (0: off)
     bool logUploadPrevious = true;           // log_upload_previous=0: a last session that did not close is not sent
     int logPreviousKb = 256;                 // log_previous_kb: how much of its end is sent (16 to 4096)
-    bool chatFontWarm = true;                // chat_font_warm=0: the chat's font loads at the first line, as before
     // The game's pause (pausekeep.h). pause_keep_running=0: our pass stops with the game, as before.
     bool pauseKeepRunning = true;
     bool pauseWorldRuns = true;              // pause_world_runs=0: the world stays paused under the menu, as before
@@ -1042,7 +1041,6 @@ void loadSettings() {
     if (g_cfg.hangLogMs > 0 && g_cfg.hangLogMs < 1000) g_cfg.hangLogMs = 1000;
     g_cfg.logUploadPrevious = iniString("log_upload_previous", "1") != "0";
     g_cfg.logPreviousKb = std::max(16, std::min(4096, std::atoi(iniString("log_previous_kb", "256").c_str())));
-    g_cfg.chatFontWarm = iniString("chat_font_warm", "1") != "0";
     g_cfg.pauseKeepRunning = iniString("pause_keep_running", "1") != "0";
     g_cfg.npcDamage = iniString("npc_damage", "1") != "0";
     g_cfg.npcOutfit = iniString("npc_outfit", "1") != "0";
@@ -2373,7 +2371,7 @@ void onSeat(uint16_t net, int8_t seat, uint16_t player, uint8_t result, uint64_t
         logf("seat: player %u took our seat %d of vehicle %u (a jack): we get out", player, seat, net);
         auto it = g_remotes.find(player);
         std::string who = it != g_remotes.end() ? it->second.name : "#" + std::to_string(player);
-        kit::chatLine("seat", (who + " took your seat").c_str(), kit::kSun);
+        kit::chatNote("seat", who + " took your seat", kit::kSun);
         return;
     }
     if (result != 0) {
@@ -2395,7 +2393,7 @@ void onSeat(uint16_t net, int8_t seat, uint16_t player, uint8_t result, uint64_t
                 }
         char b[96];
         snprintf(b, sizeof b, "that seat is %s", why);
-        kit::chatLine("seat", b, kit::kSun);
+        kit::chatNote("seat", b, kit::kSun);
         return;
     }
     VehInfo& vi = g_vehInfo[net];
@@ -6698,9 +6696,9 @@ void entsStep(Ped me, uint64_t now) {
         if (lines.size() == 1) lines.push_back("no remote players or cars");
         for (auto& l : lines) {
             logf("ents: %s", l.c_str());
-            kit::chatLine("ents", l, kit::kSun);
+            kit::chatNote("ents", l, kit::kSun);
         }
-        kit::chatLine("ents", g_entsShown ? "marks over remote players and cars on (ents again: off)" : "marks off", kit::kSun);
+        kit::chatNote("ents", g_entsShown ? "marks over remote players and cars on (ents again: off)" : "marks off", kit::kSun);
     }
     if (!g_entsShown) return;
     for (auto& [id, rm] : g_remotes) {
@@ -6879,7 +6877,7 @@ void markStep(Ped me) {
     if (g_markAsk.empty()) return;
     Vector3 at = me.valid() ? ENTITY::GET_ENTITY_COORDS(me, FALSE) : vec(0, 0, 0);
     logf("MARK: %s | at %.1f %.1f %.1f | %zu remotes", g_markAsk.c_str(), at.x, at.y, at.z, g_remotes.size());
-    kit::chatLine("mark", "noted in " + g_logName + ": " + g_markAsk, kit::kSun);
+    kit::chatNote("mark", "noted in " + g_logName + ": " + g_markAsk, kit::kSun);
     g_markAsk.clear();
 }
 
@@ -6888,7 +6886,7 @@ void markStep(Ped me) {
 // ---- the chat's commands (chatcmd.h says which and how; here they act, on the script thread) -----------------------
 // /help, /clear, /players, /id, /pos, /time, /kill, /ping, /fps run here. A server command (its info.json lists
 // them) goes to the server, even with the name of one of ours; with a server that lists none (an older one) every
-// other /command goes to it, as before. chat_commands=0: none of ours, every line as before.
+// other /command goes to it, as before.
 namespace chatcmds {
 
 void note(const std::string& tag, const std::string& s, uint32_t c = kit::kAqua) {
@@ -7042,7 +7040,6 @@ bool run(const std::string& w, const std::string& line, const chatcmd::ServerCha
 
 // A line that starts with "/": true when it was dealt with here (run, or held back as unknown).
 bool line(const std::string& l, uint64_t now) {
-    if (!ui::g_chatCommands) return false;
     std::string w = chatcmd::word(l);
     if (w.empty()) return false;
     chatcmd::ServerChat srv = ui::serverChat();
@@ -7060,7 +7057,6 @@ bool line(const std::string& l, uint64_t now) {
     case chatcmd::RUN_HERE: return run(w, l, srv, now);
     case chatcmd::TO_SERVER: return false;
     case chatcmd::UNKNOWN:
-        if (ui::g_chatUnknownSend) return false;
         note("chat", "no command /" + w + " here or on this server: /help lists them", kit::kWarn);
         return true;
     }
@@ -7096,7 +7092,7 @@ void chatQueueStep() {
 // everyone else's copy.
 void runChatLine(const std::string& line) {
     // The test commands (ents, mark, controls, clearworld, tasks, scripts) are the F8 console's since 2026-12-14.
-    if (chatcmds::line(line, nowMs())) return;  // /help, /players and the rest of ours (chat_commands=0: none)
+    if (chatcmds::line(line, nowMs())) return;  // /help, /players and the rest of ours
     sendBlob(8,std::vector<uint8_t>(line.begin(), line.end()));
     logf("chat: sent %zu bytes", line.size());
 }
