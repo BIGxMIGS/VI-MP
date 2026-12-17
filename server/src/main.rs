@@ -676,7 +676,9 @@ fn handle_in_batch(scripts: Option<&mut Scripts>, core: &mut Core, ins: Vec<Scri
     for i in ins {
         let rt = &mut s.rt;
         match i {
-            ScriptIn::Connecting { id, name, endpoint, license } => rt.player_connecting(id, &name, &endpoint, license.as_deref()),
+            ScriptIn::Connecting { id, name, endpoint, license, discord_pass } => {
+                rt.player_connecting_with(id, &name, &endpoint, license.as_deref(), discord_pass)
+            }
             ScriptIn::ConnectingGone { id } => rt.connecting_gone(id),
             ScriptIn::Joined { id, name, old } => {
                 let ep = core.player_addr(id).map(|a| a.to_string()).unwrap_or_default();

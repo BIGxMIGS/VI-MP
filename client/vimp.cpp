@@ -733,6 +733,30 @@ bool csharpFor(const std::string& list, const std::string& server) {
     return false;
 }
 
+// The Discord pass for g_cfg.server (docs/DISCORD.md): the launcher sets VIMP_DISCORD_PASS to "<server>|<64 hex>" when
+// this PC is linked to Discord; resources.vimp.app made it for that server's address only, so another server gets
+// none. Empty: none.
+const std::string& discordPass() {
+    static std::string forServer, pass;
+    static bool made = false;
+    if (made && forServer == g_cfg.server) return pass;
+    made = true;
+    forServer = g_cfg.server;
+    pass.clear();
+    char buf[512] = {};
+    DWORD got = GetEnvironmentVariableA("VIMP_DISCORD_PASS", buf, sizeof buf);
+    if (got == 0 || got >= sizeof buf) return pass;
+    std::string v(buf, got);
+    size_t bar = v.rfind('|');
+    if (bar == std::string::npos || serverkeys::normalize(v.substr(0, bar)) != serverkeys::normalize(g_cfg.server)) return pass;
+    std::string p = v.substr(bar + 1);
+    bool hex = p.size() == 64;
+    for (char c : p) hex = hex && ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
+    if (hex) pass = p;
+    logf("discord: %s", hex ? "this PC is linked: HELLO carries the pass for this server" : "the launcher's pass is not right: none sent");
+    return pass;
+}
+
 // What HELLO says about keys for g_cfg.server, worked out once per server.
 const serverkeys::Choice& helloKeys() {
     static std::string forServer;
@@ -9092,9 +9116,16 @@ void tickBody() {
         }
         // Then, with server_keys on (the default), this server's own key (docs/SERVER-KEYS.md); an older server reads nothing past
         // the version.
-        if (!keys.serverKey.empty()) {
+        // Then the Discord pass the launcher got for this server (docs/DISCORD.md), after the server key (an empty one
+        // when there is none, so the pass is where a server looks for it). An older server reads nothing so far.
+        const std::string& pass = discordPass();
+        if (!keys.serverKey.empty() || !pass.empty()) {
             w.put<uint8_t>(static_cast<uint8_t>(keys.serverKey.size()));
             for (char c : keys.serverKey) w.put<uint8_t>(static_cast<uint8_t>(c));
+        }
+        if (!pass.empty()) {
+            w.put<uint8_t>(static_cast<uint8_t>(pass.size()));
+            for (char c : pass) w.put<uint8_t>(static_cast<uint8_t>(c));
         }
         sendMsg(w);
         g_lastHello = now;
