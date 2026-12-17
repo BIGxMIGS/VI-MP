@@ -651,7 +651,7 @@ void shotPlay(uint16_t id, Remote& rm, const float at[3], uint64_t now) {
     Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
     float copy[3] = {c.x, c.y, c.z}, hand[3], h = 0;
     combat::gunHand(copy, at, hand, h);
-    // aim_sync: the copy keeps its weapon up at the shot; with shot_task=1 an aiming copy fires its own weapon.
+    // aim_sync: the copy keeps its weapon up at the shot; a standing copy fires its own weapon (aimsync::shot).
     bool wasAiming = rm.aimState.on && rm.aimPed == rm.ped;
     Hash w = static_cast<Hash>(rm.weapon & 0xFFFFFFFFull);
     if (inCar) {

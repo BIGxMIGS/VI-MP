@@ -307,7 +307,6 @@ struct Settings {
     bool deathSync = true;                   // death_sync=0: a copy neither dies with its player nor is made again
     // Copies that aim (aimsync.h).
     bool aimSync = true;                     // aim_sync=0: an aiming copy is only turned to the aim, its weapon stays down
-    bool shotTask = false;                   // shot_task=1: an aiming copy fires its own weapon (weapon task), not our bullet
     int aimExtrapMs = 80;                    // aim_extrap_ms: ahead along the last two aim points (0: as received)
     // Where a copy is drawn between its poses (interp.h).
     bool interpHermite = true;               // interp=hermite (default): a curve through the poses and their speeds; linear: as before
@@ -1145,7 +1144,6 @@ void loadSettings() {
     g_cfg.deathSync = iniString("death_sync", "1") != "0";
     g_cfg.aimSync = iniString("aim_sync", "1") != "0";
     g_cfg.aimExtrapMs = std::clamp(std::atoi(iniString("aim_extrap_ms", "80").c_str()), 0, 250);
-    g_cfg.shotTask = iniString("shot_task", "0") == "1";
     g_cfg.tagHeight = static_cast<float>(std::atof(iniString("tag_height", "1.0").c_str()));
     g_cfg.delayMs = std::atoi(iniString("delay_ms", "70").c_str());
     g_cfg.adaptiveDelay = iniString("adaptive_delay", "1") != "0";
@@ -1263,8 +1261,8 @@ void loadSettings() {
          (int)g_cfg.vehParts, (int)g_cfg.vehBurnout, (int)g_cfg.vehLights, (int)g_cfg.vehPaint,
          (int)g_cfg.carControlsSend,
          (int)g_cfg.outfitSync, g_cfg.outfitBody, (int)g_cfg.outfitAllow, g_cfg.outfitMode);
-    logf("pvp options: copy_target %d, damage_sync %d, damage_by_me %d, hurt_apply %d, shot_sync %d, death_sync %d, aim_sync %d, shot_task %d",
-         (int)g_cfg.copyTarget, (int)g_cfg.damageSync, g_cfg.damageByMe, g_cfg.hurtApply, (int)g_cfg.shotSync, (int)g_cfg.deathSync, (int)g_cfg.aimSync, (int)g_cfg.shotTask);
+    logf("pvp options: copy_target %d, damage_sync %d, damage_by_me %d, hurt_apply %d, shot_sync %d, death_sync %d, aim_sync %d",
+         (int)g_cfg.copyTarget, (int)g_cfg.damageSync, g_cfg.damageByMe, g_cfg.hurtApply, (int)g_cfg.shotSync, (int)g_cfg.deathSync, (int)g_cfg.aimSync);
     logf("gear options: body_weapons %d, point_key 0x%02X", (int)g_cfg.bodyWeapons, g_cfg.pointKey);
 }
 
