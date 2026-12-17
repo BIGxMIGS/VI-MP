@@ -71,8 +71,8 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | C6 | Headshots, death | Done | | 100 |
 | C7 | Melee: punch, kick, knife, takedown | Partial | The phases travel, not yet lined up between the two | 40 |
 | C8 | Reloading | Untested | | 90 |
-| C9 | Throwing a grenade, molotov or sticky bomb | Partial | The explosion is seen; the throw is not | 30 |
-| C10 | Rockets, RPGs, missiles | Partial | As C9 | 30 |
+| C9 | Throwing a grenade, molotov or sticky bomb | Partial | The explosion is seen; the thrown object now flies on its curve and rests where it lands, not yet checked in the game; the copy does not play the throw | 30 |
+| C10 | Rockets, RPGs, missiles | Partial | As C9: the rocket flies from where it was fired, not yet checked in the game | 30 |
 | C11 | Drive-by (shooting from a car) | Done | The copy leans out armed; its shots leave its muzzle | 90 |
 | C12 | Shooting a vehicle (tyres, windows, engine, tank) | Partial | Only what the owner sees | 30 |
 | C13 | Shooting or hitting a shared NPC | Done | | 100 |
