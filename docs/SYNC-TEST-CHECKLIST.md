@@ -35,6 +35,7 @@ communication is not covered.
 | S6 | always on | on | `veh polish:` | Honk, toggle indicators, engine on remote car copy |
 | D6 | always on | on | `veh polish:` | The driver honks: a short tap, then a long press. The others hear the copy's horn for as long as it is held (`ours: horn pressed` on the driver's side) |
 | D15 | always on | on | `veh polish:` | In a convertible: lower the roof, then raise it. The others see the copy's roof go down and up (`roof lowered`, `roof raised`); a player who comes later sees it as it is. The driver's log says the roof states read (`convertible roof state`): 1 and 3 while it moves are what to confirm |
+| D14 | always on | on | `veh polish:` | Set a car on fire (shoot its tank, or a molotov) with its driver in it, then let it burn out or put it out. The others see the copy burn as long as the car does (`on fire as its driver's`, `fire out as its driver's`), and see it blow up with it. Check that the flames look like a car fire, not a small one: the intensity (1.0) is not confirmed |
 | D17 | always on | on | `veh polish:` | Drive a clean car off-road until it is dirty, then wash it. The others see the copy as dirty and as clean |
 | D7 | always on | on | `veh polish:` | In a police car: siren on, then lights alone (sound off), then off. The others see and hear the copy's siren the same (`siren on with sound`, `on, lights alone`, `off`) |
 | S7 | always on | on | `veh polish:` | Switch radio station as driver; verify station synced |

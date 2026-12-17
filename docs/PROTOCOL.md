@@ -605,7 +605,9 @@ Optional `SNAPSHOT` tail `SNAP_ACK` (`u8 2`, `u32 upto`, `u32 mask`) rides after
   Bit 1 is set while the driver presses the horn (`_IS_PED_PRESSING_HORN`), and a copy sounds its horn until the bit
   clears. After 0.3.5-beta.1, bit 6 `kBodyKnown`: two more bytes follow, after the radio station when there is one:
   `u8 dirt` (0..15, the vehicle's dirt level 0..1 in 16 steps) and `u8 flags3` (bit 0: the convertible roof is down or
-  going down). A copy takes its driver's dirt and lowers or raises its roof. An older reader stops before them; a
+  going down; bit 1: the vehicle is on fire, IS_ENTITY_ON_FIRE). A copy takes its driver's dirt, lowers or raises its
+  roof, and is set on fire (START_ENTITY_FIRE) while its driver's burns; a fire lit that way is put out when its
+  driver's is. An older reader stops before them; a
   copy whose driver never sets bit 6 keeps its own.
 - `MOTION` adds state 12 (`MOTION_PARACHUTE`, S31), bit 2 (`MB_INJURED`, S29) and, after 0.3.3-beta.6, bit 3 (`MB_CHUTE_OPEN`): with state 12, the chute is open; without it, free fall. A receiver that does not know the bit reads state 12 alone.
 - `MOTION` adds, after 0.3.3-beta.10, bit 4 (`MB_LADDER`): the player is on a ladder (`_IS_PED_CLIMBING_LADDER`). A

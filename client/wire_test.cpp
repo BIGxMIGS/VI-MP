@@ -604,6 +604,11 @@ void phase0AndPolishChecks() {
     vehstate::State dirtier = body;
     dirtier.dirt = 10;
     check(vehstate::differs(body, dirtier), "D17: a step of dirt is sent");
+    vehstate::State fire = body, fireBack;
+    fire.flags3 = vehstate::kRoofDown | vehstate::kOnFire;
+    check(vehstate::differs(body, fire) && vehstate::read(vehstate::data(fire), fireBack) && fireBack == fire &&
+              (fireBack.flags3 & vehstate::kOnFire),
+          "D14: a vehicle on fire is sent, both ways");
 }
 
 // vehstate.h alone: the node's bytes, what is worth sending and when only a repair will do.

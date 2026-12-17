@@ -77,6 +77,8 @@ struct Copy {
     bool horn = false, engineOn = false, sirenAudio = false, locked = false;  // horn: the copy's is sounding (ours)
     uint64_t sirenAt = 0;     // when the copy's siren was last set (at most every 1.5 s)
     uint64_t roofAt = 0;      // when the copy's roof was last moved (at most every 2 s)
+    uint64_t fireAt = 0;      // when we last set the copy on fire (at most every 3 s)
+    bool fireLit = false;     // the copy burns because we lit it (only that fire is put out here)
     bool sirenParts = false;  // the police parts fitted (once: they were fitted every frame before)
     uint8_t indicators = 0;
     uint32_t radio = 0;
@@ -398,6 +400,13 @@ uint32_t g_polishApplied = 0, g_polishErrors = 0;
 constexpr uint64_t kPressingHorn = 0x379EC409C764E2E7ull, kHornFor = 0x73018455AC002583ull, kStopHorn = 0xF11E7CCD193A47CCull;
 constexpr uint64_t kRoofState = 0xB0FD0B996326BA85ull, kLowerRoof = 0x2B04D92D74EB602Dull, kRaiseRoof = 0x7B979FB614C5499Eull;
 constexpr uint64_t kGetDirt = 0x08DEC77710F86AAAull, kSetDirt = 0x116EA2F58A73CB9Full;
+// A burning vehicle (D14). IS_ENTITY_ON_FIRE, START_ENTITY_FIRE and STOP_ENTITY_FIRE are named in ViceHook's list.
+// START_ENTITY_FIRE is RDR2's (entity, intensity, bone index, fire flags): its handler fills the game's fire request
+// with the entity, the bone at +0x18 (the game's own caller puts -1 there: none), the intensity at +0x24 and the flags
+// at +0x34 (game+0x3C231A0). STOP_ENTITY_FIRE (entity, bool, bool) passes both on to the fire's stop (game+0x3C226A0);
+// false, false is the plainest.
+constexpr uint64_t kOnFireNow = 0x31DA83C1E4283C8Eull, kStartFire = 0x5BB297DD3B238BE7ull, kStopFire = 0x3BF3E1677C6F8AE2ull;
+constexpr float kFireIntensity = 1.0f;
 bool roofDown(int state) { return state == 1 || state == 2; }
 // GET_VEHICLE_DIRT_LEVEL reads the vehicle's drawable without checking it is there: guarded on its own, so a vehicle
 // with none costs its dirt and not the rest.
@@ -427,6 +436,7 @@ bool readPolish(Vehicle v, Ped me, vehstate::State& st) {
             g_roofSeen = roof;
         }
         st.flags3 = roofDown(roof) ? vehstate::kRoofDown : 0;
+        if (vh::invoke<BOOL>(kOnFireNow, v)) st.flags3 |= vehstate::kOnFire;
         st.flags2 |= vehstate::kBodyKnown;
         if (vh::invoke<BOOL>(0x2BD8340A7E0612F6ull, v)) st.flags |= vehstate::kSiren;        // IS_VEHICLE_SIREN_ON
         if (vh::invoke<BOOL>(0xC32047AEEAF9E21Bull, v)) st.flags2 |= vehstate::kSirenAudio;  // IS_VEHICLE_SIREN_AUDIO_ON
@@ -496,6 +506,22 @@ void applyBody(Copy& c, uint16_t net, const vehstate::State& st, uint64_t now) {
         vh::invoke<void>(kSetDirt, c.v, want);
         ++g_polishApplied;
     }
+    // On fire as its driver's: lit here when it is not burning, put out when its driver's is out and the fire is ours.
+    bool burn = (st.flags3 & vehstate::kOnFire) != 0;
+    bool burning = vh::invoke<BOOL>(kOnFireNow, c.v) != FALSE;
+    if (burn && !burning && now - c.fireAt >= 3000) {
+        c.fireAt = now;
+        c.fireLit = true;
+        vh::invoke<void>(kStartFire, c.v, kFireIntensity, -1, 0);
+        ++g_polishApplied;
+        logf("veh polish: copy of vehicle %u: on fire as its driver's", net);
+    } else if (!burn && burning && c.fireLit) {
+        c.fireLit = false;
+        vh::invoke<void>(kStopFire, c.v, FALSE, FALSE);
+        ++g_polishApplied;
+        logf("veh polish: copy of vehicle %u: fire out as its driver's", net);
+    }
+    if (!burn && !burning) c.fireLit = false;
     bool down = (st.flags3 & vehstate::kRoofDown) != 0;
     int roof = vh::invoke<int>(kRoofState, c.v);
     if (down == roofDown(roof) || now - c.roofAt < 2000) return;
