@@ -36,6 +36,7 @@
 #include "interp.h"
 #include "blend.h"
 #include "crouch.h"
+#include "throwsync.h"
 #include "gait.h"
 #include "taskgate.h"
 #include "netlost.h"
@@ -2481,6 +2482,7 @@ bool chute(Ped copy, int state);
 void injuredRemote(uint16_t net, Ped copy, bool injured);
 void drivebyRemote(uint16_t net, Ped copy, bool aiming, const float at[3], uint64_t now);
 bool isInjured();
+void onBoom(const std::vector<uint8_t>& d);
 }  // namespace polishsync
 namespace npcsync {
 void onReactNode(uint16_t net, const std::vector<uint8_t>& d);
@@ -2929,6 +2931,7 @@ void onItem(const Item& it, uint64_t now) {
     case ITEM_EVENT: {
         if (it.event == 7) {  // EVENT_EXPLOSION: shown at once, with or without a copy of whoever told it
             boom::play(it.net, it.data, now);
+            polishsync::onBoom(it.data);  // a thrown projectile's stand-in near it ends (C9, C10)
             break;
         }
         if (it.event == 8 || it.event == 9) {  // EVENT_RELOAD (S22), EVENT_PROJECTILE (S30)
@@ -6575,6 +6578,23 @@ int askScriptProp(uint64_t model, float x, float y, float z, bool dynamic) {
     p.item.pos[2] = z;
     p.item.frozen = !dynamic;
     p.item.invincible = false;
+    g_scriptProps.push_back(p);
+    return p.ticket;
+}
+
+// A thrown projectile's stand-in (polishsync.h, C9 and C10): made as a script prop with no collision, frozen (it is
+// put on its curve every frame) and invincible.
+int askStandIn(uint64_t model, const float pos[3]) {
+    if (g_scriptProps.size() > 32 || !model) return 0;
+    ScriptProp p;
+    p.ticket = ++g_scriptPropTicket;
+    p.item.model = model;
+    p.item.pos[0] = pos[0];
+    p.item.pos[1] = pos[1];
+    p.item.pos[2] = pos[2];
+    p.item.frozen = true;
+    p.item.collision = false;
+    p.item.invincible = true;
     g_scriptProps.push_back(p);
     return p.ticket;
 }

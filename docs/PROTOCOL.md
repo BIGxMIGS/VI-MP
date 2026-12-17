@@ -630,7 +630,14 @@ Optional `SNAPSHOT` tail `SNAP_ACK` (`u8 2`, `u32 upto`, `u32 mask`) rides after
   (`IS_PED_SWIMMING_UNDER_WATER`). A receiver that knows it gives the copy the game's diving motion state and puts it
   at its player's depth; one that does not plays the swim alone, at the surface.
 - `EVENT_RELOAD` (8): `u64 weapon_hash` (S22).
-- `EVENT_PROJECTILE` (9): `u32 weapon_hash`, `f32 x, y, z`, `f32 vx, vy, vz` (S30).
+- `EVENT_PROJECTILE` (9): `u32 weapon_hash`, `f32 x, y, z`, `f32 vx, vy, vz` (S30), then, after 0.3.5-beta.2,
+  `u64 model` and `f32 fall` (m/s2, 0 or less). A player's game sends it for each projectile it launches (a thrown
+  grenade, molotov or sticky bomb, a rocket), found with `_GET_PROJECTILE_LAUNCHED_BY_PED`: where it left, its speed,
+  its model and how fast it falls (read again 150 ms later), at the moment it was launched. A receiver that knows the
+  two new fields shows a stand-in of that model, with no collision and nothing that can go off, on that curve until it
+  rests on the ground, and removes it when an explosion is shown within 6 m of it (the blast comes as
+  `EVENT_EXPLOSION`) or after 8 s flying or 15 s at rest. The 28-byte message of older games (any projectile near the
+  player, with the player's own position and no speed) is counted and not shown; an older receiver counts both.
 - `EVENT_TELEPORT` (10, after 0.3.3-beta.6): `f32 x, y, z`. A player's game sends it
   at the moment of its pose that moved more than 8 m from the one before faster than 60 m/s, or after a pause of a
   second, on foot. A receiver draws no way between the two poses (the one before until that moment, then the one
