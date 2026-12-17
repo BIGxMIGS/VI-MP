@@ -111,6 +111,8 @@ bool csharp();
 void onBlob(uint8_t kind, const std::vector<uint8_t>& body);
 // Every frame: threads due, key mappings.
 void tick();
+// SetGameMouseBlocked(true): the first resource that has it set (empty: none), for mouseblock.h.
+std::string gameMouseBlockedBy();
 void beginDrawFrame();
 const std::vector<resource_draw::Command>& drawCommands();
 // The server dropped us or we joined again: stop every resource (the server sends them again).

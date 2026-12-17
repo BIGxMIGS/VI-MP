@@ -230,6 +230,8 @@ bool ingame() { return g_ingame; }
 
 bool keyboardTaken() { return g_ingame && !g_focusRes.empty() && g_kb && !keepInputOf(g_focusRes); }
 
+bool cursorTaken() { return !g_failed && !g_focusRes.empty() && g_cursor && !keepInputOf(g_focusRes); }
+
 void page(const std::string& res, const std::string& path, const std::map<std::string, std::string>& files) {
     start();
     if (g_failed) return;

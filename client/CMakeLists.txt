@@ -148,7 +148,7 @@ set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(OPUS_STATIC_RUNTIME ON CACHE BOOL "" FORCE)
 add_subdirectory("${OPUS_DIR}" opus EXCLUDE_FROM_ALL)
 
-add_library(vimp SHARED vimp.cpp trace.cpp scripts.cpp script_sandbox.cpp nui.cpp nui_surface.cpp nui_frame.cpp native_prompts.cpp voice.cpp ui_fonts.rc
+add_library(vimp SHARED vimp.cpp trace.cpp scripts.cpp script_sandbox.cpp nui.cpp nui_surface.cpp nui_frame.cpp mouseblock.cpp native_prompts.cpp voice.cpp ui_fonts.rc
             "${CMAKE_CURRENT_BINARY_DIR}/gen/version.rc")
 target_include_directories(vimp PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
 target_link_libraries(vimp PRIVATE "${VICEHOOK_LIB}" ws2_32 lua54 opus winmm shcore windowscodecs ole32)
@@ -306,6 +306,11 @@ target_compile_options(pausecalc_test PRIVATE /W4 /EHsc /utf-8)
 # back buffer formats, finding the game's queue, falling back frame -> overlay -> window), no game, no helper.
 add_executable(nui_surface_test nui_surface_test.cpp)
 target_compile_options(nui_surface_test PRIVATE /W4 /EHsc /utf-8)
+
+# mouseblock_test: the mouse kept from the game under a page (mouseblock.h: a raw report emptied, GetRawInputBuffer's
+# array walked within its bounds, the buttons polled, the log line), no game.
+add_executable(mouseblock_test mouseblock_test.cpp)
+target_compile_options(mouseblock_test PRIVATE /W4 /EHsc /utf-8)
 
 # screenproj_test: when the game's own screen projection is trusted for the name tags (screenproj.h), no game.
 add_executable(screenproj_test screenproj_test.cpp)
