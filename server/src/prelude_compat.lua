@@ -237,6 +237,9 @@ if IS_SERVER then
 				table.insert(ids, 1, 'license2:' .. lic)
 				table.insert(ids, 1, 'license:' .. lic)
 			end
+			-- The Discord account a pass from resources.vimp.app proved (docs/DISCORD.md).
+			local discord = host.player_discord and host.player_discord(tonumber(id) or 0)
+			if discord then table.insert(ids, 'discord:' .. discord) end
 			-- "1.2.3.4:5000" or "[::1]:5000": the address, as FiveM's ip: identifier.
 			local ip = (GetPlayerEndpoint(id) or ''):match('^%[?(.-)%]?:%d+$')
 			if ip then table.insert(ids, 'ip:' .. ip) end

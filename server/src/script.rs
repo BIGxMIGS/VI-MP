@@ -127,6 +127,8 @@ pub struct PlayerInfo {
     pub ping: i64,
     pub endpoint: String,
     pub license: Option<String>,
+    /// The Discord id a pass proved (docs/DISCORD.md), for the `discord:` identifier.
+    pub discord: Option<String>,
 }
 
 struct Connecting {
@@ -237,6 +239,36 @@ struct Host {
     /// resource -> the time its Lua took (resmon), and when the second being counted began.
     usage: HashMap<String, Usage>,
     usage_since: Option<Instant>,
+    /// Connections whose Discord pass is being redeemed: playerConnecting waits for it (docs/DISCORD.md).
+    discord_wait: HashMap<u16, DiscordWait>,
+    /// The Discord id each connection proved, by its temporary id, until it joins.
+    discord_of: HashMap<u16, String>,
+}
+
+struct DiscordWait {
+    name: String,
+    endpoint: String,
+    license: Option<String>,
+    since: Instant,
+    /// The redeem request's token (fetch.rs).
+    token: i64,
+}
+
+/// Where a server redeems a Discord pass. VIMP_GAME_LINK_REDEEM sets another one (tests).
+fn redeem_url() -> String {
+    std::env::var("VIMP_GAME_LINK_REDEEM").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "https://resources.vimp.app/api/game/redeem".into())
+}
+
+/// The longest playerConnecting waits for a Discord pass to be redeemed.
+const DISCORD_WAIT: Duration = Duration::from_secs(6);
+
+/// The Discord id in resources.vimp.app's answer (`{"discord":"123...","name":...}`): digits only.
+fn discord_id(body: &[u8]) -> Option<String> {
+    let s = std::str::from_utf8(body).ok()?;
+    let at = s.find("\"discord\"")? + 9;
+    let rest = s[at..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    let id: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    (rest[id.len()..].starts_with('"') && (5..=20).contains(&id.len())).then_some(id)
 }
 
 /// What a resource's Lua took (the F8 console's resmon, the console's `resmon`): every call into it from the server
@@ -788,6 +820,11 @@ impl Runtime {
         )?;
         let h = host.clone();
         t.set(
+            "player_discord",
+            lua.create_function(move |_, id: u16| Ok(h.lock().unwrap().who(id).and_then(|p| p.discord.clone())))?,
+        )?;
+        let h = host.clone();
+        t.set(
             "drop_player",
             lua.create_function(move |_, (id, reason): (u16, String)| {
                 h.lock().unwrap().out.push(Out::Drop { id, reason });
@@ -1077,7 +1114,7 @@ impl Runtime {
                         }
                     }
                 }
-                let req = fetch::Request { url, method, body: data.as_bytes().to_vec(), headers: list, follow };
+                let req = fetch::Request { url, method, body: data.as_bytes().to_vec(), headers: list, follow, ..Default::default() };
                 Ok(f.submit(&r, req))
             })?,
         )?;
@@ -1327,6 +1364,9 @@ impl Runtime {
             if let Some(l) = &p.license {
                 v.push(format!("identifier.license:{l}"));
             }
+            if let Some(d) = &p.discord {
+                v.push(format!("identifier.discord:{d}"));
+            }
         }
         v
     }
@@ -1415,9 +1455,59 @@ impl Runtime {
     /// A player said HELLO (FiveM: playerConnecting, source its temporary id): runs the handlers
     /// and says what they decided, or that they are still at it (Out::Connect).
     pub fn player_connecting(&mut self, id: u16, name: &str, endpoint: &str, license: Option<&str>) {
+        self.connecting_as(id, name, endpoint, license, None)
+    }
+
+    /// The same, with the Discord pass its HELLO carried: playerConnecting waits (DISCORD_WAIT at most) for
+    /// resources.vimp.app to say whose it is, so the handlers already see the `discord:` identifier.
+    pub fn player_connecting_with(&mut self, id: u16, name: &str, endpoint: &str, license: Option<&str>, pass: Option<String>) {
+        let Some(pass) = pass else { return self.player_connecting(id, name, endpoint, license) };
+        let req = crate::fetch::Request {
+            url: redeem_url(),
+            method: "POST".into(),
+            body: format!("{{\"pass\":\"{pass}\"}}").into_bytes(),
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            follow: false,
+            ipv4: true,
+            timeout_secs: DISCORD_WAIT.as_secs() as u32 - 1,
+        };
+        let token = self.http.submit("", req);
+        if token > 0 {
+            let w = DiscordWait { name: name.into(), endpoint: endpoint.into(), license: license.map(str::to_string), since: Instant::now(), token };
+            self.host.lock().unwrap().discord_wait.insert(id, w);
+        } else {
+            self.host.lock().unwrap().out.push(Out::Print(format!("{name}: the Discord pass could not be checked (too many requests waiting)")));
+            self.player_connecting(id, name, endpoint, license)
+        }
+    }
+
+    /// A Discord pass was redeemed (`discord` Some) or could not be: the connection goes on to playerConnecting.
+    fn discord_settled(&mut self, id: u16, discord: Option<String>, why: &str) {
+        let Some(w) = self.host.lock().unwrap().discord_wait.remove(&id) else { return };
         {
             let mut h = self.host.lock().unwrap();
-            let info = PlayerInfo { name: name.to_string(), pos: None, ping: 0, endpoint: endpoint.to_string(), license: license.map(str::to_string) };
+            match &discord {
+                Some(d) => {
+                    h.discord_of.insert(id, d.clone());
+                    h.out.push(Out::Print(format!("{} ({id}) is discord:{d}", w.name)));
+                }
+                None => h.out.push(Out::Print(format!("{} ({id}): Discord pass not accepted ({why})", w.name))),
+            }
+        }
+        self.connecting_as(id, &w.name, &w.endpoint, w.license.as_deref(), discord)
+    }
+
+    fn connecting_as(&mut self, id: u16, name: &str, endpoint: &str, license: Option<&str>, discord: Option<String>) {
+        {
+            let mut h = self.host.lock().unwrap();
+            let info = PlayerInfo {
+                name: name.to_string(),
+                pos: None,
+                ping: 0,
+                endpoint: endpoint.to_string(),
+                license: license.map(str::to_string),
+                discord,
+            };
             h.connecting.insert(id, Connecting { info, deferrals: Deferrals::default(), ran: false });
             h.cancel.push(false);
         }
@@ -1434,7 +1524,10 @@ impl Runtime {
 
     /// A connecting player will not join.
     pub fn connecting_gone(&mut self, id: u16) {
-        self.host.lock().unwrap().connecting.remove(&id);
+        let mut h = self.host.lock().unwrap();
+        h.connecting.remove(&id);
+        h.discord_wait.remove(&id);
+        h.discord_of.remove(&id);
     }
 
     pub fn player_joined(&mut self, id: u16, name: &str, endpoint: &str, license: Option<&str>) {
@@ -1443,11 +1536,12 @@ impl Runtime {
 
     /// `old`: the temporary id it was connecting with.
     pub fn player_joined_from(&mut self, old: Option<u16>, id: u16, name: &str, endpoint: &str, license: Option<&str>) {
-        self.host
-            .lock()
-            .unwrap()
-            .players
-            .insert(id, PlayerInfo { name: name.to_string(), pos: None, ping: 0, endpoint: endpoint.to_string(), license: license.map(str::to_string) });
+        {
+            let mut h = self.host.lock().unwrap();
+            let discord = old.and_then(|o| h.discord_of.remove(&o));
+            let info = PlayerInfo { name: name.to_string(), pos: None, ping: 0, endpoint: endpoint.to_string(), license: license.map(str::to_string), discord };
+            h.players.insert(id, info);
+        }
         // FiveM: playerJoining, source the new id, argument the old (temporary) one.
         Self::dispatch(&self.host, &self.vms, "playerJoining", &luaval_args(&old.unwrap_or(id).to_string()), Some(id), false, None);
     }
@@ -1644,13 +1738,31 @@ impl Runtime {
     /// Wakes the threads that are due, in every resource.
     pub fn tick(&mut self) {
         self.http_answers();
+        let late: Vec<u16> = {
+            let h = self.host.lock().unwrap();
+            h.discord_wait.iter().filter(|(_, w)| w.since.elapsed() > DISCORD_WAIT).map(|(id, _)| *id).collect()
+        };
+        for id in late {
+            self.discord_settled(id, None, "resources.vimp.app did not answer in time");
+        }
         Self::broadcast(&self.host, &self.vms, "__vimp_tick", |_| Ok(MultiValue::new()));
         self.rt_tick();
         self.roll_usage(Instant::now());
     }
 
-    fn http_answers(&self) {
+    /// PerformHttpRequest's answers that came (fetch.rs): each to the resource that asked, if it still runs. A
+    /// Discord pass (resource "") settles its connection.
+    fn http_answers(&mut self) {
         for d in self.http.take() {
+            if d.res.is_empty() {
+                let id = self.host.lock().unwrap().discord_wait.iter().find(|(_, w)| w.token == d.token).map(|(id, _)| *id);
+                let Some(id) = id else { continue };
+                let a = &d.response;
+                let found = if a.status == 200 { a.body.as_deref().and_then(discord_id) } else { None };
+                let why = a.error.clone().unwrap_or_else(|| format!("HTTP {}", a.status));
+                self.discord_settled(id, found, &why.chars().take(160).collect::<String>());
+                continue;
+            }
             let Some(lua) = Self::lua_of(&self.vms, &d.res) else { continue };
             let t0 = Instant::now();
             let r = (|| -> mlua::Result<()> {
