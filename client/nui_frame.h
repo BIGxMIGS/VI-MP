@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "nui_surface.h"
 
@@ -240,5 +241,18 @@ bool failed(std::string& why);
 void disable(uint32_t& gen, uint32_t& front);
 // vimp.asi is being unloaded (DllMain): the vtables are put back, nothing is released.
 void stop();
+
+// ---- screenshots (shot.h) ------------------------------------------------------------------------------------
+// A picture of the game's frame without the pages on it, `maxWidth` wide at most, as a JPEG data URI. Asked from any
+// thread; the copy is made at a later Present (only while the pages are drawn in the game's frame) and the JPEG on a
+// thread of its own. The number names the answer takeShots gives.
+uint32_t requestShot(uint32_t maxWidth, float quality);
+struct ShotResult {
+    uint32_t id = 0;
+    std::string data;   // "data:image/jpeg;base64,..." (empty on an error)
+    std::string error;  // why there is no picture
+};
+// The answers since the last call (requests that waited too long are answered here with an error).
+std::vector<ShotResult> takeShots();
 
 }  // namespace nuiframe

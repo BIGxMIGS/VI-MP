@@ -151,7 +151,7 @@ add_subdirectory("${OPUS_DIR}" opus EXCLUDE_FROM_ALL)
 add_library(vimp SHARED vimp.cpp trace.cpp scripts.cpp script_sandbox.cpp nui.cpp nui_surface.cpp nui_frame.cpp native_prompts.cpp voice.cpp ui_fonts.rc gfx_movies.rc
             "${CMAKE_CURRENT_BINARY_DIR}/gen/version.rc")
 target_include_directories(vimp PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
-target_link_libraries(vimp PRIVATE "${VICEHOOK_LIB}" ws2_32 lua54 opus winmm shcore)
+target_link_libraries(vimp PRIVATE "${VICEHOOK_LIB}" ws2_32 lua54 opus winmm shcore windowscodecs ole32)
 target_compile_options(vimp PRIVATE /W4 /EHsc /utf-8)
 target_compile_definitions(vimp PRIVATE VIMP_VERSION_STR="${VIMP_VERSION}")
 set_target_properties(vimp PROPERTIES SUFFIX ".asi")
@@ -237,6 +237,10 @@ target_compile_options(look_test PRIVATE /W4 /EHsc /utf-8)
 # grime_test: wet and bloody clothes (grime.h), no game.
 add_executable(grime_test grime_test.cpp)
 target_compile_options(grime_test PRIVATE /W4 /EHsc /utf-8)
+
+# shot_test: a screenshot's parts with no Direct3D (shot.h: size, pixels, shrinking, base64), no game.
+add_executable(shot_test shot_test.cpp)
+target_compile_options(shot_test PRIVATE /W4 /EHsc /utf-8)
 
 # blend_test: blend.h (the error blend of a copy's followed point, the teleport mark), no game.
 add_executable(blend_test blend_test.cpp)
@@ -336,7 +340,7 @@ target_compile_options(ui_preview PRIVATE /W4 /EHsc /utf-8)
 add_executable(scripts_test scripts_test.cpp scripts.cpp script_sandbox.cpp nui.cpp nui_surface.cpp nui_frame.cpp native_prompts.cpp voice.cpp)
 target_compile_definitions(scripts_test PRIVATE VICEHOOK_BUILDING VIMP_VERSION_STR="${VIMP_VERSION}")
 target_include_directories(scripts_test PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
-target_link_libraries(scripts_test PRIVATE ws2_32 lua54 opus winmm shcore)
+target_link_libraries(scripts_test PRIVATE ws2_32 lua54 opus winmm shcore windowscodecs ole32)
 target_compile_options(scripts_test PRIVATE /W4 /EHsc /utf-8)
 vimp_use_js(scripts_test)
 vimp_use_cs(scripts_test)

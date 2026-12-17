@@ -11,6 +11,8 @@
 #include <windows.h>
 
 #include "nui.h"
+#include "nui_frame.h"
+#include "shot.h"
 #include "script_guard.h"
 #include "script_sandbox.h"
 #include "scripts.h"
@@ -1700,6 +1702,17 @@ int h_nui_reply(lua_State* L) {
     nui::reply(static_cast<uint32_t>(luaL_checkinteger(L, 1)), std::string(s, n));
     return 0;
 }
+// TakeVimpScreenshot (the prelude): asks nui_frame.cpp for a picture of the game's frame; the answer comes back to
+// the resource that asked through __vimp_shot (tick, below).
+std::map<uint32_t, std::string> g_shots;  // picture id -> resource
+int h_screenshot(lua_State* L) {
+    const double w = luaL_optnumber(L, 1, shot::kDefaultWidth), q = luaL_optnumber(L, 2, 0.92);
+    const uint32_t id = nuiframe::requestShot(static_cast<uint32_t>(std::clamp(w, 0.0, 100000.0)), shot::qualityOf(q));
+    g_shots[id] = vmOf(L)->name;
+    lua_pushinteger(L, id);
+    return 1;
+}
+
 int h_nui_has_page(lua_State* L) {
     lua_pushboolean(L, nui::hasPage(vmOf(L)->name));
     return 1;
@@ -2038,7 +2051,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"nui_cursor_pos", h_nui_cursor_pos}, {"nui_set_cursor", h_nui_set_cursor}, {"nui_reply", h_nui_reply},
         {"set_outfit_piece", h_set_outfit_piece},
         {"replace_outfit_item", h_replace_outfit_item},
-        {"nui_has_page", h_nui_has_page}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"set_player_outfit", h_set_player_outfit}, {"get_player_outfit", h_get_player_outfit}, {"spawn_result", h_spawn_result},
+        {"nui_has_page", h_nui_has_page}, {"screenshot", h_screenshot}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"set_player_outfit", h_set_player_outfit}, {"get_player_outfit", h_get_player_outfit}, {"spawn_result", h_spawn_result},
         {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model}, {"entity_model_name_hash", h_entity_model_name_hash},
         {"loaded_vehicle_models", h_loaded_vehicle_models},
         {"set_player_model", h_set_player_model}, {"player_model_state", h_player_model_state}, {"rt_ref", h_rt_ref},
@@ -2495,6 +2508,21 @@ void tick() {
     if (g_latent)
         for (const auto& piece : g_latentOut.pump(GetTickCount64(), g_env.pending ? g_env.pending() : 0))
             if (g_env.sendBlob) g_env.sendBlob(KIND_LATENT, piece);
+    for (auto& a : nuiframe::takeShots()) {
+        auto it = g_shots.find(a.id);
+        if (it == g_shots.end()) continue;
+        const std::string res = it->second;
+        g_shots.erase(it);
+        if (Vm* vm = findVm(res))
+            callIn(vm, "__vimp_shot", [&](lua_State* L) {
+                lua_pushinteger(L, a.id);
+                if (a.data.empty()) lua_pushnil(L);
+                else lua_pushlstring(L, a.data.data(), a.data.size());
+                if (a.error.empty()) lua_pushnil(L);
+                else lua_pushstring(L, a.error.c_str());
+                return 3;
+            });
+    }
     if (g_vms.empty()) return;
     // In-game mode the game stays in front: keys count unless a page holds the keyboard (without keepInput).
     bool focused = nui::ingame() ? gameFocused() && !nui::keyboardTaken()
