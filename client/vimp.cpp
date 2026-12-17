@@ -3589,7 +3589,9 @@ uint8_t stateFlags(Ped me) {
     else if (TASK::IS_PED_WALKING(me)) f |= 1;
     if (PED::IS_PED_JUMPING(me)) f |= F_JUMP;
     if (PED::IS_PED_FALLING(me) || PED::IS_PED_RAGDOLL(me)) f |= F_FALL;
-    if (PED::IS_PED_DUCKING(me)) f |= F_DUCK;
+    // duck_detect=isped only. ViceHook's IS_PED_DUCKING (0x4A3A181499F79EF6) is _IS_PED_EFFECT_ACTIVE in rage.tools,
+    // not a crouch: read for every mode, it could only add a crouch the player never made.
+    if (g_cfg.duckDetect == 0 && PED::IS_PED_DUCKING(me)) f |= F_DUCK;
     if (PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) f |= F_VEHICLE;
     if (PED::IS_PED_SWIMMING(me)) f |= F_SWIM;
     if (PED::IS_PED_CLIMBING(me)) f |= F_CLIMB;

@@ -210,7 +210,10 @@ void setExclusive(Vehicle v, Ped copy, uint64_t now) {
 void clearExclusive() {
     if (!g_exclusiveCar.valid()) return;
     __try {
-        if (ENTITY::DOES_ENTITY_EXIST(g_exclusiveCar)) vh::invoke<void>(0xD7D7C7A6864E6652ull, g_exclusiveCar);  // CLEAR_VEHICLE_EXCLUSIVE_DRIVERS
+        // No exclusive driver: SET_VEHICLE_EXCLUSIVE_DRIVER with no ped (its handler passes a null ped on). The native
+        // called here before, 0xD7D7C7A6864E6652, is CLEAR_VEHICLE_PETROLTANK_FIRE_CULPRIT (rage.tools) and left the
+        // copy the car's only driver.
+        if (ENTITY::DOES_ENTITY_EXIST(g_exclusiveCar)) vh::invoke<void>(0xC46B9C49394640EDull, g_exclusiveCar, Ped{}, 0);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
     g_exclusiveCar = Vehicle{};
