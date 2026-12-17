@@ -112,6 +112,7 @@ export 'openMenu'
 - **Invoke:** `exports.economy:getBalance(source)` or `exports['economy']:getBalance(source)`.
 - **Bridge compatibility:** `exports()` automatically registers `__cfx_export_<resource>_<name>` so bridge resources posing as another framework work unchanged.
 - Exported functions may call `Wait()`, and Lua functions/callbacks can be passed across resource boundaries as function references.
+- An export or a passed function that waits still gives its results to the caller: a caller in a thread waits for them, a JavaScript or C# caller gets a promise or task. As in FiveM, a caller outside a thread (such as the top of a script file) cannot wait and gets the `__cfx_async_retval` table instead.
 
 ### State bags
 

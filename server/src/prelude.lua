@@ -159,15 +159,58 @@ function Citizen.Await(p)
 	return p.value
 end
 
+-- Functions that are called only once: their reference is let go with that call.
+local once = setmetatable({}, { __mode = 'k' })
+
 local function settle(...)
 	local first = ...
 	if select('#', ...) ~= 1 or type(first) ~= 'table' or rawget(first, '__cfx_async_retval') == nil then return ... end
 	if not current or coroutine.running() ~= current.co or not coroutine.isyieldable() then return ... end
 	local p = promise.new()
-	first.__cfx_async_retval(function(r, e)
+	local function deliver(r, e)
 		if r then p:resolve(r) elseif e then p:reject(e) end
-	end)
+	end
+	once[deliver] = true
+	first.__cfx_async_retval(deliver)
 	return table.unpack(Citizen.Await(p))
+end
+__vimp_settle = settle -- for the second layer (prelude_runtimes.lua)
+
+-- An export or a function called from outside this runtime runs in a coroutine of ours: it may Wait, as in
+-- FiveM. If it does, it carries on as a thread here and the caller gets what FiveM gives it, a table whose
+-- `__cfx_async_retval(cb)` delivers the results later (`settle` waits for them, as do JavaScript and C#).
+local function run_remote(fn, args)
+	local result, callback, waited
+	local function deliver()
+		if result[1] then callback({ table.unpack(result, 2, result.n) }) else callback(nil, result[2]) end
+	end
+	local t = { src = source, wake = 0, co = coroutine.create(function()
+		local function trace(e) return debug.traceback(tostring(e), 2) end
+		result = table.pack(xpcall(fn, trace, table.unpack(args, 1, args.n)))
+		if waited then
+			-- The caller has gone on, so nothing else would report an error from here.
+			if not result[1] then host.error(result[2]) end
+			if callback then deliver() end
+		end
+	end) }
+	local prev = current
+	current = t
+	local ok, ms = coroutine.resume(t.co)
+	current = prev
+	if not ok then error(debug.traceback(t.co, tostring(ms)), 0) end
+	if result then
+		if not result[1] then error(result[2], 0) end
+		return msgpack.pack_args(table.unpack(result, 2, result.n))
+	end
+	waited = true
+	t.wake = host.now() + (tonumber(ms) or 0)
+	threads[#threads + 1] = t
+	local function retval(cb)
+		callback = cb
+		if result then deliver() end
+	end
+	once[retval] = true
+	return msgpack.pack_args({ __cfx_async_retval = retval })
 end
 
 -- ---- function references -------------------------------------------------------------------------
@@ -181,7 +224,8 @@ end
 function __vimp_callref(id, payload)
 	local fn = refs[tonumber(id)]
 	if not fn then error('no such function reference ' .. tostring(id)) end
-	return msgpack.pack_args(fn(msgpack.unpack_args(payload)))
+	if once[fn] then refs[tonumber(id)] = nil end
+	return run_remote(fn, table.pack(msgpack.unpack_args(payload)))
 end
 local ref_mt = {
 	__call = function(self, ...)
@@ -324,22 +368,10 @@ function __vimp_export(name, payload, invoker)
 	if not fn then error(('no such export %s in resource %s'):format(name, RES)) end
 	local prev = invoking
 	invoking = invoker
-	-- In a coroutine of ours: an export may Wait (FiveM allows it). If it does, it carries on as a
-	-- thread here and the caller gets no results.
-	local t = { co = coroutine.create(fn), src = source, wake = 0 }
-	local args = table.pack(msgpack.unpack_args(payload))
-	local prevCur = current
-	current = t
-	local r = table.pack(coroutine.resume(t.co, table.unpack(args, 1, args.n)))
-	current = prevCur
+	local ok, packed = pcall(run_remote, fn, table.pack(msgpack.unpack_args(payload)))
 	invoking = prev
-	if not r[1] then error(debug.traceback(t.co, tostring(r[2])), 0) end
-	if coroutine.status(t.co) ~= 'dead' then
-		t.wake = host.now() + (tonumber(r[2]) or 0)
-		threads[#threads + 1] = t
-		return msgpack.pack_args()
-	end
-	return msgpack.pack_args(table.unpack(r, 2, r.n))
+	if not ok then error(packed, 0) end
+	return packed
 end
 local proxies = {}
 exports = setmetatable({}, {
@@ -355,6 +387,13 @@ exports = setmetatable({}, {
 					if res == RES then
 						local fn = myExports[fname]
 						if not fn then error(('no such export %s in resource %s'):format(fname, res), 2) end
+						-- As in FiveM, a function passed to an export arrives as a callable table, on a self call too.
+						for i = 1, args.n do
+							local a = args[i]
+							if type(a) == 'function' then
+								args[i] = setmetatable({ __cfx_functionReference = __vimp_reffunc(a) }, { __call = function(_, ...) return a(...) end })
+							end
+						end
 						return settle(fn(table.unpack(args, 1, args.n)))
 					end
 					return settle(msgpack.unpack_args(host.call_export(res, fname, msgpack.pack_args(table.unpack(args, 1, args.n)))))
