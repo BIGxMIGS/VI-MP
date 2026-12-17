@@ -31,6 +31,7 @@ struct Env {
         Entity ped;
     };
     std::vector<Remote> (*remotes)() = nullptr;
+    bool (*keysTaken)() = nullptr;
     // CreateVehicle: asks the game for a vehicle (made over a few frames, off the script's pass); a ticket, 0
     // refused. Its result: 0 still being made, 1 made (in `out`), -1 the game would not make it.
     int (*askVehicle)(uint64_t model, float x, float y, float z, float heading) = nullptr;
@@ -71,6 +72,7 @@ struct Env {
     // GetPlayerOutfit: what the player's own ped wears as last read (outfitsync.h, once a second): the item's hash,
     // its variant and its category, each.
     std::vector<std::array<uint32_t, 3>> (*myOutfit)() = nullptr;
+    void (*quit)() = nullptr;
     // The vimp.exe that shows resource pages (nui.h); empty: none.
     std::string nuiHost;
     // In-game pages: drawn in the game's window (nui_surface.h). On; false only in tests.
@@ -79,6 +81,7 @@ struct Env {
     int nuiCursor = 0;
     // Frame (true) or overlay: how in-game pages are drawn first (nui.h); the frame falls back to the overlay itself.
     bool nuiFrame = true;
+    bool (*devtoolsOff)() = nullptr;
     // A convar the client itself sets (vimp_client_*, what it does on its own, e.g. player blips); "": not one.
     // GetConvar reads it before the server's.
     std::string (*clientConvar)(const std::string& name) = nullptr;
@@ -86,6 +89,8 @@ struct Env {
     bool (*pauseMenu)() = nullptr;
     // PressVimpPhoneButton: the game sees its phone button pressed for a moment (phone.h); false when it cannot.
     bool (*pressPhone)() = nullptr;
+    void (*blockPause)() = nullptr;
+    void (*openFrontend)(bool settings) = nullptr;
     float (*measureResourceText)(const std::string& text, float size) = nullptr;
     // scripts=0 in vimp.ini: onBlob takes nothing.
     bool enabled = true;

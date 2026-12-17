@@ -564,6 +564,15 @@ if IS_SERVER then
 		if not actor or actor < 0 or actor > 65535 then return false, 'invalid actor id' end
 		return chat_mute(id, m, actor)
 	end
+	function VimpAllowTeleport(id, ms)
+		local n = (type(id) == 'number' or type(id) == 'string') and tonumber(id)
+		id = n and math.tointeger(n)
+		if not id or id < 1 or id > 65535 then return false, 'invalid player id' end
+		local duration = (type(ms) == 'number' or type(ms) == 'string') and tonumber(ms)
+		duration = duration and math.tointeger(duration)
+		if not duration or duration < 1 or duration > 60000 then return false, 'ms must be from 1 to 60000' end
+		return host.allow_teleport(id, duration)
+	end
 end
 
 -- ---- players, voice, keys, NUI (client) ----------------------------------------------------------
@@ -612,7 +621,13 @@ if not IS_SERVER then
 	function SetControlNormal(_, control, value)
 		if control == 249 and (value or 0) > 0 and host.voice_ptt then host.voice_ptt() end
 	end
-	function DisableControlAction() end
+	function DisableControlAction(_, control, disable)
+		if (control == 199 or control == 200) and disable ~= false and host.block_pause then host.block_pause() end
+	end
+	function ActivateFrontendMenu(menu)
+		if not host.open_frontend then return end
+		host.open_frontend(menu == GetHashKey('FE_MENU_VERSION_LANDING_KEYMAPPING_MENU') or menu == GetHashKey('FE_MENU_VERSION_LANDING_MENU'))
+	end
 	function IsPlayerDead(p)
 		if isMe(p) then
 			local f = nat('IsPlayerDead')

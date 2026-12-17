@@ -46,6 +46,7 @@ extern "C" {
 #include "prelude_runtimes_lua.h"
 #include "latent.h"
 #include "mapper.h"
+#include "keyheld.h"
 
 namespace scripts {
 namespace {
@@ -130,6 +131,7 @@ struct KeyMap {
     int vk = 0;
     bool raw = false;
     bool down = false;
+    bool stale = false;
 };
 std::vector<KeyMap> g_keys;
 std::string g_lastError;
@@ -1180,7 +1182,10 @@ void runCommand(const std::string& line) {
     std::string cmd = l.substr(0, l.find(' '));
     std::transform(cmd.begin(), cmd.end(), cmd.begin(), [](unsigned char c) { return static_cast<char>(tolower(c)); });
     auto f = g_commands.find(cmd);
-    if (f == g_commands.end()) return;
+    if (f == g_commands.end()) {
+        if (cmd == "quit" && g_env.quit) g_env.quit();
+        return;
+    }
     if (Vm* vm = findVm(f->second)) {
         callIn(vm, "__vimp_command", [&](lua_State* L) {
             lua_pushstring(L, cmd.c_str());
@@ -1675,6 +1680,14 @@ int h_pause_menu(lua_State* L) {
     lua_pushboolean(L, g_env.pauseMenu && g_env.pauseMenu());
     return 1;
 }
+int h_block_pause(lua_State*) {
+    if (g_env.blockPause) g_env.blockPause();
+    return 0;
+}
+int h_open_frontend(lua_State* L) {
+    if (g_env.openFrontend) g_env.openFrontend(lua_toboolean(L, 1) != 0);
+    return 0;
+}
 
 int h_press_phone(lua_State* L) {
     lua_pushboolean(L, g_env.pressPhone && g_env.pressPhone());
@@ -2134,7 +2147,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"set_outfit_piece", h_set_outfit_piece},
         {"replace_outfit_item", h_replace_outfit_item},
         {"nui_has_page", h_nui_has_page}, {"screenshot", h_screenshot}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"set_player_outfit", h_set_player_outfit}, {"get_player_outfit", h_get_player_outfit}, {"spawn_result", h_spawn_result}, {"spawn_object", h_spawn_object}, {"object_result", h_object_result}, {"model_key", h_model_key},
-        {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"press_phone", h_press_phone}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model}, {"entity_model_name_hash", h_entity_model_name_hash},
+        {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"press_phone", h_press_phone}, {"block_pause", h_block_pause}, {"open_frontend", h_open_frontend}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model}, {"entity_model_name_hash", h_entity_model_name_hash},
         {"loaded_vehicle_models", h_loaded_vehicle_models},
         {"set_player_model", h_set_player_model}, {"player_model_state", h_player_model_state}, {"rt_ref", h_rt_ref},
     };
@@ -2406,7 +2419,7 @@ void init(const Env& env, const std::string& dataDir) {
     g_env = env;
     g_dataDir = dataDir;
     g_enabled = env.enabled;
-    nui::init(env.nuiHost, env.log, env.nuiIngame, env.nuiCursor, env.nuiFrame);
+    nui::init(env.nuiHost, env.log, env.nuiIngame, env.nuiCursor, env.nuiFrame, env.devtoolsOff);
     if (g_enabled && env.js) {
         js::Env je;
         je.lua = runtimeLua;
@@ -2608,11 +2621,15 @@ void tick() {
     }
     if (g_vms.empty()) return;
     // In-game mode the game stays in front: keys count unless a page holds the keyboard (without keepInput).
-    bool focused = nui::ingame() ? gameFocused() && !nui::keyboardTaken()
-                                 : gameFocused() || (nui::focused() && nui::keepingInput() && nui::helperFocused());
+    static bool wasFocused = false;
+    const bool focused =
+        keyheld::steady((nui::ingame() ? gameFocused() && !nui::keyboardTaken()
+                                       : gameFocused() || (nui::focused() && nui::keepingInput() && nui::helperFocused())) &&
+                            !(g_env.keysTaken && g_env.keysTaken()),
+                        wasFocused);
     for (size_t i = 0; i < g_keys.size(); ++i) {
         KeyMap k = g_keys[i];
-        bool down = focused && (GetAsyncKeyState(k.vk) & 0x8000) != 0;
+        bool down = keyheld::down((GetAsyncKeyState(k.vk) & 0x8000) != 0, focused, g_keys[i].stale);
         if (down == k.down) continue;
         g_keys[i].down = down;
         if (k.raw) {

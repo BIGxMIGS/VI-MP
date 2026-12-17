@@ -388,6 +388,23 @@ play on that server. Not set, or `on`: the player's own choice. Their own option
 the game's settings are not where 1.0.2.1 keeps them, nothing is changed and `vimp.log` says why in one `gamehud:`
 line (`docs/ENGINE-ADDRESSES.md`). Clients older than this ignore the convars.
 
+### A server with a pause menu of its own
+
+On FiveM a resource draws its own pause menu by calling `DisableControlAction(0, 200, true)` every frame, so Escape
+does not open the game's, and opens the game's screens from its buttons with `ActivateFrontendMenu`. On VI:MP it
+works the same way, with nothing to turn on:
+
+- `DisableControlAction(0, 200, true)` (or `199`) keeps Escape, and the pad's pause, from the game for that frame.
+  While the game's own pause menu is up, Escape still reaches it, so it can be closed.
+- `ActivateFrontendMenu(GetHashKey('FE_MENU_VERSION_LANDING_KEYMAPPING_MENU'), false, -1)` (or
+  `FE_MENU_VERSION_LANDING_MENU`) opens GTA's settings screen, and any other menu, such as
+  `FE_MENU_VERSION_MP_PAUSE`, GTA's pause menu. They are launched the way `big_map_key` launches the map
+  (`docs/ENGINE-ADDRESSES.md`), on game build 1.0.2.1 only; elsewhere nothing opens and `vimp.log` says why in one
+  `pause:` line.
+
+A resource that never calls them changes nothing: Escape opens the game's pause menu, as before. Clients older than
+this ignore both calls.
+
 ## Server events from the players' games
 
 The server tells its resources what the players' games say about them. `source` is the player (for an entity, its
@@ -403,6 +420,9 @@ but should not pay out or punish on them alone.
 | `entityCreated` | entity, owner, kind | a player claims a vehicle or a shared person (FiveM gives only the entity) |
 | `playerDied` | player, killer (0: nobody credited), weapon hash (0: a vehicle) | a player's health says they died |
 | `playerRevived` | player | alive again after that |
+| `playerMoveSuspicious` | player, speed (m/s), from (vector3), to (vector3) | An accepted player pose exceeds `vimp_move_max_speed` (150 m/s by default), measured over at least one second of server time. Detection only: the pose is still relayed; no kick or correction is applied. |
+
+Movement reporting is always on. `vimp_move_max_speed` tunes its threshold; it defaults to 150 m/s. The first pose and five seconds after a revive are grace periods. Resources that teleport a player can call `VimpAllowTeleport(playerId, ms)` for a one-to-60000 ms grace period; see [Server API](SERVER-API.md). The detector only reports anomalies: it does not kick players, correct poses, or reject relays.
 
 Clients get `SetPlayerOutfit(items)` and `GetPlayerOutfit()` for the player's own clothes ([NUI.md](NUI.md)).
 

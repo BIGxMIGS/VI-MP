@@ -420,6 +420,11 @@ std::string keyIniName(int vk) {
 }
 namespace phone { bool command(const std::string& line); }
 namespace console { void onResmon(const std::vector<uint8_t>& body); }  // console.h: KIND_RESMON
+namespace console {
+constexpr uint8_t KIND_DEVTOOLS_ASK = 58, KIND_DEVTOOLS = 59;
+void onDevtools(const std::vector<uint8_t>& body);
+}
+bool nuiDevtoolsOff() { return serverui::says(scripts::serverConvar("vimp_nui_devtools")) == 0; }
 bool gameInFront();
 namespace drops {  // drops.h
 void hello();
@@ -2754,6 +2759,7 @@ void onItem(const Item& it, uint64_t now) {
             }
             else if (it.blobKind == 37) console::onResmon(body);  // KIND_RESMON
             else if (it.blobKind == 57) streamChanged(body);      // KIND_STREAM_CHANGED
+            else if (it.blobKind == console::KIND_DEVTOOLS) console::onDevtools(body);
             else if (vehicleBlob(it.blobKind, body, now)) {
             }
             else if (csync::onBlob(it.blobKind, body, now)) {
@@ -8485,6 +8491,7 @@ void observeStep(Ped me, uint64_t now) {
 #include "population.h"
 #include "clearworld.h"
 #include "mapreveal.h"
+#include "frontend.h"
 #include "pausekeep.h"
 
 gamehud::Hold g_gameHud;
@@ -8990,6 +8997,7 @@ void tickBody() {
     population::step(me, now);
     clearworld::step(me, now);
     mapreveal::step(me, now);
+    frontend::step();
     npcsync::step(me, now);
     carry::step(me, now);
     gearsync::step(me, g_heldItem, now);
@@ -9503,6 +9511,10 @@ void scriptMain() {
             for (const outfit::Item& it : osync::mine()) v.push_back({it.hash, it.variant, it.cat});
             return v;
         };
+        env.quit = []() {
+            logf("scripts: quit (ExecuteCommand): the game closes");
+            TerminateProcess(GetCurrentProcess(), 0);
+        };
         // Resource pages (nui.h): the vimp.exe that started the game says where it is (VIMP_NUI_HOST).
         env.nuiHost = iniString("nui_host", "");
         // In-game pages, always on (no vimp.ini switch): drawn into the game's own frame (a Present hook, nui_frame.h),
@@ -9511,8 +9523,16 @@ void scriptMain() {
         env.nuiIngame = true;
         env.nuiCursor = 0;
         env.nuiFrame = true;
+        env.devtoolsOff = nuiDevtoolsOff;
         env.pauseMenu = []() { return pausekeep::menuUp(); };
         env.pressPhone = []() { return keyfilter::press(VK_UP, keyfilter::kPressMs); };
+        env.blockPause = []() {
+            if (pausekeep::menuUp()) return;
+            keyfilter::g_escHideUntil.store(GetTickCount64() + 150, std::memory_order_relaxed);
+        };
+        env.openFrontend = [](bool settings) {
+            frontend::open(settings);
+        };
         env.measureResourceText = [](const std::string& text, float size) {
             return kit::plainMeasure(text, kit::u(size)) / kit::U;
         };
@@ -9521,6 +9541,7 @@ void scriptMain() {
             (void)name;  // none now (vimp_client_player_blips went with the playerblips script)
             return std::string();
         };
+        env.keysTaken = []() { return ui::g_typing || ui::g_chatClosingKey != 0 || ui::g_menuOpen || ui::g_consoleOpen; };
         env.enabled = g_cfg.scripts;
         env.js = g_cfg.js;
         env.jsDir = runtimeDir("v8");
