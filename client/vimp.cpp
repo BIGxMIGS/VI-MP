@@ -8911,6 +8911,7 @@ struct Result {
     std::vector<uint8_t> rev;
 };
 std::vector<Result> done;
+bool watching = false;  // a live change was given to vimp_stream.dll: its next sync summary goes to the chat
 
 std::string runFetch() {
     char host[MAX_PATH];
@@ -8990,7 +8991,7 @@ void work() {
             } else {
                 r.ok = true;
                 r.rev = unhex(f[2]);
-                r.text = (n ? std::to_string(n) + " new file(s) loaded" + (parts.size() >= 4 && !parts[3].empty() ? " (" + parts[3] + ")" : "")
+                r.text = (n ? std::to_string(n) + " new file(s) received" + (parts.size() >= 4 && !parts[3].empty() ? " (" + parts[3] + ")" : "")
                             : std::string("no new files to load")) +
                          (rejoin.empty() ? "" : "; join again to get the changed ones (" + rejoin + ")");
             }
@@ -9032,6 +9033,7 @@ void streamLiveTick() {
     for (auto& r : got) {
         kit::chatNote("custom models", r.text, r.ok ? kit::kSun : kit::kDanger);
         logf("stream: live change: %s", r.text.c_str());
+        if (r.ok) streamlive::watching = true;
         if (r.ok && r.rev.size() == 32) {
             g_streamLiveRev = r.rev;
             sendBlob(55, g_streamLiveRev);  // KIND_HELLO_STREAM again: the revision we took
@@ -9055,6 +9057,25 @@ void streamTick() {
         if (!sync) return;
     }
     const int s = sync();
+    // After a live change, what the game did with the files (vimp_stream.dll's sync summary), in words.
+    static std::string lastStatus;
+    if (status) {
+        const std::string st = status();
+        if (st != lastStatus) {
+            lastStatus = st;
+            unsigned bound = 0, added = 0, late = 0, kept = 0, failed = 0;
+            if (streamlive::watching &&
+                sscanf(st.c_str(), "stream: sync: %u bound, %u added, %u replaced late, %u already loaded (kept the game's), %u failed", &bound,
+                       &added, &late, &kept, &failed) == 5) {
+                streamlive::watching = false;
+                std::string t = std::to_string(added + late) + " in use now";
+                if (kept) t += "; " + std::to_string(kept) + " already shown by the game, taken when it unloads them (go far away and back) or when you join again";
+                if (failed) t += "; " + std::to_string(failed) + " failed (vimp_stream.log)";
+                kit::chatNote("custom models", t, failed ? kit::kDanger : kit::kSun);
+                logf("stream: live change: %s", t.c_str());
+            }
+        }
+    }
     if (s != last) {
         last = s;
         logf("stream: %s (%s)", s == 2 ? "on" : s == 1 ? "waiting for the game" : s < 0 ? "off" : "no streamed files",
