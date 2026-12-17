@@ -512,6 +512,10 @@ outfit_body=1
 ; Opt-in local outfit writes. The one-piece loader also needs outfit_sync and outfit_body.
 outfit_edit=0
 outfit_piece=0
+; body_shape=1: lets a script change a ped's body and size (SetPedBodyShape: 36 body controls and a size of 100 to 125 %,
+; yours or the copy of another player). Written into the game's own body controls, held every frame, only on the game
+; build the routines were checked against (the log says "body shape: on" or "off"). Off by default.
+body_shape=0
 ; outfit_allow=1: before a copy is dressed, the body each of its items is made for goes on the game's list of allowed
 ; bodies (the game's own add, checked against the dump first). The game fills that list for its two lead characters
 ; only and drops every other such item: without it a copy wore 13 to 17 of its player's 33 items. 0: list left alone.
