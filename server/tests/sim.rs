@@ -2892,8 +2892,7 @@ mod pvp {
             "#,
         )
         .unwrap();
-        let m = std::fs::read_to_string(dir.join("fxmanifest.lua")).unwrap();
-        let res = Resource { name: "guard".into(), dir: dir.clone(), manifest: vimp_server::resources::parse_manifest(&m) };
+        let res = Resource::load("guard", &dir).unwrap();
         let mut rt = Runtime::new(Default::default());
         rt.start(&res).unwrap();
         let (mut w, a, b) = two(Config::default(), 0.20, 7);
