@@ -157,6 +157,16 @@ inline bool resolvedAt(const Input& in, const float prevAt[3], uint64_t prevWhen
     return std::isfinite(at[0]) && std::isfinite(at[1]) && std::isfinite(at[2]);
 }
 
+// A copy's reload (EVENT_RELOAD: TASK_RELOAD_WEAPON, which gives the ped task 163 in place of its aim task: game+0x44C7F90
+// calls game+0x44DF610, the task giver game+0x1A5F680 with 0xA3). An aim order given again (its aim turned 3 degrees,
+// or "the gun task is off": the reload is not the gun task) ended it at once. So a standing copy's aim orders wait while
+// it reloads: kReloadCheckMs in any case, then while the game says it reloads (IS_PED_RELOADING), kReloadHoldMs at most.
+// A walking copy is not held: its walk orders would stop.
+constexpr uint64_t kReloadCheckMs = 400, kReloadHoldMs = 2500;
+inline bool reloadHolds(uint64_t sinceMs, bool standing, bool reloading) {
+    return standing && sinceMs < kReloadHoldMs && (sinceMs < kReloadCheckMs || reloading);
+}
+
 struct State {
     bool on = false;       // the copy has an aim order
     bool walking = false;  // ... the walking one
