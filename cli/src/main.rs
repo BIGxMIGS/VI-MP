@@ -496,6 +496,8 @@ fn wait_for_exit(pid: u32) {
     while modguard::alive(&s) && start.elapsed() < Duration::from_secs(60) {
         std::thread::sleep(Duration::from_millis(250));
     }
+    // Its exit is seen before Windows has let go of its files.
+    std::thread::sleep(Duration::from_secs(2));
     let start = Instant::now();
     while game_running() && start.elapsed() < Duration::from_secs(20) {
         std::thread::sleep(Duration::from_millis(250));
@@ -1165,6 +1167,10 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     for (k, v) in set {
         env.insert(k, v);
     }
+    // Before anything the closing game may still hold: its data folder, copied just below, and the client in mods.
+    if let Some(pid) = after_pid.filter(|_| !dry) {
+        wait_for_exit(pid);
+    }
     if fresh {
         let data_var = rt.var("DATA_DIR");
         let from = data_var.as_ref().and_then(|v| env.get(v).cloned().or_else(|| inherited(v))).unwrap_or_default();
@@ -1313,9 +1319,6 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         }
         println!("{} {args} > {}", quote(&larp_exe.display().to_string()), quote(&log.display().to_string()));
         return ExitCode::SUCCESS;
-    }
-    if let Some(pid) = after_pid {
-        wait_for_exit(pid);
     }
     // The client stays in the mods (install once, stays_installed), or, when something of someone else's is in the
     // way, goes in for this game only: listed (and what another mod had under its names set aside) before it is

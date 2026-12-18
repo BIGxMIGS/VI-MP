@@ -141,18 +141,43 @@ void refresh() {
     }).detach();
 }
 
-// Starts a process that outlives this game (vimp play), with no window and nothing of ours inherited.
-bool startDetached(const std::wstring& cmd) {
-    STARTUPINFOW si{};
-    si.cb = sizeof si;
+// Starts a process that outlives this game (vimp play), with no window. What it prints goes to `logPath`
+// (vimp-switch.log beside vimp.asi): once this game has closed, nobody else sees why a start failed.
+bool startDetached(const std::wstring& cmd, const std::string& logPath) {
+    SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+    HANDLE log = CreateFileA(logPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
+    // Only the log is handed over (PROC_THREAD_ATTRIBUTE_HANDLE_LIST), never the game's other inheritable handles.
+    STARTUPINFOEXW si{};
+    si.StartupInfo.cb = sizeof si;
+    std::vector<uint8_t> attrs;
+    DWORD flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+    BOOL inherit = FALSE;
+    if (log != INVALID_HANDLE_VALUE) {
+        SIZE_T size = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+        attrs.resize(size);
+        auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrs.data());
+        if (InitializeProcThreadAttributeList(list, 1, 0, &size) &&
+            UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &log, sizeof log, nullptr, nullptr)) {
+            si.lpAttributeList = list;
+            si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            si.StartupInfo.hStdOutput = log;
+            si.StartupInfo.hStdError = log;
+            flags |= EXTENDED_STARTUPINFO_PRESENT;
+            inherit = TRUE;
+        }
+    }
     PROCESS_INFORMATION pi{};
     std::wstring line = cmd;
-    const DWORD base = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
-    BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, base | CREATE_BREAKAWAY_FROM_JOB, nullptr, nullptr, &si, &pi);
+    auto* startup = reinterpret_cast<STARTUPINFOW*>(&si);
+    BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, inherit, flags | CREATE_BREAKAWAY_FROM_JOB, nullptr, nullptr, startup, &pi);
     if (!ok) {
         line = cmd;
-        ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, base, nullptr, nullptr, &si, &pi);
+        ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, inherit, flags, nullptr, nullptr, startup, &pi);
     }
+    if (si.lpAttributeList) DeleteProcThreadAttributeList(si.lpAttributeList);
+    if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
     if (!ok) return false;
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
@@ -209,7 +234,7 @@ void press(const serverlist::Server& s, uint64_t now) {
                 if (l.rfind("vimp: ", 0) == 0) why = l.substr(6);
             if (!why.empty() && why.back() == '\r') why.pop_back();
             if (why.empty()) why = "vimp.exe cannot start the game (code " + std::to_string(code) + ")";
-        } else if (!startDetached(cmd))
+        } else if (!startDetached(cmd, g_dir + "vimp-switch.log"))
             why = "vimp.exe did not start";
         if (why.empty()) {
             logf("lobby: %s picked: vimp.exe starts the game again on it, this one closes", addr.c_str());
