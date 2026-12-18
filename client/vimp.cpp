@@ -3625,7 +3625,8 @@ std::string flagText(uint8_t f) {
 
 // ---- crouching: how we tell it in this build -------------------------------------------------------------------
 // Neither native the table names for it tells it (crouch.h says what their handlers really do): IS_PED_DUCKING never
-// said we crouched in a game, and GET_PED_CROUCH_MOVEMENT is a vehicle seat index, so duck_detect=crouch is gone (it
+// said we crouched in a game (rage.tools: _IS_PED_EFFECT_ACTIVE), and GET_PED_CROUCH_MOVEMENT is an index of the ped
+// in a group (rage.tools: _GET_PED_CURRENT_FORMATION_INDEX), so duck_detect=crouch is gone (it
 // now sets nothing). duck_detect picks what sets the ducking flag: head (default: the head bone's drop, crouch.h),
 // ducking (IS_PED_DUCKING only, as before 0.3.3-beta.8) or height (on foot, below duck_height).
 bool guardedHeightAboveGround(Ped me, float& out) {
@@ -3873,7 +3874,7 @@ void probe(Ped me, uint64_t now) {
             {"IS_PED_RUNNING", 0xE890D75D3AD79003ull}, {"IS_PED_SPRINTING", 0xD3F03E97A81BA832ull},
             {"IS_PED_JUMPING", 0xFF5F4068312543A6ull}, {"IS_PED_CLIMBING", 0xB74019DCAC1734B0ull},
             {"IS_PED_FALLING", 0x0E3B205C046D5EFDull}, {"IS_PED_RAGDOLL", 0xA7E3A4AAB81B1688ull},
-            {"IS_PED_DUCKING", 0x4A3A181499F79EF6ull}, {"IS_PED_SWIMMING", 0xED6A4B3D621CD89Cull},
+            {"_IS_PED_EFFECT_ACTIVE", 0x4A3A181499F79EF6ull}, {"IS_PED_SWIMMING", 0xED6A4B3D621CD89Cull},
             {"IS_PED_IN_ANY_VEHICLE", 0xE2DA35F466854298ull}, {"IS_PED_SHOOTING", 0x32F80E5ECB9E97D7ull},
             {"IS_PED_IN_MELEE_COMBAT", 0xE152AEA6B1DF64D3ull}, {"GET_ENTITY_HEALTH", 0x158C3F087DC97878ull},
             {"GET_ENTITY_SPEED", 0x5ACC207E04945AEFull}, {"VI_GET_SECONDARY_PLAYER_PED", 0xDA47D31E9BE29968ull},
@@ -3897,7 +3898,7 @@ void probe(Ped me, uint64_t now) {
     if (now - last < 500) return;
     last = now;
     Entity veh = vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE);
-    logf("probe: speed %.2f health %d flags %s | walk %d run %d sprint %d jump %d climb %d fall %d ragdoll %d duck %d swim %d veh %d (model 0x%016llX) shoot %d melee %d",
+    logf("probe: speed %.2f health %d flags %s | walk %d run %d sprint %d jump %d climb %d fall %d ragdoll %d effect %d swim %d veh %d (model 0x%016llX) shoot %d melee %d",
          ENTITY::GET_ENTITY_SPEED(me), ENTITY::GET_ENTITY_HEALTH(me), flagText(stateFlags(me)).c_str(),
          (int)TASK::IS_PED_WALKING(me), (int)TASK::IS_PED_RUNNING(me), (int)TASK::IS_PED_SPRINTING(me),
          (int)PED::IS_PED_JUMPING(me), (int)PED::IS_PED_CLIMBING(me), (int)PED::IS_PED_FALLING(me),
