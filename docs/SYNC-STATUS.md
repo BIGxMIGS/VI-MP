@@ -89,9 +89,9 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 |---|---|---|---|---|
 | V1 | Walking to a car and getting in (driver, passenger) | Done | | 100 |
 | V2 | Two players race for the same seat | Done | The server ignores a claim on a seat someone else holds (#244) | 100 |
-| V3 | Pulling a driver out (jacking) | Done | | 100 |
+| V3 | Pulling a driver out (jacking) | Done | Since 0.3.5-beta.7 the owner can get back into a jacked car once the thief gets out (#274) | 100 |
 | V4 | Getting out, jumping out of a moving car | Partial | Getting out works; jumping out at speed does not yet | 70 |
-| V5 | Driving: straights, bends, drifts, handbrake, burnouts | Untested | The car is drawn in the present, predicted along its bend, with corrections eased in | 80 |
+| V5 | Driving: straights, bends, drifts, handbrake, burnouts | Untested | The car is drawn in the present, predicted along its bend, with corrections eased in. Since 0.3.5-beta.7 the copy also gets its driver's steering, throttle, brake and handbrake, so its front wheels turn as theirs (#270) | 80 |
 | V6 | Passing another player fast | Untested | Simulated: from 3.5 m behind to 0.04 m at 120 ms of lag | 75 |
 | V7 | Passengers in a player's car | Done | | 100 |
 | V8 | A passenger leaning out and shooting | Done | | 85 |
