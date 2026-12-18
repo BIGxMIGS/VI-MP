@@ -309,7 +309,17 @@ static void timelineTests() {
     CHECK(motionTime(t, true, 777, 999) == 555);
 }
 
+// A copy told to get out of a car that still goes fast jumps out; slower, the usual flags (leave_flags).
+void leaveFlagTests() {
+    CHECK(leaveFlags(0.0f, 1) == 1);
+    CHECK(leaveFlags(3.9f, 1) == 1);
+    CHECK(leaveFlags(4.0f, 0) == 0);  // at the limit: still the usual way
+    CHECK(leaveFlags(4.1f, 1) == kLeaveBailFlags);
+    CHECK(leaveFlags(25.0f, 0) == 4160);
+}
+
 int main() {
+    leaveFlagTests();
     timelineTests();
     motionTests();
     jumpTests();

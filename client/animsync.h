@@ -277,9 +277,12 @@ bool boardRemote(uint16_t id, Remote& rm, uint64_t now) {
                  cur.valid() ? guardWhy : "no vehicle");
             return false;
         }
-        bb(id, "leave-vehicle", nullptr, static_cast<float>(g_cfg.leaveFlags));
-        TASK::TASK_LEAVE_VEHICLE(rm.ped, cur, g_cfg.leaveFlags, Entity{}, 0, 0);
-        logf("leave anim: player %u (%s) TASK_LEAVE_VEHICLE flags %d", id, rm.name.c_str(), g_cfg.leaveFlags);
+        // Its car still moving fast (its player jumped out, or the car rolls on): it jumps out too.
+        const float carSpeed = ENTITY::GET_ENTITY_SPEED(cur);
+        const int flags = anim::leaveFlags(carSpeed, g_cfg.leaveFlags);
+        bb(id, "leave-vehicle", nullptr, static_cast<float>(flags));
+        TASK::TASK_LEAVE_VEHICLE(rm.ped, cur, flags, Entity{}, 0, 0);
+        logf("leave anim: player %u (%s) TASK_LEAVE_VEHICLE flags %d (car at %.1f m/s)", id, rm.name.c_str(), flags, carSpeed);
         return true;
     }
     case anim::A_LEAVE_FAIL:
