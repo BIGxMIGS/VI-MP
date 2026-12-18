@@ -299,7 +299,7 @@ VI:MP carries 48 kHz Opus voice over UDP; the voice chat itself is a resource th
 
 ## Developer tools: F8 console, `resmon` & chat commands
 
-Press **F8** (configurable via `console_key` in `vimp.ini`) to open the live log & command console (`Tab` completes commands, `Up`/`Down` recalls history, `PgUp`/`PgDn` scrolls, `Ctrl+F` filters, `Ctrl+E` keeps the errors, `Ctrl+Up`/`Ctrl+Down` picks a line and `Ctrl+C` copies it, `Ctrl+L` clears, `F8`/`Esc` closes).
+Press **F8** (configurable via `console_key` in `vimp.ini`) to open the live log & command console (`Tab` completes commands, `Up`/`Down` recalls history, `PgUp`/`PgDn` scrolls, `Ctrl+F` filters, `Ctrl+E` keeps the errors, `Ctrl+Up`/`Ctrl+Down` picks a line, `Enter` opens its object and `Ctrl+C` copies it, `Ctrl+L` clears, `F8`/`Esc` closes).
 
 ### F8 console built-in commands
 

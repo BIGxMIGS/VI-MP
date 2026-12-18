@@ -9469,9 +9469,8 @@ void scriptMain() {
         env.log = [](const char* line) { logf("%s", line); };
         env.myServerId = []() { return g_myId; };
         env.say = [](const std::string& line, concore::Level level) {
-            const std::string whole = line.substr(0, 4096);
-            g_conLog.push(whole, level);
-            logToFile(whole.c_str());
+            g_conLog.push(concore::cutTo(line, 16384), level);
+            logToFile(concore::cutTo(line, 4096).c_str());
         };
         env.myName = []() { return g_cfg.name; };
         env.remotes = []() {

@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 
+#include "logtree.h"
+
 namespace concore {
 
 inline std::string lower(std::string s) {
@@ -82,13 +84,19 @@ struct Line {
 // The lines, newest last; any thread may push (logf runs on several), the console reads on the game's.
 class Log {
 public:
+    static constexpr size_t kMaxBytes = 4 * 1024 * 1024;
+
     explicit Log(size_t max = 2000) : max_(max) {}
 
     void push(const std::string& text, Level level, bool own = false) {
         const std::time_t at = std::time(nullptr);
         std::lock_guard<std::mutex> lk(mu_);
         lines_.push_back({next_++, text, level, own, at});
-        while (lines_.size() > max_) lines_.pop_front();
+        bytes_ += text.size();
+        while (lines_.size() > max_ || (bytes_ > kMaxBytes && lines_.size() > 1)) {
+            bytes_ -= lines_.front().text.size();
+            lines_.pop_front();
+        }
     }
     void push(const std::string& text) { push(text, levelOf(text)); }
 
@@ -114,12 +122,13 @@ public:
     void clear() {
         std::lock_guard<std::mutex> lk(mu_);
         lines_.clear();
+        bytes_ = 0;
     }
 
 private:
     mutable std::mutex mu_;
     std::deque<Line> lines_;
-    size_t max_;
+    size_t max_, bytes_ = 0;
     uint64_t next_ = 1;
 };
 
@@ -158,6 +167,9 @@ inline size_t charAt(const std::string& s, size_t i, uint32_t& code) {
 struct TextRow {
     std::string text;
     bool more = false;
+    int node = -1;
+    uint32_t depth = 0;
+    size_t label = 0;
 };
 
 using Advance = std::function<float(uint32_t)>;
@@ -206,7 +218,8 @@ public:
         Line line;
         std::string low, stamp;
         std::vector<TextRow> rows;
-        bool fits = true;
+        std::vector<Node> tree;
+        bool fits = true, read = false, open = false;
     };
     struct Shown {
         const Entry* entry;
@@ -238,14 +251,15 @@ public:
             if (scroll_ > 0 && e.fits) scroll_ += static_cast<int>(laid(e).size());
             entries_.push_back(std::move(e));
         }
-        if (picked_ && !find(picked_)) picked_ = 0;
+        if (picked_ && !find(picked_)) toNone();
     }
 
-    void layout(float first, float rest, Advance advance) {
+    void layout(float first, float rest, float indent, Advance advance) {
         advance_ = std::move(advance);
-        if (first == first_ && rest == rest_) return;
+        if (first == first_ && rest == rest_ && indent == indent_) return;
         first_ = first;
         rest_ = rest;
+        indent_ = indent;
         for (Entry& e : entries_) e.rows.clear();
     }
 
@@ -256,7 +270,7 @@ public:
         since_ = seen_;
         for (Entry& e : entries_) e.fits = passes(e);
         scroll_ = 0;
-        if (const Entry* p = find(picked_); p && !p->fits) picked_ = 0;
+        if (const Entry* p = find(picked_); p && !p->fits) toNone();
     }
     const Filter& filter() const { return filter_; }
     const std::vector<std::string>& wanted() const { return words_; }
@@ -270,7 +284,7 @@ public:
     int scrolled() const { return scroll_; }
     void toEnd() {
         scroll_ = 0;
-        picked_ = 0;
+        toNone();
     }
 
     std::vector<Shown> shown(size_t n) {
@@ -293,30 +307,101 @@ public:
     void pick(int older, size_t n) {
         for (; older > 0; --older) step(-1);
         for (; older < 0; ++older) step(1);
+        reveal(n);
+    }
+    uint64_t picked() const { return picked_; }
+    bool picked(const Shown& s) const { return s.entry->line.seq == picked_ && s.entry->rows[s.row].node == node_; }
+    std::string pickedText() const {
+        const Entry* e = find(picked_);
+        if (!e) return {};
+        if (node_ < 0) return e->line.text;
+        const Node& n = e->tree[static_cast<size_t>(node_)];
+        const std::string s = e->line.text.substr(n.at, n.end - n.at);
+        const bool plain = s.size() > 1 && (s[0] == '"' || s[0] == '\'') && s.back() == s[0] && s.find('\\') == std::string::npos;
+        return plain ? s.substr(1, s.size() - 2) : s;
+    }
+
+    enum Fold { FLAT, CLOSED, OPEN };
+    Fold pickedFold() const {
+        const Entry* e = find(picked_);
+        return !e ? FLAT : node_ < 0 ? foldOf(*e) : foldOf(e->tree[static_cast<size_t>(node_)]);
+    }
+    static Fold foldOf(const Entry& e) { return e.tree.empty() ? FLAT : e.open ? OPEN : CLOSED; }
+    static Fold foldOf(const Node& n) { return !n.kind || !n.count ? FLAT : n.open ? OPEN : CLOSED; }
+
+    void turn(size_t n) {
+        Entry* e = const_cast<Entry*>(find(picked_));
+        if (!e || pickedFold() == FLAT) return;
+        bool& open = node_ < 0 ? e->open : e->tree[static_cast<size_t>(node_)].open;
+        open = !open;
+        e->rows.clear();
+        reveal(n);
+    }
+
+private:
+    void toNone() {
+        picked_ = 0;
+        node_ = -1;
+    }
+
+    void reveal(size_t n) {
         if (!picked_) return;
+        const int room = static_cast<int>(n);
         int below = 0;
         for (size_t i = entries_.size(); i-- > 0;) {
             Entry& e = entries_[i];
             if (!e.fits) continue;
-            const int own = static_cast<int>(laid(e).size());
-            if (e.line.seq == picked_) {
-                const int room = static_cast<int>(n);
-                if (below + own > scroll_ + room) scroll_ = below + own - room;
-                else if (below < scroll_) scroll_ = own > room ? below + own - room : below;
-                return;
+            const std::vector<TextRow>& rows = laid(e);
+            if (e.line.seq != picked_) {
+                below += static_cast<int>(rows.size());
+                continue;
             }
-            below += own;
+            size_t last = rows.size();
+            while (last > 0 && rows[last - 1].node != node_) --last;
+            size_t first = last;
+            while (first > 0 && rows[first - 1].node == node_) --first;
+            const int top = below + static_cast<int>(rows.size() - first), low = below + static_cast<int>(rows.size() - last);
+            if (top > scroll_ + room) scroll_ = top - room;
+            else if (low < scroll_) scroll_ = top - low > room ? top - room : low;
+            return;
         }
     }
-    uint64_t picked() const { return picked_; }
-    std::string pickedText() const {
-        const Entry* e = find(picked_);
-        return e ? e->line.text : std::string();
-    }
 
-private:
     const std::vector<TextRow>& laid(Entry& e) {
-        if (e.rows.empty()) e.rows = wrap(e.line.text, first_, rest_, advance_);
+        if (!e.rows.empty()) return e.rows;
+        const std::string& s = e.line.text;
+        if (!e.read) {
+            e.read = true;
+            if (!e.line.own) e.tree = readTree(s);
+        }
+        if (e.tree.empty()) return e.rows = wrap(s, first_, rest_, advance_);
+        std::string head;
+        size_t from = 0, roots = 0;
+        for (size_t i = 0; i < e.tree.size(); i = e.tree[i].next, ++roots) {
+            head.append(s, from, e.tree[i].at - from);
+            head += preview(s, e.tree, i, 160);
+            from = e.tree[i].end;
+        }
+        head.append(s, from, std::string::npos);
+        e.rows = wrap(head, first_, rest_, advance_);
+        if (!e.open) return e.rows;
+        const uint32_t base = roots > 1 ? 0 : 1;
+        if (base) e.tree[0].open = true;
+        for (size_t i = base; i < e.tree.size();) {
+            const Node& n = e.tree[i];
+            std::string label;
+            if (n.depth) label = (n.key == n.keyEnd ? std::to_string(n.index) : s.substr(n.key, n.keyEnd - n.key)) + ": ";
+            const uint32_t depth = n.depth - base;
+            const float room = std::max(rest_ / 4, rest_ - indent_ * static_cast<float>(depth + 1));
+            std::vector<TextRow> rows = wrap(label + (n.open ? sized(n) : preview(s, e.tree, i, 100)), room, room, advance_);
+            for (size_t r = 0; r < rows.size(); ++r) {
+                rows[r].node = static_cast<int>(i);
+                rows[r].depth = depth;
+                rows[r].label = r ? 0 : std::min(label.size(), rows[r].text.size());
+                e.rows.push_back(std::move(rows[r]));
+            }
+            i = n.open ? i + 1 : n.next;
+        }
         return e.rows;
     }
     bool passes(const Entry& e) const {
@@ -332,22 +417,40 @@ private:
         const size_t i = static_cast<size_t>(seq - entries_.front().line.seq);
         return i < entries_.size() ? &entries_[i] : nullptr;
     }
+    bool stepInside(int newer) {
+        Entry* e = const_cast<Entry*>(find(picked_));
+        if (!e || !e->open) return false;
+        const std::vector<TextRow>& rows = laid(*e);
+        int older = -1, after = -2;
+        for (const TextRow& r : rows) {
+            if (r.node < node_) older = r.node;
+            else if (r.node > node_ && after == -2) after = r.node;
+        }
+        if (newer < 0 ? node_ < 0 : after == -2) return false;
+        node_ = newer < 0 ? older : after;
+        return true;
+    }
     void step(int newer) {
-        if (entries_.empty()) return;
+        if (entries_.empty() || stepInside(newer)) return;
         const uint64_t first = entries_.front().line.seq;
         int64_t i = picked_ ? static_cast<int64_t>(picked_ - first) + newer : newer < 0 ? static_cast<int64_t>(entries_.size()) - 1 : -1;
         while (i >= 0 && i < static_cast<int64_t>(entries_.size()) && !entries_[static_cast<size_t>(i)].fits) i += newer;
-        if (i >= static_cast<int64_t>(entries_.size()) || (i < 0 && !picked_)) picked_ = 0;
-        else if (i >= 0) picked_ = entries_[static_cast<size_t>(i)].line.seq;
+        if (i >= static_cast<int64_t>(entries_.size()) || (i < 0 && !picked_)) {
+            toNone();
+        } else if (i >= 0) {
+            Entry& e = entries_[static_cast<size_t>(i)];
+            picked_ = e.line.seq;
+            node_ = newer < 0 ? laid(e).back().node : -1;
+        }
     }
 
     std::deque<Entry> entries_;
     Filter filter_;
     std::vector<std::string> words_;
     Advance advance_ = [](uint32_t) { return 1.0f; };
-    float first_ = 100, rest_ = 100;
+    float first_ = 100, rest_ = 100, indent_ = 1;
     uint64_t seen_ = 0, since_ = 0, picked_ = 0;
-    int scroll_ = 0;
+    int scroll_ = 0, node_ = -1;
 };
 
 // ---- the commands ---------------------------------------------------------------------------------------

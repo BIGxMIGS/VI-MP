@@ -63,14 +63,14 @@ inline Place place() {
     p.top = p.y + u(34) + u(10);
     p.barY = p.y + p.h - p.barH - u(8);
     p.rows = static_cast<size_t>(std::max(1, static_cast<int>((p.barY - p.top - u(6)) / p.rowH)));
-    p.stampW = plainMeasure("00:00:00", std::round(u(14))) + u(12);
+    p.stampW = plainMeasure("00:00:00", std::round(u(14))) + u(20);
     p.textX = p.x + u(16) + p.stampW;
     return p;
 }
 
 inline void layout(concore::View& v, const Place& p) {
     const float room = std::max(kit::u(80), p.x + p.w - kit::u(16) - p.textX);
-    v.layout(room, room - kit::u(14), advance);
+    v.layout(room, room - kit::u(14), kit::u(18), advance);
 }
 
 inline uint32_t colourOf(const concore::Line& l, bool more) {
@@ -79,6 +79,20 @@ inline uint32_t colourOf(const concore::Line& l, bool more) {
     if (l.level == concore::REPLY) return kSand;
     if (more) return kMist;
     return l.level == concore::ERR ? kDanger : l.level == concore::WARN ? kWarn : kMist;
+}
+
+inline uint32_t valueColour(const concore::Line& l, const concore::Node& n) {
+    const char c = n.at < l.text.size() ? l.text[n.at] : 0;
+    return n.kind ? kit::kMist : c == '"' || c == '\'' || c == '`' ? kit::kOk : kit::kAqua;
+}
+
+inline void arrow(float x, float y, float h, bool open) {
+    using namespace kit;
+    const float d = u(4), cy = std::round(y + h / 2);
+    for (float i = 0; i < d; i += 1) {
+        if (open) rect(x - d + i, cy - d / 2 + i, 2 * (d - i), 1, kSand, 1);
+        else rect(x - d / 2 + i, cy - d + i, 1, 2 * (d - i), kSand, 1);
+    }
 }
 
 inline void draw(Panel& v, uint64_t now) {
@@ -96,9 +110,12 @@ inline void draw(Panel& v, uint64_t now) {
         what += " · " + std::to_string(v.view->found()) + (v.view->found() == 1 ? " LINE" : " LINES");
         text(what, hx, y + u(11), u(13), XBOLD, kSun, 1, 0, false, 60);
     }
-    const char* keys = v.finding            ? "TYPE TO FILTER · ENTER KEEPS IT · ESC SHOWS EVERY LINE"
-                       : v.view->picked()   ? "CTRL+C COPIES THE LINE · CTRL+UP/DOWN PICKS ANOTHER"
-                                            : "CTRL+F FILTER · CTRL+E ERRORS · CTRL+UP PICK A LINE · PGUP/PGDN SCROLL · F8 CLOSES";
+    const concore::View::Fold fold = v.view->pickedFold();
+    const char* keys = v.finding                          ? "TYPE TO FILTER · ENTER KEEPS IT · ESC SHOWS EVERY LINE"
+                       : fold == concore::View::CLOSED ? "ENTER OPENS IT · CTRL+C COPIES · CTRL+UP/DOWN PICKS ANOTHER"
+                       : fold == concore::View::OPEN   ? "ENTER CLOSES IT · CTRL+C COPIES · CTRL+UP/DOWN PICKS ANOTHER"
+                       : v.view->picked()              ? "CTRL+C COPIES THE LINE · CTRL+UP/DOWN PICKS ANOTHER"
+                                                       : "CTRL+F FILTER · CTRL+E ERRORS · CTRL+UP PICK A LINE · PGUP/PGDN SCROLL · F8 CLOSES";
     text(v.flash.empty() ? keys : v.flash.c_str(), x + w - u(14), y + u(11), u(13), v.flash.empty() ? SEMI : XBOLD, v.flash.empty() ? kMist2 : kSun, 1,
          2, false, 100);
     stripe(x, y + u(34), w * 0.25f, u(3), 1);
@@ -109,8 +126,8 @@ inline void draw(Panel& v, uint64_t now) {
     for (const auto& s : rows) {
         const concore::Line& l = s.entry->line;
         const concore::TextRow& r = s.entry->rows[s.row];
-        const float tx = p.textX + (s.row ? u(14) : 0.0f);
-        const bool picked = l.seq == v.view->picked();
+        const float tx = p.textX + (r.node >= 0 ? u(18) * static_cast<float>(r.depth + 1) : s.row ? u(14) : 0.0f);
+        const bool picked = v.view->picked(s);
         if (picked) rect(x + u(8), ly, w - u(16), rowH, kNight2, 1);
         if (picked || l.level == concore::ERR || l.level == concore::WARN)
             rect(x + u(8), ly, u(3), rowH, picked ? kFlamingo : l.level == concore::ERR ? kDanger : kWarn, 1);
@@ -120,7 +137,16 @@ inline void draw(Panel& v, uint64_t now) {
                 rect(tx + widthOf(r.text, 0, at), ly + u(1), widthOf(r.text, at, at + word.size()), rowH - u(2), kSun, 0.28f);
         }
         if (!s.row) plain(s.entry->stamp, x + u(16), ly + u(1), stampPx, kMist2, 1);
-        plain(r.text, tx, ly, px, colourOf(l, r.more), 1);
+        const concore::Node* node = r.node < 0 ? nullptr : &s.entry->tree[static_cast<size_t>(r.node)];
+        const concore::View::Fold own = node ? concore::View::foldOf(*node) : concore::View::foldOf(*s.entry);
+        if (own != concore::View::FLAT && (node ? r.label > 0 || node->depth == 0 : !s.row)) arrow(tx - u(9), ly, rowH, own == concore::View::OPEN);
+        if (node) {
+            const std::string label = r.text.substr(0, r.label);
+            plain(label, tx, ly, px, kSand, 1);
+            plain(r.text.substr(r.label), tx + widthOf(r.text, 0, r.label), ly, px, valueColour(l, *node), 1);
+        } else {
+            plain(r.text, tx, ly, px, colourOf(l, r.more), 1);
+        }
         ly += rowH;
     }
     if (v.view->scrolled() > 0) {

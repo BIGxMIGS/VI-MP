@@ -1,6 +1,7 @@
 // concore_test: concore.h (the F8 console's lines, words, on/off values, Tab and resmon's text), no game.
 #include "concore.h"
 
+#include <chrono>
 #include <cstdio>
 #include <thread>
 
@@ -77,7 +78,7 @@ int main() {
         };
         Log log(6);
         View v;
-        v.layout(5, 5, one);
+        v.layout(5, 5, 1, one);
         v.sync(log);
         check(texts(v, 3).empty(), "nothing to show");
         for (const char* s : {"a", "bb bb bb", "c", "d"}) log.push(s, INFO);
@@ -121,6 +122,89 @@ int main() {
         log.push("^1x^7\r\n\ty\n", INFO);
         v.sync(log);
         check(texts(v, 9) == "x|    |y" || texts(v, 9) == "x|    y", "codes, tabs and line ends");
+    }
+    {
+        auto tree = [](const std::string& s) {
+            std::string out;
+            for (const Node& n : readTree(s))
+                out += std::string(n.depth, '.') + s.substr(n.key, n.keyEnd - n.key) + "=" + (n.kind ? sized(n) : s.substr(n.at, n.end - n.at)) + " ";
+            return out;
+        };
+        check(tree(R"([hud] Test: {"money":250,"items":["a","b"]} end)") == "={2} .money=250 .items=[2] ..=\"a\" ..=\"b\" ", "an object in a line");
+        check(tree("{ a: 'x, }', b: [Circular], c: Map(1) { 'k' => 1, 'l' => 2 }, d: f(1, 2) }") ==
+                  "={4} .a='x, }' .b=[Circular] .c=Map(1) { 'k' => 1, 'l' => 2 } .d=f(1, 2) ", "what a script prints");
+        check(tree("{\n  \"a\" : 1,\n  \"b\" : {}\n}") == "={2} .a=1 .b={0} ", "over several rows");
+        check(tree("{\"a\":1} [1, 2]") == "={1} .a=1 =[2] .=1 .=2 ", "two in a line");
+        check(tree(R"({"a":"say \"hi\" {"})") == R"(={1} .a="say \"hi\" {" )", "quotes in a text");
+        for (const char* s : {"[shop] opened", "[ERROR] no money", "took [5] ms", "[10:20:30] hello", "[a, b]", "{}", "[]", "a { b", "{a:1", "function() { return a; }",
+                              "{ a 1 }", "[1, 2", "}{", "{\"a\":}", "stack traceback: [C]: in function 'error'"})
+            check(readTree(s).empty(), s);
+        const std::string cut = "{\"a\":1,\"long\":\"" + std::string(1200, 'x');
+        check(readTree(cut).size() == 3 && readTree(cut)[0].end == cut.size(), "an object cut by the limit");
+        const auto t0 = std::chrono::steady_clock::now();
+        for (const std::string& s : {std::string(16384, '['), std::string(16384, '{'), [] { std::string r; for (int i = 0; i < 4000; ++i) r += "[1,{"; return r; }(),
+                                     [] { std::string r; for (int i = 0; i < 4000; ++i) r += "{a:["; return r; }(), std::string(16384, '"')})
+            readTree(s);
+        check(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(500), "odd text does not hold the game");
+        const std::string s = R"({"name":"Alex","job":{"a":1},"items":[1,2],"none":{},"text":")" + std::string(60, 'y') + R"("})";
+        check(preview(s, readTree(s), 0, 500) == s, "a short object as it is");
+        check(preview(s, readTree(s), 0, 70) == "{name: \"Alex\", job: {1}, items: [2], none: {}, \xE2\x80\xA6}", "a long one in short");
+        check(cutTo("ab\xc3\xa9", 3) == "ab" && cutTo("ab\xc3\xa9", 4) == "ab\xc3\xa9", "cut between letters");
+    }
+    {
+        Log log;
+        View v;
+        v.layout(200, 200, 2, [](uint32_t) { return 1.0f; });
+        auto texts = [&](size_t n) {
+            std::string out;
+            for (const View::Shown& s : v.shown(n)) out += (out.empty() ? "" : "|") + s.entry->rows[s.row].text;
+            return out;
+        };
+        log.push("before", INFO);
+        log.push(R"(me {"job":{"name":"police"},"cash":5})", INFO);
+        log.push("after", INFO);
+        v.sync(log);
+        v.pick(1, 9);
+        check(v.pickedFold() == View::FLAT, "a line without an object");
+        v.turn(9);
+        v.pick(1, 9);
+        check(v.pickedFold() == View::CLOSED, "a line with one");
+        v.turn(9);
+        check(v.pickedFold() == View::OPEN && texts(9) == R"(before|me {"job":{"name":"police"},"cash":5}|job: {"name":"police"}|cash: 5|after)", "opened");
+        v.pick(-1, 9);
+        check(v.pickedText() == R"({"name":"police"})" && v.pickedFold() == View::CLOSED, "into the object");
+        v.turn(9);
+        check(texts(4) == R"(job: {1}|name: "police"|cash: 5|after)", "an object in the object");
+        v.pick(-1, 9);
+        check(v.pickedText() == "police" && v.pickedFold() == View::FLAT, "a text is copied without its quotes");
+        v.pick(-1, 9);
+        check(v.pickedText() == "5", "the next value");
+        v.pick(-1, 9);
+        check(v.pickedText() == "after", "out of the object");
+        v.pick(1, 9);
+        check(v.pickedText() == "5", "back in from below");
+        v.pick(3, 9);
+        check(v.pickedText() == R"(me {"job":{"name":"police"},"cash":5})", "the line is copied whole");
+        v.turn(2);
+        check(texts(9).find("cash: 5") == std::string::npos && v.pickedFold() == View::CLOSED, "closed");
+        v.toEnd();
+        std::string many = "{\"k0\":0";
+        for (int i = 1; i < 50; ++i) many += ",\"k" + std::to_string(i) + "\":" + std::to_string(i);
+        log.push(many + "}", INFO);
+        v.sync(log);
+        v.pick(1, 5);
+        v.turn(5);
+        check(texts(5).find("|k3: 3") != std::string::npos && texts(5).find("|k4: 4") == std::string::npos, "a long object is shown from its start");
+        v.pick(-5, 5);
+        check(v.pickedText() == "4" && texts(1) == "k4: 4", "the view follows the value picked");
+        log.clear();
+        v.sync(log);
+        check(v.picked() == 0 && texts(5).empty(), "cleared while open");
+    }
+    {
+        Log log;
+        for (int i = 0; i < 600; ++i) log.push(std::string(16384, 'x'), INFO);
+        check(log.size() <= Log::kMaxBytes / 16384 && log.size() > 200 && log.last() == 600, "very long lines do not fill the memory");
     }
     auto w = words("  set   tag_range  80 ");
     check(w.size() == 3 && w[0] == "set" && w[2] == "80", "words");

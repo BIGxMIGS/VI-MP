@@ -11,8 +11,8 @@ console.
 Every line of vimp.log as it is written: errors in red, warnings in amber. The lines you type are in aqua, and the
 console's answers in white. PgUp and PgDn scroll, Ctrl+L empties it.
 
-Each line has its time. A long line goes on over several rows, and an error shows its whole stack, up to 4,096
-characters.
+Each line has its time. A long line goes on over several rows, and an error shows its whole stack. A line can have up
+to 16,384 characters here, and vimp.log keeps the first 4,096.
 
 What a resource prints (`[resource] ...`) takes its colour from how it starts: `error` is red and `warning` amber, so a
 line that only talks about an error stays plain. `^1` makes it red and `^3` amber; the console does not show the
@@ -25,11 +25,25 @@ pages is shown too, as `nui: [resource] ...`: at most 20 lines and 20 errors eve
 |---|---|
 | Ctrl+F | filters while you type: only the lines with all these words, in any case. Enter keeps the filter and goes back to the commands, Esc takes it away |
 | Ctrl+E | only the errors, then the errors and the warnings, then every line |
-| Ctrl+Up, Ctrl+Down | picks a line |
-| Ctrl+C | copies the line picked, whole (or the text selected in the line you type) |
+| Ctrl+Up, Ctrl+Down | picks a line, or a value of an open object |
+| Enter | opens or closes the object picked, when you have typed nothing |
+| Ctrl+C | copies the line or the value picked, whole (or the text selected in the line you type) |
 
 The top of the console says what it filters and how many lines match. `filter` does the same as a command:
 `filter errors shop` shows the errors with "shop", and `filter` alone shows every line.
+
+## Objects and arrays
+
+A line with an object or an array has an arrow. It shows a short version until you open it: Ctrl+Up to pick the line,
+Enter to open it, Ctrl+Down to go into it, and Enter again on a value with an arrow of its own.
+
+| In | How to print one |
+|---|---|
+| Lua | `print('Test object:', json.encode(t))` |
+| JavaScript, and a page | `console.log('Test object:', object)` |
+
+The console reads the text of the line, so any line with JSON works, from C# too. A very large object stops after about
+12,000 characters and says how many entries are left out.
 
 ## Commands
 

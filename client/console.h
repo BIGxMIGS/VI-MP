@@ -2,7 +2,8 @@
 //
 // - What vimp.log says shows as it is written (concore::Log, fed by logf), and what each command answers. Errors red,
 //   warnings amber, the lines typed aqua. PgUp/PgDn (or the wheel's keys) scroll, Ctrl+L empties it. Ctrl+F filters,
-//   Ctrl+E keeps the errors, Ctrl+Up/Down picks a line and Ctrl+C copies it (concore::View, consoleview.h).
+//   Ctrl+E keeps the errors, Ctrl+Up/Down picks a line, Enter opens its object and Ctrl+C copies it (concore::View,
+//   consoleview.h, logtree.h).
 // - A line is a command: the console's own (help, clear, resmon, settings, cmdlist, say, quit), a setting of this game
 //   (debug, fps, tags...: the name alone says or turns it over, with a value sets it, until the game closes), a test
 //   command (ents, mark, clearworld, tasks, scripts, controls: with debug on; they were the chat's until 2026-12-14),
@@ -35,7 +36,7 @@ wchar_t g_dead = 0;
 chatedit::Line g_find;
 bool g_finding = false;
 std::atomic<int> g_level{concore::INFO}, g_scrollBy{0}, g_pickBy{0};
-std::atomic<bool> g_toEnd{false}, g_copyAsk{false};
+std::atomic<bool> g_toEnd{false}, g_copyAsk{false}, g_turnAsk{false};
 uint64_t g_lastEdit = 0;
 DWORD g_closingKey = 0;         // the key that closed it, still held: the game must not get it
 int g_holdFrames = 0;
@@ -254,7 +255,7 @@ void help(const std::vector<std::string>& w) {
     reply("Tests (with debug on):" + tests + (g_cfg.debug ? "" : "  [debug is off: debug 1]"));
     reply("cmdlist: every command, the chat's, the resources' and the server's too. help <command>: how to use it.");
     reply("Tab completes, Up/Down: lines typed before, PgUp/PgDn scroll, Ctrl+L empties, F8 or Esc closes.");
-    reply("Ctrl+F filters the lines, Ctrl+E keeps the errors, Ctrl+Up/Down picks a line, Ctrl+C copies it.");
+    reply("Ctrl+F filters the lines, Ctrl+E keeps the errors, Ctrl+Up/Down picks a line, Enter opens its object, Ctrl+C copies it.");
 }
 
 void cmdlist() {
@@ -393,7 +394,8 @@ void onKey(DWORD key, WORD, BYTE scan, BOOL, BOOL, BOOL wasDown, BOOL isUp) {
     case VK_RETURN:
         if (wasDown) return;
         if (g_finding) { g_finding = false; return; }
-        if (!g_line.text.empty()) {
+        if (g_line.text.empty()) { g_turnAsk = true; return; }
+        {
             g_conLog.push("> " + g_line.text, concore::TYPED, true);
             g_hist.push(g_line.text);
             std::lock_guard<std::mutex> q(g_qMu);
@@ -499,7 +501,8 @@ void drawPanel(uint64_t now) {
     view.filter({g_find.text, static_cast<concore::Level>(g_level.load())});
     if (g_toEnd.exchange(false)) view.toEnd();
     view.scroll(g_scrollBy.exchange(0));
-    view.pick(g_pickBy.exchange(0), at.rows);
+    if (const int by = g_pickBy.exchange(0)) view.pick(by, at.rows);
+    if (g_turnAsk.exchange(false)) view.turn(at.rows);
     if (g_copyAsk.exchange(false)) {
         flash = !view.picked() ? "CTRL+UP PICKS A LINE FIRST" : ui::setClipboard(view.pickedText()) ? "COPIED" : "NOT COPIED";
         flashAt = now;

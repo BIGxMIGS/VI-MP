@@ -1392,7 +1392,7 @@ fn handle_ipc(calls: &Arc<Mutex<TcpStream>>, proxy: &tao::event_loop::EventLoopP
             if !valid_resource_name(&res) {
                 return;
             }
-            let clean: String = msg.chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').take(2048).collect();
+            let clean: String = msg.chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').take(16384).collect();
             send(calls, FROM_CONSOLE, &[res.as_bytes(), level.as_bytes(), clean.as_bytes()]);
         }
         Some(IpcMsg::OpenUrl { url }) => {
@@ -2176,7 +2176,7 @@ window.addEventListener('message',e=>{const d=e.data;if(!d||typeof d!=='object')
   const body=d.body==null?'{}':String(d.body);
   window.ipc.postMessage(JSON.stringify({t:'call',id:ipcId,res:target,name,body}));
  }else if(d.__vimpSay===1&&typeof d.msg==='string'){
-  window.ipc.postMessage(JSON.stringify({t:'say',res:owner.res,level:String(d.level),msg:d.msg.slice(0,2048)}));
+  window.ipc.postMessage(JSON.stringify({t:'say',res:owner.res,level:String(d.level),msg:d.msg.slice(0,16384)}));
  }else if(d.__vimpOpenUrl===1&&typeof d.url==='string'){
   window.ipc.postMessage(JSON.stringify({t:'open_url',url:d.url}));
  }else if(d.__vimpLog===1&&typeof d.msg==='string'){
@@ -2226,8 +2226,29 @@ function sendLog(m){try{var now=Date.now();if(now-logT>2000){logT=now;logN=0}if(
 window.addEventListener('error',function(e){sendLog((e.message||'error')+(e.filename?' @ '+e.filename+':'+e.lineno:''))});
 window.addEventListener('unhandledrejection',function(e){var r=e.reason;sendLog('unhandled rejection: '+(r&&r.stack||r&&r.message||r))});
 var sayN=[0,0],sayT=Date.now(),sayLost=0;
+function dump(x){var left=12000,above=[];
+ function text(s){var t=JSON.stringify(s.length>2000?s.slice(0,2000)+'\u2026':s);left-=t.length;return t}
+ function go(v){var t=typeof v;
+  if(t==='string')return text(v);
+  if(t==='function')return text('function '+(v.name||''));
+  if(t==='symbol'||t==='bigint')return text(String(v));
+  if(v===null||t!=='object'){left-=8;return String(v)}
+  if(v instanceof Error)return text(String(v.stack||v));
+  if(v.nodeType)return text('<'+String(v.nodeName).toLowerCase()+(v.id?'#'+v.id:'')+'>');
+  if(v instanceof Date)return text(isNaN(v)?'Invalid Date':v.toISOString());
+  if(above.indexOf(v)>=0)return text('[Circular]');
+  if(above.length>8)return text(Array.isArray(v)?'[Array]':'[Object]');
+  var list=Array.isArray(v)||ArrayBuffer.isView(v)&&v.length>=0?v:v instanceof Set?Array.from(v):null,out=[],i=0,n;
+  above.push(v);
+  if(list){for(n=list.length;i<n&&left>0;i++)out.push(go(list[i]));if(i<n)out.push(text((n-i)+' more'))}
+  else{var map=v instanceof Map?Array.from(v):null,keys=map||Object.keys(v);
+   for(n=keys.length;i<n&&left>0;i++){var k=map?keys[i][0]:keys[i],h=above.length,y;try{y=go(map?keys[i][1]:v[k])}catch(e){above.length=h;y=text(String(e))}
+    out.push(text(typeof k==='object'&&k?'[Object]':String(k))+':'+y)}
+   if(i<n)out.push(text('\u2026')+':'+text((n-i)+' more'))}
+  above.pop();return list?'['+out.join(',')+']':'{'+out.join(',')+'}'}
+ return go(x)}
 function shown(x){if(typeof x==='string')return x;if(x instanceof Error)return String(x.stack||x);
- if(x&&typeof x==='object'&&!x.nodeType){try{return String(JSON.stringify(x))}catch(e){}}return String(x)}
+ if(x&&typeof x==='object'&&!x.nodeType){try{return dump(x)}catch(e){}}return String(x)}
 function told(a){a=Array.prototype.slice.call(a);var out=[];
  if(typeof a[0]==='string'&&/%[sdifoOjc%]/.test(a[0]))out.push(a.shift().replace(/%([sdifoOjc%])/g,function(m,k){if(k==='%')return'%';if(!a.length)return m;
   var v=a.shift();return k==='c'?'':k==='d'||k==='i'?String(parseInt(v,10)):k==='f'?String(parseFloat(v)):shown(v)}));
@@ -2235,7 +2256,7 @@ function told(a){a=Array.prototype.slice.call(a);var out=[];
 function say(level,a){try{var now=Date.now();
  if(now-sayT>2000){if(sayLost)P.postMessage({__vimpSay:1,level:1,msg:sayLost+' more console lines of this page left out (at most 20 and 20 errors every 2 s)'},RO);sayT=now;sayN=[0,0];sayLost=0}
  if(++sayN[level===2?1:0]>20){sayLost++;return}
- P.postMessage({__vimpSay:1,level:level,msg:told(a).slice(0,2048)},RO)}catch(e){}}
+ P.postMessage({__vimpSay:1,level:level,msg:told(a).slice(0,16384)},RO)}catch(e){}}
 [['log',0],['info',0],['debug',0],['dir',0],['table',0],['warn',1],['error',2]].forEach(function(m){var own=console[m[0]];
  if(own)console[m[0]]=function(){say(m[1],arguments);return own.apply(console,arguments)}});
 var CT=console.trace,CA=console.assert;
