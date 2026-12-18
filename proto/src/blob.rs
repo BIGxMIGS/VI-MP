@@ -139,6 +139,8 @@ pub const NET_BATCH: u8 = 1 << 0;
 pub const NET_QUANT: u8 = 1 << 1;
 pub const NET_DELTA: u8 = 1 << 2;
 pub const NET_TOKEN: u8 = 1 << 3;
+/// Atomic reliable player introduction and initial pose.
+pub const NET_PLAYER_BASELINE: u8 = 1 << 4;
 
 /// Encodes a `KIND_HELLO_NET` body: `u8 flags`, plus optional `u32 token` when `token != 0`.
 pub fn hello_net(flags: u8, token: u32) -> Vec<u8> {

@@ -4603,3 +4603,58 @@ fn ambient_people_and_traffic_are_shared_by_default() {
     assert!(answered.contains(&blob::KIND_HELLO_NPCS), "the game's own people are shared (one game makes them where two players meet)");
     assert!(answered.contains(&blob::KIND_HELLO_TRAFFIC), "and the game's own traffic and parked cars");
 }
+
+#[test]
+fn scoped_player_baseline_survives_the_first_snapshot_being_dropped_with_legacy_fallback() {
+    use vimp_proto::{blob, Item, Moved};
+
+    let mut core = Core::new(Config::default());
+    let mut join = |node, name: &str| {
+        core.on_datagram(addr(node), &Msg::Hello { version: vimp_proto::VERSION, name: name.into() }.encode(), 0);
+        core.player_ids().into_iter().max().unwrap()
+    };
+    let source = join(1, "source");
+    let observer_id = join(2, "observer");
+    join(3, "legacy");
+    let hello = blob::split(blob::KIND_HELLO_NET, &blob::hello_net(blob::NET_PLAYER_BASELINE, 0)).pop().unwrap();
+    core.on_datagram(addr(2), &Msg::Rel { seq: 1, item: hello }.encode(), 10);
+
+    let mut observer = Client::new("observer");
+    observer.net_want = blob::NET_PLAYER_BASELINE;
+    observer.id = Some(observer_id);
+    for (_, b) in core.take_out().into_iter().filter(|(a, _)| *a == addr(2)) {
+        observer.on_datagram(&b, 10);
+    }
+
+    core.on_datagram(addr(1), &Msg::Move { net: source, seq: 1, t: 20, pose: at(10.0) }.encode(), 20);
+    core.step(50);
+    let mut saw_baseline = false;
+    let mut saw_legacy = false;
+    let mut baseline_packet = None;
+    for (to, b) in core.take_out() {
+        match Msg::decode(&b) {
+            Some(Msg::Rel { item: Item::PlayerBaseline { net, t, pose }, .. }) if net == source => {
+                assert_eq!(to, addr(2), "legacy peers never get the new item");
+                assert_eq!((t, pose.pos[0]), (20, 10.0));
+                saw_baseline = true;
+                baseline_packet = Some(b.clone());
+            }
+            Some(Msg::Rel { item: Item::Entity { net, .. }, .. }) if net == source && to == addr(3) => saw_legacy = true,
+            _ => {}
+        }
+        if to == addr(2) && !matches!(Msg::decode(&b), Some(Msg::Snapshot { .. })) {
+            observer.on_datagram(&b, 50);
+        }
+    }
+    assert!(saw_baseline && saw_legacy);
+    assert_eq!(observer.remotes[&source].timeline.nth(0), Some((20, at(10.0))));
+    observer.on_datagram(&baseline_packet.unwrap(), 60);
+    let moved = vec![
+        Moved { net: source, t: 19, pose: at(1000.0) },
+        Moved { net: source, t: 40, pose: at(12.0) },
+    ];
+    observer.on_datagram(&Msg::Snapshot { tick: 1, moved }.encode(), 70);
+    let timeline = &observer.remotes[&source].timeline;
+    assert_eq!(timeline.len(), 2, "a delayed pre-baseline pose and a repeated introduction do not change history");
+    assert_eq!(timeline.nth(1), Some((40, at(12.0))));
+}

@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include <map>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -1319,6 +1320,7 @@ uint64_t g_playerOccurrences = 0;  // independent of clock granularity and reuse
 
 struct Remote {
     player_spawn::Stamp playerSpawn;
+    std::optional<uint32_t> playerBaselineAt;
     SyncCounts sync;
     std::string name;
     uint64_t model = 0;
@@ -2728,6 +2730,20 @@ void onItem(const Item& it, uint64_t now) {
         }
         break;
     }
+    case ITEM_PLAYER_BASELINE: {
+        // The capability reply may itself wait behind bulk data; requesting the feature is enough here.
+        if (!(g_netWant & NET_PLAYER_BASELINE) || it.net == g_myId) break;
+        Item entity;
+        entity.kind = ITEM_ENTITY;
+        entity.net = entity.owner = it.net;
+        entity.entityKind = ENTITY_PLAYER;
+        onItem(entity, now);
+        auto f = g_remotes.find(it.net);
+        if (f == g_remotes.end() || f->second.left) break;
+        f->second.playerBaselineAt = it.t;
+        pushSample(f->second, it.t, it.baseline, 64);
+        break;
+    }
     case ITEM_NODE: {
         if (it.node == vehstate::NODE_VEHSTATE) {
             vsync::onNode(it.net, it.version, it.data);
@@ -2846,8 +2862,8 @@ void onItem(const Item& it, uint64_t now) {
                     g_netCaps = agreed;
                     if ((agreed & NET_TOKEN) && tok != 0) g_sessionToken.store(tok, std::memory_order_relaxed);
                     if (agreed != 0)
-                        logf("net: Phase 0 caps negotiated (batch=%d quant=%d delta=%d token=%d)",
-                             !!(agreed & NET_BATCH), !!(agreed & NET_QUANT), !!(agreed & NET_DELTA), !!(agreed & NET_TOKEN));
+                        logf("net: Phase 0 caps negotiated (batch=%d quant=%d delta=%d token=%d player_baseline=%d)",
+                             !!(agreed & NET_BATCH), !!(agreed & NET_QUANT), !!(agreed & NET_DELTA), !!(agreed & NET_TOKEN), !!(agreed & NET_PLAYER_BASELINE));
                 }
             }
             else if (objsync::onBlob(it.blobKind, body)) {
@@ -3143,6 +3159,7 @@ void applySnapshotEntries(const std::vector<wire::QuantEntry>& entries, uint64_t
         auto f = g_remotes.find(net);
         if (f == g_remotes.end() || f->second.left) continue;  // not told about it yet
         Remote& rm = f->second;
+        if (rm.playerBaselineAt && tdiff(t, *rm.playerBaselineAt) < 0) continue;
         if (rm.stale) {
             logf("player %u (%s): news again after %llu s: shown again", net, rm.name.c_str(),
                  (unsigned long long)((now - rm.staleSince) / 1000));
@@ -3248,7 +3265,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             g_quantDec.reset();
             g_relSend.rtoMode = true;
             g_relSend.fastRetransmit = true;
-            g_netWant = 0;
+            g_netWant = NET_PLAYER_BASELINE;
             if (g_cfg.netBatch) g_netWant |= NET_BATCH;
             if (g_cfg.netQuant) g_netWant |= NET_QUANT;
             if (g_cfg.netSessionToken) g_netWant |= NET_TOKEN;

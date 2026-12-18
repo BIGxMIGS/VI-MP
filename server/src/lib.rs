@@ -1316,7 +1316,7 @@ impl Core {
     }
 
     fn server_net_caps(&self) -> u8 {
-        blob::NET_BATCH | blob::NET_QUANT | blob::NET_TOKEN
+        blob::NET_BATCH | blob::NET_QUANT | blob::NET_TOKEN | blob::NET_PLAYER_BASELINE
     }
 
     /// The datagrams to send, for the caller to take.
@@ -2859,7 +2859,7 @@ impl Core {
                     _ => {}
                 }
             }
-            Item::Entity { .. } => {}
+            Item::Entity { .. } | Item::PlayerBaseline { .. } => {}
         }
     }
 
@@ -4006,7 +4006,12 @@ impl Core {
                     }
                     self.script_in.push(ScriptIn::EntitySeen { for_player: id, net });
                     // Coming into range: the entity and everything known of it, in that order.
-                    p.tx.push(Item::Entity { net, owner: e.owner, kind: e.kind, local: 0 });
+                    if e.kind == ENTITY_PLAYER && p.net_caps & blob::NET_PLAYER_BASELINE != 0 {
+                        // Actual player MOVEs have no spin; do not include the vehicle-only tail in the baseline.
+                        p.tx.push(Item::PlayerBaseline { net, t, pose: vimp_proto::Pose { spin: None, ..pose } });
+                    } else {
+                        p.tx.push(Item::Entity { net, owner: e.owner, kind: e.kind, local: 0 });
+                    }
                     for (&node, (version, data)) in &e.nodes {
                         p.tx.push(Item::Node { net, node, version: *version, data: data.clone() });
                     }
