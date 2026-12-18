@@ -9189,6 +9189,8 @@ void tickBody() {
                 float dx = p.pos[0] - lastPos[0], dy = p.pos[1] - lastPos[1];
                 logf("teleport: ours, %.0f m in %llu ms: said (EVENT_TELEPORT)", std::sqrt(dx * dx + dy * dy),
                      static_cast<unsigned long long>(now - lastT));
+                // The next frames rise as fast as the teleport went up (30 m/s in a game): not a jump (anim.h settleMs).
+                g_jump.unsettle(now);
             }
             std::memcpy(lastPos, p.pos, sizeof lastPos);
             lastT = now;

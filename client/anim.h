@@ -53,6 +53,9 @@ inline uint8_t motionOf(const MotionIn& s) {
 // A jump is IS_PED_JUMPING, or rising faster than `vz` m/s on foot (not climbing, not in a vehicle). The flag is
 // held `holdMs` after the last frame that said so, so the 20 Hz pose carries it; a new jump (the rising edge) only
 // `rearmMs` after the last one started.
+// Rising fast is not a jump for `settleMs` after the ped was in a vehicle, ragdolling or teleported (unsettle):
+// getting out of a seat, getting up from a ragdoll and a teleport move the ped up at once (10.8, 15.5 and 30 m/s in a
+// game on 2026-12-18), which the copies then played as a jump nobody made. IS_PED_JUMPING still counts then.
 struct JumpDetector {
     float vz = 2.5f;          // jump_vz (0: IS_PED_JUMPING only)
     // jump_vz_air (1.2 by default): rising faster than this (1.2 m/s, as sixm's takeoff.rs) is also a jump, but only while the
@@ -61,9 +64,16 @@ struct JumpDetector {
     float vzAir = 0.0f;
     uint32_t holdMs = 300;
     uint32_t rearmMs = 700;
+    uint32_t settleMs = 1000;
     uint64_t lastSeen = 0, lastStart = 0;
+    uint64_t unsettledAt = 0;  // the last frame in a vehicle, ragdolling or teleported (0: never)
     bool held = false;
     int byNative = 0, bySpeed = 0;  // jumps started by each signal (the log)
+    int settledOut = 0;             // frames of rising fast left out as no jump, by settleMs (the log)
+
+    // The ped is in a vehicle, ragdolling or teleported this frame: rising fast is no jump until settleMs after it.
+    void unsettle(uint64_t now) { unsettledAt = now; }
+    bool settled(uint64_t now) const { return !unsettledAt || now - unsettledAt >= settleMs; }
 
     // Whether the caller should read inAir and ragdoll for this vertical speed (they cost a native call each).
     bool needsAirCheck(float verticalSpeed) const { return vzAir > 0 && verticalSpeed > vzAir && (vz <= 0 || verticalSpeed <= vz); }
@@ -71,8 +81,13 @@ struct JumpDetector {
     // true: a jump starts now (send EVENT_JUMP). `held` says whether the pose's jump flag is up.
     // `inAir` and `ragdoll` are read by the caller only when they matter (see needsAirCheck).
     bool step(uint64_t now, bool nativeJumping, float verticalSpeed, bool onFoot, bool climbing, bool inAir = false, bool ragdoll = false) {
+        if (!onFoot) unsettle(now);
         bool fast = vz > 0 && onFoot && !climbing && verticalSpeed > vz;
         if (!fast && vzAir > 0 && onFoot && !climbing && inAir && !ragdoll && verticalSpeed > vzAir) fast = true;
+        if (fast && !settled(now)) {
+            fast = false;
+            if (!held && !(nativeJumping && onFoot)) ++settledOut;
+        }
         bool any = (nativeJumping && onFoot) || fast;
         bool start = false;
         if (any) {
