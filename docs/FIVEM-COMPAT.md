@@ -450,6 +450,8 @@ the server and a distance filter. Cars are in progress.
   owner, model, position and bucket. From it come: `entity:<id>` for state bags, the `Network*` identifier and
   owner functions, `GetAllPeds`, `GetAllVehicles`, `GetEntityCoords`/`Heading`/`Model`/`Type` on the server,
   `DoesEntityExist`, `DeleteEntity`, and the `entityCreated` and `entityRemoved` events.
+  Done, with `GetEntityHealth`, `GetSelectedPedWeapon`, `GetVehiclePedIsIn` and `GetPedInVehicleSeat`, all but
+  `DeleteEntity`.
 - Routing buckets: separate worlds on the same server. One number per player and per entity, and one more filter
   where distance is filtered today.
 - Creating entities from the server (server-side `CreateVehicle`, `CreatePed`, `CreateObject`): the server asks a

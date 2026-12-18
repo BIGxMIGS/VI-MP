@@ -952,6 +952,29 @@ impl Runtime {
             lua.create_function(move |_, net: u16| Ok(h.lock().unwrap().entities.get(net).map(|e| e.kind as i64).unwrap_or(0)))?,
         )?;
         let h = host.clone();
+        t.set("entity_owner", lua.create_function(move |_, net: u16| Ok(h.lock().unwrap().entities.get(net).map(|e| e.owner)))?)?;
+        let h = host.clone();
+        t.set("entity_heading", lua.create_function(move |_, net: u16| Ok(h.lock().unwrap().entities.get(net).map(|e| e.heading)))?)?;
+        let h = host.clone();
+        t.set("entity_model", lua.create_function(move |_, net: u16| Ok(h.lock().unwrap().entities.get(net).map(|e| e.model as i64)))?)?;
+        let h = host.clone();
+        t.set("entity_health", lua.create_function(move |_, net: u16| Ok(h.lock().unwrap().entities.get(net).map(|e| e.health)))?)?;
+        let h = host.clone();
+        t.set(
+            "entity_weapon",
+            lua.create_function(move |_, net: u16| Ok(h.lock().unwrap().entities.get(net).and_then(|e| e.weapon).map(|w| w as i32)))?,
+        )?;
+        let h = host.clone();
+        t.set(
+            "entity_vehicle",
+            lua.create_function(move |_, (net, last): (u16, bool)| {
+                let h = h.lock().unwrap();
+                Ok(if last { h.entities.last_vehicle(net) } else { h.entities.get(net).and_then(|e| e.vehicle).map(|v| v.0) })
+            })?,
+        )?;
+        let h = host.clone();
+        t.set("ped_in_seat", lua.create_function(move |_, (net, seat): (u16, i8)| Ok(h.lock().unwrap().entities.ped_in_seat(net, seat)))?)?;
+        let h = host.clone();
         t.set(
             "entity_nets",
             lua.create_function(move |_, ()| Ok(h.lock().unwrap().entities.nets().collect::<Vec<u16>>()))?,
@@ -3414,6 +3437,119 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    fn parked_and_driven() -> Vec<EntityView> {
+        let row = |net: u16, kind: u8, owner: u16| EntityView {
+            net,
+            kind,
+            owner,
+            bucket: 0,
+            pos: Some([1.0, 2.0, 3.0]),
+            heading: 0.0,
+            model: 0,
+            health: 0,
+            weapon: None,
+            vehicle: None,
+        };
+        vec![
+            EntityView { heading: -1.5, model: 0x12, health: 175, weapon: Some(0xC0B1_2764), vehicle: Some((20, -1)), ..row(7, 1, 7) },
+            EntityView { weapon: Some(0), ..row(8, 1, 8) },
+            EntityView { heading: 0.25, model: 0xC0B1_2764_9D0E_3347, ..row(20, 2, 7) },
+            row(21, 2, 0),
+            EntityView { vehicle: Some((20, 0)), ..row(30, 3, 7) },
+        ]
+    }
+
+    #[test]
+    fn lua_reads_players_and_vehicles_on_the_server() {
+        let root = tmp("ents");
+        let a = res(
+            &root,
+            "a",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'a.lua'\n"),
+                (
+                    "a.lua",
+                    r#"
+                    AddEventHandler('read', function()
+                        local ped = GetPlayerPed('7')
+                        local car = GetVehiclePedIsIn(ped, false)
+                        print('types', GetEntityType(ped), GetEntityType(car), GetEntityType(30), GetEntityType(99), IsPedAPlayer(ped), IsPedAPlayer(30), IsPedAPlayer(car))
+                        print('ped', GetEntityHeading(ped), GetEntityHealth(ped), GetEntityModel(ped), ('%08X'):format(GetSelectedPedWeapon(ped) & 0xFFFFFFFF))
+                        print('hands', GetSelectedPedWeapon(8) == GetHashKey('WEAPON_UNARMED'), GetSelectedPedWeapon(30), GetSelectedPedWeapon(car))
+                        print('car', car, GetEntityHeading(car), ('%016X'):format(GetEntityModel(car)))
+                        print('seats', GetPedInVehicleSeat(car, -1), GetPedInVehicleSeat(car, 0), GetPedInVehicleSeat(car, 1), GetPedInVehicleSeat(car), GetPedInVehicleSeat(car, 4000), GetPedInVehicleSeat(ped, -1))
+                        print('in', GetVehiclePedIsIn(8), GetVehiclePedIsIn(30), GetVehiclePedIsIn(car, false), GetVehiclePedIsIn(ped, true))
+                        print('owner', NetworkGetEntityOwner(car), NetworkGetEntityOwner(21), NetworkGetEntityOwner(ped), NetworkGetEntityOwner(99))
+                        print('nothing', GetEntityHeading(99), GetEntityHealth(99), GetEntityModel(99), GetSelectedPedWeapon(99), GetPedInVehicleSeat(99, -1), GetVehiclePedIsIn(0, false), GetVehiclePedIsIn(nil))
+                    end)
+                    AddEventHandler('left', function() print('left', GetVehiclePedIsIn(7, false), GetVehiclePedIsIn(7, true), GetPedInVehicleSeat(20, -1)) end)
+                    "#,
+                ),
+            ],
+        );
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&a).unwrap();
+        rt.sync_entities(parked_and_driven());
+        fire(&rt, "read");
+        let mut rows = parked_and_driven();
+        rows[0].vehicle = None;
+        rt.sync_entities(rows);
+        fire(&rt, "left");
+        let p = prints(&mut rt);
+        for want in [
+            "types\t1\t2\t1\t0\ttrue\tfalse\tfalse",
+            "ped\t-1.5\t175\t18\tC0B12764",
+            "hands\ttrue\t0\t0",
+            "car\t20\t0.25\tC0B127649D0E3347",
+            "seats\t7\t30\t0\t7\t0\t0",
+            "in\t0\t20\t0\t0",
+            "owner\t7\t-1\t7\t0",
+            "nothing\t0.0\t0\t0\t0\t0\t0\t0",
+            "left\t0\t20\t0",
+        ] {
+            assert!(p.iter().any(|s| s.replace(' ', "\t").contains(&want.replace(' ', "\t"))), "{want}: {p:#?}");
+        }
+        assert!(!p.iter().any(|s| s.contains("error")), "{p:#?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn javascript_reads_players_and_vehicles_on_the_server() {
+        if !node_here() {
+            return;
+        }
+        let root = tmp("jsents");
+        let j = res(
+            &root,
+            "j",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'server.js'\n"),
+                (
+                    "server.js",
+                    r#"
+                    on('read', () => {
+                        const car = GetVehiclePedIsIn(GetPlayerPed('7'), false);
+                        const model = BigInt.asUintN(64, BigInt(GetEntityModel(car))).toString(16);
+                        console.log(`js ${car} ${GetPedInVehicleSeat(car, -1)} ${GetEntityType(car)} ${NetworkGetEntityOwner(car)} ${GetEntityHealth(7)} ${GetEntityHeading(7)} ${model}`);
+                    });
+                    console.log('js ready');
+                    "#,
+                ),
+            ],
+        );
+        let mut conv = HashMap::new();
+        conv.insert("vimp_js".to_string(), ("1".to_string(), false));
+        let mut rt = Runtime::new(conv);
+        rt.start(&j).unwrap();
+        let (mut seen, mut out) = (Vec::new(), Vec::new());
+        run_until(&mut rt, &mut seen, &mut out, |p, _| p.iter().any(|s| s.contains("js ready")));
+        rt.sync_entities(parked_and_driven());
+        fire(&rt, "read");
+        run_until(&mut rt, &mut seen, &mut out, |p, _| p.iter().any(|s| s.contains("js 20")));
+        assert!(seen.iter().any(|s| s == "[j] js 20 7 2 7 175 -1.5 c0b127649d0e3347"), "{seen:#?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn javascript_says_why_it_does_not_run_without_node() {
         let root = tmp("jsnonode");
@@ -3541,6 +3677,8 @@ mod tests {
         rt.start(&r).unwrap();
         rt.player_joined(7, "Ana", "127.0.0.1:1", None);
         fire(&rt, "csdemo:go");
+        rt.sync_entities(parked_and_driven());
+        assert!(rt.command("csents", 0));
         rt.net_event(7, "csdemo:net", &packed("return msgpack.pack_args('hello')"));
         assert!(rt.command("cscmd a b", 0));
         assert!(rt.command("cscmd2 c d", 0));
@@ -3553,6 +3691,8 @@ mod tests {
         assert!(has("[csdemo] cs started in csdemo"), "{seen:#?}");
         assert!(has("[csdemo] kvp csv"), "{seen:#?}");
         assert!(has("[csdemo] state hello"), "{seen:#?}");
+        assert!(has("[csdemo] cs ped 1 True 175 -1.5 C0B12764 car 20 0"), "{seen:#?}");
+        assert!(has("[csdemo] cs car 2 7 30 7 9D0E3347 C0B127649D0E3347"), "{seen:#?}");
         assert!(has("[csdemo] in parts"), "{seen:#?}");
         assert!(has("[csdemo] cs got ping hi 21"), "{seen:#?}");
         assert!(has("[csdemo] lua got pong hi 42"), "{seen:#?}");

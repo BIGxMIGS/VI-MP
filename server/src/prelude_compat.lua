@@ -308,6 +308,29 @@ if IS_SERVER then
 		for _, id in ipairs(host.players()) do r[#r + 1] = id end
 		return r
 	end
+	local ENTITY_TYPES = { 1, 2, 1 }
+	local UNARMED = GetHashKey('WEAPON_UNARMED')
+	function GetEntityType(ent) return ENTITY_TYPES[host.entity_kind(tonumber(ent) or 0)] or 0 end
+	function IsPedAPlayer(ped) return host.entity_kind(tonumber(ped) or 0) == 1 end
+	function GetEntityHeading(ent) return host.entity_heading(tonumber(ent) or 0) or 0.0 end
+	function GetEntityModel(ent) return host.entity_model(tonumber(ent) or 0) or 0 end
+	function GetEntityHealth(ent) return host.entity_health(tonumber(ent) or 0) or 0 end
+	function GetSelectedPedWeapon(ped)
+		local weapon = host.entity_weapon(tonumber(ped) or 0)
+		return weapon == 0 and UNARMED or weapon or 0
+	end
+	function NetworkGetEntityOwner(ent)
+		local owner = host.entity_owner(tonumber(ent) or 0)
+		return owner == 0 and -1 or owner or 0
+	end
+	function GetVehiclePedIsIn(ped, last)
+		return host.entity_vehicle(tonumber(ped) or 0, last == true or last == 1) or 0
+	end
+	function GetPedInVehicleSeat(vehicle, seat)
+		seat = math.tointeger(tonumber(seat) or -1)
+		if not seat or seat < -1 or seat > 126 then return 0 end
+		return host.ped_in_seat(tonumber(vehicle) or 0, seat) or 0
+	end
 end
 
 -- ---- the rest ----------------------------------------------------------------------------------------

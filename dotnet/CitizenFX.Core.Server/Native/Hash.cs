@@ -106,6 +106,15 @@ namespace CitizenFX.Core.Native
         TRIGGER_EVENT = 102,
         TRIGGER_LATENT_CLIENT_EVENT = 103,
         WAS_EVENT_CANCELED = 104,
+        GET_ENTITY_HEADING = 105,
+        GET_ENTITY_HEALTH = 106,
+        GET_ENTITY_MODEL = 107,
+        GET_ENTITY_TYPE = 108,
+        GET_PED_IN_VEHICLE_SEAT = 109,
+        GET_SELECTED_PED_WEAPON = 110,
+        GET_VEHICLE_PED_IS_IN = 111,
+        IS_PED_A_PLAYER = 112,
+        NETWORK_GET_ENTITY_OWNER = 113,
     }
 
     internal static class HashNames
@@ -217,6 +226,15 @@ namespace CitizenFX.Core.Native
             "TriggerEvent",
             "TriggerLatentClientEvent",
             "WasEventCanceled",
+            "GetEntityHeading",
+            "GetEntityHealth",
+            "GetEntityModel",
+            "GetEntityType",
+            "GetPedInVehicleSeat",
+            "GetSelectedPedWeapon",
+            "GetVehiclePedIsIn",
+            "IsPedAPlayer",
+            "NetworkGetEntityOwner",
         };
     }
 }
