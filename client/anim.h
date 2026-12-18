@@ -135,6 +135,16 @@ constexpr float kBailMps = 4.0f;
 constexpr int kLeaveBailFlags = 4160;
 inline int leaveFlags(float carSpeedMps, int usual) { return carSpeedMps > kBailMps ? kLeaveBailFlags : usual; }
 
+// Going down (its player's ragdoll, 250 ms on): the copy is first put at its player's pose when more than kDownPlaceM off,
+// and given its player's speed when more than kDownThrowMps (run over, an explosion, a fall), so it is thrown the same
+// way instead of dropping where it stood and being put 2.5 m further a second later.
+constexpr float kDownPlaceM = 1.0f, kDownThrowMps = 2.0f;
+struct DownStart {
+    bool place = false;
+    bool thrown = false;
+};
+inline DownStart downStart(float offM, float speedMps) { return {offM > kDownPlaceM, speedMps > kDownThrowMps}; }
+
 struct BoardOut {
     Act act = A_NONE;
     uint16_t veh = 0;
