@@ -43,6 +43,19 @@ jobs:
       - name: The sync status list reads
         run: python3 tools/sync_tag.py --check
 
+      - name: Status coverage tooling (offline)
+        run: |
+          python3 -m unittest discover -s tools/status-suite -v
+          python3 tools/status-suite/coverage_runner.py --matrix tools/status-suite/status-matrix.json validate
+          python3 tools/status-suite/build_matrix.py --inventory tools/status-suite/status-inventory.json --checks tools/status-suite/observer-criteria.json > "$RUNNER_TEMP/status-matrix.json"
+          cmp tools/status-suite/status-matrix.json "$RUNNER_TEMP/status-matrix.json"
+
+      - name: Standalone status suite (private loopback)
+        run: |
+          cargo build --release --locked -p vimp-server -p vimp-bot
+          python3 testdata/status-suite/tests/synctest_loopback.py target/release/vimp-server target/release/vimp-bot
+          python3 testdata/status-suite/tests/synctest_world_loopback.py target/release/vimp-server target/release/vimp-bot
+
       # The release's Linux server archive (tools/package-server.sh), packed and started for a few seconds with its own
       # start.sh and server.cfg. The C# host is a stand-in here: the release builds the real one.
       - name: The Linux server archive starts
