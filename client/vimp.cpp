@@ -5642,6 +5642,12 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         }
     }
     if (o.heading && !o.stand) ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);  // a stand's heading: with the stand, below
+    // A copy put somewhere at once (a gap that lasted, or from far: not a trim or a catch-up's few cm) has its AI and
+    // animation brought up to date in this frame, so it is not drawn a frame at the new spot in the pose and stride it had
+    // where it was. FORCE_PED_AI_AND_ANIMATION_UPDATE(ped, FALSE, FALSE) (rage.tools, corroborated): its handler
+    // (game+0x4BC9FF0) calls game+0x4BEC7B0, which only queues the ped for this frame's AI update and flags its
+    // animation for one (game+0x123D500); no task is cleared.
+    if (o.place && !o.trim && !o.caught) vh::invoke<void>(0xEDB7D5E5DDF7BC7Full, rm.ped, FALSE, FALSE);
     // jump_turn_pause_ms: a standing copy is not turned while its jump begins (aim_face, stand, stand_turn).
     const bool jumpTurnPause = g_cfg.jumpTurnPauseMs > 0 && rm.lastJump && now - rm.lastJump < static_cast<uint64_t>(g_cfg.jumpTurnPauseMs);
     {

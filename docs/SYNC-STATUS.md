@@ -36,7 +36,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | F12 | Free fall, parachute | Untested | Free fall and the open chute on the copy | 85 |
 | F13 | Taking cover, moving in cover, blind fire | Untested | The copy takes cover where its player did and fires from it | 50 |
 | F14 | Walking hurt (low health) | Partial | The copy limps under 30 % health | 60 |
-| F15 | Teleports (scripts, respawn, `/tp`) | Untested | The copy is placed there without drawing the way | 85 |
+| F15 | Teleports (scripts, respawn, `/tp`) | Untested | The copy is placed there without drawing the way, with its AI and animation brought up to date in the same frame (`FORCE_PED_AI_AND_ANIMATION_UPDATE`, #PR) | 85 |
 | F16 | Going in and out of an interior | Missing | | 0 |
 | F17 | Walking on something that moves (a train roof, a boat deck, a pickup's bed) | Missing | | 0 |
 
