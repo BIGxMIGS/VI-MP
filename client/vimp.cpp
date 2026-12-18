@@ -7479,7 +7479,8 @@ void sendStage2(Ped me, uint64_t now) {
         aiming = g_ownAim.step(vh::invoke<BOOL>(0xB41E31626C906982ull, player) != 0 || gearsync::binocularsUp(me, weapon), now);
     else g_ownAim.drop();
     uint64_t packedW = (weapon & ~(1ull << 63)) | (aiming ? 1ull << 63 : 0);
-    // While aiming, the aim point goes too (21 bytes), 5 times a second (vimp_aim_hz): the copy turns to face it.
+    // While aiming, the aim point goes too (21 bytes), 10 times a second (vimp_aim_hz; 5 before #320, when a
+    // fast sweep was seen in steps of 200 ms): the copy turns to face it.
     static double nextAim = 0;
     float aimP[3] = {};
     if (aiming) aimPoint(aimP);
