@@ -45,6 +45,7 @@
 #include "gamehud.h"
 #include "screenproj.h"
 #include "serverui.h"
+#include "serverlist.h"
 #include "chatedit.h"
 #include "chatcmd.h"
 #include "anim.h"
@@ -6206,6 +6207,7 @@ void step(uint64_t now) {
 }
 }  // namespace logsend
 #include "crashwatch.h"
+#include "lobby.h"
 #include "settings.h"
 
 // A car in front of us, with us at the wheel: only for the autotest (autotest_enter). The chat's /car is gone
@@ -9005,6 +9007,16 @@ void tickBody() {
     ui::prepareFrame(now);
     scripts::beginDrawFrame();
     Ped me = PLAYER::PLAYER_PED_ID();
+    // Offline (lobby.h): the menu, the console and the badge, and nothing that touches the world.
+    lobby::step(ui::worldReady(me, me.valid()), now);
+    if (lobby::g_on) {
+        g_step = "lobby";
+        console::step(now);
+        lobby::draw(pausekeep::menuUp());
+        settings::frame(now);
+        console::frame(now);
+        return;
+    }
     g_step = "pause";
     pausekeep::step(me, now);
     g_step = "receive";
@@ -9611,6 +9623,16 @@ void scriptMain() {
     if (getGameVersion() != 1794606036u) logf("warning: this is not game build 1.0.2.1; natives may not match");
     native_prompts::init(reinterpret_cast<uintptr_t>(getGameBase()), getGameVersion(), [](const char* line) { logf("%s", line); },
                          g_cfg.promptDebug);
+    // A game opened from the layer's own launcher, not by `vimp play`: offline until a server is picked (lobby.h).
+    lobby::g_on = GetEnvironmentVariableA("VIMP_SERVER", nullptr, 0) == 0;
+    if (lobby::g_on) {
+        logf("lobby: no server given (the game was not started by vimp play): offline, %s lists the servers",
+             iniString("menu_key", "F2").c_str());
+        while (true) {
+            tick();
+            WAIT(0);
+        }
+    }
     if (!openSocket()) {
         while (true) {
             drawText("VI:MP: could not open the network (see vimp.log)", 0.01f, 0.965f, 0.02f, 0xFF6060FFu, 0);
