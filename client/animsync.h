@@ -536,6 +536,12 @@ constexpr uint32_t kCrouchIdle = 0x43FB099Eu, kCrouchWalk = 0x08C31A98u, kStealt
 int g_crouchWay = 0;
 bool g_crouchChecked = false;
 
+// A copy just put somewhere at once: its AI and animation brought up to date in this frame, so it is not drawn a frame at
+// the new spot in the pose it had where it was. FORCE_PED_AI_AND_ANIMATION_UPDATE(ped, FALSE, FALSE) (rage.tools,
+// corroborated): its handler (game+0x4BC9FF0) calls game+0x4BEC7B0, which only queues the ped for this frame's AI update
+// and flags its animation for one (game+0x123D500); no task is cleared, the ped is not moved.
+void forcePedUpdate(Ped p) { vh::invoke<void>(0xEDB7D5E5DDF7BC7Full, p, FALSE, FALSE); }
+
 // Whether a copy is in the air or falling itself: IS_ENTITY_IN_AIR, and IS_PED_FALLING (the ped's own flag, read from
 // the exe: game+0x2144E40 tests bit 0x40 at +0xE5B).
 bool guardedAirborne(Ped p, bool& out) {
@@ -796,11 +802,14 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
                 ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
                 ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
                 ENTITY::SET_ENTITY_VELOCITY(rm.ped, vec(p.vel[0], p.vel[1], p.vel[2]));
+                forcePedUpdate(rm.ped);
             }
             return true;
         }
-        if (off > 1.5f && pedOrdersOk(rm.ped))
+        if (off > 1.5f && pedOrdersOk(rm.ped)) {
             ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+            forcePedUpdate(rm.ped);  // lands where its player did, already in its landing pose
+        }
         char why[96];
         std::snprintf(why, sizeof why, "lands (%.1f s falling), %.1f m off its pose%s", static_cast<float>(held) / 1000.0f, off,
                       off > 1.5f ? ": placed" : "");
@@ -816,6 +825,7 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
             ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
             ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
             ENTITY::SET_ENTITY_VELOCITY(rm.ped, vec(p.vel[0], p.vel[1], p.vel[2]));
+            forcePedUpdate(rm.ped);
         }
         rm.fallTook = -1;
         rm.fallPlacedAt = now;
