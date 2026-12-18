@@ -127,6 +127,14 @@ enum Act : uint8_t {
     A_DONE,        // the phase ended normally (log only)
 };
 
+// A_LEAVE's flags. A copy whose car still goes faster than kBailMps when it is told to get out jumps out, as its player
+// did (TASK_LEAVE_VEHICLE 4160: 4096 jump out and 64 door left open, GTA V's values; the game copies the script flags
+// into the task's flags bit by bit, game+0x5803C00 and +0x19F3820, so the values carry over). Slower: `usual`
+// (leave_flags), as before. paxleave.h jumps our own passenger out at the same speed.
+constexpr float kBailMps = 4.0f;
+constexpr int kLeaveBailFlags = 4160;
+inline int leaveFlags(float carSpeedMps, int usual) { return carSpeedMps > kBailMps ? kLeaveBailFlags : usual; }
+
 struct BoardOut {
     Act act = A_NONE;
     uint16_t veh = 0;
