@@ -197,7 +197,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | W8 | Pickups (money, health, ammo, weapons on the map) | Partial | Only dropped weapons | 40 |
 | W9 | Time of day and weather | Done | Set by the server | 100 |
 | W10 | Blood, bullet holes, tyre marks | Partial | Bullet impacts only | 40 |
-| W11 | A player's sounds (whistle, shout, alarm) | Partial | | 20 |
+| W11 | A player's sounds (whistle, shout, alarm) | Partial | First step: a player's game logs each line its ped says (its speech context, #327), to learn from real play which ones to send | 20 |
 | W12 | Shops, ATMs, robbed tills | Untested | | 75 |
 | W13 | Entities made by scripts (props, cars, people from resources) | Partial | Cars and people. The props of a resource's map file are placed by every game, from the same file (#176); a prop made with `CreateObject` stays in its own game | 60 |
 

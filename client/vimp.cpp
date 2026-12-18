@@ -8577,6 +8577,7 @@ uint16_t sharedVehicleNet(Vehicle v, bool& shared);
 #include "npcsync.h"
 #include "objsync.h"
 #include "pedactivity.h"
+#include "speechlog.h"
 #include "trafficsync.h"
 uint16_t sharedVehicleNet(Vehicle v, bool& shared) {
     shared = false;
@@ -9334,6 +9335,7 @@ void tickBody() {
     wsync::step(now);
     objsync::step(me, now);
     pedactivity::step(me, now);
+    speechlog::step(me, now);
     trafficsync::step(me, now);
     crimesync::step(me, now);
     polishsync::step(me, now);
