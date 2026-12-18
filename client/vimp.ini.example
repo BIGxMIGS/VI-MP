@@ -304,12 +304,11 @@ jump_hold_ms=800
 ; player gets up (put at its pose when 2.5 m off), and a fall lets the copy fall and land by itself. duck_sync
 ; (ducking) and climb_sync (TASK_CLIMB when it climbs) are on by default; =0 turns one off. [stance:] [fall:]
 stance_sync=0
-; duck_detect: how your game tells the others you crouch. input (default): the crouch button turns it on and off,
-; checked by the head's height when the head bone can be read. headonly: the head's height alone. isped: IS_PED_DUCKING
-; (never answers in this build). "ducking" and "head", old values here, now mean input. height: lower than duck_height
-; metres above the ground. [crouch:]
-duck_detect=input
-duck_height=0.70
+; Your game tells the others you crouch from the crouch button, which turns it on and off. When the head bone can be
+; read, the head confirms it: a crouch whose head stayed up is dropped. duck_drop_m: how far below standing (metres)
+; the head must drop to count as crouched, 0.10-0.80 (the launcher's Settings, Advanced). duck_detect and duck_height
+; are no longer read. [crouch:]
+duck_drop_m=0.28
 ; melee_at_us=0: a player fighting you is shown facing you, without the game's fighting AI on their copy (that AI
 ; grabbed a player and killed him for real, 12-12); their real blows reach you from their game. A fight between two
 ; other players is still played. 1: the AI fights you too, as before 0.2.7-beta.8. [melee: ... faces us]
