@@ -247,6 +247,9 @@ pub const MB_ENTERING: u8 = 2;
 pub const MB_INJURED: u8 = 4;
 /// MOTION bit, with MOTION_PARACHUTE: the chute is open (without it, free fall).
 pub const MB_CHUTE_OPEN: u8 = 8;
+/// MOTION bit (after 0.3.5-beta.7), with MOTION_VEHICLE: the player pressed the leave key while seated, so the
+/// copies start getting out with it (client/anim.h LeaveSignal); off once it is out, or 5 s later if it stayed.
+pub const MB_LEAVING: u8 = 64;
 
 // Pose flags: bits 0-1 the gait (0 still, 1 walk, 2 run, 3 sprint), then states.
 pub const GAIT_MASK: u8 = 3;
