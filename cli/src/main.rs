@@ -991,9 +991,23 @@ fn server_address(ctx: &Ctx, given: Option<String>) -> String {
 
 /// The game exe: --game, the config's, the one the layer knows (larp's game-dir.txt, Raptor's game-path.txt).
 fn game_exe(ctx: &Ctx, rt: &Runtime, given: Option<String>) -> Result<PathBuf, String> {
-    if let Some(g) = given.or_else(|| ctx.get("game")) {
+    if let Some(g) = given {
         let p = PathBuf::from(g);
         return if p.is_file() { Ok(p) } else { Err(format!("{} not found", p.display())) };
+    }
+    // The config's, unless it is gone (the game moved): then the one the layer knows, as if none were set.
+    if let Some(g) = ctx.get("game") {
+        let p = PathBuf::from(&g);
+        if p.is_file() {
+            return Ok(p);
+        }
+        match rt.known_game().or_else(|| std::env::var_os("VIMP_GAME").map(PathBuf::from).filter(|p| p.is_file())) {
+            Some(found) => {
+                println!("  the game set in config ({g}) is not there any more: {} instead", found.display());
+                return Ok(found);
+            }
+            None => return Err(format!("{} not found", p.display())),
+        }
     }
     if let Some(p) = rt.known_game() {
         Ok(p)

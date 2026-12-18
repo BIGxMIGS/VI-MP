@@ -9,8 +9,8 @@
 //
 // The list comes from vimp.exe (`vimp servers --public --tsv`; serverlist.h reads it), found where `vimp install`
 // and `vimp play` wrote it: nui_host in vimp.ini (VIMP_NUI_HOST wins, as for resource pages). Picking a server (Enter
-// twice) has that vimp.exe start the game again on it (`vimp play <server> --larp <this layer> --after-pid <us>`), and
-// this game closes: the new one starts as Connect in the launcher starts one (freeroam in VI:MP's own data folder,
+// twice) has that vimp.exe check it can (`--dry-run`), then start the game again on it (`vimp play <server> --larp
+// <this layer> --after-pid <us>`), and this game closes: the new one starts as Connect in the launcher starts one (freeroam in VI:MP's own data folder,
 // the server's streamed files in place), so the player's story save is never played on by a server. The same works
 // while connected: another server is a restart away. Joining without a restart is a later step.
 //
@@ -30,7 +30,10 @@ uint64_t g_readAt = 0;  // when the last read ended (0: never)
 
 bool g_wantMenu = false;  // the menu opens on Servers at the next frame (settings.h)
 bool g_autoOpened = false;
-uint64_t g_quitAt = 0;  // the game closes then: vimp.exe starts it again on the server picked
+std::atomic<uint64_t> g_quitAt{0};  // the game closes then: vimp.exe starts it again on the server picked
+std::atomic<bool> g_starting{false};  // vimp.exe is checking that it can start the game on the server picked
+std::mutex g_failMu;
+std::string g_fail;  // why it could not (shown as a notice at the next frame)
 
 // Confirming a pick: the row pressed once, and when.
 std::string g_armed;
@@ -62,8 +65,9 @@ std::wstring layerExe() {
     return n > 0 && n < MAX_PATH ? std::wstring(path, n) : std::wstring();
 }
 
-// Runs `cmd` with no window and returns what it printed (20 s at most); false if it could not start.
-bool capture(const std::wstring& cmd, std::string& out) {
+// Runs `cmd` with no window and returns what it printed (20 s at most) and its exit code (-1: still running when
+// given up on); false if it could not start.
+bool capture(const std::wstring& cmd, std::string& out, int* exitCode = nullptr) {
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
     HANDLE rd = nullptr, wr = nullptr;
     if (!CreatePipe(&rd, &wr, &sa, 0)) return false;
@@ -98,7 +102,10 @@ bool capture(const std::wstring& cmd, std::string& out) {
         out.append(buf, got);
         if (out.size() > (1u << 20)) break;
     }
+    DWORD code = static_cast<DWORD>(-1);
     if (WaitForSingleObject(pi.hProcess, 0) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 1);
+    else GetExitCodeProcess(pi.hProcess, &code);
+    if (exitCode) *exitCode = static_cast<int>(code);
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
     CloseHandle(rd);
@@ -155,13 +162,14 @@ bool startDetached(const std::wstring& cmd) {
 // What the menu shows under the title: the pick to confirm, a read in progress, or why there is nothing.
 std::string status(uint64_t now) {
     if (g_quitAt) return "Restarting the game on the server...";
+    if (g_starting) return "Checking that the game can start on it...";
     if (!g_armed.empty() && now - g_armedAt < 5000) return "Enter again: the game restarts on " + g_armed;
     std::lock_guard<std::mutex> lk(g_mu);
     if (g_reading) return "Reading the server list...";
     return g_error;
 }
 
-// Enter on a server row: once arms it, twice (within 5 s) starts the game on it.
+// Enter on a server row: once arms it, twice (within 5 s) starts the game on it (vimp.exe checks first).
 void press(const serverlist::Server& s, uint64_t now) {
     const std::string name = serverlist::title(s);
     if (!lobby::g_on && s.addr == g_cfg.server) {
@@ -179,24 +187,53 @@ void press(const serverlist::Server& s, uint64_t now) {
         return;
     }
     g_armed.clear();
+    if (g_starting || g_quitAt) return;
     std::wstring host = hostExe();
     if (host.empty()) {
         ui::notice("Servers", "vimp.exe was not found", kit::kDanger);
         return;
     }
+    // This game closes only once vimp.exe says it can start the next one (`--dry-run`: the layer and the game are
+    // found, the server's address is good); else the player stays here and reads why.
+    g_starting = true;
     std::wstring cmd = serverlist::playCommand(host, widen(s.addr), layerExe(), GetCurrentProcessId());
-    if (!startDetached(cmd)) {
-        logf("lobby: could not start vimp.exe to join %s (%lu)", s.addr.c_str(), GetLastError());
-        ui::notice("Servers", "vimp.exe did not start", kit::kDanger);
-        return;
-    }
-    logf("lobby: %s picked: vimp.exe starts the game again on it, this one closes", s.addr.c_str());
-    g_quitAt = now + 1500;
+    std::string addr = s.addr;
+    std::thread([cmd, addr] {
+        std::string out, why;
+        int code = -1;
+        if (!capture(cmd + L" --dry-run", out, &code))
+            why = "vimp.exe did not start";
+        else if (code != 0) {
+            // Its last line that says what is wrong ("vimp: ...").
+            for (const std::string& l : serverlist::split(out, '\n'))
+                if (l.rfind("vimp: ", 0) == 0) why = l.substr(6);
+            if (!why.empty() && why.back() == '\r') why.pop_back();
+            if (why.empty()) why = "vimp.exe cannot start the game (code " + std::to_string(code) + ")";
+        } else if (!startDetached(cmd))
+            why = "vimp.exe did not start";
+        if (why.empty()) {
+            logf("lobby: %s picked: vimp.exe starts the game again on it, this one closes", addr.c_str());
+            g_quitAt = GetTickCount64() + 1500;
+        } else {
+            logf("lobby: cannot start the game on %s: %s", addr.c_str(), why.c_str());
+            std::lock_guard<std::mutex> lk(g_failMu);
+            g_fail = why;
+        }
+        g_starting = false;
+    }).detach();
 }
 
 // Every frame while offline, and while connected for a pick that closes the game.
 void step(bool worldUp, uint64_t now) {
-    if (g_quitAt && now >= g_quitAt) {
+    {
+        std::lock_guard<std::mutex> lk(g_failMu);
+        if (!g_fail.empty()) {
+            ui::notice("Servers", g_fail, kit::kDanger);
+            g_fail.clear();
+        }
+    }
+    const uint64_t quitAt = g_quitAt;
+    if (quitAt && now >= quitAt) {
         logf("lobby: the game closes for the server picked");
         TerminateProcess(GetCurrentProcess(), 0);
     }
