@@ -94,6 +94,8 @@ namespace CitizenFX.Core.Native
         public static void TriggerLatentServerEventInternal(string eventName, string eventPayload, int payloadLength, int bps) =>
             Run("TriggerLatentServerEventInternal", eventName, eventPayload, payloadLength, bps);
         public static string GetInvokingResource() => Get<string>("GetInvokingResource");
+        public static void CancelEvent() => Run("CancelEvent");
+        public static bool WasEventCanceled() => Get<bool>("WasEventCanceled");
 
         public static string GetConvar(string varName, string default_) => Get<string>("GetConvar", varName, default_);
         public static int GetConvarInt(string varName, int default_) => Get<int>("GetConvarInt", varName, default_);

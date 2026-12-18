@@ -161,7 +161,8 @@ one, or to all with -1), `TriggerServerEvent`, network event protection, `source
 `CancelEvent`, `WasEventCanceled`, latent events (`TriggerLatentClientEvent`, `TriggerLatentServerEvent`: in
 pieces at a rate, `docs/PROTOCOL.md`), the limits on events from clients (`netEvent`, `netEventFlood`,
 `netEventSize`, with their convars), and the events `playerJoining`, `playerDropped`, `onResourceStart` and
-`onServerResourceStart`.
+`onServerResourceStart`. VI:MP adds `onClientScriptError`, the uncaught errors of client scripts and pages
+([CLIENT-API.md](CLIENT-API.md#script-errors)).
 
 **Possible and clear.**
 

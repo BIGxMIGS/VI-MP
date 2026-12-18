@@ -359,6 +359,9 @@ target_compile_options(chatedit_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(concore_test concore_test.cpp)
 target_compile_options(concore_test PRIVATE /W4 /EHsc /utf-8)
 
+add_executable(scripterror_test scripterror_test.cpp)
+target_compile_options(scripterror_test PRIVATE /W4 /EHsc /utf-8)
+
 # chatcmd_test: the chat's commands (chatcmd.h: words, coordinates, times, players, the server's list, Tab), no game.
 add_executable(chatcmd_test chatcmd_test.cpp)
 target_compile_options(chatcmd_test PRIVATE /W4 /EHsc /utf-8)
@@ -367,7 +370,7 @@ target_compile_options(chatcmd_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(ui_preview ui_preview.cpp ui_fonts.rc)
 target_compile_options(ui_preview PRIVATE /W4 /EHsc /utf-8)
 # scripts_test: the client scripts (scripts.cpp) against a real vimp-server, natives stubbed, no game.
-add_executable(scripts_test scripts_test.cpp scripts.cpp script_sandbox.cpp nui.cpp nui_surface.cpp nui_frame.cpp native_prompts.cpp voice.cpp)
+add_executable(scripts_test scripts_test.cpp scripts.cpp script_sandbox.cpp nui.cpp nui_surface.cpp nui_frame.cpp mouseblock.cpp native_prompts.cpp voice.cpp)
 target_compile_definitions(scripts_test PRIVATE VICEHOOK_BUILDING VIMP_VERSION_STR="${VIMP_VERSION}")
 target_include_directories(scripts_test PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
 target_link_libraries(scripts_test PRIVATE ws2_32 lua54 opus winmm shcore windowscodecs ole32)

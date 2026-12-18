@@ -237,7 +237,7 @@ Declare `ui_page 'web/index.html'` and `files { 'web/**/*' }` in `fxmanifest.lua
 
 - `GetParentResourceName()` → current resource name string.
 - `window.invokeNative('openUrl', url)` / `window.open(url)` → opens `https:`, `http:`, or `discord:` links in Windows (rate-limited to 1/s, max 2048 chars).
-- Runtime JS errors are forwarded (rate-limited) to `vimp.log` and the F8 console.
+- Runtime JS errors are forwarded (rate-limited) to `vimp.log` and the F8 console. The uncaught ones also trigger [`onClientScriptError`](#script-errors).
 - Type `nui_devtools` in the **F8 console** to inspect your live NUI DOM, network callbacks, and console in WebView2 DevTools.
 
 ---
@@ -293,6 +293,45 @@ VI:MP carries 48 kHz Opus voice over UDP; the voice chat itself is a resource th
 | `mumbleConnected` | `('vimp', false)` | 500 ms after each client resource starts. |
 | `__cfx_nui:<name>` | `(data: table, cb: function)` | When a resource's NUI page POSTs to a callback registered via `RegisterNuiCallbackType(name)`. |
 | `chat:addMessage` | `(msg: string \| table)` | Triggered from server via `TriggerClientEvent('chat:addMessage', target, msg)` to display a line in built-in chat. |
+| `onClientScriptError` | `(error: table)` | A client script or a NUI page of any resource failed and nothing caught it. See [Script errors](#script-errors). |
+
+`CancelEvent()` inside a handler cancels the event, and `WasEventCanceled()` after a `TriggerEvent` says whether a handler did.
+
+### Script errors
+
+`onClientScriptError` runs in every resource that listens to it, for the uncaught errors of all resources: Lua, JavaScript and C# scripts (files that do not load, event handlers, threads, ticks, timers, unhandled promise rejections) and the NUI pages. It is local: the server cannot trigger it unless a script registers it as a net event, and nothing is sent anywhere unless a script does it.
+
+| Field | Type | What it holds |
+|---|---|---|
+| `resource` | string | The resource that failed. |
+| `runtime` | string | `lua`, `js`, `cs`, or `nui` for a page. |
+| `message` | string | The first line of the error (at most 1,024 bytes). |
+| `file`, `line` | string, integer | Where it happened, e.g. `shop/client/main.lua` and `42`. Both are missing when the error does not say. A C# script needs its `.pdb`, and gives the path it was built from. Lua shortens the start of a path longer than 59 characters to `...`. |
+| `stack` | string | The whole text with its stack trace (at most 4,096 bytes). |
+| `count` | integer | How many times the same error happened since the last time the event said so (`1` the first time). |
+
+- `CancelEvent()` keeps the error out of the F8 console. It is still written to `vimp.log`.
+- The same error triggers the event at most once every 10 seconds, and all errors together at most 10 times every 2 seconds, so one that happens every frame stays cheap. The errors in between are written to the log as usual, or hidden too if the last one was canceled.
+- An error inside a handler of this event is logged and does not trigger it again.
+- A listener only hears what fails after it started: `ensure` the resource that listens before the others.
+- `console.error` in a page is not an uncaught error: it goes to the log only.
+
+To gather the errors of all players on the server:
+
+```lua
+-- client.lua
+AddEventHandler('onClientScriptError', function(e)
+    TriggerServerEvent('errors:report', e)
+    CancelEvent()
+end)
+
+-- server.lua: a player's game can send anything, so check it and keep it short
+RegisterNetEvent('errors:report', function(e)
+    if type(e) ~= 'table' then return end
+    local function text(v) return tostring(v):sub(1, 300):gsub('%c', ' ') end
+    print(('%s: [%s] %s (%s:%s) x%s'):format(GetPlayerName(source), text(e.resource), text(e.message), text(e.file), text(e.line), text(e.count)))
+end)
+```
 
 ---
 
