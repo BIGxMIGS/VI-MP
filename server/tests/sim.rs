@@ -1867,7 +1867,11 @@ mod handover {
         let (a, b) = (ids[0], ids[1]);
         let ida = w.id(a);
         w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
-        assert!(w.cl[a].blobs.iter().any(|(k, body)| *k == blob::KIND_HELLO_VEHICLES && body.first() == Some(&blob::VEHICLES_PARK)), "the server says it takes PARK");
+        assert!(
+            w.cl[a].blobs.iter().any(|(k, body)| *k == blob::KIND_HELLO_VEHICLES
+                && body.first().is_some_and(|f| f & blob::VEHICLES_PARK != 0)),
+            "the server says it takes PARK"
+        );
         // Parking while at the wheel does nothing.
         w.cl[a].send_blob(blob::KIND_PARK, &blob::park(car));
         w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
@@ -1902,6 +1906,54 @@ mod handover {
         w.cl[a].send_blob(blob::KIND_PARK, &blob::park(car));
         w.run(1000, |w| tick(w, &ids, &far, car, 1.0, &[]));
         assert_eq!(w.core.vehicle_owner(car).map(|o| o.0), Some(idb));
+    }
+
+    /// B pushes A's car while no one drives it (KIND_PUSH): it is B's, so B's game moves it. Not while A drives it,
+    /// not from beyond PUSH_REACH, and not straight back to A within PUSH_HOLD_MS (two players pushing the same car).
+    #[test]
+    fn a_car_pushed_while_no_one_drives_it_goes_to_the_pusher() {
+        for (seed, loss) in [(31, 0.0), (32, 0.10)] {
+            let xs = [0.0, 5.0];
+            let (mut w, ids, car) = setup(Conditions::bad(loss), seed, &xs);
+            let (a, b) = (ids[0], ids[1]);
+            let (ida, idb) = (w.id(a), w.id(b));
+            w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+            assert!(
+                w.cl[b].blobs.iter().any(|(k, body)| *k == blob::KIND_HELLO_VEHICLES
+                    && body.first().is_some_and(|f| f & blob::VEHICLES_PUSH != 0)),
+                "the server says it takes PUSH"
+            );
+            // A at the wheel: no.
+            w.cl[b].send_blob(blob::KIND_PUSH, &blob::push(car));
+            w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+            assert_eq!(w.core.vehicle_owner(car), Some((ida, 0)));
+            // A gets out and stays by it: still A's.
+            w.cl[a].set_node(ida, NODE_VEHICLE, vehicle(0, 0));
+            w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+            assert_eq!(w.core.vehicle_owner(car), Some((ida, 0)), "{:?}", w.core.log);
+            // B 20 m away: no.
+            let far = [0.0, 20.0];
+            w.run(500, |w| tick(w, &ids, &far, car, 1.0, &[]));
+            w.cl[b].send_blob(blob::KIND_PUSH, &blob::push(car));
+            w.run(1000, |w| tick(w, &ids, &far, car, 1.0, &[]));
+            assert_eq!(w.core.vehicle_owner(car), Some((ida, 0)));
+            // B beside it: B's.
+            w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+            w.cl[b].send_blob(blob::KIND_PUSH, &blob::push(car));
+            w.run(1000, |w| tick(w, &ids, &xs, car, 2.0, &[a]));
+            assert_eq!(w.core.vehicle_owner(car), Some((idb, 1)), "{:?}", w.core.log);
+            assert!(w.core.log.iter().any(|l| l.contains("a player pushes it")));
+            assert_eq!(w.cl[a].owners.get(&car), Some(&(idb, 1)), "A is told");
+            // A pushes it back at once: no.
+            w.cl[a].send_blob(blob::KIND_PUSH, &blob::push(car));
+            w.run(1000, |w| tick(w, &ids, &xs, car, 2.0, &[a]));
+            assert_eq!(w.core.vehicle_owner(car), Some((idb, 1)));
+            // After PUSH_HOLD_MS: A's again.
+            w.run(2500, |w| tick(w, &ids, &xs, car, 2.0, &[a]));
+            w.cl[a].send_blob(blob::KIND_PUSH, &blob::push(car));
+            w.run(1000, |w| tick(w, &ids, &xs, car, 2.0, &[b]));
+            assert_eq!(w.core.vehicle_owner(car), Some((ida, 2)), "{:?}", w.core.log);
+        }
     }
 
     /// A kept vehicle goes after vimp_vehicle_keep, for everyone.

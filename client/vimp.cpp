@@ -62,6 +62,7 @@
 #include "pending.h"
 #include "pads.h"
 #include "vehstate.h"
+#include "pushask.h"
 #include "arm.h"
 #include "gear.h"
 #include "outfit.h"
@@ -2073,6 +2074,7 @@ extern bool g_typing, g_menuOpen, g_consoleOpen;  // who has the keyboard (ui.h)
 // the network. Before getting into a vehicle of the network we ask for the seat; a refusal stops us getting in.
 bool g_srvVehicles = false;  // the server answered HELLO_VEHICLES
 bool g_srvParks = false;     // ... and said it takes KIND_PARK (a car we leave behind stays, kept by it)
+bool g_srvPushes = false;    // ... and said it takes KIND_PUSH (a car no one drives is ours while we push it)
 struct VehInfo {
     uint16_t owner = 0, epoch = 0;   // owner 0: the server keeps it, still
     std::map<int8_t, uint16_t> seats;  // seat -> player
@@ -2179,6 +2181,7 @@ const char* ownerReason(uint8_t r) {
     case 4: return "the last one sent no pose of it";
     case 5: return "its owner left it parked";
     case 6: return "another player is near it and its owner is far";
+    case 7: return "a player pushes it";
     default: return "as it is";
     }
 }
@@ -2400,10 +2403,13 @@ bool adoptAmbient(const Remote& rm, Ped& out);
 bool vehicleBlob(uint8_t kind, const std::vector<uint8_t>& b, uint64_t now) {
     if (kind == 10) {
         bool parks = !b.empty() && (b[0] & 1);  // VEHICLES_PARK; an older server sends nothing
+        bool pushes = !b.empty() && (b[0] & 2);  // VEHICLES_PUSH (after 0.3.5-beta.7)
         if (!g_srvVehicles)
-            logf("owner: the server hands vehicles over and checks seats%s", parks ? ", and keeps cars we leave parked" : "");
+            logf("owner: the server hands vehicles over and checks seats%s%s", parks ? ", and keeps cars we leave parked" : "",
+                 pushes ? ", and gives a car no one drives to whoever pushes it" : "");
         g_srvVehicles = true;
         g_srvParks = parks;
+        g_srvPushes = pushes;
         return true;
     }
     if (kind == 11) {
@@ -3241,6 +3247,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             ++g_globalBlipsSent;
             g_srvVehicles = false;               // until this server answers:
             g_srvParks = false;
+            g_srvPushes = false;
             g_vehInfo.clear();
             sendBlob(10, {});                    // KIND_HELLO_VEHICLES: we take vehicles handed over
             csync::hello();                      // KIND_HELLO_COMBAT: we report hits and take hurts
@@ -3998,6 +4005,46 @@ Vehicle vehicleFor(uint16_t net) {
     for (auto& [local, mv] : g_myVehicles)
         if (mv.net == net) return mv.veh;
     return Vehicle{};
+}
+
+// V14: our ped, or the car we drive, pushes the copy of a vehicle no one drives that is someone else's (or the
+// server's): we ask the server for it, so our game moves it (pushask.h). Ten times a second.
+void pushStep(Ped me, uint64_t now) {
+    static const pushask::Params k;
+    static pushask::Asker asker;
+    static uint64_t last = 0;
+    if (!g_srvPushes || g_myId < 0 || now - last < 100) return;
+    last = now;
+    asker.forget(now);
+    Entity pusher = me;
+    bool weSit = false;
+    if (PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) {
+        Vehicle cur = vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE);  // GET_VEHICLE_PED_IS_USING
+        if (cur.valid() && pedInSeat(cur, -1) == me) pusher = cur;
+        else weSit = true;
+    }
+    const Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    for (auto& [net, rm] : g_remotes) {
+        if (rm.kind != ENTITY_VEHICLE || !rm.spawned || net >= 0xFF00 || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) continue;
+        pushask::In in;
+        in.serverTakes = true;
+        in.weSit = weSit;
+        const Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+        in.dist = std::sqrt((c.x - at.x) * (c.x - at.x) + (c.y - at.y) * (c.y - at.y) + (c.z - at.z) * (c.z - at.z));
+        auto vi = g_vehInfo.find(net);
+        if (vi != g_vehInfo.end()) {
+            in.ours = vi->second.owner == static_cast<uint16_t>(g_myId);
+            in.driven = vi->second.seats.count(-1) != 0;
+        }
+        if (!pushask::worthTouch(k, in)) continue;
+        if (pedInSeat(rm.ped, -1).valid()) continue;  // someone at its wheel here
+        in.touching = vh::invoke<BOOL>(0xB3C37BDC65DCFB59ull, pusher, rm.ped) != 0;  // IS_ENTITY_TOUCHING_ENTITY
+        if (!asker.step(k, net, in, now)) continue;
+        sendBlob(60, {static_cast<uint8_t>(net & 0xFF), static_cast<uint8_t>(net >> 8)});  // KIND_PUSH
+        if (asker.asks <= 30)
+            logf("push: %s touches vehicle %u (%s), no one at its wheel: asked the server for it (%d so far)",
+                 pusher == me ? "our ped" : "our car", net, vehInfoText(net).c_str(), asker.asks);
+    }
 }
 
 // CLEAR_AREA (VI: position, radius, flags), guarded: the flags are a guess.
@@ -9424,6 +9471,7 @@ void tickBody() {
     passenger::step(me, now);  // before the seat is asked for: it starts the getting in
     paxtest::step(me, now);    // dev=1: the passenger bench (tools\test-passenger.ps1)
     if (!jackGuard(me, now)) seatStep(me, now);
+    pushStep(me, now);
     markStep(me);
     chatcmds::step(me, now);  // /time's check
     diagFrame(me, now);
