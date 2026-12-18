@@ -239,6 +239,7 @@ Declare `ui_page 'web/index.html'` and `files { 'web/**/*' }` in `fxmanifest.lua
 - `window.invokeNative('openUrl', url)` / `window.open(url)` → opens `https:`, `http:`, or `discord:` links in Windows (rate-limited to 1/s, max 2048 chars).
 - Runtime JS errors are forwarded (rate-limited) to `vimp.log` and the F8 console.
 - Type `nui_devtools` in the **F8 console** to inspect your live NUI DOM, network callbacks, and console in WebView2 DevTools.
+- The page's `console.log`, `console.warn`, `console.error` and the like also go to `vimp.log` and the F8 console, as `nui: [resource] ...` (rate-limited).
 
 ---
 
@@ -298,7 +299,7 @@ VI:MP carries 48 kHz Opus voice over UDP; the voice chat itself is a resource th
 
 ## Developer tools: F8 console, `resmon` & chat commands
 
-Press **F8** (configurable via `console_key` in `vimp.ini`) to open the live log & command console (`Tab` completes commands, `Up`/`Down` recalls history, `PgUp`/`PgDn` scrolls, `Ctrl+L` clears, `F8`/`Esc` closes).
+Press **F8** (configurable via `console_key` in `vimp.ini`) to open the live log & command console (`Tab` completes commands, `Up`/`Down` recalls history, `PgUp`/`PgDn` scrolls, `Ctrl+F` filters, `Ctrl+E` keeps the errors, `Ctrl+Up`/`Ctrl+Down` picks a line and `Ctrl+C` copies it, `Ctrl+L` clears, `F8`/`Esc` closes).
 
 ### F8 console built-in commands
 
@@ -306,6 +307,7 @@ Press **F8** (configurable via `console_key` in `vimp.ini`) to open the live log
 |---|---|---|
 | `help [command]` | optional command | Lists all console commands or shows detailed usage for one. |
 | `clear` | — | Clears the console log view. |
+| `filter [errors \| warnings] [text]` | optional level and words | Shows only the lines with these words; alone, every line. |
 | `resmon [0 \| 1]` | optional toggle | Toggles the live resource profiler overlay (**ms/frame**, peak **ms**, memory for client resources; **ms/s** & memory for server resources if you hold ACE `command.resmon`). |
 | `nui_devtools` | — | Opens WebView2 DevTools for active NUI pages. |
 | `settings` | — | Lists all live-tunable client settings and their current values. |

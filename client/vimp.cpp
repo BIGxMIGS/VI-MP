@@ -556,13 +556,7 @@ std::vector<uint8_t> streamRevision() {
 // KIND_STREAM_CHANGED: the server's streamed files changed while we play (streamTick takes them).
 void streamChanged(const std::vector<uint8_t>& body);
 
-void logf(const char* fmt, ...) {
-    char line[1024];
-    va_list a;
-    va_start(a, fmt);
-    vsnprintf(line, sizeof line, fmt, a);
-    va_end(a);
-    g_conLog.push(line);
+void logToFile(const char* line) {
     trace::onLogLine(line);
     if (trace::skipsLegacyLog()) return;
     if (!g_log) g_log = _fsopen((g_dir + g_logName).c_str(), "w", _SH_DENYNO);
@@ -577,6 +571,16 @@ void logf(const char* fmt, ...) {
             fprintf(g_log, "[%02d:%02d:%02d.%03d] %s\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, line);
         fflush(g_log);
     }
+}
+
+void logf(const char* fmt, ...) {
+    char line[1024];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(line, sizeof line, fmt, a);
+    va_end(a);
+    g_conLog.push(line);
+    logToFile(line);
 }
 
 std::string iniString(const char* key, const std::string& def) {
@@ -9464,6 +9468,11 @@ void scriptMain() {
         env.pending = []() { return g_relSend.pending.size(); };
         env.log = [](const char* line) { logf("%s", line); };
         env.myServerId = []() { return g_myId; };
+        env.say = [](const std::string& line, concore::Level level) {
+            const std::string whole = line.substr(0, 4096);
+            g_conLog.push(whole, level);
+            logToFile(whole.c_str());
+        };
         env.myName = []() { return g_cfg.name; };
         env.remotes = []() {
             std::vector<scripts::Env::Remote> v;

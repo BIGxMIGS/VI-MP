@@ -8,7 +8,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -24,21 +26,57 @@ inline std::string lower(std::string s) {
 // What a line is, for its colour: plain, a warning, an error, a line we typed (echoed), the console's own answer.
 enum Level : uint8_t { INFO, WARN, ERR, TYPED, REPLY };
 
-// A log line's level by its words: "error", "failed", "crash" are errors; "warn", "cannot", "could not", "refused"
-// and "denied" warnings.
+// A log line's level by its words: "error", "failed", "crash", "uncaught" are errors; "warn", "cannot", "could not",
+// "refused" and "denied" warnings.
 inline Level levelOf(const std::string& s) {
     const std::string l = lower(s);
-    for (const char* w : {"error", "failed", "crash", "exception"})
+    for (const char* w : {"error", "failed", "crash", "exception", "uncaught", "unhandled"})
         if (l.find(w) != std::string::npos) return ERR;
     for (const char* w : {"warn", "cannot", "could not", "refused", "denied", "not found"})
         if (l.find(w) != std::string::npos) return WARN;
     return INFO;
 }
 
+inline Level saidLevel(const std::string& s) {
+    size_t i = 0;
+    char colour = 0;
+    while (i < s.size()) {
+        if (s[i] == '^' && i + 1 < s.size() && s[i + 1] >= '0' && s[i + 1] <= '9') {
+            if (!colour) colour = s[i + 1];
+            i += 2;
+        } else if (s[i] == ' ' || s[i] == '[' || s[i] == '(') {
+            ++i;
+        } else {
+            break;
+        }
+    }
+    const std::string start = lower(s.substr(i, 16));
+    auto with = [&](const char* w) {
+        const size_t n = std::strlen(w);
+        return start.rfind(w, 0) == 0 && (start.size() == n || !std::isalpha(static_cast<unsigned char>(start[n])));
+    };
+    for (const char* w : {"error", "fatal", "exception", "script error"})
+        if (with(w)) return ERR;
+    if (with("warn") || with("warning")) return WARN;
+    return colour == '1' ? ERR : colour == '3' ? WARN : INFO;
+}
+
+inline std::string withoutColours(const std::string& s) {
+    if (s.find('^') == std::string::npos) return s;
+    std::string out;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '^' && i + 1 < s.size() && s[i + 1] >= '0' && s[i + 1] <= '9') ++i;
+        else out += s[i];
+    }
+    return out;
+}
+
 struct Line {
     uint64_t seq = 0;
     std::string text;
     Level level = INFO;
+    bool own = false;
+    std::time_t at = 0;
 };
 
 // The lines, newest last; any thread may push (logf runs on several), the console reads on the game's.
@@ -46,21 +84,23 @@ class Log {
 public:
     explicit Log(size_t max = 2000) : max_(max) {}
 
-    void push(const std::string& text, Level level) {
+    void push(const std::string& text, Level level, bool own = false) {
+        const std::time_t at = std::time(nullptr);
         std::lock_guard<std::mutex> lk(mu_);
-        lines_.push_back({next_++, text, level});
+        lines_.push_back({next_++, text, level, own, at});
         while (lines_.size() > max_) lines_.pop_front();
     }
     void push(const std::string& text) { push(text, levelOf(text)); }
 
-    // Up to `n` lines that end `skip` lines before the newest, oldest first.
-    std::vector<Line> tail(size_t n, size_t skip = 0) const {
+    std::vector<Line> since(uint64_t seq) const {
         std::lock_guard<std::mutex> lk(mu_);
-        std::vector<Line> out;
-        if (skip >= lines_.size()) return out;
-        size_t end = lines_.size() - skip, begin = end > n ? end - n : 0;
-        out.assign(lines_.begin() + static_cast<std::ptrdiff_t>(begin), lines_.begin() + static_cast<std::ptrdiff_t>(end));
-        return out;
+        size_t from = lines_.size();
+        while (from > 0 && lines_[from - 1].seq > seq) --from;
+        return {lines_.begin() + static_cast<std::ptrdiff_t>(from), lines_.end()};
+    }
+    uint64_t first() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return lines_.empty() ? next_ : lines_.front().seq;
     }
     size_t size() const {
         std::lock_guard<std::mutex> lk(mu_);
@@ -81,6 +121,233 @@ private:
     std::deque<Line> lines_;
     size_t max_;
     uint64_t next_ = 1;
+};
+
+inline std::vector<std::string> words(const std::string& line);
+
+struct Filter {
+    std::string text;
+    Level level = INFO;
+
+    bool on() const { return level != INFO || text.find_first_not_of(' ') != std::string::npos; }
+    bool operator==(const Filter& o) const { return text == o.text && level == o.level; }
+};
+
+inline Filter filterOf(const std::string& typed) {
+    Filter f;
+    const std::vector<std::string> w = words(lower(typed));
+    size_t from = 0;
+    if (!w.empty() && (w[0] == "errors" || w[0] == "warnings")) {
+        f.level = w[0] == "errors" ? ERR : WARN;
+        from = 1;
+    }
+    for (size_t i = from; i < w.size(); ++i) f.text += (f.text.empty() ? "" : " ") + w[i];
+    return f;
+}
+
+inline size_t charAt(const std::string& s, size_t i, uint32_t& code) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    const size_t n = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+    code = n == 1 ? c : c & (0xFFu >> (n + 1));
+    size_t k = 1;
+    for (; k < n && i + k < s.size() && (static_cast<unsigned char>(s[i + k]) & 0xC0) == 0x80; ++k)
+        code = (code << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3F);
+    return k;
+}
+
+struct TextRow {
+    std::string text;
+    bool more = false;
+};
+
+using Advance = std::function<float(uint32_t)>;
+
+inline std::vector<TextRow> wrap(const std::string& s, float first, float rest, const Advance& advance) {
+    std::vector<TextRow> out;
+    size_t from = 0, space = std::string::npos, i = 0;
+    float at = 0, atSpace = 0;
+    bool more = false;
+    auto row = [&](size_t to) { out.push_back({s.substr(from, to - from), more}); };
+    while (i < s.size()) {
+        uint32_t c = 0;
+        const size_t n = charAt(s, i, c);
+        if (c == '\n') {
+            row(i);
+            more = true;
+            from = i += n;
+            at = 0;
+            space = std::string::npos;
+            continue;
+        }
+        const float w = advance(c);
+        if (at + w > (out.empty() ? first : rest) && i > from) {
+            const bool here = c == ' ', word = !here && space != std::string::npos && space > from;
+            row(word ? space : i);
+            from = word ? space + 1 : here ? i + n : i;
+            at = word ? at - atSpace : 0;
+            space = std::string::npos;
+            if (here) i += n;
+            continue;
+        }
+        if (c == ' ') {
+            space = i;
+            atSpace = at + w;
+        }
+        at += w;
+        i += n;
+    }
+    if (from < s.size() || out.empty()) row(s.size());
+    return out;
+}
+
+class View {
+public:
+    struct Entry {
+        Line line;
+        std::string low, stamp;
+        std::vector<TextRow> rows;
+        bool fits = true;
+    };
+    struct Shown {
+        const Entry* entry;
+        size_t row;
+    };
+
+    void sync(const Log& log) {
+        const uint64_t first = log.first();
+        while (!entries_.empty() && entries_.front().line.seq < first) entries_.pop_front();
+        for (Line& l : log.since(seen_)) {
+            seen_ = l.seq;
+            Entry e;
+            l.text = withoutColours(l.text);
+            for (size_t t = l.text.find('\t'); t != std::string::npos; t = l.text.find('\t', t)) l.text.replace(t, 1, "    ");
+            l.text.erase(std::remove(l.text.begin(), l.text.end(), '\r'), l.text.end());
+            while (!l.text.empty() && l.text.back() == '\n') l.text.pop_back();
+            e.low = lower(l.text);
+            char b[16] = "";
+            std::tm t{};
+#ifdef _WIN32
+            localtime_s(&t, &l.at);
+#else
+            localtime_r(&l.at, &t);
+#endif
+            std::strftime(b, sizeof b, "%H:%M:%S", &t);
+            e.stamp = b;
+            e.line = std::move(l);
+            e.fits = passes(e);
+            if (scroll_ > 0 && e.fits) scroll_ += static_cast<int>(laid(e).size());
+            entries_.push_back(std::move(e));
+        }
+        if (picked_ && !find(picked_)) picked_ = 0;
+    }
+
+    void layout(float first, float rest, Advance advance) {
+        advance_ = std::move(advance);
+        if (first == first_ && rest == rest_) return;
+        first_ = first;
+        rest_ = rest;
+        for (Entry& e : entries_) e.rows.clear();
+    }
+
+    void filter(const Filter& f) {
+        if (f == filter_) return;
+        filter_ = f;
+        words_ = words(lower(f.text));
+        since_ = seen_;
+        for (Entry& e : entries_) e.fits = passes(e);
+        scroll_ = 0;
+        if (const Entry* p = find(picked_); p && !p->fits) picked_ = 0;
+    }
+    const Filter& filter() const { return filter_; }
+    const std::vector<std::string>& wanted() const { return words_; }
+    size_t found() const {
+        size_t n = 0;
+        for (const Entry& e : entries_) n += e.fits;
+        return n;
+    }
+
+    void scroll(int by) { scroll_ = std::max(0, scroll_ + by); }
+    int scrolled() const { return scroll_; }
+    void toEnd() {
+        scroll_ = 0;
+        picked_ = 0;
+    }
+
+    std::vector<Shown> shown(size_t n) {
+        std::vector<Shown> out;
+        size_t below = 0;
+        for (size_t i = entries_.size(); i-- > 0 && out.size() < n;) {
+            Entry& e = entries_[i];
+            if (!e.fits) continue;
+            for (size_t r = laid(e).size(); r-- > 0 && out.size() < n;)
+                if (below++ >= static_cast<size_t>(scroll_)) out.push_back({&e, r});
+        }
+        if (out.size() < n && scroll_ > 0) {
+            scroll_ = below > n ? static_cast<int>(below - n) : 0;
+            return shown(n);
+        }
+        std::reverse(out.begin(), out.end());
+        return out;
+    }
+
+    void pick(int older, size_t n) {
+        for (; older > 0; --older) step(-1);
+        for (; older < 0; ++older) step(1);
+        if (!picked_) return;
+        int below = 0;
+        for (size_t i = entries_.size(); i-- > 0;) {
+            Entry& e = entries_[i];
+            if (!e.fits) continue;
+            const int own = static_cast<int>(laid(e).size());
+            if (e.line.seq == picked_) {
+                const int room = static_cast<int>(n);
+                if (below + own > scroll_ + room) scroll_ = below + own - room;
+                else if (below < scroll_) scroll_ = own > room ? below + own - room : below;
+                return;
+            }
+            below += own;
+        }
+    }
+    uint64_t picked() const { return picked_; }
+    std::string pickedText() const {
+        const Entry* e = find(picked_);
+        return e ? e->line.text : std::string();
+    }
+
+private:
+    const std::vector<TextRow>& laid(Entry& e) {
+        if (e.rows.empty()) e.rows = wrap(e.line.text, first_, rest_, advance_);
+        return e.rows;
+    }
+    bool passes(const Entry& e) const {
+        if (!filter_.on() || (e.line.own && e.line.seq > since_)) return true;
+        if (filter_.level == ERR && e.line.level != ERR) return false;
+        if (filter_.level == WARN && e.line.level != ERR && e.line.level != WARN) return false;
+        for (const std::string& w : words_)
+            if (e.low.find(w) == std::string::npos) return false;
+        return true;
+    }
+    const Entry* find(uint64_t seq) const {
+        if (!seq || entries_.empty() || seq < entries_.front().line.seq) return nullptr;
+        const size_t i = static_cast<size_t>(seq - entries_.front().line.seq);
+        return i < entries_.size() ? &entries_[i] : nullptr;
+    }
+    void step(int newer) {
+        if (entries_.empty()) return;
+        const uint64_t first = entries_.front().line.seq;
+        int64_t i = picked_ ? static_cast<int64_t>(picked_ - first) + newer : newer < 0 ? static_cast<int64_t>(entries_.size()) - 1 : -1;
+        while (i >= 0 && i < static_cast<int64_t>(entries_.size()) && !entries_[static_cast<size_t>(i)].fits) i += newer;
+        if (i >= static_cast<int64_t>(entries_.size()) || (i < 0 && !picked_)) picked_ = 0;
+        else if (i >= 0) picked_ = entries_[static_cast<size_t>(i)].line.seq;
+    }
+
+    std::deque<Entry> entries_;
+    Filter filter_;
+    std::vector<std::string> words_;
+    Advance advance_ = [](uint32_t) { return 1.0f; };
+    float first_ = 100, rest_ = 100;
+    uint64_t seen_ = 0, since_ = 0, picked_ = 0;
+    int scroll_ = 0;
 };
 
 // ---- the commands ---------------------------------------------------------------------------------------
@@ -104,6 +371,7 @@ inline const std::vector<Spec>& specs() {
     static const std::vector<Spec> s = {
         {"help", "[command]", "the commands and how to use them", BUILTIN},
         {"clear", "", "empties the console", BUILTIN},
+        {"filter", "[errors | warnings] [text]", "only the lines with these words; alone: every line (Ctrl+F, Ctrl+E)", BUILTIN},
         {"resmon", "[0 | 1]", "what each resource takes: this game's, and the server's for its admins", BUILTIN},
         {"nui_devtools", "", "opens WebView2 DevTools for active resource pages (NUI)", BUILTIN},
         {"settings", "", "the settings you can change here and their values", BUILTIN},
