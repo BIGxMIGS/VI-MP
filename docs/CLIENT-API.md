@@ -83,6 +83,7 @@ See [NATIVES.md](NATIVES.md) or browse all 6,829 entries interactively at **[vim
 | `GetPlayerServerId(playerIdx)` | `playerIdx: integer` (`-1` or `PlayerId()` for self) | `integer` | Server ID of that player, or `0`. |
 | `GetPlayerFromServerId(serverId)` | `serverId: integer` | `integer` | Client player index, or `-1` if unknown/out of scope. |
 | `GetPlayerPed(playerIdx)` | `playerIdx: integer` | `entity` | Ped handle (`0` if remote player is out of scope). |
+| `GetPlayerLanguage()` | — | `string \| nil` | Local launcher language at launch, including the language resolved by Automatic (e.g. `es` or `pt-BR`). A CLI launch without an explicit setting or an older launcher returns `nil`. Independent of the game's `GetCurrentLanguage()`. Older clients lack this function, so check it before calling. No remote lookup or network message. |
 | `GetPlayerName(playerIdx)` | `playerIdx: integer` | `string \| nil` | Display name. |
 | `NetworkIsPlayerActive(playerIdx)` / `NetworkIsPlayerConnected` | `playerIdx: integer` | `boolean` | True if local player or active remote player. |
 | `NetworkIsSessionStarted()` | — | `boolean` | Always `true` once client scripts start. |

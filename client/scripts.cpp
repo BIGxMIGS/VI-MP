@@ -2142,6 +2142,21 @@ int h_raw_keymap(lua_State* L) {
     return 0;
 }
 
+// Only the local launcher's language tag, when available.
+int h_launcher_language(lua_State* L) {
+    char code[32];
+    const DWORD n = GetEnvironmentVariableA("VIMP_LAUNCHER_LANGUAGE", code, sizeof code);
+    if (!n || n >= sizeof code) return 0;
+    for (DWORD i = 0; i < n; ++i) {
+        const char c = code[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) continue;
+        if (i && ((c >= '0' && c <= '9') || (c == '-' && i + 1 < n && code[i - 1] != '-'))) continue;
+        return 0;
+    }
+    lua_pushlstring(L, code, n);
+    return 1;
+}
+
 int h_kvp_get(lua_State* L) {
     Vm* vm = vmOf(L);
     auto f = vm->kvp.find(luaL_checkstring(L, 1));
@@ -2283,6 +2298,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"resources", h_resources}, {"joaat", h_joaat}, {"my_server_id", h_my_server_id},
         {"voice", h_voice}, {"voice_ptt", h_voice_ptt}, {"voice_talking", h_voice_talking}, {"voice_state", h_voice_state},
         {"key_mapping", h_key_mapping}, {"raw_keymap", h_raw_keymap}, {"block_keys", h_block_keys}, {"pad_buttons", h_pad_buttons},
+        {"launcher_language", h_launcher_language},
         {"block_mouse", h_block_mouse}, {"kvp_get", h_kvp_get}, {"kvp_set", h_kvp_set},
         {"nui_message", h_nui_message}, {"nui_focus", h_nui_focus}, {"nui_keep_input", h_nui_keep_input},
         {"nui_is_focused", h_nui_is_focused}, {"nui_is_keeping_input", h_nui_is_keeping_input},
