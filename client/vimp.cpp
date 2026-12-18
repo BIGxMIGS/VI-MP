@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include <map>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -39,6 +40,7 @@
 #include "throwsync.h"
 #include "gait.h"
 #include "taskgate.h"
+#include "player_spawn.h"
 #include "netlost.h"
 #include "burst.h"
 #include "roster.h"
@@ -508,11 +510,13 @@ void reset();
 namespace osync {  // outfitsync.h
 void onNode(uint16_t net, uint8_t node, const std::vector<uint8_t>& d);
 void onRefsNode(uint16_t net, const std::vector<uint8_t>& d);
+void forgetCopy(uint16_t net, uint64_t now);
 void reset();
 }
 namespace csync {  // combatsync.h
 bool onBlob(uint8_t kind, const std::vector<uint8_t>& b, uint64_t now);
 void hello();
+void forget(uint16_t id);
 }
 
 FILE* g_log = nullptr;
@@ -1313,7 +1317,11 @@ struct SyncCounts {
     uint64_t said = 0;                                        // the summary line last written (a sum of the counts)
 };
 
+uint64_t g_playerOccurrences = 0;  // independent of clock granularity and reused network IDs
+
 struct Remote {
+    player_spawn::Stamp playerSpawn;
+    std::optional<uint32_t> playerBaselineAt;
     SyncCounts sync;
     std::string name;
     uint64_t model = 0;
@@ -2010,6 +2018,11 @@ bool applyNode(Remote& rm, uint8_t node, const std::vector<uint8_t>& d) {
         return true;
     }
     if (node == NODE_HEALTH && d.size() >= 3) {
+        // A worker born before a respawn must not publish a ped at the old life's position.
+        if (rm.kind == ENTITY_PLAYER && rm.haveHealth && rm.dead && d[2] == 0) {
+            rm.playerSpawn.revived();
+            rm.nextSpawnTry = 0;
+        }
         std::memcpy(&rm.health, d.data(), 2);
         rm.dead = d[2] != 0;
         rm.haveHealth = true;
@@ -2679,6 +2692,15 @@ void onItem(const Item& it, uint64_t now) {
         }
         if (it.net == g_myId) break;
         Remote& rm = g_remotes[it.net];
+        if (it.entityKind == ENTITY_PLAYER) {
+            // GONE and ENTITY may be delivered in the same pass, before the sweep erases rm.
+            // Never inherit a deleted body's handle, outfit, health or tasks in that case.
+            if (rm.left) {
+                deletePed(rm);
+                rm = Remote{};
+            }
+            if (!rm.playerSpawn.occurrence) rm.playerSpawn.begin(++g_playerOccurrences);
+        }
         if (rm.left || rm.stale) {
             // Back in range in the frame it left (GONE then ENTITY), or after no news: its old poses are from before
             // (300 m away, or seconds ago); drawn between them and the new ones it would glide across the map.
@@ -2707,8 +2729,26 @@ void onItem(const Item& it, uint64_t now) {
         auto f = g_remotes.find(it.net);
         if (f != g_remotes.end() && !f->second.left) {
             f->second.left = true;
+            if (f->second.kind == ENTITY_PLAYER) {
+                csync::forget(it.net);
+                osync::forgetCopy(it.net, now);
+            }
             logf("entity %u (%s) gone", it.net, f->second.name.c_str());
         }
+        break;
+    }
+    case ITEM_PLAYER_BASELINE: {
+        // The capability reply may itself wait behind bulk data; requesting the feature is enough here.
+        if (!(g_netWant & NET_PLAYER_BASELINE) || it.net == g_myId) break;
+        Item entity;
+        entity.kind = ITEM_ENTITY;
+        entity.net = entity.owner = it.net;
+        entity.entityKind = ENTITY_PLAYER;
+        onItem(entity, now);
+        auto f = g_remotes.find(it.net);
+        if (f == g_remotes.end() || f->second.left) break;
+        f->second.playerBaselineAt = it.t;
+        pushSample(f->second, it.t, it.baseline, 64);
         break;
     }
     case ITEM_NODE: {
@@ -2767,6 +2807,11 @@ void onItem(const Item& it, uint64_t now) {
                 deletePed(rm);
                 rm.nextSpawnTry = now;
             }
+            if (rm.kind == ENTITY_PLAYER && (!rm.haveInfo || model != rm.model)) {
+                rm.playerSpawn.newAppearance();
+                rm.nextSpawnTry = now;
+                rm.spawnFails = 0;
+            }
             rm.model = model;
             rm.haveInfo = true;
         }
@@ -2824,8 +2869,8 @@ void onItem(const Item& it, uint64_t now) {
                     g_netCaps = agreed;
                     if ((agreed & NET_TOKEN) && tok != 0) g_sessionToken.store(tok, std::memory_order_relaxed);
                     if (agreed != 0)
-                        logf("net: Phase 0 caps negotiated (batch=%d quant=%d delta=%d token=%d)",
-                             !!(agreed & NET_BATCH), !!(agreed & NET_QUANT), !!(agreed & NET_DELTA), !!(agreed & NET_TOKEN));
+                        logf("net: Phase 0 caps negotiated (batch=%d quant=%d delta=%d token=%d player_baseline=%d)",
+                             !!(agreed & NET_BATCH), !!(agreed & NET_QUANT), !!(agreed & NET_DELTA), !!(agreed & NET_TOKEN), !!(agreed & NET_PLAYER_BASELINE));
                 }
             }
             else if (objsync::onBlob(it.blobKind, body)) {
@@ -3121,6 +3166,7 @@ void applySnapshotEntries(const std::vector<wire::QuantEntry>& entries, uint64_t
         auto f = g_remotes.find(net);
         if (f == g_remotes.end() || f->second.left) continue;  // not told about it yet
         Remote& rm = f->second;
+        if (rm.playerBaselineAt && tdiff(t, *rm.playerBaselineAt) < 0) continue;
         if (rm.stale) {
             logf("player %u (%s): news again after %llu s: shown again", net, rm.name.c_str(),
                  (unsigned long long)((now - rm.staleSince) / 1000));
@@ -3226,7 +3272,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             g_quantDec.reset();
             g_relSend.rtoMode = true;
             g_relSend.fastRetransmit = true;
-            g_netWant = 0;
+            g_netWant = NET_PLAYER_BASELINE;
             if (g_cfg.netBatch) g_netWant |= NET_BATCH;
             if (g_cfg.netQuant) g_netWant |= NET_QUANT;
             if (g_cfg.netSessionToken) g_netWant |= NET_TOKEN;
@@ -3945,6 +3991,7 @@ void feedMirror(uint64_t now, Pose p, uint64_t model) {
     if (rm.firstSeen == 0) {
         rm.firstSeen = now;
         rm.name = "espejo";
+        rm.playerSpawn.begin(++g_playerOccurrences);
         rm.model = model;
         rm.haveInfo = true;
         rm.localClock = true;
@@ -3989,6 +4036,9 @@ void deletePed(Remote& rm) {
             ref = rm.ped;
             ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&ref));
         }
+        // Never clean up by a bare saved handle later: it can be reused by the engine.
+        if (rm.kind == ENTITY_PLAYER && ENTITY::DOES_ENTITY_EXIST(rm.ped))
+            logf("player copy: disappearance not confirmed (scope=%llu)", (unsigned long long)rm.playerSpawn.occurrence);
     }
     rm.spawned = false;
     rm.ped = Ped{};
@@ -4135,7 +4185,8 @@ bool g_modelNativesBroken = false;
 constexpr uint64_t kModelWaitMs = 60000;
 
 // True when the model is in (or the natives failed: then spawnVehicle's own wait is all there is).
-bool waitModel(uint64_t model, const char* what) {
+bool waitModel(uint64_t model, const char* what, bool (*cancelled)() = nullptr, bool* timedOut = nullptr) {
+    if (cancelled && cancelled()) return false;
     if (g_modelNativesBroken) return true;
     bool in = false;
     if (!guardedHasModel(model, in)) {
@@ -4153,6 +4204,7 @@ bool waitModel(uint64_t model, const char* what) {
     logf("%s: model 0x%016llX not loaded yet: asked for it", what, (unsigned long long)model);
     while (true) {
         WAIT(0);
+        if (cancelled && cancelled()) return false;
         uint64_t now = nowMs();
         if (!guardedHasModel(model, in)) {
             g_modelNativesBroken = true;
@@ -4163,6 +4215,7 @@ bool waitModel(uint64_t model, const char* what) {
             return true;
         }
         if (now - t0 >= kModelWaitMs) {
+            if (timedOut) *timedOut = true;
             logf("%s: model 0x%016llX still not loaded after %llu s: given up", what, (unsigned long long)model,
                  (unsigned long long)((now - t0) / 1000));
             return false;
@@ -4177,13 +4230,16 @@ bool waitModel(uint64_t model, const char* what) {
 
 // Remote copies are made on spawnWorker's script fiber: spawnVehicle and spawnPed wait frames (up to 300), and our
 // pass (poses, the interface, notices) must go on meanwhile. One at a time. trySpawn* asks (state "creating"), the
-// worker makes it, and the next trySpawn* for that remote takes the result. A remote that left (or came back as a
-// new one: firstSeen) while its copy was being made gets it deleted instead, so none is ever made twice.
+// worker makes it, and the next trySpawn* for that remote takes the result. A player worker result must still match
+// its scope, desired appearance and life. The vehicle/NPC path retains its firstSeen check.
 struct SpawnJob {
     int state = 0;            // 0 free, 1 asked, 2 being made, 3 made or refused
     uint16_t id = 0;
     uint64_t firstSeen = 0;   // the remote it is for
     bool vehicle = false;
+    bool player = false;
+    bool modelTimedOut = false;
+    player_spawn::Stamp playerStamp;
     uint64_t model = 0;
     Vector3 pos{};
     float heading = 0;
@@ -4199,18 +4255,48 @@ void askSpawn(uint16_t id, const Remote& rm, bool vehicle, uint64_t model, const
     g_job.id = id;
     g_job.firstSeen = rm.firstSeen;
     g_job.vehicle = vehicle;
+    g_job.player = rm.kind == ENTITY_PLAYER;
+    g_job.playerStamp = rm.playerSpawn;
     g_job.model = model;
     g_job.pos = vec(pos[0], pos[1], pos[2]);
     g_job.heading = heading;
     g_job.asked = now;
 }
 
+bool playerJobCurrent(const Remote& rm) {
+    return player_spawn::complete(g_job.playerStamp, rm.playerSpawn,
+                                   rm.kind == ENTITY_PLAYER && !rm.left && !rm.stale && !rm.spawned,
+                                   true) == player_spawn::Outcome::adopt;
+}
+
+bool playerJobCancelled() {
+    auto f = g_remotes.find(g_job.id);
+    return f == g_remotes.end() || !playerJobCurrent(f->second);
+}
+
 // The job's result for this remote: true and the job freed when it is there (ok, out, asked, done copied out).
 bool spawnResult(uint16_t id, const Remote& rm, SpawnJob& got) {
-    if (g_job.state != 3 || g_job.id != id || g_job.firstSeen != rm.firstSeen) return false;
+    if (g_job.state != 3 || g_job.id != id ||
+        (g_job.player ? !playerJobCurrent(rm) : g_job.firstSeen != rm.firstSeen)) return false;
     got = g_job;
     g_job = SpawnJob{};
     return true;
+}
+
+player_spawn::Models g_playerModels;
+
+player_spawn::Load preparePlayerModel(uint64_t model, uint64_t now) {
+    bool loaded = false;
+    if (g_modelNativesBroken || !model) return player_spawn::Load::ready;  // existing engine-side fallback
+    if (!guardedHasModel(model, loaded)) {
+        g_modelNativesBroken = true;
+        logf("player models: HAS_MODEL_LOADED failed; using the creation worker");
+        return player_spawn::Load::ready;
+    }
+    auto load = g_playerModels.poll(model, loaded, now, [](uint64_t m) {
+        if (!guardedRequestModel(m)) g_modelNativesBroken = true;
+    });
+    return g_modelNativesBroken ? player_spawn::Load::ready : load;
 }
 
 // Called by the worker, on its fiber.
@@ -4220,7 +4306,7 @@ void spawnJobStep() {
     Entity e{};
     char what[48];
     snprintf(what, sizeof what, "%s %u", g_job.vehicle ? "vehicle" : "player", g_job.id);
-    if (!waitModel(g_job.model, what)) g_job.ok = FALSE;
+    if (!waitModel(g_job.model, what, g_job.player ? playerJobCancelled : nullptr, &g_job.modelTimedOut)) g_job.ok = FALSE;
     else
         g_job.ok = g_job.vehicle ? spawnVehicle(g_job.model, g_job.pos, g_job.heading, &e)
                                  : spawnPed(g_job.model, g_job.pos, g_job.heading, &e);
@@ -4234,9 +4320,16 @@ void spawnOrphans() {
     if (g_job.state != 3) return;
     auto f = g_remotes.find(g_job.id);
     // A remote with no news (stale) takes no copy until its news comes again: its job would hold every other one.
-    if (f != g_remotes.end() && f->second.firstSeen == g_job.firstSeen && !f->second.spawned && !f->second.stale) return;
-    if (g_job.ok && g_job.out.valid() && ENTITY::DOES_ENTITY_EXIST(g_job.out)) {
+    if (f != g_remotes.end() &&
+        (g_job.player ? playerJobCurrent(f->second)
+                      : f->second.firstSeen == g_job.firstSeen && !f->second.spawned && !f->second.stale)) return;
+    if (g_job.player)
+        logf("player %u: discarded obsolete spawn (scope=%llu appearance=%llu life=%llu)", g_job.id,
+             (unsigned long long)g_job.playerStamp.occurrence, (unsigned long long)g_job.playerStamp.appearance,
+             (unsigned long long)g_job.playerStamp.life);
+    if ((g_job.ok || g_job.player) && g_job.out.valid() && ENTITY::DOES_ENTITY_EXIST(g_job.out)) {
         Remote gone;
+        gone.playerSpawn = g_job.playerStamp;
         gone.kind = g_job.vehicle ? ENTITY_VEHICLE : ENTITY_PLAYER;
         gone.ped = g_job.out;
         gone.spawned = true;
@@ -4923,13 +5016,29 @@ bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
     } else if (rm.kind != ENTITY_PLAYER) return false;
     SpawnJob got;
     if (!spawnResult(id, rm, got)) {
-        if (now < rm.nextSpawnTry || g_job.state) return false;  // one being made: one at a time
+        if (now < rm.nextSpawnTry || (g_job.state && rm.kind != ENTITY_PLAYER)) return false;
         // Wait up to 2 s for the name and model; then go with ours.
         if (!rm.haveInfo && now - rm.firstSeen < 2000) return false;
         Pose p;
         if (!poseAt(rm, renderTime(rm, now), p)) return false;
         // Their own model (Jason, Lucia, a skin...) unless it already failed this session; then ours.
-        uint64_t model = (rm.model && !badModel(rm.model)) ? rm.model : g_cfg.model;
+        uint64_t model = (rm.model && !badModel(rm.model) && !rm.playerSpawn.useFallback()) ? rm.model : g_cfg.model;
+        if (rm.kind == ENTITY_PLAYER) {
+            switch (preparePlayerModel(model, now)) {
+            case player_spawn::Load::queued:
+                rm.nextSpawnTry = now + 100;
+                return false;
+            case player_spawn::Load::retry:
+                if (model != g_cfg.model) rm.playerSpawn.timeout();
+                rm.nextSpawnTry = now + 3000;
+                logf("player %u: model 0x%016llX still streaming; %s in 3 s", id, (unsigned long long)model,
+                     rm.playerSpawn.useFallback() && model != g_cfg.model ? "try fallback" : "retry");
+                return false;
+            case player_spawn::Load::ready:
+                if (g_job.state) return false;  // creation itself is still serialized
+                break;
+            }
+        }
         setState(id, rm, "creating", now);
         askSpawn(id, rm, false, model, p.pos, p.heading, now);
         return true;
@@ -4942,6 +5051,12 @@ bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
     float asked[3] = {got.pos.x, got.pos.y, got.pos.z};
     if (!ok || !ped.valid()) {
         ++rm.spawnFails;
+        // A streaming timeout does not establish that the model is unsupported.
+        if (got.player && got.modelTimedOut) {
+            if (model != g_cfg.model) rm.playerSpawn.timeout();
+            rm.nextSpawnTry = after + (rm.spawnFails >= 4 ? 30000 : 3000);
+            return true;
+        }
         if (model != g_cfg.model && !badModel(model)) {
             g_badModels.push_back(model);
             logf("model 0x%016llX can't be made here (%llu ms): players with it show as 0x%016llX", (unsigned long long)model,
@@ -4973,6 +5088,10 @@ bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
     logf("player %u (%s): ped 0x%016llX created in %llu ms at %.1f %.1f %.1f (asked %.1f %.1f %.1f), visible %d", id,
          rm.name.c_str(), (unsigned long long)model, (unsigned long long)(after - now), at.x, at.y, at.z, asked[0], asked[1], asked[2],
          (int)ENTITY::IS_ENTITY_VISIBLE(ped));
+    if (got.player)
+        logf("player %u: accepted spawn (scope=%llu appearance=%llu life=%llu)", id,
+             (unsigned long long)got.playerStamp.occurrence, (unsigned long long)got.playerStamp.appearance,
+             (unsigned long long)got.playerStamp.life);
     setState(id, rm, "made", after);
     return true;
 }
@@ -9329,6 +9448,11 @@ void tickBody() {
             logf("player %u (%s): no news for 5 s, removed (kept 60 s in case its news comes again)", it->first, rm.name.c_str());
             deletePed(rm);
             rm.stale = true;
+            if (rm.kind == ENTITY_PLAYER) {
+                // Preserve the server's cached nodes, but invalidate every pending create.
+                rm.playerSpawn.begin(++g_playerOccurrences);
+                csync::forget(it->first);
+            }
             rm.staleSince = now;
             rm.samples.clear();
             rm.events.clear();
