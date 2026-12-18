@@ -2062,6 +2062,7 @@ namespace ui {
 void onChat(const std::vector<uint8_t>& body);
 void onRoster(const std::vector<uint8_t>& body);  // KIND_PLAYERS (roster.h)
 void rosterReset();
+extern bool g_typing, g_menuOpen, g_consoleOpen;  // who has the keyboard (ui.h); animsync.h reads them
 }
 
 
