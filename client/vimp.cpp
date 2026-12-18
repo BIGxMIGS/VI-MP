@@ -554,13 +554,7 @@ std::vector<uint8_t> streamRevision() {
 // KIND_STREAM_CHANGED: the server's streamed files changed while we play (streamTick takes them).
 void streamChanged(const std::vector<uint8_t>& body);
 
-void logf(const char* fmt, ...) {
-    char line[1024];
-    va_list a;
-    va_start(a, fmt);
-    vsnprintf(line, sizeof line, fmt, a);
-    va_end(a);
-    g_conLog.push(line);
+void logToFile(const char* line) {
     trace::onLogLine(line);
     if (trace::skipsLegacyLog()) return;
     if (!g_log) g_log = _fsopen((g_dir + g_logName).c_str(), "w", _SH_DENYNO);
@@ -575,6 +569,16 @@ void logf(const char* fmt, ...) {
             fprintf(g_log, "[%02d:%02d:%02d.%03d] %s\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, line);
         fflush(g_log);
     }
+}
+
+void logf(const char* fmt, ...) {
+    char line[1024];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(line, sizeof line, fmt, a);
+    va_end(a);
+    g_conLog.push(line);
+    logToFile(line);
 }
 
 std::string iniString(const char* key, const std::string& def) {
@@ -9460,6 +9464,7 @@ void scriptMain() {
         env.sendBlob = [](uint8_t kind, const std::vector<uint8_t>& body) { sendBlob(kind, body); };
         env.pending = []() { return g_relSend.pending.size(); };
         env.log = [](const char* line) { logf("%s", line); };
+        env.logFile = [](const char* line) { logToFile(std::string(line).substr(0, 1023).c_str()); };
         env.myServerId = []() { return g_myId; };
         env.myName = []() { return g_cfg.name; };
         env.remotes = []() {

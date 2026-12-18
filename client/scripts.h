@@ -22,6 +22,7 @@ struct Env {
     // Reliable items sent to the server and not acked yet (latent events wait while there are many).
     size_t (*pending)() = nullptr;
     void (*log)(const char* line) = nullptr;
+    void (*logFile)(const char* line) = nullptr;
     // My server id (-1 before WELCOME).
     int (*myServerId)() = nullptr;
     std::string (*myName)() = nullptr;

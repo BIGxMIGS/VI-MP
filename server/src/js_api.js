@@ -426,7 +426,8 @@ function vimpJs(env) {
 
 	function report(res, where, e) {
 		try {
-			env.host('print', res.name, `error: ${where}${errorText(e)}`, '', EMPTY);
+			if (SERVER) env.host('print', res.name, `error: ${where}${errorText(e)}`, '', EMPTY);
+			else env.host('error', res.name, `${where}${errorText(e)}`, '', EMPTY);
 		} catch (_) {
 		}
 	}

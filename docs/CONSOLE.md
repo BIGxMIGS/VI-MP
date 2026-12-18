@@ -9,7 +9,8 @@ console.
 ## What it shows
 
 Every line of vimp.log as it is written: errors in red, warnings in amber. The lines you type are in aqua, and the
-console's answers in white. PgUp and PgDn scroll, Ctrl+L empties it.
+console's answers in white. PgUp and PgDn scroll, Ctrl+L empties it. The one exception is a script error that a
+resource hid with `CancelEvent()` ([CLIENT-API.md](CLIENT-API.md#script-errors)): it is only in vimp.log.
 
 ## Commands
 
