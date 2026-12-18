@@ -239,6 +239,8 @@ pub fn parse_manifest(src: &str) -> Manifest {
 }
 
 const MAX_INSTRUCTIONS: u32 = 10_000_000;
+/// A manifest is a few lists of names: 64 MB keeps `string.rep` from eating the server's memory.
+const MAX_MEMORY: usize = 64 * 1024 * 1024;
 
 const MANIFEST_GLOBALS: &str = r#"
 local add, extra = ...
@@ -282,6 +284,7 @@ pub fn run_manifest(file: &str, src: &[u8]) -> Result<Manifest, String> {
     let m = Arc::new(Mutex::new(Manifest::default()));
     let run = || -> mlua::Result<()> {
         let lua = Lua::new_with(StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8 | StdLib::COROUTINE, LuaOptions::default())?;
+        lua.set_memory_limit(MAX_MEMORY)?;
         crate::luaval::install(&lua)?;
         let to = m.clone();
         let add = lua.create_function(move |lua, (key, value): (String, Value)| {
@@ -842,6 +845,7 @@ files(t)"), "fxmanifest.lua:3: files: tables nested too deep");
         assert_eq!(wrong("error('no')"), "fxmanifest.lua:1: no");
         assert_eq!(wrong("fx_version 'cerulean'
 while true do end"), "fxmanifest.lua:2: the manifest runs for too long");
+        assert!(wrong("local s = string.rep('x', 1 << 30)").contains("not enough memory"));
     }
 
     #[test]
