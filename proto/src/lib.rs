@@ -15,6 +15,7 @@
 //! - **The shared clock**: the server's milliseconds. PING/PONG let each client estimate it
 //!   ([`ClockSync`]), so every pose and event carries the moment it happened on one timeline.
 
+pub mod action_trace;
 pub mod blob;
 pub mod client;
 pub mod latent;

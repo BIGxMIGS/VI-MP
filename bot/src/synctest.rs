@@ -1008,8 +1008,14 @@ impl Lane {
                     if now >= self.since {
                         if let Some(slot) = shot_slot(now - self.since).filter(|slot| Some(*slot) != self.last_round) {
                             self.last_round = Some(slot);
-                            cl.event(id, EVENT_SHOOT, shot(target), now);
-                            self.say(&format!("stimulus: shot {slot}"));
+                            // server_now is the exact timestamp Client::event stamps on this C2 shot.
+                            if let Some(t) = cl.server_now(now).filter(|_| cl.id.is_some()) {
+                                cl.event(id, EVENT_SHOOT, shot(target), now);
+                                if let Some(line) = vimp_proto::action_trace::record("emit", id, t, 0) {
+                                    println!("{line}");
+                                }
+                                self.say(&format!("stimulus: shot {slot}"));
+                            }
                         }
                     }
                 }

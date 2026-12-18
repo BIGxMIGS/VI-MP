@@ -581,6 +581,30 @@ void logf(const char* fmt, ...) {
     g_conLog.push(line);
     logToFile(line);
 }
+// C2 test only: process-local opt-in, never transmits a record, and stops after one overflow marker.
+void synctestAction(const char* stage, uint16_t actor, uint32_t t) {
+    static const std::string run = [] {
+        char buf[65] = {};
+        DWORD n = GetEnvironmentVariableA("VIMP_SYNCTEST_ACTION_RUN", buf, static_cast<DWORD>(sizeof buf));
+        if (!n || n >= sizeof buf) return std::string{};
+        for (DWORD i = 0; i < n; ++i) {
+            char c = buf[i];
+            bool alnum = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+            if (!alnum && (i == 0 || (c != '_' && c != '-'))) return std::string{};
+        }
+        return std::string(buf, n);
+    }();
+    if (run.empty()) return;
+    static std::atomic<unsigned> count{0};
+    unsigned n = count.load(std::memory_order_relaxed);
+    do {
+        if (n > 512) return;
+    } while (!count.compare_exchange_weak(n, n + 1, std::memory_order_relaxed));
+    if (n == 512) { stage = "overflow"; actor = 0; t = 0; }
+    logf("[synctest-action] schema=1 run=%s stage=%s actor=%u wire_ms=%u value=0", run.c_str(), stage,
+         static_cast<unsigned>(actor), static_cast<unsigned>(t));
+}
+
 
 std::string iniString(const char* key, const std::string& def) {
     char buf[256];
@@ -2852,6 +2876,10 @@ void onItem(const Item& it, uint64_t now) {
             break;
         }
         auto f = g_remotes.find(it.net);
+        if (it.event == EVENT_SHOOT && (f == g_remotes.end() || f->second.kind == ENTITY_PLAYER)) {
+            synctestAction("recv", it.net, it.t);
+            if (f == g_remotes.end()) synctestAction("no_replica", it.net, it.t);
+        }
         if (f == g_remotes.end()) break;
         // teleport_mark: from now on, no way is drawn across this moment (poseAt), and drive places the copy there.
         if (it.event == EVENT_TELEPORT) {
@@ -2877,6 +2905,7 @@ void onItem(const Item& it, uint64_t now) {
         while (f->second.events.size() > 32) {
             // More than its copy plays (no copy here, or it is not driven): the oldest goes, counted if it is a shot.
             if (f->second.events.front().kind == EVENT_SHOOT) {
+                if (f->second.kind == ENTITY_PLAYER) synctestAction("evict", it.net, f->second.events.front().t);
                 SyncCounts& sc = f->second.sync;
                 ++sc.skipped;
                 ++sc.skippedNew;
@@ -5116,6 +5145,8 @@ follow::OrderBudget g_orderBudget;  // order_budget: reset every frame before th
 // A SHOOT event the timeline has reached: a bullet of 0 damage from the copy (shot_sync, csync::shotPlay).
 void playShot(uint16_t id, Remote& rm, const Remote::Ev& ev, uint64_t now) {
     rm.lastShot = now;
+    const bool traceShot = id != kMirrorId && rm.kind == ENTITY_PLAYER;
+    const uint32_t traceShownBefore = rm.sync.shown;
     if (ev.data.size() >= 12) {
         float at[3];
         std::memcpy(at, ev.data.data(), 12);
@@ -5132,6 +5163,12 @@ void playShot(uint16_t id, Remote& rm, const Remote::Ev& ev, uint64_t now) {
         }
     } else if (id != kMirrorId && rm.kind == ENTITY_PLAYER) {
         csync::shotSkipped(id, rm, SKIP_BAD);
+    }
+    if (traceShot) {
+        // "submit" is the playback path's increment, not independent proof of animation, sound or particles.
+        const char* stage = ev.data.size() < 12 || !g_cfg.shotSync ? "unsupported"
+                            : rm.sync.shown != traceShownBefore ? "submit" : "skip";
+        synctestAction(stage, id, ev.t);
     }
     if (id == kMirrorId || (g_cfg.observe && rm.kind == ENTITY_PLAYER)) ++g_mtotal.shotsIn;
     if (rm.shotsLogged++ < 20 && ev.data.size() >= 12) {
@@ -5151,7 +5188,10 @@ void playSeatedEvents(uint16_t id, Remote& rm, uint64_t now) {
         auto ev = rm.events.front();
         rm.events.pop_front();
         if (tdiff(rt, ev.t) > 2000) {
-            if (ev.kind == EVENT_SHOOT) csync::shotSkipped(id, rm, SKIP_LATE);
+            if (ev.kind == EVENT_SHOOT) {
+                if (id != kMirrorId && rm.kind == ENTITY_PLAYER) synctestAction("expire", id, ev.t);
+                csync::shotSkipped(id, rm, SKIP_LATE);
+            }
             ++rm.net.eventsDropped;
             continue;
         }
@@ -5328,7 +5368,10 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         auto ev = rm.events.front();
         rm.events.pop_front();
         if (tdiff(rt, ev.t) > 2000) {
-            if (ev.kind == EVENT_SHOOT) csync::shotSkipped(id, rm, SKIP_LATE);
+            if (ev.kind == EVENT_SHOOT) {
+                if (id != kMirrorId && rm.kind == ENTITY_PLAYER) synctestAction("expire", id, ev.t);
+                csync::shotSkipped(id, rm, SKIP_LATE);
+            }
             ++rm.net.eventsDropped;
             continue;
         }
