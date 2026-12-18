@@ -42,8 +42,8 @@ All shared APIs from [SERVER-API.md](SERVER-API.md) (`CreateThread`, `Wait`, `Se
 ```lua
 local ped = PlayerPedId()
 local pos = GetEntityCoords(ped, true, false) -- vector3 in meters
-local heading = GetEntityHeading(ped)         -- degrees (0..360)
-print(('pos=(%.2f, %.2f, %.2f) h=%.1f'):format(pos.x, pos.y, pos.z, heading))
+local heading = GetEntityHeading(ped)         -- radians, math.deg(heading) % 360 for degrees
+print(('pos=(%.2f, %.2f, %.2f) h=%.2f'):format(pos.x, pos.y, pos.z, heading))
 ```
 
 - **Exact GTA VI signatures:** Named natives are exposed in FiveM PascalCase (`GET_ENTITY_COORDS` → `GetEntityCoords`), unnamed natives as `N_0x<16-hex-id>(...)`. GTA VI argument counts and semantics are kept as-is (no fake GTA V aliases).

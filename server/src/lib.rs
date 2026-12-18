@@ -1617,27 +1617,32 @@ impl Core {
     }
 
     pub fn entity_view(&self, net: u16) -> Option<entities::EntityView> {
-        let e = self.entities.get(&net)?;
-        Some(entities::EntityView {
+        self.entities.get(&net).map(|e| self.view(net, e))
+    }
+
+    pub fn entity_views(&self) -> Vec<entities::EntityView> {
+        self.entities.iter().map(|(&net, e)| self.view(net, e)).collect()
+    }
+
+    fn view(&self, net: u16, e: &Entity) -> entities::EntityView {
+        let node = |kind: u8| e.nodes.get(&kind).map(|(_, d)| d.as_slice());
+        let person = e.kind != ENTITY_VEHICLE;
+        let sits = |(v, s): &(u16, i8)| {
+            let vehicle = self.entities.get(v).filter(|x| x.kind == ENTITY_VEHICLE);
+            vehicle.is_some_and(|x| e.kind == ENTITY_PED || x.seats.get(s).is_some_and(|&(id, _, said)| id == net && said))
+        };
+        entities::EntityView {
             net,
             kind: e.kind,
             owner: e.owner,
             bucket: e.bucket,
             pos: e.pose.map(|(_, p)| p.pos),
-        })
-    }
-
-    pub fn entity_views(&self) -> Vec<entities::EntityView> {
-        self.entities
-            .iter()
-            .map(|(&net, e)| entities::EntityView {
-                net,
-                kind: e.kind,
-                owner: e.owner,
-                bucket: e.bucket,
-                pos: e.pose.map(|(_, p)| p.pos),
-            })
-            .collect()
+            heading: e.pose.map_or(0.0, |(_, p)| p.heading),
+            model: node(vimp_proto::NODE_APPEARANCE).and_then(vimp_proto::read_appearance).map_or(0, |a| a.0),
+            health: node(NODE_HEALTH).and_then(vimp_proto::read_health).map_or(0, |(hp, dead)| if dead { 0 } else { hp }),
+            weapon: node(NODE_WEAPON).filter(|_| person).and_then(sync::read_weapon_node).map(|h| h.weapon),
+            vehicle: node(NODE_VEHICLE).filter(|_| person).and_then(read_vehicle).filter(sits),
+        }
     }
 
     /// Network ids are shared by players and entities: a player's entity has its id.

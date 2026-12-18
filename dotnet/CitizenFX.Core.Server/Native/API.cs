@@ -44,6 +44,15 @@ namespace CitizenFX.Core.Native
 
         public static bool DoesEntityExist(int entity) => Get<bool>("DoesEntityExist", entity);
         public static Vector3 GetEntityCoords(int entity) => Get<Vector3>("GetEntityCoords", entity);
+        public static float GetEntityHeading(int entity) => Get<float>("GetEntityHeading", entity);
+        public static uint GetEntityModel(int entity) => Get<uint>("GetEntityModel", entity);
+        public static int GetEntityType(int entity) => Get<int>("GetEntityType", entity);
+        public static int GetEntityHealth(int entity) => Get<int>("GetEntityHealth", entity);
+        public static bool IsPedAPlayer(int ped) => Get<bool>("IsPedAPlayer", ped);
+        public static uint GetSelectedPedWeapon(int ped) => Get<uint>("GetSelectedPedWeapon", ped);
+        public static int GetVehiclePedIsIn(int ped, bool lastVehicle) => Get<int>("GetVehiclePedIsIn", ped, lastVehicle);
+        public static int GetPedInVehicleSeat(int vehicle, int seatIndex) => Get<int>("GetPedInVehicleSeat", vehicle, seatIndex);
+        public static int NetworkGetEntityOwner(int entity) => Get<int>("NetworkGetEntityOwner", entity);
         public static int GetEntityRoutingBucket(int entity) => Get<int>("GetEntityRoutingBucket", entity);
         public static void SetEntityRoutingBucket(int entity, int bucket) => Run("SetEntityRoutingBucket", entity, bucket);
         public static int NetworkGetEntityFromNetworkId(int netId) => Get<int>("NetworkGetEntityFromNetworkId", netId);

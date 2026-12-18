@@ -1567,6 +1567,36 @@ mod handover {
     }
 
     #[test]
+    fn scripts_read_seats_the_server_believes() {
+        let xs = [0.0, 3.0, 400.0];
+        let (mut w, ids, car) = setup(Conditions::PERFECT, 1, &xs);
+        let (a, b, c) = (ids[0], ids[1], ids[2]);
+        let (ida, idb, idc) = (w.id(a), w.id(b), w.id(c));
+        w.cl[a].set_node(ida, vimp_proto::NODE_HEALTH, vimp_proto::health(160, false));
+        w.cl[a].set_node(ida, vimp_proto::NODE_WEAPON, vimp_proto::weapon(0xA271_9263, false));
+        w.cl[a].set_node(car, vimp_proto::NODE_APPEARANCE, vimp_proto::appearance(0xC0B1_2764_9D0E_3347, 0));
+        w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        let see = |w: &World, net: u16| w.core.entity_view(net).unwrap();
+        let driver = see(&w, ida);
+        assert_eq!((driver.vehicle, driver.health, driver.weapon), (Some((car, -1)), 160, Some(0)));
+        assert_eq!((see(&w, car).model, see(&w, car).owner, see(&w, car).vehicle), (0xC0B1_2764_9D0E_3347, ida, None));
+        w.cl[b].request_seat(car, 0, true);
+        w.cl[c].set_node(idc, NODE_VEHICLE, vehicle(car, 1));
+        w.run(1000, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(w.core.seat_holder(car, 0), Some(idb));
+        assert_eq!(see(&w, idb).vehicle, None, "given the seat, not in it yet");
+        assert_eq!(see(&w, idc).vehicle, None, "400 m away");
+        w.cl[b].set_node(idb, NODE_VEHICLE, vehicle(car, 0));
+        w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!(see(&w, idb).vehicle, Some((car, 0)));
+        w.cl[a].set_node(ida, NODE_VEHICLE, vehicle(0, 0));
+        w.cl[a].set_node(ida, vimp_proto::NODE_HEALTH, vimp_proto::health(100, true));
+        w.run(500, |w| tick(w, &ids, &xs, car, 1.0, &[]));
+        assert_eq!((see(&w, ida).vehicle, see(&w, ida).health), (None, 0));
+        assert_eq!(w.core.entity_views(), w.core.entity_views().iter().map(|v| see(&w, v.net)).collect::<Vec<_>>());
+    }
+
+    #[test]
     fn a_player_who_says_it_sits_at_a_held_wheel_does_not_take_the_car() {
         // A derby: B's game mistook A's car (the same model, a crash away) for a parked one of its own and asks
         // for A's wheel, then says it sits there. The seat is refused as taken, and the car stays A's.
