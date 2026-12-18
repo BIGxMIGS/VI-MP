@@ -1,5 +1,5 @@
-// Crouching told by how far the head is below where it stands (duck_detect=head, the default), with no game: the game
-// side (reading the head bone) is vimp.cpp's duckWatch; crouch_test.exe checks this.
+// Crouching told by the crouch button (Toggle) and checked by how far the head is below where it stands (Head), with no
+// game: the game side (the button's taps, reading the head bone) is vimp.cpp's duckWatch; crouch_test.exe checks this.
 //
 // Why: the two natives ViceHook's table names for it do not tell it in this build, and rage.tools names both
 // otherwise. Read from the exe (2026-12-16, again 2026-12-18): GET_PED_CROUCH_MOVEMENT (0x294D59B6750719B8) takes the
@@ -87,7 +87,7 @@ struct Head {
     }
 };
 
-// duck_detect=input: crouching told by the crouch button (0.3.3-beta.8 logs: INPUT_DUCK is a tap of ~30 ms that turns
+// Crouching told by the crouch button (0.3.3-beta.8 logs: INPUT_DUCK is a tap of ~30 ms that turns
 // the crouch on or off, as the game does; no flag, native or head bone of this build said it). A tap on foot turns it
 // over; it ends when the ped stops being on foot (vehicle, jump, fall, climb, swim) or sprints off (the game stands it
 // up: faster than kSprintUpMps with the sprint button held). When the head can be read, it has the last word: a crouch
