@@ -15,6 +15,7 @@
 #include "shot.h"
 #include "script_guard.h"
 #include "script_sandbox.h"
+#include "scripterror.h"
 #include "scripts.h"
 #include "native_prompts.h"
 #include "voice.h"
@@ -1115,9 +1116,34 @@ Vm* findVm(const std::string& name) {
     return nullptr;
 }
 
-void reportError(const std::string& res, const std::string& e) {
+constexpr const char* kScriptErrorEvent = "onClientScriptError";
+scripterror::Gate g_errorGate;
+bool g_tellingError = false, g_eventCanceled = false, g_wasEventCanceled = false;
+
+void dispatch(const std::string& name, const std::string& payload, int src, bool net, const char* invoker);
+
+bool tellError(const std::string& res, const char* told, const std::string& text) {
+    if (g_tellingError) return true;
+    const scripterror::Info info = scripterror::parse(text);
+    const std::string runtime = scripterror::runtimeOf(told, info.file);
+    const std::string key = res + '\n' + runtime + '\n' + info.file + ':' + std::to_string(info.line) + '\n' + info.message;
+    if (const int count = g_errorGate.pass(key, GetTickCount64())) {
+        g_tellingError = true;
+        dispatch(kScriptErrorEvent, scripterror::pack(res, runtime, info, count), 0, false, res.c_str());
+        g_tellingError = false;
+        g_errorGate.hide(key, g_wasEventCanceled);
+    }
+    return !g_errorGate.hidden(key);
+}
+
+void showError(const std::string& res, const char* runtime, const std::string& text, const std::string& line) {
+    if (tellError(res, runtime, text)) logLine(line);
+    else if (g_env.logFile) g_env.logFile(line.c_str());
+}
+
+void reportError(const std::string& res, const std::string& e, const char* runtime = "lua") {
     g_lastError = "[" + res + "] " + e;
-    logLine("script error: " + g_lastError);
+    showError(res, runtime, e, "script error: " + g_lastError);
 }
 
 // Calls global `fn` of `vm` with the arguments `push` puts on the stack; errors are reported.
@@ -1142,6 +1168,8 @@ bool callIn(Vm* vm, const char* fn, F push, int nres = 0) {
 }
 
 void dispatch(const std::string& name, const std::string& payload, int src, bool net, const char* invoker) {
+    const bool outer = g_eventCanceled;
+    g_eventCanceled = false;
     // Snapshot: a handler may start or stop resources.
     std::vector<Vm*> vms;
     for (auto& v : g_vms) vms.push_back(v.get());
@@ -1155,6 +1183,8 @@ void dispatch(const std::string& name, const std::string& payload, int src, bool
             return 5;
         });
     }
+    g_wasEventCanceled = g_eventCanceled;
+    g_eventCanceled = outer;
 }
 
 std::string packOneString(const std::string& s) {
@@ -1359,6 +1389,16 @@ int h_trigger_local(lua_State* L) {
     const char* p = luaL_checklstring(L, 2, &n);
     dispatch(luaL_checkstring(L, 1), std::string(p, n), 0, false, vmOf(L)->name.c_str());
     return 0;
+}
+
+int h_cancel_event(lua_State*) {
+    g_eventCanceled = true;
+    return 0;
+}
+
+int h_was_canceled(lua_State* L) {
+    lua_pushboolean(L, g_wasEventCanceled);
+    return 1;
 }
 
 int h_trigger_server(lua_State* L) {
@@ -2242,6 +2282,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
     const std::pair<const char*, lua_CFunction> fns[] = {
         {"resource_name", h_resource_name}, {"is_server", h_is_server}, {"now", h_now}, {"print", h_print},
         {"error", h_error}, {"trigger_local", h_trigger_local}, {"trigger_server", h_trigger_server},
+        {"cancel_event", h_cancel_event}, {"was_canceled", h_was_canceled},
         {"trigger_server_latent", h_trigger_server_latent},
         {"call_export", h_call_export}, {"call_ref", h_call_ref}, {"register_command", h_register_command},
         {"execute", h_execute}, {"get_convar", h_get_convar}, {"set_convar", h_set_convar},
@@ -2354,21 +2395,21 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         const std::string e = js::start(name);
         if (!e.empty()) {
             raw->js = false;
-            reportError(name, "its JavaScript did not start: " + e);
+            reportError(name, "its JavaScript did not start: " + e, "js");
         }
     }
     if (raw->cs) {
         const std::string e = cs::start(name);
         if (!e.empty()) {
             raw->cs = false;
-            reportError(name, "its C# did not start: " + e);
+            reportError(name, "its C# did not start: " + e, "cs");
         }
     }
     const auto& files = g_files[name];
     for (const auto& path : scriptsList) {
         auto f = files.find(path);
         if (f == files.end()) {
-            reportError(name, path + ": not received");
+            reportError(name, path + ": not received", isJsFile(path) ? "js" : isCsFile(path) ? "cs" : "lua");
             continue;
         }
         if (isJsFile(path)) {
@@ -2376,7 +2417,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
             const int64_t t0 = qpcNow();
             const std::string e = js::run(name, path, f->second);
             charge(raw, t0);
-            if (!e.empty()) reportError(name, e);
+            if (!e.empty()) reportError(name, e, "js");
             continue;
         }
         if (isCsFile(path)) {
@@ -2384,7 +2425,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
             const int64_t t0 = qpcNow();
             const std::string e = cs::load(name, path, f->second);
             charge(raw, t0);
-            if (!e.empty()) reportError(name, path + ": " + e);
+            if (!e.empty()) reportError(name, path + ": " + e, "cs");
             continue;
         }
         std::string chunkName = "@" + name + "/" + path;
@@ -2544,6 +2585,7 @@ void init(const Env& env, const std::string& dataDir) {
         js::Env je;
         je.lua = runtimeLua;
         je.print = [](const std::string& res, const std::string& line) { logLine("[" + res + "] " + line); };
+        je.error = [](const std::string& res, const std::string& e) { showError(res, "js", e, "[" + res + "] error: " + e); };
         je.log = [](const std::string& line) { logLine(line); };
         std::string why;
         if (js::init(env.jsDir, je, why)) logLine("scripts: JavaScript ready (V8 " + js::version() + ")");
@@ -2554,6 +2596,7 @@ void init(const Env& env, const std::string& dataDir) {
         ce.lua = runtimeLua;
         ce.file = csFile;
         ce.print = [](const std::string& res, const std::string& line) { logLine("[" + res + "] " + line); };
+        ce.error = [](const std::string& res, const std::string& e) { showError(res, "cs", e, "[" + res + "] error: " + e); };
         ce.log = [](const std::string& line) { logLine(line); };
         ce.dotnet = env.dotnetDir;
         std::string why;
@@ -2703,16 +2746,15 @@ void rollUsage(uint64_t now) {
 }
 
 void tick() {
-    nui::poll([](const std::string& res, const std::string& name, const std::string& body, uint32_t id) {
-        Vm* vm = findVm(res);
-        if (!vm) {
-            for (auto& v : g_vms) {
-                if (v->name.size() == res.size() && _stricmp(v->name.c_str(), res.c_str()) == 0) {
-                    vm = v.get();
-                    break;
-                }
-            }
-        }
+    g_tellingError = false;
+    auto pageVm = [](const std::string& res) -> Vm* {
+        if (Vm* vm = findVm(res)) return vm;
+        for (auto& v : g_vms)
+            if (v->name.size() == res.size() && _stricmp(v->name.c_str(), res.c_str()) == 0) return v.get();
+        return nullptr;
+    };
+    nui::poll([&](const std::string& res, const std::string& name, const std::string& body, uint32_t id) {
+        Vm* vm = pageVm(res);
         if (!vm) return nui::reply(id, "");
         callIn(vm, "__vimp_nui_call", [&](lua_State* L) {
             lua_pushstring(L, name.c_str());
@@ -2721,6 +2763,10 @@ void tick() {
             return 3;
         });
     });
+    for (const auto& e : nui::takeErrors()) {
+        const Vm* vm = pageVm(e.res);
+        showError(vm ? vm->name : e.res, "nui", e.text, e.line);
+    }
     if (g_latent)
         for (const auto& piece : g_latentOut.pump(GetTickCount64(), g_env.pending ? g_env.pending() : 0))
             if (g_env.sendBlob) g_env.sendBlob(KIND_LATENT, piece);
@@ -2820,6 +2866,7 @@ void reset() {
     g_latentIn.clear();
     g_joinLog.clear();
     g_waiting.clear();
+    g_errorGate.clear();
     g_hasFileKey = false;
     g_resourcesStarted = 0;
     g_currentFile.clear();

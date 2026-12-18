@@ -277,9 +277,12 @@ bool boardRemote(uint16_t id, Remote& rm, uint64_t now) {
                  cur.valid() ? guardWhy : "no vehicle");
             return false;
         }
-        bb(id, "leave-vehicle", nullptr, static_cast<float>(g_cfg.leaveFlags));
-        TASK::TASK_LEAVE_VEHICLE(rm.ped, cur, g_cfg.leaveFlags, Entity{}, 0, 0);
-        logf("leave anim: player %u (%s) TASK_LEAVE_VEHICLE flags %d", id, rm.name.c_str(), g_cfg.leaveFlags);
+        // Its car still moving fast (its player jumped out, or the car rolls on): it jumps out too.
+        const float carSpeed = ENTITY::GET_ENTITY_SPEED(cur);
+        const int flags = anim::leaveFlags(carSpeed, g_cfg.leaveFlags);
+        bb(id, "leave-vehicle", nullptr, static_cast<float>(flags));
+        TASK::TASK_LEAVE_VEHICLE(rm.ped, cur, flags, Entity{}, 0, 0);
+        logf("leave anim: player %u (%s) TASK_LEAVE_VEHICLE flags %d (car at %.1f m/s)", id, rm.name.c_str(), flags, carSpeed);
         return true;
     }
     case anim::A_LEAVE_FAIL:
@@ -399,9 +402,15 @@ uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
     g_jump.vzAir = g_cfg.jumpVzAir;
     bool inAir = false, ragdoll = false;
     if (g_jump.needsAirCheck(vz) && !inVeh && me.valid()) airRead(me, inAir, ragdoll);  // jump_vz_air: only in the air
+    // Ragdolling (and getting up from it) moves the ped up at once: not a jump until settleMs after (anim.h).
+    const bool ragNow = PED::IS_PED_RAGDOLL(me) != 0;
+    if (ragNow) g_jump.unsettle(now);
+    const int settledBefore = g_jump.settledOut;
     jumped = g_jump.step(now, native, vz, !inVeh, (flags & F_CLIMB) != 0, inAir, ragdoll);
     if (jumped)
         logf("jump: ours starts (%s, rising %.1f m/s)", native ? "IS_PED_JUMPING" : "rising fast", vz);
+    else if (g_jump.settledOut != settledBefore && g_jump.settledOut <= 50)
+        logf("jump: ours rises %.1f m/s just out of a vehicle, a ragdoll or a teleport: no jump (%d so far)", vz, g_jump.settledOut);
     flags = static_cast<uint8_t>(g_jump.held ? flags | F_JUMP : flags & ~F_JUMP);
     {
         // Our own falls in the log (seldom seen in tests so far: whether IS_PED_FALLING tells them here).
@@ -418,7 +427,7 @@ uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
     anim::MotionIn s;
     s.dead = ENTITY::IS_ENTITY_DEAD(me);
     s.inVehicle = inVeh;
-    s.ragdoll = PED::IS_PED_RAGDOLL(me);
+    s.ragdoll = ragNow;
     s.climbing = (flags & F_CLIMB) != 0;
     s.swimming = (flags & F_SWIM) != 0;
     s.jumping = g_jump.held;
@@ -532,6 +541,12 @@ void jumpWay15(uint16_t id, Remote& rm) {
 constexpr uint32_t kCrouchIdle = 0x43FB099Eu, kCrouchWalk = 0x08C31A98u, kStealthIdle = 0x422D7A25u, kStealthWalk = 0x042AB6A2u;
 int g_crouchWay = 0;
 bool g_crouchChecked = false;
+
+// A copy just put somewhere at once: its AI and animation brought up to date in this frame, so it is not drawn a frame at
+// the new spot in the pose it had where it was. FORCE_PED_AI_AND_ANIMATION_UPDATE(ped, FALSE, FALSE) (rage.tools,
+// corroborated): its handler (game+0x4BC9FF0) calls game+0x4BEC7B0, which only queues the ped for this frame's AI update
+// and flags its animation for one (game+0x123D500); no task is cleared, the ped is not moved.
+void forcePedUpdate(Ped p) { vh::invoke<void>(0xEDB7D5E5DDF7BC7Full, p, FALSE, FALSE); }
 
 // Whether a copy is in the air or falling itself: IS_ENTITY_IN_AIR, and IS_PED_FALLING (the ped's own flag, read from
 // the exe: game+0x2144E40 tests bit 0x40 at +0xE5B).
@@ -793,11 +808,14 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
                 ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
                 ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
                 ENTITY::SET_ENTITY_VELOCITY(rm.ped, vec(p.vel[0], p.vel[1], p.vel[2]));
+                forcePedUpdate(rm.ped);
             }
             return true;
         }
-        if (off > 1.5f && pedOrdersOk(rm.ped))
+        if (off > 1.5f && pedOrdersOk(rm.ped)) {
             ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+            forcePedUpdate(rm.ped);  // lands where its player did, already in its landing pose
+        }
         char why[96];
         std::snprintf(why, sizeof why, "lands (%.1f s falling), %.1f m off its pose%s", static_cast<float>(held) / 1000.0f, off,
                       off > 1.5f ? ": placed" : "");
@@ -813,6 +831,7 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
             ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
             ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
             ENTITY::SET_ENTITY_VELOCITY(rm.ped, vec(p.vel[0], p.vel[1], p.vel[2]));
+            forcePedUpdate(rm.ped);
         }
         rm.fallTook = -1;
         rm.fallPlacedAt = now;
@@ -830,9 +849,25 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
     if (downNow && rm.stance == 0) {
         if (!pedOrdersOk(rm.ped)) return false;
         bb(id, "knocked-out");
+        // Where and how fast its player goes down: the copy starts there, with that speed (anim::downStart).
+        Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+        const float off = std::sqrt((c.x - p.pos[0]) * (c.x - p.pos[0]) + (c.y - p.pos[1]) * (c.y - p.pos[1]) +
+                                    (c.z - p.pos[2]) * (c.z - p.pos[2]));
+        const float speed3 = std::sqrt(speed * speed + p.vel[2] * p.vel[2]);
+        const anim::DownStart ds = anim::downStart(off, speed3);
+        if (ds.place) {
+            ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+            ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
+            forcePedUpdate(rm.ped);
+        }
         PED::SET_PED_CAN_RAGDOLL(rm.ped, TRUE);
         TASK::TASK_KNOCKED_OUT(rm.ped, -1, TRUE);
-        clearTo(1, m == anim::M_RAGDOLL ? "goes down (ragdoll): TASK_KNOCKED_OUT" : "goes down (falling over 1 s): TASK_KNOCKED_OUT");
+        if (ds.thrown) ENTITY::SET_ENTITY_VELOCITY(rm.ped, vec(p.vel[0], p.vel[1], p.vel[2]));
+        char why[128];
+        std::snprintf(why, sizeof why, "%s: TASK_KNOCKED_OUT (%.1f m off%s, %.1f m/s%s)",
+                      m == anim::M_RAGDOLL ? "goes down (ragdoll)" : "goes down (falling over 1 s)", off,
+                      ds.place ? ": placed" : "", speed3, ds.thrown ? ": thrown with it" : "");
+        clearTo(1, why);
         return true;
     }
     // Cover (motion 9, stance 9): its player's cover task runs. The copy is put where its player took cover, facing

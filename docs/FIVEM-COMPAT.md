@@ -161,7 +161,8 @@ one, or to all with -1), `TriggerServerEvent`, network event protection, `source
 `CancelEvent`, `WasEventCanceled`, latent events (`TriggerLatentClientEvent`, `TriggerLatentServerEvent`: in
 pieces at a rate, `docs/PROTOCOL.md`), the limits on events from clients (`netEvent`, `netEventFlood`,
 `netEventSize`, with their convars), and the events `playerJoining`, `playerDropped`, `onResourceStart` and
-`onServerResourceStart`.
+`onServerResourceStart`. VI:MP adds `onClientScriptError`, the uncaught errors of client scripts and pages
+([CLIENT-API.md](CLIENT-API.md#script-errors)).
 
 **Possible and clear.**
 
@@ -449,6 +450,8 @@ the server and a distance filter. Cars are in progress.
   owner, model, position and bucket. From it come: `entity:<id>` for state bags, the `Network*` identifier and
   owner functions, `GetAllPeds`, `GetAllVehicles`, `GetEntityCoords`/`Heading`/`Model`/`Type` on the server,
   `DoesEntityExist`, `DeleteEntity`, and the `entityCreated` and `entityRemoved` events.
+  Done, with `GetEntityHealth`, `GetSelectedPedWeapon`, `GetVehiclePedIsIn` and `GetPedInVehicleSeat`, all but
+  `DeleteEntity`.
 - Routing buckets: separate worlds on the same server. One number per player and per entity, and one more filter
   where distance is filtered today.
 - Creating entities from the server (server-side `CreateVehicle`, `CreatePed`, `CreateObject`): the server asks a

@@ -630,6 +630,9 @@ pub const CLIENT_SYNC_CONVARS: &[&str] = &[
     "vimp_melee_guarded",
     "vimp_look_sync",
     "vimp_ladder_sync",
+    // The game's full map for everyone: the key that opens it, and the fog lifted (client/mapreveal.h)
+    "vimp_big_map_key",
+    "vimp_map_reveal",
     // Phase 6 (diagnostics)
     "vimp_sync_scoreboard",
 ];
@@ -939,7 +942,7 @@ while true do end"), "fxmanifest.lua:2: the manifest runs for too long");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
             root.join("server.cfg"),
-            "set vimp_traffic_radius 120\nset VIMP_SYNC_SCOREBOARD 1\nset vimp_delay_max_ms 700\nset sv_hostname \"Private\"\n",
+            "set vimp_traffic_radius 120\nset VIMP_SYNC_SCOREBOARD 1\nset vimp_delay_max_ms 700\nset vimp_big_map_key M\nset vimp_map_reveal 1\nset sv_hostname \"Private\"\n",
         )
         .unwrap();
         let cfg = ServerCfg::load(&root.join("server.cfg")).unwrap();
@@ -947,6 +950,8 @@ while true do end"), "fxmanifest.lua:2: the manifest runs for too long");
         assert_eq!(l.convars.get("vimp_traffic_radius"), Some(&("120".to_string(), true)));
         assert_eq!(l.convars.get("vimp_sync_scoreboard"), Some(&("1".to_string(), true)));
         assert_eq!(l.convars.get("vimp_delay_max_ms"), Some(&("700".to_string(), true)));
+        assert_eq!(l.convars.get("vimp_big_map_key"), Some(&("M".to_string(), true)));
+        assert_eq!(l.convars.get("vimp_map_reveal"), Some(&("1".to_string(), true)));
         assert_eq!(l.convars.get("sv_hostname"), Some(&("Private".to_string(), false)));
         let _ = std::fs::remove_dir_all(&root);
     }

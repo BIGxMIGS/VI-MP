@@ -31,6 +31,12 @@ namespace CsDemo
             Debug.WriteLine($"kvp {API.GetResourceKvpString("csk")}");
             GlobalState.Set("fromcs", "hello", true);
             Debug.WriteLine($"state {GlobalState["fromcs"]}");
+            API.RegisterCommand("csents", new Action<int, List<object>, string>((source, args, raw) =>
+            {
+                int ped = API.GetPlayerPed("7"), car = API.GetVehiclePedIsIn(ped, false);
+                Debug.WriteLine($"cs ped {API.GetEntityType(ped)} {API.IsPedAPlayer(ped)} {API.GetEntityHealth(ped)} {API.GetEntityHeading(ped)} {API.GetSelectedPedWeapon(ped):X8} car {car} {API.GetVehiclePedIsIn(ped, true)}");
+                Debug.WriteLine($"cs car {API.GetEntityType(car)} {API.GetPedInVehicleSeat(car, -1)} {API.GetPedInVehicleSeat(car, 0)} {API.NetworkGetEntityOwner(car)} {API.GetEntityModel(car):X8} {Function.Call<ulong>(Hash.GET_ENTITY_MODEL, car):X16}");
+            }), false);
             Debug.Write("in ");
             Debug.Write("parts");
             Debug.WriteLine();

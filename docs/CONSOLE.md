@@ -9,7 +9,8 @@ console.
 ## What it shows
 
 Every line of vimp.log as it is written: errors in red, warnings in amber. The lines you type are in aqua, and the
-console's answers in white. PgUp and PgDn scroll, Ctrl+L empties it.
+console's answers in white. PgUp and PgDn scroll, Ctrl+L empties it. The one exception is a script error that a
+resource hid with `CancelEvent()` ([CLIENT-API.md](CLIENT-API.md#script-errors)): it is only in vimp.log.
 
 Each line has its time. A long line goes on over several rows, and an error shows its whole stack. A line can have up
 to 16,384 characters here, and vimp.log keeps the first 4,096.

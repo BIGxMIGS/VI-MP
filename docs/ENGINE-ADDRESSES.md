@@ -179,8 +179,9 @@ returns an int: 0 on screen, 1 off screen, and off screen it gives the position 
 
 ## The full map and its fog (`client/mapreveal.h`, #120)
 
-Off by default (`big_map_key=none`, `map_reveal=0` in `vimp.ini`). The method was shared in the community
-(2026-12-15); status *source*, not seen in a game by VI:MP yet. `mapreveal::load` checks the build and the first
+Off by default (`big_map_key=none`, `map_reveal=0` in `vimp.ini`); a server turns them on for everyone with
+`set vimp_big_map_key M` and `set vimp_map_reveal 1` in `server.cfg`. The method was shared in the community
+(2026-12-15); status *source*, not seen in a game by VI:MP yet. `mapreveal::checkBuild` checks the build and the first
 bytes of each function below before any of them is used; a mismatch keeps both parts off with one `map:` line in
 `vimp.log`. Every call and read is also inside an SEH guard that turns its part off on a fault.
 

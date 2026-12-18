@@ -101,6 +101,24 @@ static void jumpTests() {
     CHECK(a.step(1300, false, 1.8f, true, false, true, false) && a.bySpeed == 1);
     JumpDetector off;  // default: off, as before
     CHECK(!off.step(1000, false, 1.8f, true, false, true, false));
+    // Out of a car: the first frames on foot rise fast (10.8 m/s in a game), which is no jump for settleMs.
+    JumpDetector car;
+    CHECK(!car.step(1000, false, 0.f, false, false));   // seated
+    CHECK(!car.step(1030, false, 10.8f, true, false));  // out: the ped moved up from the seat
+    CHECK(!car.held && car.settledOut == 1 && car.bySpeed == 0);
+    CHECK(car.step(1500, true, 0.f, true, false));      // IS_PED_JUMPING still counts at once
+    CHECK(!car.step(1900, false, 0.f, true, false) && !car.held);
+    CHECK(car.step(2300, false, 3.2f, true, false) && car.bySpeed == 1);  // 1300 ms after the seat: a jump again
+    // Getting up from a ragdoll (15.5 m/s in a game): the caller unsettles while IS_PED_RAGDOLL says so.
+    JumpDetector rag;
+    rag.unsettle(5000);
+    CHECK(!rag.step(5000, false, 0.f, true, false));
+    rag.unsettle(5400);
+    CHECK(!rag.step(5900, false, 15.5f, true, false) && rag.settledOut == 1);
+    CHECK(rag.step(6400, false, 3.2f, true, false));  // 1000 ms after the last ragdoll frame
+    // Never in a vehicle nor ragdolling: settled from the start, as before.
+    JumpDetector fresh;
+    CHECK(fresh.settled(0) && fresh.step(10, false, 3.2f, true, false));
 }
 
 static BoardIn entering(uint16_t net, int8_t seat, float dist) {
@@ -309,7 +327,30 @@ static void timelineTests() {
     CHECK(motionTime(t, true, 777, 999) == 555);
 }
 
+// A copy told to get out of a car that still goes fast jumps out; slower, the usual flags (leave_flags).
+void leaveFlagTests() {
+    CHECK(leaveFlags(0.0f, 1) == 1);
+    CHECK(leaveFlags(3.9f, 1) == 1);
+    CHECK(leaveFlags(4.0f, 0) == 0);  // at the limit: still the usual way
+    CHECK(leaveFlags(4.1f, 1) == kLeaveBailFlags);
+    CHECK(leaveFlags(25.0f, 0) == 4160);
+}
+
+// A copy going down starts at its player's pose when it is off, and with its player's speed when that is fast.
+void downTests() {
+    DownStart d = downStart(0.3f, 0.5f);
+    CHECK(!d.place && !d.thrown);  // a stumble on the spot: as before
+    d = downStart(1.5f, 0.5f);
+    CHECK(d.place && !d.thrown);
+    d = downStart(0.2f, 9.0f);  // run over: thrown with its player's speed
+    CHECK(!d.place && d.thrown);
+    d = downStart(kDownPlaceM, kDownThrowMps);  // at the limits: neither
+    CHECK(!d.place && !d.thrown);
+}
+
 int main() {
+    downTests();
+    leaveFlagTests();
     timelineTests();
     motionTests();
     jumpTests();

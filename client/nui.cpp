@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstring>
 #include <set>
+#include <utility>
 #include <vector>
 
 namespace nui {
@@ -62,6 +63,7 @@ void (*g_said)(const std::string&, int, const std::string&) = nullptr;
 uint64_t g_saidSince = 0;
 int g_saidCount[2] = {};
 bool (*g_devtoolsOff)() = nullptr;
+std::vector<PageError> g_errors;
 const char* const kDevtoolsVars[] = {"VIMP_NUI_DEVTOOLS", "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"};
 
 void log(const std::string& s) {
@@ -452,7 +454,12 @@ void poll(const std::function<void(const std::string&, const std::string&, const
                     g_logWindowStart = now;
                     g_logWindowCount = 0;
                 }
-                if (++g_logWindowCount <= 12) log("[" + sanitizeLog(res) + "] " + sanitizeLog(msg));
+                if (++g_logWindowCount <= 12) {
+                    const std::string line = "[" + sanitizeLog(res) + "] " + sanitizeLog(msg);
+                    std::string stack;
+                    if (takeField(p, n, stack)) g_errors.push_back({res, msg.substr(0, msg.find('\n')) + "\n" + stack, "nui: " + line});
+                    else log(line);
+                }
             }
         }
         g_inOff += 4 + static_cast<size_t>(len);
@@ -462,6 +469,8 @@ void poll(const std::function<void(const std::string&, const std::string&, const
     std::string why;
     if (g_ingameWanted && nuisurf::failed(why)) surfaceOff(why);
 }
+
+std::vector<PageError> takeErrors() { return std::exchange(g_errors, {}); }
 
 void personalPage(const std::string& name, const std::string& path, const std::map<std::string, std::string>& files) {
     start();
@@ -500,6 +509,7 @@ void reset() {
     std::set<std::string> pages = g_pages;
     for (auto& r : pages) drop(r);
     g_keepInputByRes.clear();
+    g_errors.clear();
 }
 
 void shutdown() {

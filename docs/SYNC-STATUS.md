@@ -28,15 +28,15 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | F4 | Stairs, slopes, rough ground | Partial | The height is taken as it arrives | 50 |
 | F5 | Crouching, stealth | Done | Seen in the game. Since 0.3.5-beta.6 a truck's cab or a punch no longer leaves the copy crouched, and running crouched stays crouched (#252, #263) | 100 |
 | F6 | Lying down, crawling (if the game has it) | Missing | | 0 |
-| F7 | Jumping (standing, running) | Partial | A running jump is right; a standing jump is now aimed at the spot its player took off from (it moved 1.6-3 m forward), not yet checked in the game | 80 |
+| F7 | Jumping (standing, running) | Partial | A running jump is right; a standing jump is now aimed at the spot its player took off from (it moved 1.6-3 m forward), not yet checked in the game. Getting out of a car or up from a ragdoll is no longer sent as a jump the copy then played (seen in the game with the mirror) | 80 |
 | F8 | Vaulting a fence, climbing a wall, a ladder | Done | Walls and fences seen in the game; ladders not yet checked | 80 |
-| F9 | Falling, landing, rolling | Untested | The copy falls on its own with its player's speed and lands with the game's animation | 65 |
-| F10 | Ragdoll (run over, explosion, tripping) | Partial | The copy falls and gets up with its player; only short ragdolls checked | 70 |
+| F9 | Falling, landing, rolling | Untested | The copy falls on its own with its player's speed and lands with the game's animation; when it has to be put back at its pose (falling 3 m off, landing 1.5 m off) it is drawn in its new pose in the same frame (#317) | 65 |
+| F10 | Ragdoll (run over, explosion, tripping) | Partial | The copy falls and gets up with its player; only short ragdolls checked. It now goes down where its player does and is thrown with its player's speed (#318), not yet checked in the game | 70 |
 | F11 | Swimming, diving, under water | Untested | The copy dives to its player's depth and floats back up | 75 |
 | F12 | Free fall, parachute | Untested | Free fall and the open chute on the copy | 85 |
 | F13 | Taking cover, moving in cover, blind fire | Untested | The copy takes cover where its player did and fires from it | 50 |
 | F14 | Walking hurt (low health) | Partial | The copy limps under 30 % health | 60 |
-| F15 | Teleports (scripts, respawn, `/tp`) | Untested | The copy is placed there without drawing the way | 85 |
+| F15 | Teleports (scripts, respawn, `/tp`) | Untested | The copy is placed there without drawing the way, with its AI and animation brought up to date in the same frame (`FORCE_PED_AI_AND_ANIMATION_UPDATE`, #315) | 85 |
 | F16 | Going in and out of an interior | Missing | | 0 |
 | F17 | Walking on something that moves (a train roof, a boat deck, a pickup's bed) | Missing | | 0 |
 
@@ -52,7 +52,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | L6 | Weapons carried on the body | Untested | | 90 |
 | L7 | Flashlight on, fishing rod, binoculars | Untested | | 90 |
 | L8 | Pointing | Untested | | 90 |
-| L9 | Emotes and scenarios (sitting on a bench, leaning, smoking) | Partial | Scenarios started by a resource are seen; those the game offers are not | 60 |
+| L9 | Emotes and scenarios (sitting on a bench, leaning, smoking) | Partial | Scenarios started by a resource are seen; those the game offers now go with their type (#326), not yet checked in the game | 60 |
 | L10 | Phone in the hand, calls, camera | Missing | | 0 |
 | L11 | Talking on voice chat | Untested | Voice works; the copy of a player who talks gets the game's talking face (`moodtalking`) | 80 |
 | L12 | Head and eyes looking at a point | Done | The copy's head follows its player's camera | 90 |
@@ -63,14 +63,14 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 
 | ID | Situation | State | Notes | % |
 |---|---|---|---|---|
-| C1 | Aiming (weapon up, where to) | Done | Sent 5 times a second: a fast sweep lags behind | 80 |
-| C2 | Firing (every shot) | Done | A standing copy fires its own weapon (firing animation and muzzle flash); not yet checked in the game | 90 |
-| C3 | Automatic fire | Partial | A SHOOT goes out at most 8 times a second and now says how many shots it stands for; the copy fires the rest as bullets from its muzzle, at its player's rate. Not yet checked in the game | 60 |
+| C1 | Aiming (weapon up, where to) | Done | Sent 10 times a second (`vimp_aim_hz`, 5 before #320) and drawn 80 ms ahead along the sweep; a fast sweep is no longer seen in 200 ms steps, not yet checked in the game | 80 |
+| C2 | Firing (every shot) | Done | A standing copy fires its own weapon (firing animation and muzzle flash), and its ammo no longer runs out in a long fight (#324); not yet checked in the game | 90 |
+| C3 | Automatic fire | Partial | A SHOOT goes out at most 8 times a second and now says how many shots it stands for; the copy fires the rest as bullets from its muzzle, at its player's rate, each where its player aims at that moment (#321). Not yet checked in the game | 60 |
 | C4 | A shot hits a player | Done | | 100 |
 | C5 | Hit reactions (flinch, stagger, fall) | Untested | The copy flinches and steps back from the hit | 75 |
 | C6 | Headshots, death | Done | | 100 |
 | C7 | Melee: punch, kick, knife, takedown | Partial | The phases travel, and now each move the player starts (the game's melee action hash); the copy is told to play the same move, which in a 17-12 test took with 2 of 14 moves. Not yet checked between two players | 45 |
-| C8 | Reloading | Untested | | 90 |
+| C8 | Reloading | Untested | The copy reloads after the last shots it is shown firing, and a standing copy's aim orders wait while it reloads (#322), and its clip is emptied first so the game has a reload to play (#323); the log says whether it reloaded | 90 |
 | C9 | Throwing a grenade, molotov or sticky bomb | Partial | The explosion is seen; the thrown object now flies on its curve and rests where it lands, not yet checked in the game; the copy does not play the throw | 30 |
 | C10 | Rockets, RPGs, missiles | Partial | As C9: the rocket flies from where it was fired, not yet checked in the game | 30 |
 | C11 | Drive-by (shooting from a car) | Done | The copy leans out armed; its shots leave its muzzle | 90 |
@@ -90,7 +90,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | V1 | Walking to a car and getting in (driver, passenger) | Done | | 100 |
 | V2 | Two players race for the same seat | Done | The server ignores a claim on a seat someone else holds (#244) | 100 |
 | V3 | Pulling a driver out (jacking) | Done | Since 0.3.5-beta.7 the owner can get back into a jacked car once the thief gets out (#274) | 100 |
-| V4 | Getting out, jumping out of a moving car | Partial | Getting out works; jumping out at speed does not yet | 70 |
+| V4 | Getting out, jumping out of a moving car | Partial | Getting out works. A copy whose car still goes faster than 4 m/s jumps out (#316): seen in the game with the mirror at 11.8 m/s, but the copy took 4.3 s to be out, and it then jumped once (fixed) | 70 |
 | V5 | Driving: straights, bends, drifts, handbrake, burnouts | Untested | The car is drawn in the present, predicted along its bend, with corrections eased in. Since 0.3.5-beta.7 the copy also gets its driver's steering, throttle, brake and handbrake, so its front wheels turn as theirs (#270) | 80 |
 | V6 | Passing another player fast | Untested | Simulated: from 3.5 m behind to 0.04 m at 120 ms of lag | 75 |
 | V7 | Passengers in a player's car | Done | | 100 |
@@ -197,7 +197,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | W8 | Pickups (money, health, ammo, weapons on the map) | Partial | Only dropped weapons | 40 |
 | W9 | Time of day and weather | Done | Set by the server | 100 |
 | W10 | Blood, bullet holes, tyre marks | Partial | Bullet impacts only | 40 |
-| W11 | A player's sounds (whistle, shout, alarm) | Partial | | 20 |
+| W11 | A player's sounds (whistle, shout, alarm) | Partial | First step: a player's game logs each line its ped says (its speech context, #327), to learn from real play which ones to send | 20 |
 | W12 | Shops, ATMs, robbed tills | Untested | | 75 |
 | W13 | Entities made by scripts (props, cars, people from resources) | Partial | Cars and people. The props of a resource's map file are placed by every game, from the same file (#176); a prop made with `CreateObject` stays in its own game | 60 |
 

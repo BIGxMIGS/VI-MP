@@ -95,6 +95,11 @@ pub struct EntityView {
     pub owner: u16,
     pub bucket: i32,
     pub pos: Option<[f32; 3]>,
+    pub heading: f32,
+    pub model: u64,
+    pub health: i16,
+    pub weapon: Option<u32>,
+    pub vehicle: Option<(u16, i8)>,
 }
 
 /// Distance rates (always on, vehicles too): the least time between two poses of one entity that go
@@ -142,22 +147,48 @@ pub fn world_mode_convars(mode: &str) -> (&'static str, &'static str) {
 }
 
 #[derive(Debug, Default)]
-pub struct ScriptEntities(BTreeMap<u16, EntityView>);
+pub struct ScriptEntities {
+    rows: BTreeMap<u16, EntityView>,
+    seats: BTreeMap<(u16, i8), u16>,
+    last_vehicle: BTreeMap<u16, u16>,
+}
 
 impl ScriptEntities {
     pub fn replace(&mut self, rows: impl IntoIterator<Item = EntityView>) {
-        self.0.clear();
+        let before = std::mem::take(&mut self.seats);
+        self.rows.clear();
         for r in rows {
-            self.0.insert(r.net, r);
+            if let Some(seat) = r.vehicle {
+                let held = self.seats.entry(seat).or_insert(r.net);
+                if r.kind == vimp_proto::ENTITY_PLAYER {
+                    *held = r.net;
+                }
+            }
+            self.rows.insert(r.net, r);
         }
+        for ((vehicle, _), ped) in before {
+            if self.rows.get(&ped).is_some_and(|r| r.vehicle.map(|v| v.0) != Some(vehicle)) {
+                self.last_vehicle.insert(ped, vehicle);
+            }
+        }
+        let rows = &self.rows;
+        self.last_vehicle.retain(|ped, vehicle| rows.contains_key(ped) && rows.contains_key(vehicle));
     }
 
     pub fn get(&self, net: u16) -> Option<&EntityView> {
-        self.0.get(&net)
+        self.rows.get(&net)
     }
 
     pub fn nets(&self) -> impl Iterator<Item = u16> + '_ {
-        self.0.keys().copied()
+        self.rows.keys().copied()
+    }
+
+    pub fn ped_in_seat(&self, vehicle: u16, seat: i8) -> Option<u16> {
+        self.seats.get(&(vehicle, seat)).copied()
+    }
+
+    pub fn last_vehicle(&self, ped: u16) -> Option<u16> {
+        self.last_vehicle.get(&ped).copied()
     }
 }
 
@@ -172,6 +203,37 @@ mod tests {
         assert_eq!(rate_interval_ms(100.0 * 100.0), 50);
         assert_eq!(rate_interval_ms(250.0 * 250.0), 100);
         assert_eq!(rate_interval_ms(320.0 * 320.0), 200);
+    }
+
+    #[test]
+    fn script_entities_know_who_sits_where() {
+        let row = |net: u16, kind: u8, vehicle: Option<(u16, i8)>| EntityView {
+            net,
+            kind,
+            owner: net,
+            bucket: 0,
+            pos: None,
+            heading: 0.0,
+            model: 0,
+            health: 100,
+            weapon: None,
+            vehicle,
+        };
+        let (car, other) = (row(20, 2, None), row(21, 2, None));
+        let mut e = ScriptEntities::default();
+        e.replace([row(1, 1, Some((20, -1))), row(2, 1, Some((20, 0))), car, other]);
+        assert_eq!((e.ped_in_seat(20, -1), e.ped_in_seat(20, 0), e.ped_in_seat(20, 1), e.ped_in_seat(21, -1)), (Some(1), Some(2), None, None));
+        assert_eq!(e.last_vehicle(1), None);
+        e.replace([row(1, 1, Some((21, -1))), row(2, 1, Some((20, -1))), car, other]);
+        assert_eq!((e.last_vehicle(1), e.last_vehicle(2)), (Some(20), None));
+        e.replace([row(1, 1, None), row(2, 1, None), car, other]);
+        e.replace([row(1, 1, None), row(2, 1, None), car, other]);
+        assert_eq!((e.last_vehicle(1), e.last_vehicle(2)), (Some(21), Some(20)));
+        assert_eq!(e.ped_in_seat(20, -1), None);
+        e.replace([row(1, 1, None), car]);
+        assert_eq!((e.last_vehicle(1), e.last_vehicle(2)), (None, None));
+        e.replace([row(1, 1, Some((20, -1))), row(0, 3, Some((20, -1))), row(30, 3, Some((20, -1))), row(31, 3, Some((20, 1))), car]);
+        assert_eq!((e.ped_in_seat(20, -1), e.ped_in_seat(20, 1)), (Some(1), Some(31)));
     }
 
     /// Poses every `gap` ms thinned to one every `every`: how many go in 3 s.

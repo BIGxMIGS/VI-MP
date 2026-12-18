@@ -53,6 +53,9 @@ inline uint8_t motionOf(const MotionIn& s) {
 // A jump is IS_PED_JUMPING, or rising faster than `vz` m/s on foot (not climbing, not in a vehicle). The flag is
 // held `holdMs` after the last frame that said so, so the 20 Hz pose carries it; a new jump (the rising edge) only
 // `rearmMs` after the last one started.
+// Rising fast is not a jump for `settleMs` after the ped was in a vehicle, ragdolling or teleported (unsettle):
+// getting out of a seat, getting up from a ragdoll and a teleport move the ped up at once (10.8, 15.5 and 30 m/s in a
+// game on 2026-12-18), which the copies then played as a jump nobody made. IS_PED_JUMPING still counts then.
 struct JumpDetector {
     float vz = 2.5f;          // jump_vz (0: IS_PED_JUMPING only)
     // jump_vz_air (1.2 by default): rising faster than this (1.2 m/s, as sixm's takeoff.rs) is also a jump, but only while the
@@ -61,9 +64,16 @@ struct JumpDetector {
     float vzAir = 0.0f;
     uint32_t holdMs = 300;
     uint32_t rearmMs = 700;
+    uint32_t settleMs = 1000;
     uint64_t lastSeen = 0, lastStart = 0;
+    uint64_t unsettledAt = 0;  // the last frame in a vehicle, ragdolling or teleported (0: never)
     bool held = false;
     int byNative = 0, bySpeed = 0;  // jumps started by each signal (the log)
+    int settledOut = 0;             // frames of rising fast left out as no jump, by settleMs (the log)
+
+    // The ped is in a vehicle, ragdolling or teleported this frame: rising fast is no jump until settleMs after it.
+    void unsettle(uint64_t now) { unsettledAt = now; }
+    bool settled(uint64_t now) const { return !unsettledAt || now - unsettledAt >= settleMs; }
 
     // Whether the caller should read inAir and ragdoll for this vertical speed (they cost a native call each).
     bool needsAirCheck(float verticalSpeed) const { return vzAir > 0 && verticalSpeed > vzAir && (vz <= 0 || verticalSpeed <= vz); }
@@ -71,8 +81,13 @@ struct JumpDetector {
     // true: a jump starts now (send EVENT_JUMP). `held` says whether the pose's jump flag is up.
     // `inAir` and `ragdoll` are read by the caller only when they matter (see needsAirCheck).
     bool step(uint64_t now, bool nativeJumping, float verticalSpeed, bool onFoot, bool climbing, bool inAir = false, bool ragdoll = false) {
+        if (!onFoot) unsettle(now);
         bool fast = vz > 0 && onFoot && !climbing && verticalSpeed > vz;
         if (!fast && vzAir > 0 && onFoot && !climbing && inAir && !ragdoll && verticalSpeed > vzAir) fast = true;
+        if (fast && !settled(now)) {
+            fast = false;
+            if (!held && !(nativeJumping && onFoot)) ++settledOut;
+        }
         bool any = (nativeJumping && onFoot) || fast;
         bool start = false;
         if (any) {
@@ -126,6 +141,24 @@ enum Act : uint8_t {
     A_LEAVE_FAIL,  // still in after the time: the old way (TASK_LEAVE_ANY_VEHICLE)
     A_DONE,        // the phase ended normally (log only)
 };
+
+// A_LEAVE's flags. A copy whose car still goes faster than kBailMps when it is told to get out jumps out, as its player
+// did (TASK_LEAVE_VEHICLE 4160: 4096 jump out and 64 door left open, GTA V's values; the game copies the script flags
+// into the task's flags bit by bit, game+0x5803C00 and +0x19F3820, so the values carry over). Slower: `usual`
+// (leave_flags), as before. paxleave.h jumps our own passenger out at the same speed.
+constexpr float kBailMps = 4.0f;
+constexpr int kLeaveBailFlags = 4160;
+inline int leaveFlags(float carSpeedMps, int usual) { return carSpeedMps > kBailMps ? kLeaveBailFlags : usual; }
+
+// Going down (its player's ragdoll, 250 ms on): the copy is first put at its player's pose when more than kDownPlaceM off,
+// and given its player's speed when more than kDownThrowMps (run over, an explosion, a fall), so it is thrown the same
+// way instead of dropping where it stood and being put 2.5 m further a second later.
+constexpr float kDownPlaceM = 1.0f, kDownThrowMps = 2.0f;
+struct DownStart {
+    bool place = false;
+    bool thrown = false;
+};
+inline DownStart downStart(float offM, float speedMps) { return {offM > kDownPlaceM, speedMps > kDownThrowMps}; }
 
 struct BoardOut {
     Act act = A_NONE;

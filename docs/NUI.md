@@ -66,7 +66,7 @@ The frames on the socket are `u32 length`, then `u8 kind` and its fields (each `
 | 6 reply | to the window | call id, text |
 | 10 call | to the game | resource, callback name, body, call id |
 | 11 hello | to the game | (none) |
-| 13 log | to the game | resource, message (JS errors, rate-limited, max 512 chars) |
+| 13 log | to the game | resource, message (JS errors, rate-limited, max 512 chars), and for an uncaught error its stack (max 2,048 chars, may be empty), which makes it an `onClientScriptError` ([CLIENT-API.md](CLIENT-API.md#script-errors)) |
 | 14 devtools | to the window | (none; opens WebView2 DevTools from the F8 console command `nui_devtools`) |
 | 15 surface | to the game | in-game mode only: picture section, width, height, frame event, input section, input event |
 | 16 surface off | to the window | in-game mode only: vimp.asi cannot show the pictures; back to the window over the game (none) |
