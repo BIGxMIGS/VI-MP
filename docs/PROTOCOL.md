@@ -635,7 +635,10 @@ Optional `SNAPSHOT` tail `SNAP_ACK` (`u8 2`, `u32 upto`, `u32 mask`) rides after
 - `MOTION` adds, after 0.3.4, bit 5 (`MB_UNDER`), with state 6 (swimming): the player is wholly under water
   (`IS_PED_SWIMMING_UNDER_WATER`). A receiver that knows it gives the copy the game's diving motion state and puts it
   at its player's depth; one that does not plays the swim alone, at the surface.
-- `EVENT_RELOAD` (8): `u64 weapon_hash` (S22).
+- `EVENT_RELOAD` (8): `u64 weapon_hash` (S22). New senders use the canonical weapon item hash.
+  An observer may map an older weapon-info hash through the copy's inventory. Unknown/empty payloads,
+  missing copies, a different held item, or events more than 500 ms behind the observer's playout time
+  do not apply a reload. The wire shape is unchanged.
 - `EVENT_PROJECTILE` (9): `u32 weapon_hash`, `f32 x, y, z`, `f32 vx, vy, vz` (S30), then, after 0.3.5-beta.2,
   `u64 model` and `f32 fall` (m/s2, 0 or less). A player's game sends it for each projectile it launches (a thrown
   grenade, molotov or sticky bomb, a rocket), found with `_GET_PROJECTILE_LAUNCHED_BY_PED`: where it left, its speed,

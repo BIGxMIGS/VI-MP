@@ -69,6 +69,7 @@
 #include "combat.h"
 #include "speclists.h"
 #include "aim.h"
+#include "reloadsync.h"
 #include "logup.h"
 #include "integrity.h"
 #include "crashlog.h"
@@ -1391,6 +1392,7 @@ struct Remote {
     int16_t health = 0;
     bool dead = false, haveHealth = false;
     uint64_t lastShot = 0;
+    Ped reloadPed{};          // only the copy that accepted the reload may hold its aim
     uint64_t reloadAt = 0;     // its player's reload was played on it then (aim.h reloadHolds; 0: none going)
     int8_t reloadTook = -1;    // 400 ms on: whether its copy reloads (the log)
     int shotsLogged = 0;
@@ -2377,6 +2379,8 @@ bool onBlob(uint8_t kind, const std::vector<uint8_t>& b);
 void onWantedNode(uint16_t net, const std::vector<uint8_t>& d);
 }  // namespace crimesync
 namespace polishsync {
+constexpr uint8_t EVENT_RELOAD = 8;
+bool playReload(uint16_t net, Remote& rm, const std::vector<uint8_t>& data, int late);
 void reset();
 void forget(uint16_t net);
 void onEvent(uint16_t net, uint8_t ev, const std::vector<uint8_t>& d);
@@ -2842,8 +2846,8 @@ void onItem(const Item& it, uint64_t now) {
         }
         // EVENT_PROJECTILE (S30) at once. EVENT_RELOAD (S22) goes on its player's timeline like a shot, so its copy
         // reloads after the last shots it is shown firing (played at once, it came before them, and their fire tasks
-        // ended it); at once only with no copy of that player here.
-        if (it.event == 9 || (it.event == 8 && g_remotes.find(it.net) == g_remotes.end())) {
+        // ended it). With no remote entry, do not carry transient reload into a later life.
+        if (it.event == 9) {
             polishsync::onEvent(it.net, it.event, it.data);
             break;
         }
@@ -5069,6 +5073,7 @@ void mirrorReport(uint64_t now) {
 }
 
 
+bool readCurrentWeapon(Ped me, uint32_t& hash);
 uint64_t currentWeapon(Ped me);
 void pushNode(uint16_t net, uint8_t node, const std::vector<uint8_t>& data);
 void pushControls(uint16_t net, const std::vector<uint8_t>& data);
@@ -5152,7 +5157,8 @@ void playSeatedEvents(uint16_t id, Remote& rm, uint64_t now) {
         }
         ++rm.eventsPlayed;
         if (ev.kind == EVENT_SHOOT) playShot(id, rm, ev, now);
-        if (ev.kind == 8) polishsync::onEvent(id, ev.kind, ev.data);  // EVENT_RELOAD: as before, seated too (a drive-by)
+        if (ev.kind == polishsync::EVENT_RELOAD)
+            polishsync::playReload(id, rm, ev.data, tdiff(rt, ev.t));
         if (ev.kind == EVENT_ENTER_VEHICLE || ev.kind == EVENT_LEAVE_VEHICLE)
             logf("player %u (%s) %s a vehicle", id, rm.name.c_str(), ev.kind == EVENT_ENTER_VEHICLE ? "gets into" : "gets out of");
     }
@@ -5330,10 +5336,10 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         if (ev.kind == EVENT_JUMP) jumpNow = true;
         if (ev.kind == anim::EVENT_MELEE) meleeEvent(id, rm, ev.data, now);
         if (ev.kind == EVENT_SHOOT) playShot(id, rm, ev, now);
-        if (ev.kind == 8) {  // EVENT_RELOAD (S22): TASK_RELOAD_WEAPON, and its aim orders wait for it (aimsync.h)
+        if (ev.kind == polishsync::EVENT_RELOAD && polishsync::playReload(id, rm, ev.data, tdiff(rt, ev.t))) {
+            rm.reloadPed = rm.ped;
             rm.reloadAt = now;
             rm.reloadTook = -1;
-            polishsync::onEvent(id, ev.kind, ev.data);
         }
         if (ev.kind == EVENT_ENTER_VEHICLE || ev.kind == EVENT_LEAVE_VEHICLE)
             logf("player %u (%s) %s a vehicle", id, rm.name.c_str(), ev.kind == EVENT_ENTER_VEHICLE ? "gets into" : "gets out of");
@@ -7186,14 +7192,22 @@ void runChatLine(const std::string& line) {
 // ---- stage 2: vehicles, weapons, health (our side) ------------------------------------------
 // The weapon in our hand. This build's GET_CURRENT_PED_WEAPON takes (ped, out, int, BOOL): the
 // out is a guess, so the call is guarded and the buffer roomy.
-uint64_t currentWeapon(Ped me) {
+bool readCurrentWeapon(Ped me, uint32_t& hash) {
+    if (!me.valid()) return false;
     alignas(16) uint64_t out[4] = {0, 0, 0, 0};
     __try {
-        vh::invoke<BOOL>(0x465FE2ABC5781BB4ull, me, reinterpret_cast<Any>(out), 0, TRUE);
+        if (!vh::invoke<BOOL>(0x465FE2ABC5781BB4ull, me, reinterpret_cast<Any>(out), 0, TRUE)) return false;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return 0;
+        return false;
     }
-    return out[0];
+    hash = static_cast<uint32_t>(out[0]);
+    return true;
+}
+
+uint64_t currentWeapon(Ped me) {
+    uint32_t hash = 0;
+    readCurrentWeapon(me, hash);
+    return hash;
 }
 
 // Where we aim: 60 m along the camera.
@@ -7456,7 +7470,32 @@ void sendStage2(Ped me, uint64_t now) {
     // Weapon in hand, aiming.
     // Its item hash (weaponsync.h), 0 for none, once the game has said it for 200 ms (aim.h, OwnWeapon).
     static aim::OwnWeapon ownWeapon;
-    uint64_t weapon = ownWeapon.step(wsync::sendable(me, currentWeapon(me)), now);
+    static Ped weaponPed{};
+    static uint64_t lastWeaponSample = 0;
+    static int weaponOwner = -1;
+    const bool weaponAlive = !ENTITY::IS_ENTITY_DEAD(me);
+    if (!weaponAlive || weaponPed != me || weaponOwner != g_myId) {
+        weaponPed = me;
+        weaponOwner = g_myId;
+        ownWeapon = aim::OwnWeapon{};
+        lastWeaponSample = 0;
+        g_sentWeapon = aim::kNoSentWeapon;
+        g_ownAim.drop();
+    }
+    bool weaponConfirmed = false;
+    uint32_t observedWeapon = 0;
+    if (weaponAlive && readCurrentWeapon(me, observedWeapon)) {
+        const uint64_t candidate = wsync::sendable(me, observedWeapon);
+        ownWeapon.step(candidate, now);
+        if (ownWeapon.out == candidate) {
+            weaponConfirmed = true;
+            lastWeaponSample = now;
+        }
+    } else {
+        ownWeapon.unknown();
+    }
+    const uint64_t weapon = ownWeapon.out;
+    const bool weaponRecent = lastWeaponSample && now - lastWeaponSample <= aim::kWeaponAimGraceMs;
     static uint64_t flipsLogAt = 0;
     static uint32_t flipsLogged = 0;
     if (now - flipsLogAt >= 60000) {
@@ -7474,22 +7513,24 @@ void sendStage2(Ped me, uint64_t now) {
     if (weapon)
         aiming = g_ownAim.step(vh::invoke<BOOL>(0xB41E31626C906982ull, player) != 0 || gearsync::binocularsUp(me, weapon), now);
     else g_ownAim.drop();
-    uint64_t packedW = (weapon & ~(1ull << 63)) | (aiming ? 1ull << 63 : 0);
     // While aiming, the aim point goes too (21 bytes), 10 times a second (vimp_aim_hz; 5 before #320, when a
     // fast sweep was seen in steps of 200 ms): the copy turns to face it.
     static double nextAim = 0;
     float aimP[3] = {};
     if (aiming) aimPoint(aimP);
     bool aimDue = aiming && syncrates::due(nextAim, now, g_rates.everyMs(syncrates::kAim));
-    if (connected && (packedW != g_sentWeapon || aimDue)) {
-        std::vector<uint8_t> d(aiming ? 21 : 9, 0);
-        std::memcpy(d.data(), &weapon, 8);
-        d[8] = aiming ? 1 : 0;
-        if (aiming) std::memcpy(d.data() + 9, aimP, 12);
+    const auto update = aim::weaponUpdate(weaponConfirmed, weaponRecent, weapon, aiming, aimDue, g_sentWeapon);
+    if (connected && update.send) {
+        const uint64_t advertisedWeapon = update.packed & ~aim::kWeaponAimBit;
+        const bool advertisedAim = (update.packed & aim::kWeaponAimBit) != 0;
+        std::vector<uint8_t> d(advertisedAim ? 21 : 9, 0);
+        std::memcpy(d.data(), &advertisedWeapon, 8);
+        d[8] = advertisedAim ? 1 : 0;
+        if (advertisedAim) std::memcpy(d.data() + 9, aimP, 12);
         pushNode(static_cast<uint16_t>(g_myId), NODE_WEAPON, d);
         static int logged = 0;
-        if (logged++ < 20) logf("our weapon 0x%016llX%s", (unsigned long long)weapon, aiming ? " (aiming)" : "");
-        g_sentWeapon = packedW;
+        if (logged++ < 20) logf("our weapon 0x%016llX%s", (unsigned long long)advertisedWeapon, advertisedAim ? " (aiming)" : "");
+        g_sentWeapon = update.packed;
     }
     if (mirror) {
         if (mirror->weapon != weapon) {
