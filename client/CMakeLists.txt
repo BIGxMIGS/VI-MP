@@ -280,6 +280,10 @@ target_compile_options(jitter_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(pending_test pending_test.cpp)
 target_compile_options(pending_test PRIVATE /W4 /EHsc /utf-8)
 
+# player_spawn_test: occurrence, late results and model streaming budget, no game.
+add_executable(player_spawn_test player_spawn_test.cpp)
+target_compile_options(player_spawn_test PRIVATE /W4 /EHsc /utf-8)
+
 # bodyshape_test: the body shape and size held on peds (bodyshape.h) over a made-up ped, no game.
 add_executable(bodyshape_test bodyshape_test.cpp)
 target_compile_options(bodyshape_test PRIVATE /W4 /EHsc /utf-8)
