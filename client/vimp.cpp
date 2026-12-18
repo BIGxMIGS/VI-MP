@@ -1392,6 +1392,8 @@ struct Remote {
     int16_t health = 0;
     bool dead = false, haveHealth = false;
     uint64_t lastShot = 0;
+    uint64_t reloadAt = 0;     // its player's reload was played on it then (aim.h reloadHolds; 0: none going)
+    int8_t reloadTook = -1;    // 400 ms on: whether its copy reloads (the log)
     int shotsLogged = 0;
     float shotAt[3] = {};      // where its last shot went and when (aimsync.h: the copy keeps its weapon up at it)
     uint64_t shotAtWhen = 0;
@@ -2839,7 +2841,10 @@ void onItem(const Item& it, uint64_t now) {
             polishsync::onBoom(it.data);  // a thrown projectile's stand-in near it ends (C9, C10)
             break;
         }
-        if (it.event == 8 || it.event == 9) {  // EVENT_RELOAD (S22), EVENT_PROJECTILE (S30)
+        // EVENT_PROJECTILE (S30) at once. EVENT_RELOAD (S22) goes on its player's timeline like a shot, so its copy
+        // reloads after the last shots it is shown firing (played at once, it came before them, and their fire tasks
+        // ended it); at once only with no copy of that player here.
+        if (it.event == 9 || (it.event == 8 && g_remotes.find(it.net) == g_remotes.end())) {
             polishsync::onEvent(it.net, it.event, it.data);
             break;
         }
@@ -5163,6 +5168,7 @@ void playSeatedEvents(uint16_t id, Remote& rm, uint64_t now) {
         }
         ++rm.eventsPlayed;
         if (ev.kind == EVENT_SHOOT) playShot(id, rm, ev, now);
+        if (ev.kind == 8) polishsync::onEvent(id, ev.kind, ev.data);  // EVENT_RELOAD: as before, seated too (a drive-by)
         if (ev.kind == EVENT_ENTER_VEHICLE || ev.kind == EVENT_LEAVE_VEHICLE)
             logf("player %u (%s) %s a vehicle", id, rm.name.c_str(), ev.kind == EVENT_ENTER_VEHICLE ? "gets into" : "gets out of");
     }
@@ -5340,6 +5346,11 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         if (ev.kind == EVENT_JUMP) jumpNow = true;
         if (ev.kind == anim::EVENT_MELEE) meleeEvent(id, rm, ev.data, now);
         if (ev.kind == EVENT_SHOOT) playShot(id, rm, ev, now);
+        if (ev.kind == 8) {  // EVENT_RELOAD (S22): TASK_RELOAD_WEAPON, and its aim orders wait for it (aimsync.h)
+            rm.reloadAt = now;
+            rm.reloadTook = -1;
+            polishsync::onEvent(id, ev.kind, ev.data);
+        }
         if (ev.kind == EVENT_ENTER_VEHICLE || ev.kind == EVENT_LEAVE_VEHICLE)
             logf("player %u (%s) %s a vehicle", id, rm.name.c_str(), ev.kind == EVENT_ENTER_VEHICLE ? "gets into" : "gets out of");
     }
@@ -7480,7 +7491,8 @@ void sendStage2(Ped me, uint64_t now) {
         aiming = g_ownAim.step(vh::invoke<BOOL>(0xB41E31626C906982ull, player) != 0 || gearsync::binocularsUp(me, weapon), now);
     else g_ownAim.drop();
     uint64_t packedW = (weapon & ~(1ull << 63)) | (aiming ? 1ull << 63 : 0);
-    // While aiming, the aim point goes too (21 bytes), 5 times a second (vimp_aim_hz): the copy turns to face it.
+    // While aiming, the aim point goes too (21 bytes), 10 times a second (vimp_aim_hz; 5 before #320, when a
+    // fast sweep was seen in steps of 200 ms): the copy turns to face it.
     static double nextAim = 0;
     float aimP[3] = {};
     if (aiming) aimPoint(aimP);

@@ -843,9 +843,25 @@ bool stanceRemote(uint16_t id, Remote& rm, const Pose& p, uint64_t now) {
     if (downNow && rm.stance == 0) {
         if (!pedOrdersOk(rm.ped)) return false;
         bb(id, "knocked-out");
+        // Where and how fast its player goes down: the copy starts there, with that speed (anim::downStart).
+        Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+        const float off = std::sqrt((c.x - p.pos[0]) * (c.x - p.pos[0]) + (c.y - p.pos[1]) * (c.y - p.pos[1]) +
+                                    (c.z - p.pos[2]) * (c.z - p.pos[2]));
+        const float speed3 = std::sqrt(speed * speed + p.vel[2] * p.vel[2]);
+        const anim::DownStart ds = anim::downStart(off, speed3);
+        if (ds.place) {
+            ENTITY::SET_ENTITY_COORDS_NO_OFFSET(rm.ped, vec(p.pos[0], p.pos[1], p.pos[2]), FALSE, FALSE, FALSE, -1.0f);
+            ENTITY::SET_ENTITY_HEADING(rm.ped, p.heading);
+            forcePedUpdate(rm.ped);
+        }
         PED::SET_PED_CAN_RAGDOLL(rm.ped, TRUE);
         TASK::TASK_KNOCKED_OUT(rm.ped, -1, TRUE);
-        clearTo(1, m == anim::M_RAGDOLL ? "goes down (ragdoll): TASK_KNOCKED_OUT" : "goes down (falling over 1 s): TASK_KNOCKED_OUT");
+        if (ds.thrown) ENTITY::SET_ENTITY_VELOCITY(rm.ped, vec(p.vel[0], p.vel[1], p.vel[2]));
+        char why[128];
+        std::snprintf(why, sizeof why, "%s: TASK_KNOCKED_OUT (%.1f m off%s, %.1f m/s%s)",
+                      m == anim::M_RAGDOLL ? "goes down (ragdoll)" : "goes down (falling over 1 s)", off,
+                      ds.place ? ": placed" : "", speed3, ds.thrown ? ": thrown with it" : "");
+        clearTo(1, why);
         return true;
     }
     // Cover (motion 9, stance 9): its player's cover task runs. The copy is put where its player took cover, facing

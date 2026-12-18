@@ -318,7 +318,20 @@ void leaveFlagTests() {
     CHECK(leaveFlags(25.0f, 0) == 4160);
 }
 
+// A copy going down starts at its player's pose when it is off, and with its player's speed when that is fast.
+void downTests() {
+    DownStart d = downStart(0.3f, 0.5f);
+    CHECK(!d.place && !d.thrown);  // a stumble on the spot: as before
+    d = downStart(1.5f, 0.5f);
+    CHECK(d.place && !d.thrown);
+    d = downStart(0.2f, 9.0f);  // run over: thrown with its player's speed
+    CHECK(!d.place && d.thrown);
+    d = downStart(kDownPlaceM, kDownThrowMps);  // at the limits: neither
+    CHECK(!d.place && !d.thrown);
+}
+
 int main() {
+    downTests();
     leaveFlagTests();
     timelineTests();
     motionTests();
