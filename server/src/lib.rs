@@ -25,6 +25,7 @@ pub mod keys;
 pub mod luaval;
 pub mod manager;
 pub mod master;
+pub mod profiler;
 pub mod pvp;
 pub mod ratelimit;
 pub mod spatial;
