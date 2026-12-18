@@ -100,7 +100,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | V11 | The owner leaves the server while driving | Done | | 100 |
 | V12 | Two players in a car, the driver with lag | Partial | To be checked | 50 |
 | V13 | Towing, hooking and unhooking a trailer | Missing | | 0 |
-| V14 | Pushing a stopped car by hand or with another car | Untested | A car no one drives goes to the player whose ped or car pushes it (blob PUSH, after a 3 s hold between hand-overs), so it moves in their game and the others see it pushed. Not yet checked in the game | 65 |
+| V14 | Pushing a stopped car by hand or with another car | Untested | A car no one drives goes to the player whose ped or car pushes it (blob PUSH, after a 3 s hold between hand-overs; #337), so it moves in their game and the others see it pushed. Not yet checked in the game | 65 |
 
 ## Vehicle state and damage
 
