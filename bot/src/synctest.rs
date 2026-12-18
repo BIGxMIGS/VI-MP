@@ -3,7 +3,7 @@
 //! player to an open place and sends `synctest:go`).
 //!
 //! The lanes run straight ahead of the player, from `START_M` in front of them to `length` metres farther, `gap`
-//! metres apart, left to right in the order of `LANES`. Each bot is named after its lane (`sync-walk`...), so the
+//! metres apart, left to right in canonical order. Each bot is named after its lane (`sync-walk`...), so the
 //! name tags say which is which. The people's lanes come first, the car lanes last, a little farther apart:
 //!
 //!   walk      walks to the far end, stops, turns and walks back
@@ -25,6 +25,21 @@
 //!   ambulance sits in a parked ambulance with its lights on: the siren lights alone, then with the siren sound, the
 //!             horn, the hazard lights and a flash of the high beams, again and again
 //!
+//! Optional lanes (require explicit `--lanes`):
+//!   reload   holds a pistol and repeats the existing reload event
+//!   teleport alternates between the endpoints with the existing teleport event
+//!   turn     rotates in place, holding each direction for one second
+//!   gait     transitions between walk, run, sprint and idle
+//!   stopturn runs, stops in place, turns around, and strafes
+//!   injured  alternates normal and injured walking motion
+//!   engine   toggles the parked car's engine state
+//!   doors    opens and closes each of the six door/hood/trunk slots separately
+//!   lights   cycles lights off, low beams and high beams
+//!   vehhealth stages body/engine health, then repairs
+//!   detach   detaches one door, then repairs it (not deformation or bumpers)
+//!   tyrewindow bursts one tyre, removes one window, then repairs both
+//!   dirt     goes from clean to very dirty and then clean again
+//!
 //! `synctest:go` [player, x, y, z, heading (degrees), length, gap] places the lanes in front of a player standing at
 //! x, y, z facing that way and starts them over; `synctest:stop` stops every bot where it is. All of it is what a
 //! player's game sends: poses at 20 a second with the gait flags, the MOTION node, EVENT_JUMP, the WEAPON node with
@@ -34,9 +49,10 @@
 
 use vimp_proto::client::Client;
 use vimp_proto::{
-    appearance, controls, melee, motion, shot, vehicle, weapon, Pose, ENTITY_VEHICLE, EVENT_ENTER_VEHICLE,
-    EVENT_JUMP, EVENT_LEAVE_VEHICLE, EVENT_MELEE, EVENT_SHOOT, F_DUCK, F_JUMP, F_VEHICLE, MB_DUCK, MB_ENTERING,
-    MOTION_IDLE, MOTION_JUMP, MOTION_RUN, MOTION_SPRINT, MOTION_VEHICLE, MOTION_WALK, NODE_APPEARANCE, NODE_CONTROLS,
+    appearance, controls, health, melee, motion, shot, vehicle, weapon, Pose, ENTITY_VEHICLE, EVENT_ENTER_VEHICLE,
+    EVENT_JUMP, EVENT_LEAVE_VEHICLE, EVENT_MELEE, EVENT_RELOAD, EVENT_SHOOT, EVENT_TELEPORT, F_DUCK, F_JUMP, F_VEHICLE,
+    MB_DUCK, MB_ENTERING, MB_INJURED, MOTION_IDLE, MOTION_JUMP, MOTION_RUN, MOTION_SPRINT, MOTION_VEHICLE, MOTION_WALK,
+    NODE_APPEARANCE, NODE_CONTROLS, NODE_HEALTH,
     NODE_LOADOUT, NODE_MOTION, NODE_VEHICLE, NODE_VEHSTATE, NODE_WEAPON,
 };
 
@@ -57,6 +73,19 @@ pub enum Kind {
     Steer,
     Hazards,
     Ambulance,
+    Reload,
+    Teleport,
+    Turn,
+    Gait,
+    StopTurn,
+    Injured,
+    Engine,
+    Doors,
+    Lights,
+    VehHealth,
+    Detach,
+    TyreWindow,
+    Dirt,
 }
 
 /// Left to right, as the player sees them.
@@ -78,6 +107,35 @@ pub const LANES: [Kind; 15] = [
     Kind::Ambulance,
 ];
 
+const OPTIONAL_LANES: [Kind; 13] = [
+    Kind::Reload, Kind::Teleport, Kind::Turn, Kind::Gait, Kind::StopTurn, Kind::Injured, Kind::Engine,
+    Kind::Doors, Kind::Lights, Kind::VehHealth, Kind::Detach, Kind::TyreWindow, Kind::Dirt,
+];
+
+/// Canonical left-to-right order; optional foot lanes go before all vehicle lanes.
+pub fn available_lanes() -> impl Iterator<Item = Kind> {
+    LANES.iter().copied().filter(|lane| !lane.has_car())
+        .chain(OPTIONAL_LANES.into_iter().filter(|lane| !lane.has_car()))
+        .chain(LANES.iter().copied().filter(|lane| lane.has_car()))
+        .chain(OPTIONAL_LANES.into_iter().filter(|lane| lane.has_car()))
+}
+
+pub fn select_lanes(text: &str) -> Result<Vec<Kind>, String> {
+    let mut requested = Vec::new();
+    for name in text.split(',').map(str::trim) {
+        let lane = available_lanes().find(|lane| lane.name() == name)
+            .ok_or_else(|| format!("unknown sync lane {name:?}"))?;
+        if requested.contains(&lane) {
+            return Err(format!("repeated sync lane {name:?}"));
+        }
+        requested.push(lane);
+    }
+    if requested.contains(&Kind::Melee) && !requested.contains(&Kind::Shoot) {
+        return Err("the melee lane needs its shoot partner; select both melee and shoot".into());
+    }
+    Ok(available_lanes().filter(|lane| requested.contains(lane)).collect())
+}
+
 impl Kind {
     pub fn name(self) -> &'static str {
         match self {
@@ -96,18 +154,36 @@ impl Kind {
             Kind::Steer => "steer",
             Kind::Hazards => "hazards",
             Kind::Ambulance => "ambulance",
+            Kind::Reload => "reload",
+            Kind::Teleport => "teleport",
+            Kind::Turn => "turn",
+            Kind::Gait => "gait",
+            Kind::StopTurn => "stopturn",
+            Kind::Injured => "injured",
+            Kind::Engine => "engine",
+            Kind::Doors => "doors",
+            Kind::Lights => "lights",
+            Kind::VehHealth => "vehhealth",
+            Kind::Detach => "detach",
+            Kind::TyreWindow => "tyrewindow",
+            Kind::Dirt => "dirt",
         }
     }
-    fn has_car(self) -> bool {
-        matches!(self, Kind::Car | Kind::CarRide | Kind::Steer | Kind::Hazards | Kind::Ambulance)
+    pub fn has_car(self) -> bool {
+        matches!(self, Kind::Car | Kind::CarRide) || self.parked()
     }
     /// Its car stays where it is (the wheel and the lights are what to watch).
     fn parked(self) -> bool {
-        matches!(self, Kind::Steer | Kind::Hazards | Kind::Ambulance)
+        self.vehicle_stimulus() || self == Kind::Steer
+    }
+    fn vehicle_stimulus(self) -> bool {
+        matches!(self,
+            Kind::Hazards | Kind::Ambulance | Kind::Engine | Kind::Doors | Kind::Lights | Kind::VehHealth |
+            Kind::Detach | Kind::TyreWindow | Kind::Dirt)
     }
     /// It stays on its spot at the near end.
     fn stands(self) -> bool {
-        matches!(self, Kind::Jump | Kind::Shoot | Kind::Melee | Kind::Rifle)
+        matches!(self, Kind::Jump | Kind::Shoot | Kind::Melee | Kind::Rifle | Kind::Reload | Kind::Teleport | Kind::Turn | Kind::Gait | Kind::StopTurn | Kind::Injured)
     }
     /// Its speed on foot along the lane (0: it stands).
     fn speed(self) -> f32 {
@@ -166,7 +242,16 @@ const PISTOL: u64 = 0x362C_337E;
 /// While aiming, the WEAPON node goes 5 times a second, as a player's client sends it.
 const AIM_RESEND_MS: u64 = 200;
 const BURST_GAP_MS: u64 = 250;
-const BURST_EVERY_MS: u64 = 2_000;
+// Original cadence: three shots 250 ms apart, then a two-second pause.
+const BURST_PERIOD_MS: u64 = 2_500;
+
+fn shot_slot(elapsed: u64) -> Option<u64> {
+    let within = elapsed % BURST_PERIOD_MS;
+    let index = within / BURST_GAP_MS;
+    // A stalled bot skips old slots instead of dumping a catch-up burst.
+    (index < 3 && within % BURST_GAP_MS < 100)
+        .then_some(elapsed / BURST_PERIOD_MS * 3 + index)
+}
 const MELEE_ON_MS: u64 = 4_000;
 const MELEE_OFF_MS: u64 = 3_000;
 /// Cars: forward top speed, backing up, and how hard they speed up and brake (m/s, m/s2).
@@ -254,6 +339,103 @@ const VS_LIGHTS_KNOWN: u8 = 64;
 const VS2_HORN: u8 = 2;
 const VS2_ENGINE_ON: u8 = 4;
 const VS2_SIREN_AUDIO: u8 = 8;
+const VS2_BODY_KNOWN: u8 = 64;
+const VEHSTAGE_MS: u64 = 4_000;
+const PARTS_INTACT: [u8; 6] = [0, 0, 0, 0, 250, 250];
+
+/// The fields used by these test lanes. VEHSTATE is documented in docs/PROTOCOL.md and decoded in
+/// client/vehstate.h. No game native is called by the bot. No preset/paint or radio is sent here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct VehicleStimulus {
+    parts: [u8; 6],
+    flags: u8,
+    flags2: u8,
+    dirt: Option<u8>,
+    label: Option<&'static str>,
+}
+
+impl VehicleStimulus {
+    fn encode(self) -> Vec<u8> {
+        let mut node = self.parts.to_vec();
+        node.extend_from_slice(&[self.flags, 0, 0, 0, 0]);
+        let flags2 = self.flags2 | if self.dirt.is_some() { VS2_BODY_KNOWN } else { 0 };
+        if flags2 != 0 {
+            node.push(flags2);
+        }
+        if let Some(dirt) = self.dirt {
+            // The body extension follows flags2 when no radio or paint payload is present; flags3=0
+            // leaves the roof up and does not light the car on fire.
+            node.extend_from_slice(&[dirt, 0]);
+        }
+        node
+    }
+}
+
+fn vehicle_stimulus_at(kind: Kind, elapsed: u64, running: bool) -> VehicleStimulus {
+    let mut v = VehicleStimulus { parts: PARTS_INTACT, flags: 0, flags2: VS2_ENGINE_ON, dirt: None, label: None };
+    let phase = if running { elapsed / VEHSTAGE_MS } else { 0 };
+    v.label = Some(match kind {
+        Kind::Doors => {
+            // Each slot opens on odd stages and shuts on even stages. Stage 0 holds all shut for
+            // four seconds because the observer deliberately holds doors during seat transitions.
+            let phase = phase % 12;
+            if phase % 2 == 0 {
+                "all doors shut"
+            } else {
+                let slot = phase / 2;
+                v.parts[0] = 1 << slot;
+                ["door slot 0 open", "door slot 1 open", "door slot 2 open", "door slot 3 open",
+                 "door slot 4 open", "door slot 5 open"][slot as usize]
+            }
+        }
+        Kind::Lights => {
+            v.flags = VS_LIGHTS_KNOWN;
+            match phase % 3 {
+                0 => "headlights off",
+                1 => { v.flags |= VS_LIGHTS; "low beams" }
+                _ => { v.flags |= VS_LIGHTS | VS_HIGH_BEAMS; "high beams" }
+            }
+        }
+        Kind::VehHealth => match phase % 4 {
+            0 => "body and engine full",
+            1 => { v.parts[4] = 125; "body 125/250" }
+            2 => { v.parts[4] = 125; v.parts[5] = 50; "body 125/250, engine 50/250" }
+            _ => { v.parts[4] = 125; v.parts[5] = 20; "body 125/250, engine 20/250" }
+        },
+        Kind::Detach => match phase % 3 {
+            0 => "door restored",
+            1 => { v.parts[1] = 1; "door slot 0 detached" }
+            _ => { v.parts[1] = 1; "door slot 0 detached" }
+        },
+        Kind::TyreWindow => match phase % 4 {
+            0 => "tyre and window repaired",
+            1 => { v.parts[2] = 1; "tyre slot 0 burst" }
+            2 => { v.parts[2] = 1; v.parts[3] = 1; "tyre slot 0 burst and window slot 0 gone" }
+            _ => { v.parts[2] = 1; v.parts[3] = 1; "tyre slot 0 burst and window slot 0 gone" }
+        },
+        Kind::Dirt => match phase % 4 {
+            0 | 3 => { v.dirt = Some(0); "dirt 0/15" }
+            1 => { v.dirt = Some(7); "dirt 7/15" }
+            _ => { v.dirt = Some(15); "dirt 15/15" }
+        },
+        Kind::Engine => {
+            (v.flags, v.flags2) = engine_at(if running { elapsed } else { 0 });
+            if v.flags2 & VS2_ENGINE_ON != 0 { "engine on" } else { "engine off" }
+        }
+        Kind::Ambulance => {
+            (v.flags, v.flags2) = siren_at(if running { elapsed } else { 0 });
+            return v;
+        }
+        Kind::Hazards => {
+            if running {
+                (v.flags, v.flags2) = hazards_at(elapsed);
+            }
+            return v;
+        }
+        _ => unreachable!("not a parked vehicle stimulus"),
+    });
+    v
+}
 
 /// The ambulance's VEHSTATE flags and flags2 `t` ms into a round: headlights and engine on all along; the siren lights
 /// alone 4 s, then with the sound 5 s; three presses of the horn; the hazard lights 2.5 s; the high beams 1.5 s (a
@@ -319,13 +501,91 @@ fn hazards_at(t: u64) -> (u8, u8) {
     (ind, VS2_ENGINE_ON)
 }
 
-/// VEHSTATE node of a whole car: nothing open or broken, body and engine at 250, `flags`, no preset, then `flags2`.
-fn vehstate(flags: u8, flags2: u8) -> Vec<u8> {
-    let mut v = vec![0, 0, 0, 0, 250, 250, flags, 0, 0, 0, 0];
-    if flags2 != 0 {
-        v.push(flags2);
+fn engine_at(t: u64) -> (u8, u8) {
+    (0, if (t / 3_000) % 2 == 0 { VS2_ENGINE_ON } else { 0 })
+}
+
+#[derive(Debug, PartialEq)]
+struct FootSample {
+    along: f32,
+    side: f32,
+    forward_speed: f32,
+    side_speed: f32,
+    yaw_back: bool,
+    flags: u8,
+    motion: u8,
+    injured: bool,
+}
+
+fn foot_script(kind: Kind, elapsed: u64, length: f32, gap: f32) -> FootSample {
+    let mut s = FootSample {
+        along: 0.0, side: 0.0, forward_speed: 0.0, side_speed: 0.0,
+        yaw_back: false, flags: 0, motion: MOTION_IDLE, injured: false,
+    };
+    let walk = (1, MOTION_WALK);
+    let run = (2, MOTION_RUN);
+    let leg = |sample: &mut FootSample, t: u64, start: f32, speed: f32, gait: (u8, u8)| {
+        sample.along = start + t as f32 / 1_000.0 * speed;
+        sample.forward_speed = speed;
+        (sample.flags, sample.motion) = gait;
+    };
+    match kind {
+        Kind::Gait => {
+            // Idle at each end, with a walk/run/sprint on every leg. Scale the route for a short field.
+            let t = elapsed % 8_000;
+            let local = t % 4_000;
+            let scale = (length / (WALK_SPEED + RUN_SPEED + SPRINT_SPEED)).min(1.0);
+            match local {
+                0..1_000 => leg(&mut s, local, 0.0, WALK_SPEED * scale, walk),
+                1_000..2_000 => leg(&mut s, local - 1_000, WALK_SPEED * scale, RUN_SPEED * scale, run),
+                2_000..3_000 => leg(
+                    &mut s, local - 2_000, (WALK_SPEED + RUN_SPEED) * scale, SPRINT_SPEED * scale, (3, MOTION_SPRINT),
+                ),
+                _ => s.along = (WALK_SPEED + RUN_SPEED + SPRINT_SPEED) * scale,
+            }
+            if t >= 4_000 {
+                s.along = (WALK_SPEED + RUN_SPEED + SPRINT_SPEED) * scale - s.along;
+                s.forward_speed = -s.forward_speed;
+                s.yaw_back = true;
+            }
+        }
+        Kind::StopTurn => {
+            let t = elapsed % 9_000;
+            let v = RUN_SPEED.min(length / 1.5);
+            let dist = v * 1.5;
+            let side = (gap * 0.3).min(WALK_SPEED);
+            match t {
+                0..1_500 => leg(&mut s, t, 0.0, v, run),
+                1_500..2_500 => s.along = dist,
+                2_500..3_500 => { s.along = dist; s.yaw_back = true; }
+                3_500..5_000 => { leg(&mut s, t - 3_500, dist, -v, run); s.yaw_back = true; }
+                5_000..6_000 => {
+                    s.side = (t - 5_000) as f32 / 1_000.0 * side;
+                    s.side_speed = side;
+                    (s.flags, s.motion) = walk;
+                }
+                6_000..7_000 => {
+                    s.side = (7_000 - t) as f32 / 1_000.0 * side;
+                    s.side_speed = -side;
+                    (s.flags, s.motion) = walk;
+                }
+                _ => (),
+            }
+        }
+        Kind::Injured => {
+            let t = elapsed % 6_000;
+            let v = WALK_SPEED.min(length / 3.0);
+            s.injured = t >= 3_000;
+            if s.injured {
+                leg(&mut s, t - 3_000, v * 3.0, -v, walk);
+                s.yaw_back = true;
+            } else {
+                leg(&mut s, t, 0.0, v, walk);
+            }
+        }
+        _ => unreachable!("not a scripted foot lane"),
     }
-    v
+    s
 }
 
 /// GTA heading (radians, 0 = north (+y), counter-clockwise) of a direction.
@@ -360,8 +620,10 @@ impl Field {
 
     /// How far to the player's right lane `i` runs (negative: to the left). The people's lanes are centred on the
     /// player; the car lanes come after them on the right.
-    pub fn lane_x(&self, i: usize) -> f32 {
-        let people = LANES.iter().filter(|k| !k.has_car()).count();
+    fn lane_x(&self, i: usize, people: usize, total: usize) -> f32 {
+        if people == 0 {
+            return (i as f32 - (total as f32 - 1.0) / 2.0) * (self.gap + CAR_GAP_EXTRA);
+        }
         let mid = (people as f32 - 1.0) / 2.0;
         if i < people {
             (i as f32 - mid) * self.gap
@@ -372,8 +634,7 @@ impl Field {
     }
 
     /// The point `along` metres down lane `i` (0: its near end), at the player's height.
-    pub fn at(&self, i: usize, along: f32) -> [f32; 3] {
-        let x = self.lane_x(i);
+    fn at(&self, x: f32, along: f32) -> [f32; 3] {
         let d = START_M + along;
         [
             self.origin[0] + self.fwd[0] * d + self.right[0] * x,
@@ -417,6 +678,8 @@ struct Car {
 pub struct Lane {
     pub kind: Kind,
     index: usize,
+    lane_count: usize,
+    foot_lanes: usize,
     field: Option<Field>,
     step: Step,
     /// On foot: metres along the lane, and sideways from it (carride's walk to its door and away).
@@ -428,7 +691,7 @@ pub struct Lane {
     last: Option<u64>,
     jump_at: u64,
     next_jump: u64,
-    next_shot: u64,
+    last_round: Option<u64>,
     shots: u32,
     melee_on: bool,
     melee_at: u64,
@@ -437,8 +700,8 @@ pub struct Lane {
     /// melee: the net id of the one it fights (sync-shoot), set by main.rs once it sees it; 0 until then.
     pub partner: u16,
     weapon_sent: (u64, bool),
-    /// ambulance: the VEHSTATE flags last sent (to say what changed).
-    vehstate_sent: (u8, u8),
+    /// The last parked vehicle test phase sent, for the stimulus log.
+    vehstate_sent: Option<VehicleStimulus>,
     weapon_at: u64,
     motion_sent: (u8, u8, u16),
     car: Car,
@@ -448,9 +711,16 @@ pub struct Lane {
 
 impl Lane {
     pub fn new(index: usize, car_model: u64) -> Lane {
+        let index = index % LANES.len();
+        Self::selected(LANES[index], index, LANES.len(), LANES.iter().filter(|lane| !lane.has_car()).count(), car_model)
+    }
+
+    pub fn selected(kind: Kind, index: usize, lane_count: usize, foot_lanes: usize, car_model: u64) -> Lane {
         Lane {
-            kind: LANES[index % LANES.len()],
-            index: index % LANES.len(),
+            kind,
+            index,
+            lane_count,
+            foot_lanes,
             field: None,
             step: Step::Idle,
             along: 0.0,
@@ -460,18 +730,18 @@ impl Lane {
             last: None,
             jump_at: 0,
             next_jump: 0,
-            next_shot: 0,
+            last_round: None,
             shots: 0,
             melee_on: false,
             melee_at: 0,
             since: 0,
             partner: 0,
             weapon_sent: (u64::MAX, false),
-            vehstate_sent: (0, 0),
+            vehstate_sent: None,
             weapon_at: 0,
             motion_sent: (255, 0, 0),
             car: Car { net: None, model_set: false, along: 0.0, speed: 0.0, seated: false },
-            car_model: if LANES[index % LANES.len()] == Kind::Ambulance { AMBULANCE } else { car_model },
+            car_model: if kind == Kind::Ambulance { AMBULANCE } else { car_model },
             claimed: false,
         }
     }
@@ -509,7 +779,11 @@ impl Lane {
         self.car.speed = 0.0;
         self.heading = heading_of(field.fwd[0], field.fwd[1]);
         self.foot_speed = 0.0;
+        self.last = None;
         self.jump_at = 0;
+        self.shots = 0;
+        self.last_round = None;
+        self.vehstate_sent = None;
         self.melee_on = false;
         self.since = now + 1_000;
         let k = self.kind;
@@ -520,11 +794,10 @@ impl Lane {
                     self.heading = heading_of(-field.fwd[0], -field.fwd[1]);
                 }
                 self.next_jump = now + 1_000;
-                self.next_shot = now + 1_000;
                 self.melee_at = now + 1_000;
                 Step::Stand
             }
-            Kind::Car | Kind::Steer | Kind::Hazards | Kind::Ambulance => Step::ToDoor,
+            _ if k.has_car() && k != Kind::CarRide => Step::ToDoor,
             Kind::CarRide => {
                 self.side = -RIDE_AWAY_M;
                 Step::Away { until: now + PAUSE_MS }
@@ -534,11 +807,11 @@ impl Lane {
                 Step::Pause { until: now + PAUSE_MS, to_far: true }
             }
         };
-        if matches!(k, Kind::Car | Kind::Steer | Kind::Hazards | Kind::Ambulance) {
+        if k.has_car() && k != Kind::CarRide {
             // It starts at its door, so it gets in at once.
             self.side = -1.4;
         }
-        self.say(&format!("go: lane {} of {}, {:.1} m to the right", self.index + 1, LANES.len(), field.lane_x(self.index)));
+        self.say(&format!("go: lane {} of {}, {:.1} m to the right", self.index + 1, self.lane_count, self.lane_x(field)));
     }
 
     /// `synctest:stop`: stands (or sits) where it is.
@@ -548,13 +821,24 @@ impl Lane {
             cl.event(id, EVENT_MELEE, melee(0, 0, 0, self.pos(), 0), now);
         }
         self.car.speed = 0.0;
+        if self.kind == Kind::Injured {
+            cl.set_node(id, NODE_HEALTH, health(164, false));
+        }
         self.step = Step::Idle;
         self.say("stopped");
     }
 
+    fn lane_x(&self, f: Field) -> f32 {
+        f.lane_x(self.index, self.foot_lanes, self.lane_count)
+    }
+
+    fn at(&self, f: Field, along: f32) -> [f32; 3] {
+        f.at(self.lane_x(f), along)
+    }
+
     fn pos(&self) -> [f32; 3] {
         let Some(f) = self.field else { return [0.0; 3] };
-        let mut p = f.at(self.index, self.along);
+        let mut p = self.at(f, self.along);
         p[0] += f.right[0] * self.side;
         p[1] += f.right[1] * self.side;
         p
@@ -562,7 +846,7 @@ impl Lane {
 
     fn car_pos(&self) -> [f32; 3] {
         let Some(f) = self.field else { return [0.0; 3] };
-        let mut p = f.at(self.index, self.car.along);
+        let mut p = self.at(f, self.car.along);
         p[2] -= CAR_BELOW_PED;
         p
     }
@@ -717,13 +1001,15 @@ impl Lane {
                 }
                 Kind::Shoot => {
                     armed = true;
-                    let target = f.at(self.index, f.length);
+                    let target = self.at(f, f.length);
                     let target = [target[0], target[1], target[2] + 0.3];
                     aim_at = Some(target);
-                    if now >= self.next_shot {
-                        cl.event(id, EVENT_SHOOT, shot(target), now);
-                        self.shots += 1;
-                        self.next_shot = now + if self.shots.is_multiple_of(3) { BURST_EVERY_MS } else { BURST_GAP_MS };
+                    if now >= self.since {
+                        if let Some(slot) = shot_slot(now - self.since).filter(|slot| Some(*slot) != self.last_round) {
+                            self.last_round = Some(slot);
+                            cl.event(id, EVENT_SHOOT, shot(target), now);
+                            self.say(&format!("stimulus: shot {slot}"));
+                        }
                     }
                 }
                 Kind::Rifle => {
@@ -731,7 +1017,7 @@ impl Lane {
                     let (held, aiming, due) = rifle_at(now.saturating_sub(self.since));
                     armed_with = held;
                     if aiming {
-                        let target = f.at(self.index, f.length);
+                        let target = self.at(f, f.length);
                         aim_at = Some([target[0], target[1], target[2] + 0.3]);
                     }
                     let round = now.saturating_sub(self.since) / RIFLE_ROUND_MS;
@@ -743,6 +1029,54 @@ impl Lane {
                         cl.event(id, EVENT_SHOOT, shot(at), now);
                         self.shots += 1;
                     }
+                }
+                Kind::Reload => {
+                    armed = true;
+                    // Wait for the initial equipment node, then repeat every four seconds. Do not
+                    // replay missed rounds in a burst after an idle/stalled sender.
+                    let elapsed = now.saturating_sub(self.since);
+                    let round = elapsed / 4_000;
+                    if elapsed % 4_000 >= 1_000 && self.last_round != Some(round) {
+                        self.last_round = Some(round);
+                        cl.event(id, EVENT_RELOAD, PISTOL.to_le_bytes().to_vec(), now);
+                        self.say("stimulus: reload");
+                    }
+                }
+                Kind::Teleport => {
+                    let round = now.saturating_sub(self.since) / 4_000;
+                    if round > 0 && self.last_round != Some(round) {
+                        self.last_round = Some(round);
+                        self.along = if round % 2 == 0 { 0.0 } else { f.length };
+                        let pos = self.pos();
+                        let bytes = pos.iter().flat_map(|v| v.to_le_bytes()).collect();
+                        cl.event(id, EVENT_TELEPORT, bytes, now);
+                        self.say("stimulus: teleport");
+                    }
+                }
+                Kind::Gait | Kind::StopTurn | Kind::Injured => {
+                    if now >= self.since {
+                        let s = foot_script(k, now - self.since, f.length, f.gap);
+                        self.along = s.along;
+                        self.side = s.side;
+                        let sign = if s.yaw_back { -1.0 } else { 1.0 };
+                        self.heading = heading_of(f.fwd[0] * sign, f.fwd[1] * sign);
+                        vel = [
+                            f.fwd[0] * s.forward_speed + f.right[0] * s.side_speed,
+                            f.fwd[1] * s.forward_speed + f.right[1] * s.side_speed,
+                            0.0,
+                        ];
+                        (flags, mstate) = (s.flags, s.motion);
+                        if k == Kind::Injured {
+                            mbits |= if s.injured { MB_INJURED } else { 0 };
+                            cl.set_node(id, NODE_HEALTH, health(if s.injured { 40 } else { 164 }, false));
+                        }
+                    }
+                }
+                Kind::Turn => {
+                    // Hold each direction for a second while the pose stays at the same position.
+                    let quarter = (now.saturating_sub(self.since) / 1_000) % 4;
+                    let (sin, cos) = (lane_h + quarter as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
+                    self.heading = sin.atan2(cos);
                 }
                 Kind::Melee => {
                     if now >= self.melee_at {
@@ -907,21 +1241,17 @@ impl Lane {
                 let nudge = if (now / 1000) % 2 == 1 { if hb >= 0.5 { -1.0 / 255.0 } else { 1.0 / 255.0 } } else { 0.0 };
                 cl.set_node(net, NODE_CONTROLS, controls(steer, t, b, hb + nudge));
             }
-            if matches!(k, Kind::Ambulance | Kind::Hazards) && self.car.seated {
-                // Quiet (engine and headlights on) while it is stopped.
-                let t = if self.step == Step::Parked { now.saturating_sub(self.since) } else { 0 };
-                let (fl, fl2) = if k == Kind::Ambulance {
-                    siren_at(t)
-                } else if self.step == Step::Parked {
-                    hazards_at(t)
-                } else {
-                    (0, VS2_ENGINE_ON)
-                };
-                if (fl, fl2) != self.vehstate_sent {
-                    self.vehstate_sent = (fl, fl2);
-                    self.say(&describe_siren(fl, fl2));
+            if k.vehicle_stimulus() && self.car.seated {
+                let state = vehicle_stimulus_at(k, now.saturating_sub(self.since), self.step == Step::Parked);
+                if self.vehstate_sent != Some(state) {
+                    self.vehstate_sent = Some(state);
+                    if let Some(label) = state.label {
+                        self.say(&format!("stimulus: {label}"));
+                    } else {
+                        self.say(&describe_siren(state.flags, state.flags2));
+                    }
+                    cl.set_node(net, NODE_VEHSTATE, state.encode());
                 }
-                cl.set_node(net, NODE_VEHSTATE, vehstate(fl, fl2));
             }
             let v = [f.fwd[0] * self.car.speed, f.fwd[1] * self.car.speed, 0.0];
             let pose = Pose { pos: self.car_pos(), heading: lane_h, vel: v, flags: 0, rot: [0.0; 2], spin: None };
@@ -953,16 +1283,178 @@ mod tests {
     #[test]
     fn lanes_are_side_by_side_in_front() {
         let f = field();
-        let mut xs: Vec<f32> = (0..LANES.len()).map(|i| f.lane_x(i)).collect();
+        let x = |i| Lane::new(i, 1).lane_x(f);
+        let mut xs: Vec<f32> = (0..LANES.len()).map(x).collect();
         for w in xs.windows(2) {
             assert!(w[1] - w[0] >= GAP_M - 1e-4, "lanes {:?} too close", w);
         }
         xs.sort_by(f32::total_cmp);
-        let near = f.at(0, 0.0);
+        let near = f.at(x(0), 0.0);
         assert!((near[1] - (-50.0 + START_M)).abs() < 1e-3, "the near end is {START_M} m ahead");
         // Heading 0 faces north: the right is east (+x).
-        assert!(f.at(LANES.len() - 1, 0.0)[0] > 100.0);
-        assert!(f.at(0, 0.0)[0] < 100.0);
+        assert!(f.at(x(LANES.len() - 1), 0.0)[0] > 100.0);
+        assert!(f.at(x(0), 0.0)[0] < 100.0);
+    }
+
+    #[test]
+    fn single_lanes_center_and_multi_lanes_use_canonical_order() {
+        assert_eq!(select_lanes("shoot").unwrap(), vec![Kind::Shoot]);
+        assert_eq!(select_lanes("car, turn, shoot").unwrap(), vec![Kind::Shoot, Kind::Turn, Kind::Car]);
+        for name in ["", "shoot,shoot", "shoot,", "Shooting", "melee"] {
+            assert!(select_lanes(name).is_err(), "{name:?}");
+        }
+        assert!(select_lanes("melee,shoot").is_ok());
+        for kind in [Kind::Shoot, Kind::Car] {
+            let lane = Lane::selected(kind, 0, 1, usize::from(!kind.has_car()), 1);
+            assert_eq!(lane.lane_x(field()), 0.0);
+        }
+    }
+
+    #[test]
+    fn repeated_shoot_runs_start_with_the_same_sequence() {
+        let f = field();
+        let mut cl = Client::new("t");
+        let mut lane = Lane::selected(Kind::Shoot, 0, 1, 1, 1);
+        for start in [0, 9_350] {
+            lane.go(&mut cl, 1, f, start);
+            let (mut before, mut emitted) = (None, Vec::new());
+            for elapsed in (0..=4_050).step_by(50) {
+                lane.step(&mut cl, 1, start + elapsed);
+                if lane.last_round != before {
+                    emitted.push(elapsed);
+                    before = lane.last_round;
+                }
+            }
+            assert_eq!(emitted, [1_000, 1_250, 1_500, 3_500, 3_750, 4_000]);
+        }
+        assert_eq!(shot_slot(2_000), None);
+        assert_eq!(shot_slot(2_550), Some(3));
+    }
+
+    #[test]
+    fn optional_lanes_have_distinct_repeatable_stimuli() {
+        let f = field();
+        let mut cl = Client::new("t");
+        let mut reload = Lane::selected(Kind::Reload, 0, 1, 1, 1);
+        let mut teleport = Lane::selected(Kind::Teleport, 0, 1, 1, 1);
+        let mut turn = Lane::selected(Kind::Turn, 0, 1, 1, 1);
+        for l in [&mut reload, &mut teleport, &mut turn] {
+            l.go(&mut cl, 1, f, 100);
+            l.step(&mut cl, 1, 1_100);
+        }
+        assert_eq!(reload.last_round, None);
+        reload.step(&mut cl, 1, 2_100);
+        assert_eq!(reload.last_round, Some(0));
+        assert_eq!(reload.weapon_sent, (PISTOL, false));
+        let origin = teleport.pos();
+        teleport.step(&mut cl, 1, 5_100);
+        assert_eq!(teleport.pos()[1] - origin[1], LENGTH_M);
+        teleport.step(&mut cl, 1, 9_100);
+        assert_eq!(teleport.pos(), origin);
+        let origin = turn.pos();
+        turn.step(&mut cl, 1, 2_100);
+        assert!((turn.heading - std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+        assert_eq!(turn.pos(), origin);
+    }
+
+    #[test]
+    fn gait_steps_and_abrupt_stop_are_continuous_in_position() {
+        let sample = |kind, t| foot_script(kind, t, LENGTH_M, GAP_M);
+        assert_eq!(sample(Kind::Gait, 0).motion, MOTION_WALK);
+        assert_eq!(sample(Kind::Gait, 1_000).motion, MOTION_RUN);
+        assert_eq!(sample(Kind::Gait, 2_000).motion, MOTION_SPRINT);
+        assert_eq!(sample(Kind::Gait, 3_000).motion, MOTION_IDLE);
+        let before = sample(Kind::StopTurn, 1_499);
+        let stopped = sample(Kind::StopTurn, 1_500);
+        assert!(before.forward_speed > 1.0);
+        assert_eq!(stopped.forward_speed, 0.0);
+        assert!((stopped.along - before.along).abs() < 0.01);
+        assert!(!stopped.yaw_back && sample(Kind::StopTurn, 2_500).yaw_back);
+        assert!(sample(Kind::StopTurn, 5_500).side_speed > 0.0);
+        assert!(sample(Kind::StopTurn, 6_500).side_speed < 0.0);
+        for kind in [Kind::Gait, Kind::StopTurn, Kind::Injured] {
+            let mut previous = sample(kind, 0);
+            for t in (50..=18_000).step_by(50) {
+                let next = sample(kind, t);
+                assert!((next.along - previous.along).abs() <= SPRINT_SPEED * 0.05 + 0.01);
+                assert!((next.side - previous.side).abs() <= WALK_SPEED * 0.05 + 0.01);
+                previous = next;
+            }
+        }
+    }
+
+    #[test]
+    fn injury_and_engine_toggle_and_reset() {
+        let f = field();
+        let mut cl = Client::new("t");
+        let mut injured = Lane::selected(Kind::Injured, 0, 1, 1, 1);
+        injured.go(&mut cl, 1, f, 0);
+        injured.step(&mut cl, 1, 1_000);
+        assert_eq!(injured.motion_sent, (MOTION_WALK, 0, 0));
+        injured.step(&mut cl, 1, 4_000);
+        assert_eq!(injured.motion_sent, (MOTION_WALK, MB_INJURED, 0));
+        injured.stop(&mut cl, 1, 4_050);
+        injured.step(&mut cl, 1, 4_050);
+        assert_eq!(injured.motion_sent, (MOTION_IDLE, 0, 0));
+        assert_eq!(engine_at(0), (0, VS2_ENGINE_ON));
+        assert_eq!(engine_at(3_000), (0, 0));
+        assert_eq!(engine_at(6_000), (0, VS2_ENGINE_ON));
+    }
+
+    #[test]
+    fn vehicle_phase_payloads_are_exact_and_return_to_baseline() {
+        let at = |kind, phase| vehicle_stimulus_at(kind, phase * VEHSTAGE_MS, true).encode();
+        let where_byte = |kind, phase, i: usize| at(kind, phase)[i];
+
+        for slot in 0..6 {
+            assert_eq!(where_byte(Kind::Doors, 2 * slot, 0), 0);
+            assert_eq!(where_byte(Kind::Doors, 2 * slot + 1, 0), 1 << slot);
+        }
+        assert_eq!(at(Kind::Doors, 12), at(Kind::Doors, 0));
+        assert_eq!(where_byte(Kind::Lights, 0, 6), VS_LIGHTS_KNOWN);
+        assert_eq!(where_byte(Kind::Lights, 1, 6), VS_LIGHTS_KNOWN | VS_LIGHTS);
+        assert_eq!(where_byte(Kind::Lights, 2, 6), VS_LIGHTS_KNOWN | VS_LIGHTS | VS_HIGH_BEAMS);
+        assert_eq!(&at(Kind::VehHealth, 3)[4..6], &[125, 20]);
+        assert_eq!(&at(Kind::VehHealth, 4)[4..6], &[250, 250]);
+        assert_eq!(where_byte(Kind::Detach, 1, 1), 1);
+        assert_eq!(where_byte(Kind::Detach, 3, 1), 0);
+        assert_eq!(&at(Kind::TyreWindow, 1)[2..4], &[1, 0]);
+        assert_eq!(&at(Kind::TyreWindow, 2)[2..4], &[1, 1]);
+        assert_eq!(&at(Kind::TyreWindow, 4)[2..4], &[0, 0]);
+        assert_eq!(&at(Kind::Dirt, 0)[11..], &[VS2_ENGINE_ON | VS2_BODY_KNOWN, 0, 0]);
+        assert_eq!(&at(Kind::Dirt, 2)[11..], &[VS2_ENGINE_ON | VS2_BODY_KNOWN, 15, 0]);
+        assert_eq!(at(Kind::Dirt, 3), at(Kind::Dirt, 0));
+        for kind in [Kind::Doors, Kind::Lights, Kind::VehHealth, Kind::Detach, Kind::TyreWindow, Kind::Dirt] {
+            assert_eq!(vehicle_stimulus_at(kind, 99_000, false).encode(), at(kind, 0));
+        }
+    }
+
+    #[test]
+    fn parked_dirt_lane_emits_vehstate_over_existing_transport() {
+        use vimp_proto::{Item, Msg};
+
+        let f = field();
+        let mut cl = Client::new("t");
+        cl.on_datagram(&Msg::Welcome { id: 1, tick_hz: 20, server_ms: 500 }.encode(), 0);
+        let mut lane = Lane::selected(Kind::Dirt, 0, 1, 0, 1);
+        lane.go(&mut cl, 1, f, 0);
+        // The existing claim path supplies an ID; set it directly in this isolated client test.
+        cl.mine.insert(CAR_LOCAL, 19);
+        lane.step(&mut cl, 1, 50);
+        lane.step(&mut cl, 1, 3_050);
+        let mut states = Vec::new();
+        for now in (3_100..=16_600).step_by(50) {
+            lane.step(&mut cl, 1, now);
+            for dgram in cl.tick(now) {
+                if let Some(Msg::Rel { seq, item }) = Msg::decode(&dgram) {
+                    if let Item::Node { net: 19, node: NODE_VEHSTATE, data, .. } = item {
+                        states.push(data[12]);
+                    }
+                    cl.on_datagram(&Msg::Ack { upto: seq, mask: u32::MAX }.encode(), now);
+                }
+            }
+        }
+        assert_eq!(states, [0, 7, 15, 0]);
     }
 
     /// runjump jumps only while it runs at its speed, never on the first step of a leg, and is down again before it
@@ -1149,7 +1641,7 @@ mod tests {
         assert!(all.iter().any(|(f, _)| f & (VS_INDICATOR_LEFT | VS_INDICATOR_RIGHT) == VS_INDICATOR_LEFT | VS_INDICATOR_RIGHT));
         assert!(all.iter().any(|(f, _)| f & VS_HIGH_BEAMS != 0));
         // 11 bytes and flags2 (the client reads flags2 after the 11).
-        let d = vehstate(VS_LIGHTS | VS_LIGHTS_KNOWN | VS_SIREN, VS2_ENGINE_ON | VS2_SIREN_AUDIO);
+        let d = vehicle_stimulus_at(Kind::Ambulance, 5_000, true).encode();
         assert_eq!(d.len(), 12);
         assert_eq!((d[4], d[5], d[6], d[11]), (250, 250, 74, 12));
         // Its car is an ambulance, the others' the one given.

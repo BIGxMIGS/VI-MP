@@ -1,0 +1,9 @@
+fx_version 'cerulean'
+game 'common'
+lua54 'yes'
+description 'Private VI:MP status suite: scripted bot and observer witnesses'
+
+shared_script 'config.lua'
+server_script 'suite_server.lua'
+client_script 'suite_vehicle.lua'
+client_script 'suite_client.lua'
