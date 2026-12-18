@@ -88,7 +88,7 @@ impl PriorityScheduler {
 }
 
 /// Snapshot of one networked entity for server Lua (`GetEntityCoords`, routing buckets...).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct EntityView {
     pub net: u16,
     pub kind: u8,
@@ -100,6 +100,11 @@ pub struct EntityView {
     pub health: i16,
     pub weapon: Option<u32>,
     pub vehicle: Option<(u16, i8)>,
+    pub tilt: [f32; 2],
+    pub velocity: [f32; 3],
+    pub ragdoll: bool,
+    pub death: Option<(u16, u64)>,
+    pub state: Option<vimp_proto::VehState>,
 }
 
 /// Distance rates (always on, vehicles too): the least time between two poses of one entity that go
@@ -179,6 +184,15 @@ impl ScriptEntities {
         self.rows.get(&net)
     }
 
+    pub fn life(&mut self, net: u16, death: Option<(u16, u64)>) {
+        if let Some(r) = self.rows.get_mut(&net) {
+            r.death = death;
+            if death.is_some() {
+                r.health = 0;
+            }
+        }
+    }
+
     pub fn nets(&self) -> impl Iterator<Item = u16> + '_ {
         self.rows.keys().copied()
     }
@@ -218,6 +232,7 @@ mod tests {
             health: 100,
             weapon: None,
             vehicle,
+            ..EntityView::default()
         };
         let (car, other) = (row(20, 2, None), row(21, 2, None));
         let mut e = ScriptEntities::default();
