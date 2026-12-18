@@ -70,7 +70,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | C5 | Hit reactions (flinch, stagger, fall) | Untested | The copy flinches and steps back from the hit | 75 |
 | C6 | Headshots, death | Done | | 100 |
 | C7 | Melee: punch, kick, knife, takedown | Partial | The phases travel, and now each move the player starts (the game's melee action hash); the copy is told to play the same move, which in a 17-12 test took with 2 of 14 moves. Not yet checked between two players | 45 |
-| C8 | Reloading | Untested | The copy reloads after the last shots it is shown firing, and a standing copy's aim orders wait while it reloads (#322); the log says whether it reloaded | 90 |
+| C8 | Reloading | Untested | The copy reloads after the last shots it is shown firing, and a standing copy's aim orders wait while it reloads (#322), and its clip is emptied first so the game has a reload to play (#323); the log says whether it reloaded | 90 |
 | C9 | Throwing a grenade, molotov or sticky bomb | Partial | The explosion is seen; the thrown object now flies on its curve and rests where it lands, not yet checked in the game; the copy does not play the throw | 30 |
 | C10 | Rockets, RPGs, missiles | Partial | As C9: the rocket flies from where it was fired, not yet checked in the game | 30 |
 | C11 | Drive-by (shooting from a car) | Done | The copy leans out armed; its shots leave its muzzle | 90 |
