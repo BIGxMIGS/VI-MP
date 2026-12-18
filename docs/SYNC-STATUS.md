@@ -31,7 +31,7 @@ same. "Active" counts the Off rows as 0 %: what a player gets today on a server 
 | F7 | Jumping (standing, running) | Partial | A running jump is right; a standing jump is now aimed at the spot its player took off from (it moved 1.6-3 m forward), not yet checked in the game | 80 |
 | F8 | Vaulting a fence, climbing a wall, a ladder | Done | Walls and fences seen in the game; ladders not yet checked | 80 |
 | F9 | Falling, landing, rolling | Untested | The copy falls on its own with its player's speed and lands with the game's animation; when it has to be put back at its pose (falling 3 m off, landing 1.5 m off) it is drawn in its new pose in the same frame (#317) | 65 |
-| F10 | Ragdoll (run over, explosion, tripping) | Partial | The copy falls and gets up with its player; only short ragdolls checked | 70 |
+| F10 | Ragdoll (run over, explosion, tripping) | Partial | The copy falls and gets up with its player; only short ragdolls checked. It now goes down where its player does and is thrown with its player's speed (#318), not yet checked in the game | 70 |
 | F11 | Swimming, diving, under water | Untested | The copy dives to its player's depth and floats back up | 75 |
 | F12 | Free fall, parachute | Untested | Free fall and the open chute on the copy | 85 |
 | F13 | Taking cover, moving in cover, blind fire | Untested | The copy takes cover where its player did and fires from it | 50 |
