@@ -402,9 +402,15 @@ uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
     g_jump.vzAir = g_cfg.jumpVzAir;
     bool inAir = false, ragdoll = false;
     if (g_jump.needsAirCheck(vz) && !inVeh && me.valid()) airRead(me, inAir, ragdoll);  // jump_vz_air: only in the air
+    // Ragdolling (and getting up from it) moves the ped up at once: not a jump until settleMs after (anim.h).
+    const bool ragNow = PED::IS_PED_RAGDOLL(me) != 0;
+    if (ragNow) g_jump.unsettle(now);
+    const int settledBefore = g_jump.settledOut;
     jumped = g_jump.step(now, native, vz, !inVeh, (flags & F_CLIMB) != 0, inAir, ragdoll);
     if (jumped)
         logf("jump: ours starts (%s, rising %.1f m/s)", native ? "IS_PED_JUMPING" : "rising fast", vz);
+    else if (g_jump.settledOut != settledBefore && g_jump.settledOut <= 50)
+        logf("jump: ours rises %.1f m/s just out of a vehicle, a ragdoll or a teleport: no jump (%d so far)", vz, g_jump.settledOut);
     flags = static_cast<uint8_t>(g_jump.held ? flags | F_JUMP : flags & ~F_JUMP);
     {
         // Our own falls in the log (seldom seen in tests so far: whether IS_PED_FALLING tells them here).
@@ -421,7 +427,7 @@ uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
     anim::MotionIn s;
     s.dead = ENTITY::IS_ENTITY_DEAD(me);
     s.inVehicle = inVeh;
-    s.ragdoll = PED::IS_PED_RAGDOLL(me);
+    s.ragdoll = ragNow;
     s.climbing = (flags & F_CLIMB) != 0;
     s.swimming = (flags & F_SWIM) != 0;
     s.jumping = g_jump.held;
