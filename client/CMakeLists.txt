@@ -180,6 +180,10 @@ target_compile_definitions(wire_test PRIVATE VIMP_VERSION_STR="${VIMP_VERSION}")
 add_executable(follow_test follow_test.cpp)
 target_compile_options(follow_test PRIVATE /W4 /EHsc /utf-8)
 
+# pushask_test: pushask.h (when pushing a vehicle no one drives asks the server for it), no game.
+add_executable(pushask_test pushask_test.cpp)
+target_compile_options(pushask_test PRIVATE /W4 /EHsc /utf-8)
+
 # interp_test: interp.h (the curve a copy is drawn on between poses) against a recorded walk, no game.
 add_executable(interp_test interp_test.cpp)
 target_compile_options(interp_test PRIVATE /W4 /EHsc /utf-8)
