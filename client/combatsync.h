@@ -439,7 +439,7 @@ void noteMe(Ped me, uint64_t now) {
 }
 
 // copy_hit_guard: what a copy's own blows or car take from us here is given back. Their player's game reports its
-// real hits (HIT, then the server's HURT); melee_sync's TASK_COMBAT_PED and a copy's car also hit our ped here, which
+// real hits (HIT, then the server's HURT); a fighting copy's TASK_COMBAT_PED and a copy's car also hit our ped here, which
 // took it twice.
 void copyHitGuard(Ped me, uint64_t now) {
     static int lastHp = -1;
