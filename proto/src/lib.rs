@@ -1446,6 +1446,13 @@ pub fn shot(target: [f32; 3]) -> Vec<u8> {
     target.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
+/// The existing grouped form of SHOOT; legacy receivers use the first 12 bytes as one shot.
+pub fn shot_group(target: [f32; 3], count: u8) -> Vec<u8> {
+    let mut data = shot(target);
+    data.push(count.clamp(1, 30));
+    data
+}
+
 pub fn read_shot(d: &[u8]) -> Option<[f32; 3]> {
     let f = |i: usize| -> Option<f32> { Some(f32::from_le_bytes(d.get(i * 4..i * 4 + 4)?.try_into().ok()?)) };
     Some([f(0)?, f(1)?, f(2)?])

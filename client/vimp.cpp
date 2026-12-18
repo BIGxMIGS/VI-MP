@@ -7511,13 +7511,21 @@ void sendStage2(Ped me, uint64_t now) {
 
     // Shots: where they went, at most 8 a second, each saying how many shots it stands for (C3, burst.h: an
     // automatic weapon fires faster). Nothing is hit: the others show them.
-    static bool wasShooting = false;
     static burst::Count shotCount;
-    bool shooting = PED::IS_PED_SHOOTING(me) != 0;
-    if (shooting && !wasShooting) shotCount.fired();
-    if (shooting && !wasShooting && now - g_lastShotSent < burst::kSendEveryMs && connected) ++g_ownShots.capped;  // in the next SHOOT
-    wasShooting = shooting;
-    if ((shooting && now - g_lastShotSent >= burst::kSendEveryMs) || shotCount.flushDue(shooting, now - g_lastShotSent)) {
+    static Ped shotPed{};
+    static bool shotWasConnected = false;
+    const bool shooting = PED::IS_PED_SHOOTING(me) != 0;
+    if (shotPed != me || shotWasConnected != connected) {
+        shotPed = me;
+        shotWasConnected = connected;
+        shotCount = burst::Count{};
+        shotCount.wasShooting = shooting;  // a true first sample is not evidence of an edge
+    }
+    // This flag is a sampled engine signal, not an ammo oracle. Never infer a new shot from a
+    // held true flag alone. Consecutive engine pulses without a false sample still need live validation.
+    const bool edge = shotCount.sample(shooting);
+    if (edge && now - g_lastShotSent < burst::kSendEveryMs && connected) ++g_ownShots.capped;
+    if (shotCount.ready(now - g_lastShotSent)) {
         float at[3];
         aimPoint(at);
         std::vector<uint8_t> d(13);
