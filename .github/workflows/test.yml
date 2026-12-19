@@ -127,6 +127,9 @@ jobs:
             target
           key: tests-windows-${{ hashFiles('Cargo.lock') }}
 
+      - name: ViceHook patch reuse (offline)
+        run: ./tools/test-vicehook-patches.ps1
+
       - name: cargo test
         run: cargo test --release --locked -p vimp -p vimp-proto
 
