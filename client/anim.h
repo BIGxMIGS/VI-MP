@@ -130,6 +130,7 @@ struct BoardIn {
     float dist = 1e9f;       // from its ped to that vehicle
     bool inTarget = false;   // its ped sits in that vehicle's seat here
     bool inAny = false;      // its ped is in some vehicle here
+    bool leaving = false;    // the MOTION node: its player started to get out (MB_LEAVING), still seated there
 };
 
 enum Act : uint8_t {
@@ -195,13 +196,14 @@ inline BoardOut boardStep(const BoardParams& k, BoardState& s, const BoardIn& in
             o.why = "getting in near the car";
             return o;
         }
-        if (!in.seatedNet && !in.entering && in.inAny && !s.leaveGaveUp) {
+        // Out there, or getting out there (MB_LEAVING): the copy starts with its player, not a whole exit later.
+        if ((!in.seatedNet || in.leaving) && !in.entering && in.inAny && !s.leaveGaveUp) {
             s.phase = P_LEAVING;
             s.since = now;
             s.outAt = 0;
             o.act = A_LEAVE;
             o.hold = true;
-            o.why = "got out";
+            o.why = in.seatedNet ? "getting out" : "got out";
             return o;
         }
         return o;
@@ -246,7 +248,7 @@ inline BoardOut boardStep(const BoardParams& k, BoardState& s, const BoardIn& in
         return o;
     }
     case P_LEAVING: {
-        if (in.seatedNet || in.entering) {  // back in (or into another): the usual seating
+        if ((in.seatedNet && !in.leaving) || in.entering) {  // back in (or into another): the usual seating
             s.phase = P_NONE;
             o.act = A_DONE;
             o.why = "got back in";
@@ -254,7 +256,9 @@ inline BoardOut boardStep(const BoardParams& k, BoardState& s, const BoardIn& in
         }
         if (!in.inAny) {
             if (!s.outAt) s.outAt = now;
-            if (now - s.outAt >= k.settleMs) {
+            // Out before its player is (it started on MB_LEAVING): held until its player's VEHICLE node says so too, or
+            // the usual seating would put it back in.
+            if (now - s.outAt >= k.settleMs && !in.seatedNet) {
                 s.phase = P_NONE;
                 o.act = A_DONE;
                 o.why = "out with the animation";
@@ -276,6 +280,32 @@ inline BoardOut boardStep(const BoardParams& k, BoardState& s, const BoardIn& in
     }
     return o;
 }
+
+// ---- getting out, told early --------------------------------------------------------------------
+// The leave key (F) pressed while we sit, with the keyboard the game's (not the chat, a menu, the console or a page):
+// MB_LEAVING goes on, so the others' copies start getting out with us instead of after our VEHICLE node says we are out
+// (in a game on 2026-12-18 the key came 0.7-1.4 s before we were out). E, which larp's controls.ini also gives to
+// getting in, is left out: in GTA V it is the horn in a car, and a honk must not get the copies out. The bit stays on
+// until we are out, or `holdMs` if we are still sitting then (the leave did not happen): the copies then sit back down.
+// 5 s, measured in the game on 2026-12-18 (Montagne, standing still): out 1.4 s after the key with room by the door,
+// 3.5 s with the driver's door against a palm tree. With 3 s the copies got out, sat back down at 3 s and got out
+// again half a second later.
+struct LeaveSignal {
+    uint32_t holdMs = 5000;
+    uint64_t since = 0;  // when the key went down (0: not leaving)
+    bool keyWas = false;
+    bool step(uint64_t now, bool seated, bool keyDown, bool keyForGame) {
+        const bool edge = keyDown && !keyWas;
+        keyWas = keyDown;
+        if (!seated) {
+            since = 0;
+            return false;
+        }
+        if (edge && keyForGame && !since) since = now;
+        if (since && now - since >= holdMs) since = 0;
+        return since != 0;
+    }
+};
 
 // ---- seats ------------------------------------------------------------------------------------
 // occupied[i] is seat i - 1 (index 0 the driver, -1): the first free one, from the driver on; -2 when none.
@@ -306,7 +336,11 @@ constexpr uint8_t EVENT_MELEE = 5;
 // motion alone (a climb or a walk).
 // MB_UNDER (after 0.3.4, with M_SWIM): wholly under water (IS_PED_SWIMMING_UNDER_WATER). A receiver that does not
 // know it plays the swim alone (at the surface).
-enum : uint8_t { MB_DUCK = 1, MB_ENTERING = 2, MB_INJURED = 4, MB_CHUTE_OPEN = 8, MB_LADDER = 16, MB_UNDER = 32 };
+// MB_LEAVING (after 0.3.5-beta.7, with M_VEHICLE): the player pressed the leave key while seated (LeaveSignal). A
+// receiver that knows it starts the copy getting out at once; one that does not waits for the VEHICLE node, as before.
+enum : uint8_t {
+    MB_DUCK = 1, MB_ENTERING = 2, MB_INJURED = 4, MB_CHUTE_OPEN = 8, MB_LADDER = 16, MB_UNDER = 32, MB_LEAVING = 64
+};
 
 struct MotionNode {
     uint8_t motion = 0, bits = 0;

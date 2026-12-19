@@ -476,6 +476,7 @@ inline const std::vector<Spec>& specs() {
         {"clear", "", "empties the console", BUILTIN},
         {"filter", "[errors | warnings] [text]", "only the lines with these words; alone: every line (Ctrl+F, Ctrl+E)", BUILTIN},
         {"resmon", "[0 | 1]", "what each resource takes: this game's, and the server's for its admins", BUILTIN},
+        {"profiler", "record <frames> | view | help", "records what each resource's scripts run here, frame by frame", BUILTIN},
         {"nui_devtools", "", "opens WebView2 DevTools for active resource pages (NUI)", BUILTIN},
         {"settings", "", "the settings you can change here and their values", BUILTIN},
         {"cmdlist", "", "every command: the console's, the chat's, the resources' and the server's", BUILTIN},

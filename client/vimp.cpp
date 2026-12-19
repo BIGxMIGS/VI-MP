@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include <map>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -39,12 +40,14 @@
 #include "throwsync.h"
 #include "gait.h"
 #include "taskgate.h"
+#include "player_spawn.h"
 #include "netlost.h"
 #include "burst.h"
 #include "roster.h"
 #include "gamehud.h"
 #include "screenproj.h"
 #include "serverui.h"
+#include "serverlist.h"
 #include "chatedit.h"
 #include "chatcmd.h"
 #include "anim.h"
@@ -57,11 +60,13 @@
 #include "mapper.h"
 #include "nui.h"
 #include "mouseblock.h"
+#include "syscursor.h"
 #include "personal.h"
 #include "voice.h"
 #include "pending.h"
 #include "pads.h"
 #include "vehstate.h"
+#include "pushask.h"
 #include "arm.h"
 #include "gear.h"
 #include "outfit.h"
@@ -69,6 +74,7 @@
 #include "combat.h"
 #include "speclists.h"
 #include "aim.h"
+#include "reloadsync.h"
 #include "logup.h"
 #include "integrity.h"
 #include "crashlog.h"
@@ -507,11 +513,13 @@ void reset();
 namespace osync {  // outfitsync.h
 void onNode(uint16_t net, uint8_t node, const std::vector<uint8_t>& d);
 void onRefsNode(uint16_t net, const std::vector<uint8_t>& d);
+void forgetCopy(uint16_t net, uint64_t now);
 void reset();
 }
 namespace csync {  // combatsync.h
 bool onBlob(uint8_t kind, const std::vector<uint8_t>& b, uint64_t now);
 void hello();
+void forget(uint16_t id);
 }
 
 FILE* g_log = nullptr;
@@ -580,6 +588,30 @@ void logf(const char* fmt, ...) {
     g_conLog.push(line);
     logToFile(line);
 }
+// C2 test only: process-local opt-in, never transmits a record, and stops after one overflow marker.
+void synctestAction(const char* stage, uint16_t actor, uint32_t t) {
+    static const std::string run = [] {
+        char buf[65] = {};
+        DWORD n = GetEnvironmentVariableA("VIMP_SYNCTEST_ACTION_RUN", buf, static_cast<DWORD>(sizeof buf));
+        if (!n || n >= sizeof buf) return std::string{};
+        for (DWORD i = 0; i < n; ++i) {
+            char c = buf[i];
+            bool alnum = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+            if (!alnum && (i == 0 || (c != '_' && c != '-'))) return std::string{};
+        }
+        return std::string(buf, n);
+    }();
+    if (run.empty()) return;
+    static std::atomic<unsigned> count{0};
+    unsigned n = count.load(std::memory_order_relaxed);
+    do {
+        if (n > 512) return;
+    } while (!count.compare_exchange_weak(n, n + 1, std::memory_order_relaxed));
+    if (n == 512) { stage = "overflow"; actor = 0; t = 0; }
+    logf("[synctest-action] schema=1 run=%s stage=%s actor=%u wire_ms=%u value=0", run.c_str(), stage,
+         static_cast<unsigned>(actor), static_cast<unsigned>(t));
+}
+
 
 std::string iniString(const char* key, const std::string& def) {
     char buf[256];
@@ -1312,7 +1344,11 @@ struct SyncCounts {
     uint64_t said = 0;                                        // the summary line last written (a sum of the counts)
 };
 
+uint64_t g_playerOccurrences = 0;  // independent of clock granularity and reused network IDs
+
 struct Remote {
+    player_spawn::Stamp playerSpawn;
+    std::optional<uint32_t> playerBaselineAt;
     SyncCounts sync;
     std::string name;
     uint64_t model = 0;
@@ -1391,6 +1427,7 @@ struct Remote {
     int16_t health = 0;
     bool dead = false, haveHealth = false;
     uint64_t lastShot = 0;
+    Ped reloadPed{};          // only the copy that accepted the reload may hold its aim
     uint64_t reloadAt = 0;     // its player's reload was played on it then (aim.h reloadHolds; 0: none going)
     int8_t reloadTook = -1;    // 400 ms on: whether its copy reloads (the log)
     int shotsLogged = 0;
@@ -2009,6 +2046,11 @@ bool applyNode(Remote& rm, uint8_t node, const std::vector<uint8_t>& d) {
         return true;
     }
     if (node == NODE_HEALTH && d.size() >= 3) {
+        // A worker born before a respawn must not publish a ped at the old life's position.
+        if (rm.kind == ENTITY_PLAYER && rm.haveHealth && rm.dead && d[2] == 0) {
+            rm.playerSpawn.revived();
+            rm.nextSpawnTry = 0;
+        }
         std::memcpy(&rm.health, d.data(), 2);
         rm.dead = d[2] != 0;
         rm.haveHealth = true;
@@ -2062,6 +2104,7 @@ namespace ui {
 void onChat(const std::vector<uint8_t>& body);
 void onRoster(const std::vector<uint8_t>& body);  // KIND_PLAYERS (roster.h)
 void rosterReset();
+extern bool g_typing, g_menuOpen, g_consoleOpen;  // who has the keyboard (ui.h); animsync.h reads them
 }
 
 
@@ -2072,6 +2115,7 @@ void rosterReset();
 // the network. Before getting into a vehicle of the network we ask for the seat; a refusal stops us getting in.
 bool g_srvVehicles = false;  // the server answered HELLO_VEHICLES
 bool g_srvParks = false;     // ... and said it takes KIND_PARK (a car we leave behind stays, kept by it)
+bool g_srvPushes = false;    // ... and said it takes KIND_PUSH (a car no one drives is ours while we push it)
 struct VehInfo {
     uint16_t owner = 0, epoch = 0;   // owner 0: the server keeps it, still
     std::map<int8_t, uint16_t> seats;  // seat -> player
@@ -2178,6 +2222,7 @@ const char* ownerReason(uint8_t r) {
     case 4: return "the last one sent no pose of it";
     case 5: return "its owner left it parked";
     case 6: return "another player is near it and its owner is far";
+    case 7: return "a player pushes it";
     default: return "as it is";
     }
 }
@@ -2377,6 +2422,8 @@ bool onBlob(uint8_t kind, const std::vector<uint8_t>& b);
 void onWantedNode(uint16_t net, const std::vector<uint8_t>& d);
 }  // namespace crimesync
 namespace polishsync {
+constexpr uint8_t EVENT_RELOAD = 8;
+bool playReload(uint16_t net, Remote& rm, const std::vector<uint8_t>& data, int late);
 void reset();
 void forget(uint16_t net);
 void onEvent(uint16_t net, uint8_t ev, const std::vector<uint8_t>& d);
@@ -2399,10 +2446,13 @@ bool adoptAmbient(const Remote& rm, Ped& out);
 bool vehicleBlob(uint8_t kind, const std::vector<uint8_t>& b, uint64_t now) {
     if (kind == 10) {
         bool parks = !b.empty() && (b[0] & 1);  // VEHICLES_PARK; an older server sends nothing
+        bool pushes = !b.empty() && (b[0] & 2);  // VEHICLES_PUSH (after 0.3.5-beta.7)
         if (!g_srvVehicles)
-            logf("owner: the server hands vehicles over and checks seats%s", parks ? ", and keeps cars we leave parked" : "");
+            logf("owner: the server hands vehicles over and checks seats%s%s", parks ? ", and keeps cars we leave parked" : "",
+                 pushes ? ", and gives a car no one drives to whoever pushes it" : "");
         g_srvVehicles = true;
         g_srvParks = parks;
+        g_srvPushes = pushes;
         return true;
     }
     if (kind == 11) {
@@ -2672,6 +2722,15 @@ void onItem(const Item& it, uint64_t now) {
         }
         if (it.net == g_myId) break;
         Remote& rm = g_remotes[it.net];
+        if (it.entityKind == ENTITY_PLAYER) {
+            // GONE and ENTITY may be delivered in the same pass, before the sweep erases rm.
+            // Never inherit a deleted body's handle, outfit, health or tasks in that case.
+            if (rm.left) {
+                deletePed(rm);
+                rm = Remote{};
+            }
+            if (!rm.playerSpawn.occurrence) rm.playerSpawn.begin(++g_playerOccurrences);
+        }
         if (rm.left || rm.stale) {
             // Back in range in the frame it left (GONE then ENTITY), or after no news: its old poses are from before
             // (300 m away, or seconds ago); drawn between them and the new ones it would glide across the map.
@@ -2700,8 +2759,26 @@ void onItem(const Item& it, uint64_t now) {
         auto f = g_remotes.find(it.net);
         if (f != g_remotes.end() && !f->second.left) {
             f->second.left = true;
+            if (f->second.kind == ENTITY_PLAYER) {
+                csync::forget(it.net);
+                osync::forgetCopy(it.net, now);
+            }
             logf("entity %u (%s) gone", it.net, f->second.name.c_str());
         }
+        break;
+    }
+    case ITEM_PLAYER_BASELINE: {
+        // The capability reply may itself wait behind bulk data; requesting the feature is enough here.
+        if (!(g_netWant & NET_PLAYER_BASELINE) || it.net == g_myId) break;
+        Item entity;
+        entity.kind = ITEM_ENTITY;
+        entity.net = entity.owner = it.net;
+        entity.entityKind = ENTITY_PLAYER;
+        onItem(entity, now);
+        auto f = g_remotes.find(it.net);
+        if (f == g_remotes.end() || f->second.left) break;
+        f->second.playerBaselineAt = it.t;
+        pushSample(f->second, it.t, it.baseline, 64);
         break;
     }
     case ITEM_NODE: {
@@ -2760,6 +2837,11 @@ void onItem(const Item& it, uint64_t now) {
                 deletePed(rm);
                 rm.nextSpawnTry = now;
             }
+            if (rm.kind == ENTITY_PLAYER && (!rm.haveInfo || model != rm.model)) {
+                rm.playerSpawn.newAppearance();
+                rm.nextSpawnTry = now;
+                rm.spawnFails = 0;
+            }
             rm.model = model;
             rm.haveInfo = true;
         }
@@ -2817,8 +2899,8 @@ void onItem(const Item& it, uint64_t now) {
                     g_netCaps = agreed;
                     if ((agreed & NET_TOKEN) && tok != 0) g_sessionToken.store(tok, std::memory_order_relaxed);
                     if (agreed != 0)
-                        logf("net: Phase 0 caps negotiated (batch=%d quant=%d delta=%d token=%d)",
-                             !!(agreed & NET_BATCH), !!(agreed & NET_QUANT), !!(agreed & NET_DELTA), !!(agreed & NET_TOKEN));
+                        logf("net: Phase 0 caps negotiated (batch=%d quant=%d delta=%d token=%d player_baseline=%d)",
+                             !!(agreed & NET_BATCH), !!(agreed & NET_QUANT), !!(agreed & NET_DELTA), !!(agreed & NET_TOKEN), !!(agreed & NET_PLAYER_BASELINE));
                 }
             }
             else if (objsync::onBlob(it.blobKind, body)) {
@@ -2842,12 +2924,16 @@ void onItem(const Item& it, uint64_t now) {
         }
         // EVENT_PROJECTILE (S30) at once. EVENT_RELOAD (S22) goes on its player's timeline like a shot, so its copy
         // reloads after the last shots it is shown firing (played at once, it came before them, and their fire tasks
-        // ended it); at once only with no copy of that player here.
-        if (it.event == 9 || (it.event == 8 && g_remotes.find(it.net) == g_remotes.end())) {
+        // ended it). With no remote entry, do not carry transient reload into a later life.
+        if (it.event == 9) {
             polishsync::onEvent(it.net, it.event, it.data);
             break;
         }
         auto f = g_remotes.find(it.net);
+        if (it.event == EVENT_SHOOT && (f == g_remotes.end() || f->second.kind == ENTITY_PLAYER)) {
+            synctestAction("recv", it.net, it.t);
+            if (f == g_remotes.end()) synctestAction("no_replica", it.net, it.t);
+        }
         if (f == g_remotes.end()) break;
         // teleport_mark: from now on, no way is drawn across this moment (poseAt), and drive places the copy there.
         if (it.event == EVENT_TELEPORT) {
@@ -2873,6 +2959,7 @@ void onItem(const Item& it, uint64_t now) {
         while (f->second.events.size() > 32) {
             // More than its copy plays (no copy here, or it is not driven): the oldest goes, counted if it is a shot.
             if (f->second.events.front().kind == EVENT_SHOOT) {
+                if (f->second.kind == ENTITY_PLAYER) synctestAction("evict", it.net, f->second.events.front().t);
                 SyncCounts& sc = f->second.sync;
                 ++sc.skipped;
                 ++sc.skippedNew;
@@ -3114,6 +3201,7 @@ void applySnapshotEntries(const std::vector<wire::QuantEntry>& entries, uint64_t
         auto f = g_remotes.find(net);
         if (f == g_remotes.end() || f->second.left) continue;  // not told about it yet
         Remote& rm = f->second;
+        if (rm.playerBaselineAt && tdiff(t, *rm.playerBaselineAt) < 0) continue;
         if (rm.stale) {
             logf("player %u (%s): news again after %llu s: shown again", net, rm.name.c_str(),
                  (unsigned long long)((now - rm.staleSince) / 1000));
@@ -3219,7 +3307,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             g_quantDec.reset();
             g_relSend.rtoMode = true;
             g_relSend.fastRetransmit = true;
-            g_netWant = 0;
+            g_netWant = NET_PLAYER_BASELINE;
             if (g_cfg.netBatch) g_netWant |= NET_BATCH;
             if (g_cfg.netQuant) g_netWant |= NET_QUANT;
             if (g_cfg.netSessionToken) g_netWant |= NET_TOKEN;
@@ -3240,6 +3328,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             ++g_globalBlipsSent;
             g_srvVehicles = false;               // until this server answers:
             g_srvParks = false;
+            g_srvPushes = false;
             g_vehInfo.clear();
             sendBlob(10, {});                    // KIND_HELLO_VEHICLES: we take vehicles handed over
             csync::hello();                      // KIND_HELLO_COMBAT: we report hits and take hurts
@@ -3937,6 +4026,7 @@ void feedMirror(uint64_t now, Pose p, uint64_t model) {
     if (rm.firstSeen == 0) {
         rm.firstSeen = now;
         rm.name = "espejo";
+        rm.playerSpawn.begin(++g_playerOccurrences);
         rm.model = model;
         rm.haveInfo = true;
         rm.localClock = true;
@@ -3981,6 +4071,9 @@ void deletePed(Remote& rm) {
             ref = rm.ped;
             ENTITY::DELETE_ENTITY(reinterpret_cast<Any>(&ref));
         }
+        // Never clean up by a bare saved handle later: it can be reused by the engine.
+        if (rm.kind == ENTITY_PLAYER && ENTITY::DOES_ENTITY_EXIST(rm.ped))
+            logf("player copy: disappearance not confirmed (scope=%llu)", (unsigned long long)rm.playerSpawn.occurrence);
     }
     rm.spawned = false;
     rm.ped = Ped{};
@@ -3997,6 +4090,46 @@ Vehicle vehicleFor(uint16_t net) {
     for (auto& [local, mv] : g_myVehicles)
         if (mv.net == net) return mv.veh;
     return Vehicle{};
+}
+
+// V14: our ped, or the car we drive, pushes the copy of a vehicle no one drives that is someone else's (or the
+// server's): we ask the server for it, so our game moves it (pushask.h). Ten times a second.
+void pushStep(Ped me, uint64_t now) {
+    static const pushask::Params k;
+    static pushask::Asker asker;
+    static uint64_t last = 0;
+    if (!g_srvPushes || g_myId < 0 || now - last < 100) return;
+    last = now;
+    asker.forget(now);
+    Entity pusher = me;
+    bool weSit = false;
+    if (PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) {
+        Vehicle cur = vh::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE);  // GET_VEHICLE_PED_IS_USING
+        if (cur.valid() && pedInSeat(cur, -1) == me) pusher = cur;
+        else weSit = true;
+    }
+    const Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    for (auto& [net, rm] : g_remotes) {
+        if (rm.kind != ENTITY_VEHICLE || !rm.spawned || net >= 0xFF00 || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) continue;
+        pushask::In in;
+        in.serverTakes = true;
+        in.weSit = weSit;
+        const Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+        in.dist = std::sqrt((c.x - at.x) * (c.x - at.x) + (c.y - at.y) * (c.y - at.y) + (c.z - at.z) * (c.z - at.z));
+        auto vi = g_vehInfo.find(net);
+        if (vi != g_vehInfo.end()) {
+            in.ours = vi->second.owner == static_cast<uint16_t>(g_myId);
+            in.driven = vi->second.seats.count(-1) != 0;
+        }
+        if (!pushask::worthTouch(k, in)) continue;
+        if (pedInSeat(rm.ped, -1).valid()) continue;  // someone at its wheel here
+        in.touching = vh::invoke<BOOL>(0xB3C37BDC65DCFB59ull, pusher, rm.ped) != 0;  // IS_ENTITY_TOUCHING_ENTITY
+        if (!asker.step(k, net, in, now)) continue;
+        sendBlob(60, {static_cast<uint8_t>(net & 0xFF), static_cast<uint8_t>(net >> 8)});  // KIND_PUSH
+        if (asker.asks <= 30)
+            logf("push: %s touches vehicle %u (%s), no one at its wheel: asked the server for it (%d so far)",
+                 pusher == me ? "our ped" : "our car", net, vehInfoText(net).c_str(), asker.asks);
+    }
 }
 
 // CLEAR_AREA (VI: position, radius, flags), guarded: the flags are a guess.
@@ -4087,7 +4220,8 @@ bool g_modelNativesBroken = false;
 constexpr uint64_t kModelWaitMs = 60000;
 
 // True when the model is in (or the natives failed: then spawnVehicle's own wait is all there is).
-bool waitModel(uint64_t model, const char* what) {
+bool waitModel(uint64_t model, const char* what, bool (*cancelled)() = nullptr, bool* timedOut = nullptr) {
+    if (cancelled && cancelled()) return false;
     if (g_modelNativesBroken) return true;
     bool in = false;
     if (!guardedHasModel(model, in)) {
@@ -4105,6 +4239,7 @@ bool waitModel(uint64_t model, const char* what) {
     logf("%s: model 0x%016llX not loaded yet: asked for it", what, (unsigned long long)model);
     while (true) {
         WAIT(0);
+        if (cancelled && cancelled()) return false;
         uint64_t now = nowMs();
         if (!guardedHasModel(model, in)) {
             g_modelNativesBroken = true;
@@ -4115,6 +4250,7 @@ bool waitModel(uint64_t model, const char* what) {
             return true;
         }
         if (now - t0 >= kModelWaitMs) {
+            if (timedOut) *timedOut = true;
             logf("%s: model 0x%016llX still not loaded after %llu s: given up", what, (unsigned long long)model,
                  (unsigned long long)((now - t0) / 1000));
             return false;
@@ -4129,13 +4265,16 @@ bool waitModel(uint64_t model, const char* what) {
 
 // Remote copies are made on spawnWorker's script fiber: spawnVehicle and spawnPed wait frames (up to 300), and our
 // pass (poses, the interface, notices) must go on meanwhile. One at a time. trySpawn* asks (state "creating"), the
-// worker makes it, and the next trySpawn* for that remote takes the result. A remote that left (or came back as a
-// new one: firstSeen) while its copy was being made gets it deleted instead, so none is ever made twice.
+// worker makes it, and the next trySpawn* for that remote takes the result. A player worker result must still match
+// its scope, desired appearance and life. The vehicle/NPC path retains its firstSeen check.
 struct SpawnJob {
     int state = 0;            // 0 free, 1 asked, 2 being made, 3 made or refused
     uint16_t id = 0;
     uint64_t firstSeen = 0;   // the remote it is for
     bool vehicle = false;
+    bool player = false;
+    bool modelTimedOut = false;
+    player_spawn::Stamp playerStamp;
     uint64_t model = 0;
     Vector3 pos{};
     float heading = 0;
@@ -4151,18 +4290,48 @@ void askSpawn(uint16_t id, const Remote& rm, bool vehicle, uint64_t model, const
     g_job.id = id;
     g_job.firstSeen = rm.firstSeen;
     g_job.vehicle = vehicle;
+    g_job.player = rm.kind == ENTITY_PLAYER;
+    g_job.playerStamp = rm.playerSpawn;
     g_job.model = model;
     g_job.pos = vec(pos[0], pos[1], pos[2]);
     g_job.heading = heading;
     g_job.asked = now;
 }
 
+bool playerJobCurrent(const Remote& rm) {
+    return player_spawn::complete(g_job.playerStamp, rm.playerSpawn,
+                                   rm.kind == ENTITY_PLAYER && !rm.left && !rm.stale && !rm.spawned,
+                                   true) == player_spawn::Outcome::adopt;
+}
+
+bool playerJobCancelled() {
+    auto f = g_remotes.find(g_job.id);
+    return f == g_remotes.end() || !playerJobCurrent(f->second);
+}
+
 // The job's result for this remote: true and the job freed when it is there (ok, out, asked, done copied out).
 bool spawnResult(uint16_t id, const Remote& rm, SpawnJob& got) {
-    if (g_job.state != 3 || g_job.id != id || g_job.firstSeen != rm.firstSeen) return false;
+    if (g_job.state != 3 || g_job.id != id ||
+        (g_job.player ? !playerJobCurrent(rm) : g_job.firstSeen != rm.firstSeen)) return false;
     got = g_job;
     g_job = SpawnJob{};
     return true;
+}
+
+player_spawn::Models g_playerModels;
+
+player_spawn::Load preparePlayerModel(uint64_t model, uint64_t now) {
+    bool loaded = false;
+    if (g_modelNativesBroken || !model) return player_spawn::Load::ready;  // existing engine-side fallback
+    if (!guardedHasModel(model, loaded)) {
+        g_modelNativesBroken = true;
+        logf("player models: HAS_MODEL_LOADED failed; using the creation worker");
+        return player_spawn::Load::ready;
+    }
+    auto load = g_playerModels.poll(model, loaded, now, [](uint64_t m) {
+        if (!guardedRequestModel(m)) g_modelNativesBroken = true;
+    });
+    return g_modelNativesBroken ? player_spawn::Load::ready : load;
 }
 
 // Called by the worker, on its fiber.
@@ -4172,7 +4341,7 @@ void spawnJobStep() {
     Entity e{};
     char what[48];
     snprintf(what, sizeof what, "%s %u", g_job.vehicle ? "vehicle" : "player", g_job.id);
-    if (!waitModel(g_job.model, what)) g_job.ok = FALSE;
+    if (!waitModel(g_job.model, what, g_job.player ? playerJobCancelled : nullptr, &g_job.modelTimedOut)) g_job.ok = FALSE;
     else
         g_job.ok = g_job.vehicle ? spawnVehicle(g_job.model, g_job.pos, g_job.heading, &e)
                                  : spawnPed(g_job.model, g_job.pos, g_job.heading, &e);
@@ -4186,9 +4355,16 @@ void spawnOrphans() {
     if (g_job.state != 3) return;
     auto f = g_remotes.find(g_job.id);
     // A remote with no news (stale) takes no copy until its news comes again: its job would hold every other one.
-    if (f != g_remotes.end() && f->second.firstSeen == g_job.firstSeen && !f->second.spawned && !f->second.stale) return;
-    if (g_job.ok && g_job.out.valid() && ENTITY::DOES_ENTITY_EXIST(g_job.out)) {
+    if (f != g_remotes.end() &&
+        (g_job.player ? playerJobCurrent(f->second)
+                      : f->second.firstSeen == g_job.firstSeen && !f->second.spawned && !f->second.stale)) return;
+    if (g_job.player)
+        logf("player %u: discarded obsolete spawn (scope=%llu appearance=%llu life=%llu)", g_job.id,
+             (unsigned long long)g_job.playerStamp.occurrence, (unsigned long long)g_job.playerStamp.appearance,
+             (unsigned long long)g_job.playerStamp.life);
+    if ((g_job.ok || g_job.player) && g_job.out.valid() && ENTITY::DOES_ENTITY_EXIST(g_job.out)) {
         Remote gone;
+        gone.playerSpawn = g_job.playerStamp;
         gone.kind = g_job.vehicle ? ENTITY_VEHICLE : ENTITY_PLAYER;
         gone.ped = g_job.out;
         gone.spawned = true;
@@ -4875,13 +5051,29 @@ bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
     } else if (rm.kind != ENTITY_PLAYER) return false;
     SpawnJob got;
     if (!spawnResult(id, rm, got)) {
-        if (now < rm.nextSpawnTry || g_job.state) return false;  // one being made: one at a time
+        if (now < rm.nextSpawnTry || (g_job.state && rm.kind != ENTITY_PLAYER)) return false;
         // Wait up to 2 s for the name and model; then go with ours.
         if (!rm.haveInfo && now - rm.firstSeen < 2000) return false;
         Pose p;
         if (!poseAt(rm, renderTime(rm, now), p)) return false;
         // Their own model (Jason, Lucia, a skin...) unless it already failed this session; then ours.
-        uint64_t model = (rm.model && !badModel(rm.model)) ? rm.model : g_cfg.model;
+        uint64_t model = (rm.model && !badModel(rm.model) && !rm.playerSpawn.useFallback()) ? rm.model : g_cfg.model;
+        if (rm.kind == ENTITY_PLAYER) {
+            switch (preparePlayerModel(model, now)) {
+            case player_spawn::Load::queued:
+                rm.nextSpawnTry = now + 100;
+                return false;
+            case player_spawn::Load::retry:
+                if (model != g_cfg.model) rm.playerSpawn.timeout();
+                rm.nextSpawnTry = now + 3000;
+                logf("player %u: model 0x%016llX still streaming; %s in 3 s", id, (unsigned long long)model,
+                     rm.playerSpawn.useFallback() && model != g_cfg.model ? "try fallback" : "retry");
+                return false;
+            case player_spawn::Load::ready:
+                if (g_job.state) return false;  // creation itself is still serialized
+                break;
+            }
+        }
         setState(id, rm, "creating", now);
         askSpawn(id, rm, false, model, p.pos, p.heading, now);
         return true;
@@ -4894,6 +5086,12 @@ bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
     float asked[3] = {got.pos.x, got.pos.y, got.pos.z};
     if (!ok || !ped.valid()) {
         ++rm.spawnFails;
+        // A streaming timeout does not establish that the model is unsupported.
+        if (got.player && got.modelTimedOut) {
+            if (model != g_cfg.model) rm.playerSpawn.timeout();
+            rm.nextSpawnTry = after + (rm.spawnFails >= 4 ? 30000 : 3000);
+            return true;
+        }
         if (model != g_cfg.model && !badModel(model)) {
             g_badModels.push_back(model);
             logf("model 0x%016llX can't be made here (%llu ms): players with it show as 0x%016llX", (unsigned long long)model,
@@ -4925,6 +5123,10 @@ bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
     logf("player %u (%s): ped 0x%016llX created in %llu ms at %.1f %.1f %.1f (asked %.1f %.1f %.1f), visible %d", id,
          rm.name.c_str(), (unsigned long long)model, (unsigned long long)(after - now), at.x, at.y, at.z, asked[0], asked[1], asked[2],
          (int)ENTITY::IS_ENTITY_VISIBLE(ped));
+    if (got.player)
+        logf("player %u: accepted spawn (scope=%llu appearance=%llu life=%llu)", id,
+             (unsigned long long)got.playerStamp.occurrence, (unsigned long long)got.playerStamp.appearance,
+             (unsigned long long)got.playerStamp.life);
     setState(id, rm, "made", after);
     return true;
 }
@@ -5069,6 +5271,7 @@ void mirrorReport(uint64_t now) {
 }
 
 
+bool readCurrentWeapon(Ped me, uint32_t& hash);
 uint64_t currentWeapon(Ped me);
 void pushNode(uint16_t net, uint8_t node, const std::vector<uint8_t>& data);
 void pushControls(uint16_t net, const std::vector<uint8_t>& data);
@@ -5111,6 +5314,8 @@ follow::OrderBudget g_orderBudget;  // order_budget: reset every frame before th
 // A SHOOT event the timeline has reached: a bullet of 0 damage from the copy (shot_sync, csync::shotPlay).
 void playShot(uint16_t id, Remote& rm, const Remote::Ev& ev, uint64_t now) {
     rm.lastShot = now;
+    const bool traceShot = id != kMirrorId && rm.kind == ENTITY_PLAYER;
+    const uint32_t traceShownBefore = rm.sync.shown;
     if (ev.data.size() >= 12) {
         float at[3];
         std::memcpy(at, ev.data.data(), 12);
@@ -5127,6 +5332,12 @@ void playShot(uint16_t id, Remote& rm, const Remote::Ev& ev, uint64_t now) {
         }
     } else if (id != kMirrorId && rm.kind == ENTITY_PLAYER) {
         csync::shotSkipped(id, rm, SKIP_BAD);
+    }
+    if (traceShot) {
+        // "submit" is the playback path's increment, not independent proof of animation, sound or particles.
+        const char* stage = ev.data.size() < 12 || !g_cfg.shotSync ? "unsupported"
+                            : rm.sync.shown != traceShownBefore ? "submit" : "skip";
+        synctestAction(stage, id, ev.t);
     }
     if (id == kMirrorId || (g_cfg.observe && rm.kind == ENTITY_PLAYER)) ++g_mtotal.shotsIn;
     if (rm.shotsLogged++ < 20 && ev.data.size() >= 12) {
@@ -5146,13 +5357,17 @@ void playSeatedEvents(uint16_t id, Remote& rm, uint64_t now) {
         auto ev = rm.events.front();
         rm.events.pop_front();
         if (tdiff(rt, ev.t) > 2000) {
-            if (ev.kind == EVENT_SHOOT) csync::shotSkipped(id, rm, SKIP_LATE);
+            if (ev.kind == EVENT_SHOOT) {
+                if (id != kMirrorId && rm.kind == ENTITY_PLAYER) synctestAction("expire", id, ev.t);
+                csync::shotSkipped(id, rm, SKIP_LATE);
+            }
             ++rm.net.eventsDropped;
             continue;
         }
         ++rm.eventsPlayed;
         if (ev.kind == EVENT_SHOOT) playShot(id, rm, ev, now);
-        if (ev.kind == 8) polishsync::onEvent(id, ev.kind, ev.data);  // EVENT_RELOAD: as before, seated too (a drive-by)
+        if (ev.kind == polishsync::EVENT_RELOAD)
+            polishsync::playReload(id, rm, ev.data, tdiff(rt, ev.t));
         if (ev.kind == EVENT_ENTER_VEHICLE || ev.kind == EVENT_LEAVE_VEHICLE)
             logf("player %u (%s) %s a vehicle", id, rm.name.c_str(), ev.kind == EVENT_ENTER_VEHICLE ? "gets into" : "gets out of");
     }
@@ -5322,7 +5537,10 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         auto ev = rm.events.front();
         rm.events.pop_front();
         if (tdiff(rt, ev.t) > 2000) {
-            if (ev.kind == EVENT_SHOOT) csync::shotSkipped(id, rm, SKIP_LATE);
+            if (ev.kind == EVENT_SHOOT) {
+                if (id != kMirrorId && rm.kind == ENTITY_PLAYER) synctestAction("expire", id, ev.t);
+                csync::shotSkipped(id, rm, SKIP_LATE);
+            }
             ++rm.net.eventsDropped;
             continue;
         }
@@ -5330,10 +5548,10 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         if (ev.kind == EVENT_JUMP) jumpNow = true;
         if (ev.kind == anim::EVENT_MELEE) meleeEvent(id, rm, ev.data, now);
         if (ev.kind == EVENT_SHOOT) playShot(id, rm, ev, now);
-        if (ev.kind == 8) {  // EVENT_RELOAD (S22): TASK_RELOAD_WEAPON, and its aim orders wait for it (aimsync.h)
+        if (ev.kind == polishsync::EVENT_RELOAD && polishsync::playReload(id, rm, ev.data, tdiff(rt, ev.t))) {
+            rm.reloadPed = rm.ped;
             rm.reloadAt = now;
             rm.reloadTook = -1;
-            polishsync::onEvent(id, ev.kind, ev.data);
         }
         if (ev.kind == EVENT_ENTER_VEHICLE || ev.kind == EVENT_LEAVE_VEHICLE)
             logf("player %u (%s) %s a vehicle", id, rm.name.c_str(), ev.kind == EVENT_ENTER_VEHICLE ? "gets into" : "gets out of");
@@ -6206,6 +6424,7 @@ void step(uint64_t now) {
 }
 }  // namespace logsend
 #include "crashwatch.h"
+#include "lobby.h"
 #include "settings.h"
 
 // A car in front of us, with us at the wheel: only for the autotest (autotest_enter). The chat's /car is gone
@@ -7186,14 +7405,22 @@ void runChatLine(const std::string& line) {
 // ---- stage 2: vehicles, weapons, health (our side) ------------------------------------------
 // The weapon in our hand. This build's GET_CURRENT_PED_WEAPON takes (ped, out, int, BOOL): the
 // out is a guess, so the call is guarded and the buffer roomy.
-uint64_t currentWeapon(Ped me) {
+bool readCurrentWeapon(Ped me, uint32_t& hash) {
+    if (!me.valid()) return false;
     alignas(16) uint64_t out[4] = {0, 0, 0, 0};
     __try {
-        vh::invoke<BOOL>(0x465FE2ABC5781BB4ull, me, reinterpret_cast<Any>(out), 0, TRUE);
+        if (!vh::invoke<BOOL>(0x465FE2ABC5781BB4ull, me, reinterpret_cast<Any>(out), 0, TRUE)) return false;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return 0;
+        return false;
     }
-    return out[0];
+    hash = static_cast<uint32_t>(out[0]);
+    return true;
+}
+
+uint64_t currentWeapon(Ped me) {
+    uint32_t hash = 0;
+    readCurrentWeapon(me, hash);
+    return hash;
 }
 
 // Where we aim: 60 m along the camera.
@@ -7456,7 +7683,32 @@ void sendStage2(Ped me, uint64_t now) {
     // Weapon in hand, aiming.
     // Its item hash (weaponsync.h), 0 for none, once the game has said it for 200 ms (aim.h, OwnWeapon).
     static aim::OwnWeapon ownWeapon;
-    uint64_t weapon = ownWeapon.step(wsync::sendable(me, currentWeapon(me)), now);
+    static Ped weaponPed{};
+    static uint64_t lastWeaponSample = 0;
+    static int weaponOwner = -1;
+    const bool weaponAlive = !ENTITY::IS_ENTITY_DEAD(me);
+    if (!weaponAlive || weaponPed != me || weaponOwner != g_myId) {
+        weaponPed = me;
+        weaponOwner = g_myId;
+        ownWeapon = aim::OwnWeapon{};
+        lastWeaponSample = 0;
+        g_sentWeapon = aim::kNoSentWeapon;
+        g_ownAim.drop();
+    }
+    bool weaponConfirmed = false;
+    uint32_t observedWeapon = 0;
+    if (weaponAlive && readCurrentWeapon(me, observedWeapon)) {
+        const uint64_t candidate = wsync::sendable(me, observedWeapon);
+        ownWeapon.step(candidate, now);
+        if (ownWeapon.out == candidate) {
+            weaponConfirmed = true;
+            lastWeaponSample = now;
+        }
+    } else {
+        ownWeapon.unknown();
+    }
+    const uint64_t weapon = ownWeapon.out;
+    const bool weaponRecent = lastWeaponSample && now - lastWeaponSample <= aim::kWeaponAimGraceMs;
     static uint64_t flipsLogAt = 0;
     static uint32_t flipsLogged = 0;
     if (now - flipsLogAt >= 60000) {
@@ -7474,22 +7726,24 @@ void sendStage2(Ped me, uint64_t now) {
     if (weapon)
         aiming = g_ownAim.step(vh::invoke<BOOL>(0xB41E31626C906982ull, player) != 0 || gearsync::binocularsUp(me, weapon), now);
     else g_ownAim.drop();
-    uint64_t packedW = (weapon & ~(1ull << 63)) | (aiming ? 1ull << 63 : 0);
     // While aiming, the aim point goes too (21 bytes), 10 times a second (vimp_aim_hz; 5 before #320, when a
     // fast sweep was seen in steps of 200 ms): the copy turns to face it.
     static double nextAim = 0;
     float aimP[3] = {};
     if (aiming) aimPoint(aimP);
     bool aimDue = aiming && syncrates::due(nextAim, now, g_rates.everyMs(syncrates::kAim));
-    if (connected && (packedW != g_sentWeapon || aimDue)) {
-        std::vector<uint8_t> d(aiming ? 21 : 9, 0);
-        std::memcpy(d.data(), &weapon, 8);
-        d[8] = aiming ? 1 : 0;
-        if (aiming) std::memcpy(d.data() + 9, aimP, 12);
+    const auto update = aim::weaponUpdate(weaponConfirmed, weaponRecent, weapon, aiming, aimDue, g_sentWeapon);
+    if (connected && update.send) {
+        const uint64_t advertisedWeapon = update.packed & ~aim::kWeaponAimBit;
+        const bool advertisedAim = (update.packed & aim::kWeaponAimBit) != 0;
+        std::vector<uint8_t> d(advertisedAim ? 21 : 9, 0);
+        std::memcpy(d.data(), &advertisedWeapon, 8);
+        d[8] = advertisedAim ? 1 : 0;
+        if (advertisedAim) std::memcpy(d.data() + 9, aimP, 12);
         pushNode(static_cast<uint16_t>(g_myId), NODE_WEAPON, d);
         static int logged = 0;
-        if (logged++ < 20) logf("our weapon 0x%016llX%s", (unsigned long long)weapon, aiming ? " (aiming)" : "");
-        g_sentWeapon = packedW;
+        if (logged++ < 20) logf("our weapon 0x%016llX%s", (unsigned long long)advertisedWeapon, advertisedAim ? " (aiming)" : "");
+        g_sentWeapon = update.packed;
     }
     if (mirror) {
         if (mirror->weapon != weapon) {
@@ -7511,13 +7765,21 @@ void sendStage2(Ped me, uint64_t now) {
 
     // Shots: where they went, at most 8 a second, each saying how many shots it stands for (C3, burst.h: an
     // automatic weapon fires faster). Nothing is hit: the others show them.
-    static bool wasShooting = false;
     static burst::Count shotCount;
-    bool shooting = PED::IS_PED_SHOOTING(me) != 0;
-    if (shooting && !wasShooting) shotCount.fired();
-    if (shooting && !wasShooting && now - g_lastShotSent < burst::kSendEveryMs && connected) ++g_ownShots.capped;  // in the next SHOOT
-    wasShooting = shooting;
-    if ((shooting && now - g_lastShotSent >= burst::kSendEveryMs) || shotCount.flushDue(shooting, now - g_lastShotSent)) {
+    static Ped shotPed{};
+    static bool shotWasConnected = false;
+    const bool shooting = PED::IS_PED_SHOOTING(me) != 0;
+    if (shotPed != me || shotWasConnected != connected) {
+        shotPed = me;
+        shotWasConnected = connected;
+        shotCount = burst::Count{};
+        shotCount.wasShooting = shooting;  // a true first sample is not evidence of an edge
+    }
+    // This flag is a sampled engine signal, not an ammo oracle. Never infer a new shot from a
+    // held true flag alone. Consecutive engine pulses without a false sample still need live validation.
+    const bool edge = shotCount.sample(shooting);
+    if (edge && now - g_lastShotSent < burst::kSendEveryMs && connected) ++g_ownShots.capped;
+    if (shotCount.ready(now - g_lastShotSent)) {
         float at[3];
         aimPoint(at);
         std::vector<uint8_t> d(13);
@@ -9006,6 +9268,16 @@ void tickBody() {
     ui::prepareFrame(now);
     scripts::beginDrawFrame();
     Ped me = PLAYER::PLAYER_PED_ID();
+    // Offline (lobby.h): the menu, the console and the badge, and nothing that touches the world.
+    lobby::step(ui::worldReady(me, me.valid()), now);
+    if (lobby::g_on) {
+        g_step = "lobby";
+        console::step(now);
+        lobby::draw(pausekeep::menuUp());
+        settings::frame(now);
+        console::frame(now);
+        return;
+    }
     g_step = "pause";
     pausekeep::step(me, now);
     g_step = "receive";
@@ -9021,6 +9293,7 @@ void tickBody() {
     phone::step(me, now);
     g_step = "mouse";
     mouseblock::step(nui::cursorTaken(), scripts::gameMouseBlockedBy(), now);  // the mouse under a page
+    syscursor::step(now);                                                      // and Windows' cursor for it
     playerModelKeep(me, now);
     population::step(me, now);
     clearworld::step(me, now);
@@ -9281,6 +9554,11 @@ void tickBody() {
             logf("player %u (%s): no news for 5 s, removed (kept 60 s in case its news comes again)", it->first, rm.name.c_str());
             deletePed(rm);
             rm.stale = true;
+            if (rm.kind == ENTITY_PLAYER) {
+                // Preserve the server's cached nodes, but invalidate every pending create.
+                rm.playerSpawn.begin(++g_playerOccurrences);
+                csync::forget(it->first);
+            }
             rm.staleSince = now;
             rm.samples.clear();
             rm.events.clear();
@@ -9423,6 +9701,7 @@ void tickBody() {
     passenger::step(me, now);  // before the seat is asked for: it starts the getting in
     paxtest::step(me, now);    // dev=1: the passenger bench (tools\test-passenger.ps1)
     if (!jackGuard(me, now)) seatStep(me, now);
+    pushStep(me, now);
     markStep(me);
     chatcmds::step(me, now);  // /time's check
     diagFrame(me, now);
@@ -9463,6 +9742,7 @@ void scriptMain() {
             logf("pads: %s", pads::install(choice, reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr))).c_str());
     }
     mouseblock::init([](const char* line) { logf("%s", line); });
+    syscursor::init([](const char* line) { logf("%s", line); });
     {
         scripts::Env env;
         env.sendBlob = [](uint8_t kind, const std::vector<uint8_t>& body) { sendBlob(kind, body); };
@@ -9619,6 +9899,16 @@ void scriptMain() {
     if (getGameVersion() != 1794606036u) logf("warning: this is not game build 1.0.2.1; natives may not match");
     native_prompts::init(reinterpret_cast<uintptr_t>(getGameBase()), getGameVersion(), [](const char* line) { logf("%s", line); },
                          g_cfg.promptDebug);
+    // A game opened from the layer's own launcher, not by `vimp play`: offline until a server is picked (lobby.h).
+    lobby::g_on = GetEnvironmentVariableA("VIMP_SERVER", nullptr, 0) == 0;
+    if (lobby::g_on) {
+        logf("lobby: no server given (the game was not started by vimp play): offline, %s lists the servers",
+             iniString("menu_key", "F2").c_str());
+        while (true) {
+            tick();
+            WAIT(0);
+        }
+    }
     if (!openSocket()) {
         while (true) {
             drawText("VI:MP: could not open the network (see vimp.log)", 0.01f, 0.965f, 0.02f, 0xFF6060FFu, 0);
@@ -9674,6 +9964,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         if (!reserved) keyfilter::restore();  // and GetAsyncKeyState's at user32 (phone_key)
         if (!reserved) mouseblock::restore();  // and GetRawInputData's and GetRawInputBuffer's
         if (!reserved) nui::shutdown();  // and the page window goes (ViceHook's reload: else two of each page)
+        if (!reserved) syscursor::restore();  // after the pages: the cursor's functions at user32
         if (g_log) fclose(g_log);
         if (!g_sessionMark.empty()) DeleteFileA(g_sessionMark.c_str());  // closed cleanly (keepPreviousLog)
     }

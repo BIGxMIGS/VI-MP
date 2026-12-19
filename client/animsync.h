@@ -179,6 +179,7 @@ bool boardRemote(uint16_t id, Remote& rm, uint64_t now) {
     // A MOTION node older than 3 s says nothing about getting in now (its sender may have gone quiet).
     bool fresh = rm.haveMotion && now - rm.motionAt < 3000;
     in.entering = fresh && (rm.motion.bits & anim::MB_ENTERING) && rm.motion.enterNet;
+    in.leaving = fresh && (rm.motion.bits & anim::MB_LEAVING) && rm.vehNet;
     in.enterNet = rm.motion.enterNet;
     in.enterSeat = rm.motion.enterSeat;
     uint16_t target = rm.board.phase == anim::P_BOARDING ? rm.board.veh : in.entering ? in.enterNet : rm.vehNet;
@@ -187,7 +188,7 @@ bool boardRemote(uint16_t id, Remote& rm, uint64_t now) {
     in.dist = in.vehExists ? distTo(rm.ped, v) : 1e9f;
     in.inAny = PED::IS_PED_IN_ANY_VEHICLE(rm.ped, FALSE, FALSE, FALSE);
     in.inTarget = in.vehExists && PED::IS_PED_IN_VEHICLE(rm.ped, v, FALSE, FALSE, FALSE);
-    if (rm.board.phase == anim::P_NONE && !in.entering && !(in.inAny && !rm.vehNet)) {  // the usual case
+    if (rm.board.phase == anim::P_NONE && !in.entering && !(in.inAny && (!rm.vehNet || in.leaving))) {  // the usual case
         if (!rm.vehNet) rm.board.refused = 0;
         if (!in.inAny) rm.board.leaveGaveUp = false;
         return false;
@@ -477,6 +478,21 @@ uint8_t ourMotion(Ped me, uint8_t flags, float vz, uint64_t now, bool& jumped) {
         was = under;
     }
     if (polishsync::isInjured()) m.bits |= anim::MB_INJURED;
+    {
+        // Getting out, told when the leave key goes down, not when we are out (anim.h LeaveSignal).
+        static anim::LeaveSignal leave;
+        // F only: E is the horn in a car in GTA V, and a honk must not get the copies out.
+        const bool key = (GetAsyncKeyState('F') & 0x8000) != 0;
+        const bool forGame = gameInFront() && !ui::g_typing && !ui::g_menuOpen && !ui::g_consoleOpen && !nui::focused();
+        const bool was = leave.since != 0;
+        if (key && !leave.keyWas && inVeh && !forGame)
+            logf("motion: F down while seated, not for the game (front %d, chat %d, menu %d, console %d, page %d): not getting out",
+                 gameInFront(), ui::g_typing, ui::g_menuOpen, ui::g_consoleOpen, nui::focused());
+        if (leave.step(now, inVeh, key, forGame)) m.bits |= anim::MB_LEAVING;
+        if ((leave.since != 0) != was)
+            logf("motion: %s", leave.since ? "getting out (the leave key while seated)" : inVeh ? "still seated 5 s after the "
+                 "leave key: not getting out" : "out");
+    }
     if (!inVeh) {
         uint16_t net = 0;
         int8_t seat = 0;
