@@ -75,6 +75,7 @@
 #include "speclists.h"
 #include "aim.h"
 #include "reloadsync.h"
+#include <io.h>
 #include "logup.h"
 #include "integrity.h"
 #include "crashlog.h"
@@ -523,6 +524,7 @@ void forget(uint16_t id);
 }
 
 FILE* g_log = nullptr;
+bool g_logJoined = false;     // this log cannot be attributed to a server before WELCOME
 const char* g_step = "";   // what tick() is doing now, for the "pause:", "hang:" and "crash:" lines
 // vimp.log, or VIMP_LOG / log= (several games of one folder each keep their own, e.g. vimp-Larp 2.log).
 std::string g_logName = "vimp.log";
@@ -562,10 +564,16 @@ std::vector<uint8_t> streamRevision() {
 // KIND_STREAM_CHANGED: the server's streamed files changed while we play (streamTick takes them).
 void streamChanged(const std::vector<uint8_t>& body);
 
+void writeLogOriginMarker(FILE* log);
+
 void logToFile(const char* line) {
     trace::onLogLine(line);
     if (trace::skipsLegacyLog()) return;
-    if (!g_log) g_log = _fsopen((g_dir + g_logName).c_str(), "w", _SH_DENYNO);
+    if (!g_log) {
+        // Read access lets the writer query its file attributes. Only this stream may write.
+        g_log = _fsopen((g_dir + g_logName).c_str(), "w+", _SH_DENYWR);
+        if (g_log) writeLogOriginMarker(g_log);
+    }
     if (g_log) {
         SYSTEMTIME t;
         GetLocalTime(&t);
@@ -828,52 +836,70 @@ const serverkeys::Choice& helloKeys() {
     return choice;
 }
 
-// The last session's log, kept before this one's is opened anew ("w"): vimp-<name>.log becomes
-// vimp-<name>-anterior.log (and its -cajanegra.log the same). A file vimp-<name>-sesion.txt says a session is
-// running; it goes when the game closes cleanly (DllMain). Found at the start, the last session did not close
-// cleanly (a crash, a hang ended by hand, the power): logsend sends the end of its log first to a server that keeps
-// its players' logs (log_upload_previous).
+// Keep the preceding log locally after rotation. Its marker is separate from the log: the
+// endpoint scope is never written into the upload stream, and legacy markers carry no origin.
 std::string g_prevLog;         // the kept log's name, beside ours ("" when there was none)
-bool g_prevUnclean = false;    // the last session did not close cleanly
+bool g_prevUnclean = false;    // the last session left a marker
 std::string g_sessionMark;     // vimp-<name>-sesion.txt, full path
+std::string g_prevLogOrigin;
+std::string g_crashLogScope;
+bool g_ownLogMarker = false;
 
 std::string logBase(const std::string& name) {
     size_t dot = name.rfind('.');
     return dot == std::string::npos ? name : name.substr(0, dot);
 }
 
-void keepPreviousLog() {
-    static bool done = false;  // once a game: the log in use is never moved
-    if (done) return;
-    done = true;
-    std::string base = logBase(g_logName);
-    g_sessionMark = g_dir + base + "-sesion.txt";
-    g_prevUnclean = GetFileAttributesA(g_sessionMark.c_str()) != INVALID_FILE_ATTRIBUTES;
-    std::string from = g_dir + g_logName, to = g_dir + base + "-anterior.log";
-    if (GetFileAttributesA(from.c_str()) != INVALID_FILE_ATTRIBUTES && MoveFileExA(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING))
-        g_prevLog = base + "-anterior.log";
-    std::string box = g_dir + base + "-cajanegra.log";
-    if (GetFileAttributesA(box.c_str()) != INVALID_FILE_ATTRIBUTES)
-        MoveFileExA(box.c_str(), (g_dir + base + "-cajanegra-anterior.log").c_str(), MOVEFILE_REPLACE_EXISTING);
-    if (FILE* f = _fsopen(g_sessionMark.c_str(), "w", _SH_DENYNO)) {
-        SYSTEMTIME t;
-        GetLocalTime(&t);
-        std::fprintf(f, "VI:MP is running since %04d-%02d-%02d %02d:%02d:%02d (pid %lu). Deleted when the game closes cleanly.\n",
-                     t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, GetCurrentProcessId());
+crashlog::LogIdentity logIdentity(FILE* log) {
+    const intptr_t raw = _get_osfhandle(_fileno(log));
+    if (raw == -1) return {};
+    const auto handle = reinterpret_cast<HANDLE>(raw);
+    FILE_ID_INFO id{};
+    FILE_BASIC_INFO basic{};
+    // Use the full 128-bit file ID (ReFS doesn't guarantee the older 64-bit index is unique).
+    if (!GetFileInformationByHandleEx(handle, FileIdInfo, &id, sizeof id) ||
+        !GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, sizeof basic) ||
+        basic.CreationTime.QuadPart <= 0) return {};
+    crashlog::LogIdentity result;
+    result.volume = id.VolumeSerialNumber;
+    std::memcpy(result.index.data(), id.FileId.Identifier, result.index.size());
+    result.created = static_cast<uint64_t>(basic.CreationTime.QuadPart);
+    return result;
+}
+
+void writeLogOriginMarker(FILE* log) {
+    if (g_sessionMark.empty()) return;
+    if (FILE* f = _fsopen(g_sessionMark.c_str(), "wb", _SH_DENYWR)) {
+        g_ownLogMarker = true;
+        auto line = g_logJoined ? crashlog::originLine(g_crashLogScope, logIdentity(log)) : std::string();
+        if (line.empty()) line = "VI:MP is running (no log origin available).\n";
+        std::fwrite(line.data(), 1, line.size(), f);
         std::fclose(f);
     }
 }
 
-// The whole of a file, or "" (the kept log, read once).
-std::string readWhole(const std::string& path) {
-    std::string out;
-    if (FILE* f = _fsopen(path.c_str(), "rb", _SH_DENYNO)) {
-        char buf[65536];
-        size_t n;
-        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) out.append(buf, n);
-        std::fclose(f);
+void keepPreviousLog() {
+    static bool done = false;  // once a game: the log in use is never moved
+    if (done) return;
+    done = true;
+    const std::string base = logBase(g_logName);
+    g_sessionMark = g_dir + base + "-sesion.txt";
+    const auto endpoint = serverkeys::normalize(g_cfg.server);
+    if (!endpoint.empty()) g_crashLogScope = filecache::hex(filecache::sha256("vimp-crash-origin-v1:" + endpoint));
+    g_prevUnclean = GetFileAttributesA(g_sessionMark.c_str()) != INVALID_FILE_ATTRIBUTES;
+    if (g_prevUnclean) {
+        if (FILE* f = _fsopen(g_sessionMark.c_str(), "rb", _SH_DENYNO)) {
+            char line[192];
+            if (std::fgets(line, static_cast<int>(sizeof line), f)) g_prevLogOrigin = line;
+            std::fclose(f);
+        }
     }
-    return out;
+    const std::string from = g_dir + g_logName, to = g_dir + base + "-anterior.log";
+    if (GetFileAttributesA(from.c_str()) != INVALID_FILE_ATTRIBUTES && MoveFileExA(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING))
+        g_prevLog = base + "-anterior.log";
+    const std::string box = g_dir + base + "-cajanegra.log";
+    if (GetFileAttributesA(box.c_str()) != INVALID_FILE_ATTRIBUTES)
+        MoveFileExA(box.c_str(), (g_dir + base + "-cajanegra-anterior.log").c_str(), MOVEFILE_REPLACE_EXISTING);
 }
 
 void loadSettings() {
@@ -3297,6 +3323,8 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
         g_connecting.clear();
         if (g_myId != id) {
             g_myId = id;
+            g_logJoined = true;
+            if (g_log) writeLogOriginMarker(g_log);
             g_srvGlobalBlips = false;
             g_globalBlipPositions.reset();
             g_globalBlipsSent = g_globalBlipsReceived = g_globalBlipsApplied = g_globalBlipsErrors = 0;
@@ -6383,29 +6411,36 @@ logup::Sender g_up;
 FILE* g_read = nullptr;  // our own log, read from where it was sent up to
 // The end of the last session's log when it did not close cleanly (keepPreviousLog), sent before ours once: fed
 // ahead of our log, so the file's place is the sender's readTo less what was fed of it (g_fedAhead).
-std::string g_prevExcerpt;
 uint64_t g_fedAhead = 0;
-bool g_prevSent = false;
+bool g_prevChecked = false;
 
-// At the start: what the kept log of the last session says, and its end ready to send.
-void previous() {
-    if (g_prevLog.empty()) {
-        if (g_prevUnclean) logf("log: the last session did not close cleanly, and its log was not found");
-        return;
-    }
-    std::string text = readWhole(g_dir + g_prevLog);
-    std::string last = crashlog::lastLine(text);
-    if (last.size() > 300) last = last.substr(0, 300) + "...";
-    logf("log: the last session's log is kept as %s (%zu KB); it %s; its last line: %s", g_prevLog.c_str(), text.size() / 1024,
-         g_prevUnclean ? "did NOT close cleanly (a crash, a hang, or the game killed)" : "closed cleanly", last.c_str());
-    if (!g_prevUnclean || !g_cfg.logUploadPrevious) return;
-    std::string cut = crashlog::previousExcerpt(text, static_cast<size_t>(g_cfg.logPreviousKb) * 1024);
-    if (cut.empty()) return;
+// Prepare only a bounded tail of a previous crash from this server, on its request after joining.
+// Check the opened handle, not a name that might now name another file.
+std::string previous() {
+    if (g_prevLog.empty() ||
+        !crashlog::mayOpenPrevious(g_myId >= 0, g_prevUnclean, g_cfg.logUpload, g_cfg.logUploadPrevious,
+                                  g_prevLogOrigin, g_crashLogScope))
+        return {};
+    FILE* f = _fsopen((g_dir + g_prevLog).c_str(), "rb", _SH_DENYWR);
+    if (!f) return {};
+    const size_t cap = static_cast<size_t>(g_cfg.logPreviousKb) * 1024;
+    auto cut = crashlog::readAttributedTail(g_prevLogOrigin, g_crashLogScope, logIdentity(f), cap, [&](size_t limit) {
+        if (_fseeki64(f, 0, SEEK_END) != 0) return std::string();
+        const int64_t size = _ftelli64(f);
+        // Read one byte before the limit too, so previousExcerpt can tell whether the first line is cut.
+        const int64_t bytes = std::min(size, static_cast<int64_t>(limit) + 1);
+        if (bytes <= 0 || _fseeki64(f, size - bytes, SEEK_SET) != 0) return std::string();
+        std::string text(static_cast<size_t>(bytes), '\0');
+        if (std::fread(text.data(), 1, text.size(), f) != text.size()) return std::string();
+        return text;
+    });
+    std::fclose(f);
+    if (cut.empty()) return {};
     char head[256], tail[160];
     snprintf(head, sizeof head, "----- the last session of this game (%s), which did not close cleanly: its last %zu KB -----\r\n",
              g_prevLog.c_str(), cut.size() / 1024);
     snprintf(tail, sizeof tail, "----- end of the last session; this session's log from here -----\r\n");
-    g_prevExcerpt = head + cut + tail;
+    return head + cut + tail;
 }
 
 void hello() {
@@ -6421,7 +6456,7 @@ void reset() {
 
 bool onBlob(uint8_t kind, uint64_t now) {
     if (kind != logup::KIND_HELLO_LOGS) return false;
-    if (!g_cfg.logUpload || g_up.asked) return true;
+    if (g_myId < 0 || !g_cfg.logUpload || g_up.asked) return true;
     reset();
     g_read = _fsopen((g_dir + g_logName).c_str(), "rb", _SH_DENYNO);
     if (!g_read) {
@@ -6430,12 +6465,15 @@ bool onBlob(uint8_t kind, uint64_t now) {
     }
     g_up.start(now);
     g_fedAhead = 0;
-    if (!g_prevSent && !g_prevExcerpt.empty()) {  // the last session's end first, once a game
-        g_up.feed(g_prevExcerpt.data(), g_prevExcerpt.size());
-        g_fedAhead = g_prevExcerpt.size();
-        g_prevSent = true;
-        logf("log: the end of the last session's log (%zu KB, it did not close cleanly) goes first (log_upload_previous=0: not)",
-             g_prevExcerpt.size() / 1024);
+    if (!g_prevChecked) {  // check the previous archive only once per game, when log upload is first requested
+        g_prevChecked = true;
+        const auto excerpt = previous();
+        if (!excerpt.empty()) {
+            g_up.feed(excerpt.data(), excerpt.size());
+            g_fedAhead = excerpt.size();
+            logf("log: the end of the last session's log from this server (%zu KB) goes first (log_upload_previous=0: not)",
+                 excerpt.size() / 1024);
+        }
     }
     logf("log: this server keeps its players' logs: %s is sent to it from its first line (log_upload=0: not)",
          g_logName.c_str());
@@ -9925,7 +9963,12 @@ void scriptMain() {
     }
     // Voice starts when a resource uses it (voiceFollowResources).
     crashwatch::start(g_cfg.crashLog, g_cfg.hangLogMs);
-    logsend::previous();
+    if (!g_prevLog.empty()) {
+        logf("log: the last session's log is kept locally as %s; it %s", g_prevLog.c_str(),
+             g_prevUnclean ? "did not close cleanly" : "closed cleanly");
+    } else if (g_prevUnclean) {
+        logf("log: the last session did not close cleanly, and its log was not found");
+    }
     logf("VI:MP client up (ViceHook 0x%06X, game build stamp %u)", getHookVersion(), getGameVersion());
     if (getGameVersion() != 1794606036u) logf("warning: this is not game build 1.0.2.1; natives may not match");
     native_prompts::init(reinterpret_cast<uintptr_t>(getGameBase()), getGameVersion(), [](const char* line) { logf("%s", line); },
@@ -9996,8 +10039,9 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         if (!reserved) mouseblock::restore();  // and GetRawInputData's and GetRawInputBuffer's
         if (!reserved) nui::shutdown();  // and the page window goes (ViceHook's reload: else two of each page)
         if (!reserved) syscursor::restore();  // after the pages: the cursor's functions at user32
+        // Delete only this writer's marker, while it still owns the log file.
+        if (g_ownLogMarker) DeleteFileA(g_sessionMark.c_str());
         if (g_log) fclose(g_log);
-        if (!g_sessionMark.empty()) DeleteFileA(g_sessionMark.c_str());  // closed cleanly (keepPreviousLog)
     }
     return TRUE;
 }

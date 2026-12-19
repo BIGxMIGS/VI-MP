@@ -420,8 +420,11 @@ A server's owner can keep its players' logs to find what went wrong in their gam
 - The client's log holds no password or key. Old files are not removed by the server.
 - The last session first: at every start a client keeps its last log as `vimp-<name>-anterior.log`. When that
   session did not close cleanly (its `vimp-<name>-sesion.txt` was still there: a crash, a hang ended by hand) and
-  `log_upload_previous=1` (the default), the end of that log (`log_previous_kb`, 256) goes first, between two
-  `-----` lines, once a game. Nothing new on the wire: it is part of the same LOG stream. With `crash_log=1` and
+  `log_upload_previous=1` (the default), a joined server that requests logs may receive the end of a saved log
+  only if the old session joined the same configured server address and the saved file matches its local marker.
+  Unattributed, offline, legacy or other-server logs stay local: no previous log lines are copied into the
+  current log. An eligible excerpt (`log_previous_kb`, 256) goes first, between two `-----` lines, once a game.
+  The origin marker stays local. Nothing new on the wire: the excerpt is part of the same LOG stream. With `crash_log=1` and
   `hang_log_ms` (`client/crashwatch.h`) that log ends with the `crash:` or `hang:` lines that say what happened.
 - The server's own console: `vimp_server_log on` (off by default) writes it to
   `<vimp_server_log_dir>/<UTC date>_<UTC time>.log` (default `server-logs`), one file per start, the lines before
