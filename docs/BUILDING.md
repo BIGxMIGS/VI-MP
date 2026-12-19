@@ -82,7 +82,9 @@ cargo test --release
 - A pull request runs `.github/workflows/test.yml`: the Linux tests above, `client/integrity_test.cpp` built with
   g++ (the report of the game's files, which has one row per game layer), and the launcher's tests on Windows
   (`cargo test -p vimp`, how it finds each layer). The release workflow runs `cargo test` on Windows before it
-  publishes. Nothing runs the game: say in the pull request what you tested there.
+  publishes. Nothing runs the game: say in the pull request what you tested there. The same tests run on each push to
+  `develop`, and only those runs save the CI caches (Rust's built dependencies, the ViceHook SDK): a pull request
+  reads them from `develop` but never writes its own.
 - **A game layer (larp, VODKA, VIctory...) is tested in three places**, one row per build in each: how the launcher
   finds it (`cli/src/runtime.rs`, `finds_each_layout` and `names_each_build`), where the client places its files
   (`client/integrity_test.cpp`) and what the server makes of its report (`server/src/integrity.rs`, `BUILDS`). A
