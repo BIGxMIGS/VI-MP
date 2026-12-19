@@ -52,4 +52,46 @@ class BridgeTests(unittest.TestCase):
             self.assertFalse(thread.is_alive())
             self.assertEqual(failures,[])
 
+    def test_authenticated_game_connect_does_not_wait_for_window_probe(self):
+        with tempfile.TemporaryDirectory(prefix="vnb.",dir="/tmp") as d, socket.socket() as game:
+            game.bind(("127.0.0.1",0)); game.listen(1); game.settimeout(1)
+            requesting=threading.Event()
+            unblock=threading.Event()
+            failures=[]
+            broker=Session()
+            argv=[sys.executable,__file__]
+            def geometry(_):
+                requesting.set()
+                if not unblock.wait(3):
+                    raise TimeoutError("fixture never unblocked geometry selection")
+                return argv,()
+            def root():
+                try:
+                    broker.serve(d,argv,host_selection=geometry)
+                except Exception as error:
+                    failures.append(error)
+            worker=threading.Thread(target=root); worker.start()
+            try:
+                with socket.create_connection(broker.listener.getsockname(),2) as shim:
+                    shim.settimeout(2)
+                    shim.sendall(f"{broker.token} {game.getsockname()[1]}\n".encode())
+                    self.assertTrue(requesting.wait(1))
+                    # This accept must not wait for a native window/probe/WebKit.
+                    with game.accept()[0] as client:
+                        client.settimeout(2)
+                        shim.settimeout(.15)
+                        with self.assertRaises(TimeoutError):
+                            shim.recv(1)
+                        shim.settimeout(2)
+                        unblock.set()
+                        self.assertEqual(exact(shim,1),b"\x01")
+                        self.assertEqual(exact(client,5),frame(11))
+                        client.sendall(MESSAGE)
+                        self.assertEqual(exact(client,len(CALL)),CALL)
+            finally:
+                unblock.set()
+                worker.join(4)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(failures,[])
+
 unittest.main()

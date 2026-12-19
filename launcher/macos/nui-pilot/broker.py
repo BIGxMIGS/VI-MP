@@ -93,7 +93,12 @@ class Session:
         self.listener.close()
         # The native process never inherits the broker token or consumes user-controlled argv.
         native_env = {k: v for k, v in os.environ.items() if k in {"HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "PATH"}}
-        with conn, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as unix:
+        # Let the game's listener become connected immediately after PSK authentication;
+        # native window attestation can take seconds. Stream forwarding and the
+        # dispatcher acknowledgement still wait for the private, verified renderer.
+        with conn, socket.create_connection(("127.0.0.1", port), 2) as game, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as unix:
+            game.settimeout(None)
+            game.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             if crop is not None and on_geometry is not None:
                 on_geometry(crop)  # receiver must independently attest native window, never use Wine PID
             if host_selection is not None:
@@ -108,27 +113,24 @@ class Session:
                     if peer_uid(renderer) != os.getuid():
                         raise PermissionError("unexpected helper uid")
                     # Keep auth/control socket open so the Wine shim lifetime follows the renderer.
-                    with socket.create_connection(("127.0.0.1", port), 2) as game:
-                        game.settimeout(None)
-                        conn.sendall(b"\x01")
-                        game.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                        # Shutdown all peers on either direction's EOF or invalid frame.
-                        def shutdown():
-                            for sock in (conn, game, renderer):
-                                try: sock.shutdown(socket.SHUT_RDWR)
-                                except OSError: pass
-                        def bridge(src, dst):
-                            try: pump(src, dst)
-                            except (EOFError, OSError, ValueError): shutdown()
-                        def watch():
-                            try: conn.recv(1)
+                    conn.sendall(b"\x01")
+                    # Shutdown all peers on either direction's EOF or invalid frame.
+                    def shutdown():
+                        for sock in (conn, game, renderer):
+                            try: sock.shutdown(socket.SHUT_RDWR)
                             except OSError: pass
-                            shutdown()
-                        threads = [threading.Thread(target=bridge, args=(game, renderer)),
-                                   threading.Thread(target=bridge, args=(renderer, game)),
-                                   threading.Thread(target=watch)]
-                        for worker in threads: worker.start()
-                        for worker in threads: worker.join()
+                    def bridge(src, dst):
+                        try: pump(src, dst)
+                        except (EOFError, OSError, ValueError): shutdown()
+                    def watch():
+                        try: conn.recv(1)
+                        except OSError: pass
+                        shutdown()
+                    threads = [threading.Thread(target=bridge, args=(game, renderer)),
+                               threading.Thread(target=bridge, args=(renderer, game)),
+                               threading.Thread(target=watch)]
+                    for worker in threads: worker.start()
+                    for worker in threads: worker.join()
             finally:
                 if host.poll() is None:
                     try: host.wait(timeout=0.5)
