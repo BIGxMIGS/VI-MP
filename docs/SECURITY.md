@@ -42,7 +42,9 @@ Every program VI:MP starts is one of these, started with ordinary user rights.
   `vimp.ini` there once (your in-game settings; never replaced; `nui_host` in it says where `vimp.exe` is), and for a layer with no mods loader of its own,
   ViceHook's loader as `xinput1_4.dll` beside the layer's program. A foreign `xinput1_4.dll` is never overwritten:
   VI:MP refuses to start instead. `vimp-play-<name>.log` (the layer's output) goes in the layer's folder;
-  `vimp.log` (the client's) in `mods`.
+  `vimp.log` (the client's) in `mods`. Client resource key-value data stays in the client data folder, in a
+  separate file for each configured server address and resource. Old unscoped files are left on disk but not
+  imported automatically because they do not identify which server wrote them.
 - **`%TEMP%\vimp-update\`**: an update's download, deleted after installing or when the check fails.
 - **The folder `vimp.exe` is in**: an update replaces the release files there (the running ones are renamed to
   `<name>.old` and deleted at the next start). `config.ini`, `vimp.ini` and files already in `server\` are never

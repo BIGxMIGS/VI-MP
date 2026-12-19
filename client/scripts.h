@@ -17,6 +17,8 @@ namespace scripts {
 
 // What the script host needs from vimp.cpp.
 struct Env {
+    // The locally configured endpoint, not a name or address supplied by scripts or server replies.
+    std::string serverAddress;
     // A blob to the server (proto/src/blob.rs kinds), reliably and in order.
     void (*sendBlob)(uint8_t kind, const std::vector<uint8_t>& body) = nullptr;
     // Reliable items sent to the server and not acked yet (latent events wait while there are many).
