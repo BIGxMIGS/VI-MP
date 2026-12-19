@@ -47,6 +47,7 @@
 #include "gamehud.h"
 #include "screenproj.h"
 #include "serverui.h"
+#include "serverlist.h"
 #include "chatedit.h"
 #include "chatcmd.h"
 #include "anim.h"
@@ -72,6 +73,7 @@
 #include "combat.h"
 #include "speclists.h"
 #include "aim.h"
+#include "reloadsync.h"
 #include "logup.h"
 #include "integrity.h"
 #include "crashlog.h"
@@ -585,6 +587,30 @@ void logf(const char* fmt, ...) {
     g_conLog.push(line);
     logToFile(line);
 }
+// C2 test only: process-local opt-in, never transmits a record, and stops after one overflow marker.
+void synctestAction(const char* stage, uint16_t actor, uint32_t t) {
+    static const std::string run = [] {
+        char buf[65] = {};
+        DWORD n = GetEnvironmentVariableA("VIMP_SYNCTEST_ACTION_RUN", buf, static_cast<DWORD>(sizeof buf));
+        if (!n || n >= sizeof buf) return std::string{};
+        for (DWORD i = 0; i < n; ++i) {
+            char c = buf[i];
+            bool alnum = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+            if (!alnum && (i == 0 || (c != '_' && c != '-'))) return std::string{};
+        }
+        return std::string(buf, n);
+    }();
+    if (run.empty()) return;
+    static std::atomic<unsigned> count{0};
+    unsigned n = count.load(std::memory_order_relaxed);
+    do {
+        if (n > 512) return;
+    } while (!count.compare_exchange_weak(n, n + 1, std::memory_order_relaxed));
+    if (n == 512) { stage = "overflow"; actor = 0; t = 0; }
+    logf("[synctest-action] schema=1 run=%s stage=%s actor=%u wire_ms=%u value=0", run.c_str(), stage,
+         static_cast<unsigned>(actor), static_cast<unsigned>(t));
+}
+
 
 std::string iniString(const char* key, const std::string& def) {
     char buf[256];
@@ -1400,6 +1426,7 @@ struct Remote {
     int16_t health = 0;
     bool dead = false, haveHealth = false;
     uint64_t lastShot = 0;
+    Ped reloadPed{};          // only the copy that accepted the reload may hold its aim
     uint64_t reloadAt = 0;     // its player's reload was played on it then (aim.h reloadHolds; 0: none going)
     int8_t reloadTook = -1;    // 400 ms on: whether its copy reloads (the log)
     int shotsLogged = 0;
@@ -2394,6 +2421,8 @@ bool onBlob(uint8_t kind, const std::vector<uint8_t>& b);
 void onWantedNode(uint16_t net, const std::vector<uint8_t>& d);
 }  // namespace crimesync
 namespace polishsync {
+constexpr uint8_t EVENT_RELOAD = 8;
+bool playReload(uint16_t net, Remote& rm, const std::vector<uint8_t>& data, int late);
 void reset();
 void forget(uint16_t net);
 void onEvent(uint16_t net, uint8_t ev, const std::vector<uint8_t>& d);
@@ -2894,12 +2923,16 @@ void onItem(const Item& it, uint64_t now) {
         }
         // EVENT_PROJECTILE (S30) at once. EVENT_RELOAD (S22) goes on its player's timeline like a shot, so its copy
         // reloads after the last shots it is shown firing (played at once, it came before them, and their fire tasks
-        // ended it); at once only with no copy of that player here.
-        if (it.event == 9 || (it.event == 8 && g_remotes.find(it.net) == g_remotes.end())) {
+        // ended it). With no remote entry, do not carry transient reload into a later life.
+        if (it.event == 9) {
             polishsync::onEvent(it.net, it.event, it.data);
             break;
         }
         auto f = g_remotes.find(it.net);
+        if (it.event == EVENT_SHOOT && (f == g_remotes.end() || f->second.kind == ENTITY_PLAYER)) {
+            synctestAction("recv", it.net, it.t);
+            if (f == g_remotes.end()) synctestAction("no_replica", it.net, it.t);
+        }
         if (f == g_remotes.end()) break;
         // teleport_mark: from now on, no way is drawn across this moment (poseAt), and drive places the copy there.
         if (it.event == EVENT_TELEPORT) {
@@ -2925,6 +2958,7 @@ void onItem(const Item& it, uint64_t now) {
         while (f->second.events.size() > 32) {
             // More than its copy plays (no copy here, or it is not driven): the oldest goes, counted if it is a shot.
             if (f->second.events.front().kind == EVENT_SHOOT) {
+                if (f->second.kind == ENTITY_PLAYER) synctestAction("evict", it.net, f->second.events.front().t);
                 SyncCounts& sc = f->second.sync;
                 ++sc.skipped;
                 ++sc.skippedNew;
@@ -5236,6 +5270,7 @@ void mirrorReport(uint64_t now) {
 }
 
 
+bool readCurrentWeapon(Ped me, uint32_t& hash);
 uint64_t currentWeapon(Ped me);
 void pushNode(uint16_t net, uint8_t node, const std::vector<uint8_t>& data);
 void pushControls(uint16_t net, const std::vector<uint8_t>& data);
@@ -5278,6 +5313,8 @@ follow::OrderBudget g_orderBudget;  // order_budget: reset every frame before th
 // A SHOOT event the timeline has reached: a bullet of 0 damage from the copy (shot_sync, csync::shotPlay).
 void playShot(uint16_t id, Remote& rm, const Remote::Ev& ev, uint64_t now) {
     rm.lastShot = now;
+    const bool traceShot = id != kMirrorId && rm.kind == ENTITY_PLAYER;
+    const uint32_t traceShownBefore = rm.sync.shown;
     if (ev.data.size() >= 12) {
         float at[3];
         std::memcpy(at, ev.data.data(), 12);
@@ -5294,6 +5331,12 @@ void playShot(uint16_t id, Remote& rm, const Remote::Ev& ev, uint64_t now) {
         }
     } else if (id != kMirrorId && rm.kind == ENTITY_PLAYER) {
         csync::shotSkipped(id, rm, SKIP_BAD);
+    }
+    if (traceShot) {
+        // "submit" is the playback path's increment, not independent proof of animation, sound or particles.
+        const char* stage = ev.data.size() < 12 || !g_cfg.shotSync ? "unsupported"
+                            : rm.sync.shown != traceShownBefore ? "submit" : "skip";
+        synctestAction(stage, id, ev.t);
     }
     if (id == kMirrorId || (g_cfg.observe && rm.kind == ENTITY_PLAYER)) ++g_mtotal.shotsIn;
     if (rm.shotsLogged++ < 20 && ev.data.size() >= 12) {
@@ -5313,13 +5356,17 @@ void playSeatedEvents(uint16_t id, Remote& rm, uint64_t now) {
         auto ev = rm.events.front();
         rm.events.pop_front();
         if (tdiff(rt, ev.t) > 2000) {
-            if (ev.kind == EVENT_SHOOT) csync::shotSkipped(id, rm, SKIP_LATE);
+            if (ev.kind == EVENT_SHOOT) {
+                if (id != kMirrorId && rm.kind == ENTITY_PLAYER) synctestAction("expire", id, ev.t);
+                csync::shotSkipped(id, rm, SKIP_LATE);
+            }
             ++rm.net.eventsDropped;
             continue;
         }
         ++rm.eventsPlayed;
         if (ev.kind == EVENT_SHOOT) playShot(id, rm, ev, now);
-        if (ev.kind == 8) polishsync::onEvent(id, ev.kind, ev.data);  // EVENT_RELOAD: as before, seated too (a drive-by)
+        if (ev.kind == polishsync::EVENT_RELOAD)
+            polishsync::playReload(id, rm, ev.data, tdiff(rt, ev.t));
         if (ev.kind == EVENT_ENTER_VEHICLE || ev.kind == EVENT_LEAVE_VEHICLE)
             logf("player %u (%s) %s a vehicle", id, rm.name.c_str(), ev.kind == EVENT_ENTER_VEHICLE ? "gets into" : "gets out of");
     }
@@ -5489,7 +5536,10 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         auto ev = rm.events.front();
         rm.events.pop_front();
         if (tdiff(rt, ev.t) > 2000) {
-            if (ev.kind == EVENT_SHOOT) csync::shotSkipped(id, rm, SKIP_LATE);
+            if (ev.kind == EVENT_SHOOT) {
+                if (id != kMirrorId && rm.kind == ENTITY_PLAYER) synctestAction("expire", id, ev.t);
+                csync::shotSkipped(id, rm, SKIP_LATE);
+            }
             ++rm.net.eventsDropped;
             continue;
         }
@@ -5497,10 +5547,10 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         if (ev.kind == EVENT_JUMP) jumpNow = true;
         if (ev.kind == anim::EVENT_MELEE) meleeEvent(id, rm, ev.data, now);
         if (ev.kind == EVENT_SHOOT) playShot(id, rm, ev, now);
-        if (ev.kind == 8) {  // EVENT_RELOAD (S22): TASK_RELOAD_WEAPON, and its aim orders wait for it (aimsync.h)
+        if (ev.kind == polishsync::EVENT_RELOAD && polishsync::playReload(id, rm, ev.data, tdiff(rt, ev.t))) {
+            rm.reloadPed = rm.ped;
             rm.reloadAt = now;
             rm.reloadTook = -1;
-            polishsync::onEvent(id, ev.kind, ev.data);
         }
         if (ev.kind == EVENT_ENTER_VEHICLE || ev.kind == EVENT_LEAVE_VEHICLE)
             logf("player %u (%s) %s a vehicle", id, rm.name.c_str(), ev.kind == EVENT_ENTER_VEHICLE ? "gets into" : "gets out of");
@@ -6373,6 +6423,7 @@ void step(uint64_t now) {
 }
 }  // namespace logsend
 #include "crashwatch.h"
+#include "lobby.h"
 #include "settings.h"
 
 // A car in front of us, with us at the wheel: only for the autotest (autotest_enter). The chat's /car is gone
@@ -7353,14 +7404,22 @@ void runChatLine(const std::string& line) {
 // ---- stage 2: vehicles, weapons, health (our side) ------------------------------------------
 // The weapon in our hand. This build's GET_CURRENT_PED_WEAPON takes (ped, out, int, BOOL): the
 // out is a guess, so the call is guarded and the buffer roomy.
-uint64_t currentWeapon(Ped me) {
+bool readCurrentWeapon(Ped me, uint32_t& hash) {
+    if (!me.valid()) return false;
     alignas(16) uint64_t out[4] = {0, 0, 0, 0};
     __try {
-        vh::invoke<BOOL>(0x465FE2ABC5781BB4ull, me, reinterpret_cast<Any>(out), 0, TRUE);
+        if (!vh::invoke<BOOL>(0x465FE2ABC5781BB4ull, me, reinterpret_cast<Any>(out), 0, TRUE)) return false;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return 0;
+        return false;
     }
-    return out[0];
+    hash = static_cast<uint32_t>(out[0]);
+    return true;
+}
+
+uint64_t currentWeapon(Ped me) {
+    uint32_t hash = 0;
+    readCurrentWeapon(me, hash);
+    return hash;
 }
 
 // Where we aim: 60 m along the camera.
@@ -7623,7 +7682,32 @@ void sendStage2(Ped me, uint64_t now) {
     // Weapon in hand, aiming.
     // Its item hash (weaponsync.h), 0 for none, once the game has said it for 200 ms (aim.h, OwnWeapon).
     static aim::OwnWeapon ownWeapon;
-    uint64_t weapon = ownWeapon.step(wsync::sendable(me, currentWeapon(me)), now);
+    static Ped weaponPed{};
+    static uint64_t lastWeaponSample = 0;
+    static int weaponOwner = -1;
+    const bool weaponAlive = !ENTITY::IS_ENTITY_DEAD(me);
+    if (!weaponAlive || weaponPed != me || weaponOwner != g_myId) {
+        weaponPed = me;
+        weaponOwner = g_myId;
+        ownWeapon = aim::OwnWeapon{};
+        lastWeaponSample = 0;
+        g_sentWeapon = aim::kNoSentWeapon;
+        g_ownAim.drop();
+    }
+    bool weaponConfirmed = false;
+    uint32_t observedWeapon = 0;
+    if (weaponAlive && readCurrentWeapon(me, observedWeapon)) {
+        const uint64_t candidate = wsync::sendable(me, observedWeapon);
+        ownWeapon.step(candidate, now);
+        if (ownWeapon.out == candidate) {
+            weaponConfirmed = true;
+            lastWeaponSample = now;
+        }
+    } else {
+        ownWeapon.unknown();
+    }
+    const uint64_t weapon = ownWeapon.out;
+    const bool weaponRecent = lastWeaponSample && now - lastWeaponSample <= aim::kWeaponAimGraceMs;
     static uint64_t flipsLogAt = 0;
     static uint32_t flipsLogged = 0;
     if (now - flipsLogAt >= 60000) {
@@ -7641,22 +7725,24 @@ void sendStage2(Ped me, uint64_t now) {
     if (weapon)
         aiming = g_ownAim.step(vh::invoke<BOOL>(0xB41E31626C906982ull, player) != 0 || gearsync::binocularsUp(me, weapon), now);
     else g_ownAim.drop();
-    uint64_t packedW = (weapon & ~(1ull << 63)) | (aiming ? 1ull << 63 : 0);
     // While aiming, the aim point goes too (21 bytes), 10 times a second (vimp_aim_hz; 5 before #320, when a
     // fast sweep was seen in steps of 200 ms): the copy turns to face it.
     static double nextAim = 0;
     float aimP[3] = {};
     if (aiming) aimPoint(aimP);
     bool aimDue = aiming && syncrates::due(nextAim, now, g_rates.everyMs(syncrates::kAim));
-    if (connected && (packedW != g_sentWeapon || aimDue)) {
-        std::vector<uint8_t> d(aiming ? 21 : 9, 0);
-        std::memcpy(d.data(), &weapon, 8);
-        d[8] = aiming ? 1 : 0;
-        if (aiming) std::memcpy(d.data() + 9, aimP, 12);
+    const auto update = aim::weaponUpdate(weaponConfirmed, weaponRecent, weapon, aiming, aimDue, g_sentWeapon);
+    if (connected && update.send) {
+        const uint64_t advertisedWeapon = update.packed & ~aim::kWeaponAimBit;
+        const bool advertisedAim = (update.packed & aim::kWeaponAimBit) != 0;
+        std::vector<uint8_t> d(advertisedAim ? 21 : 9, 0);
+        std::memcpy(d.data(), &advertisedWeapon, 8);
+        d[8] = advertisedAim ? 1 : 0;
+        if (advertisedAim) std::memcpy(d.data() + 9, aimP, 12);
         pushNode(static_cast<uint16_t>(g_myId), NODE_WEAPON, d);
         static int logged = 0;
-        if (logged++ < 20) logf("our weapon 0x%016llX%s", (unsigned long long)weapon, aiming ? " (aiming)" : "");
-        g_sentWeapon = packedW;
+        if (logged++ < 20) logf("our weapon 0x%016llX%s", (unsigned long long)advertisedWeapon, advertisedAim ? " (aiming)" : "");
+        g_sentWeapon = update.packed;
     }
     if (mirror) {
         if (mirror->weapon != weapon) {
@@ -7678,13 +7764,21 @@ void sendStage2(Ped me, uint64_t now) {
 
     // Shots: where they went, at most 8 a second, each saying how many shots it stands for (C3, burst.h: an
     // automatic weapon fires faster). Nothing is hit: the others show them.
-    static bool wasShooting = false;
     static burst::Count shotCount;
-    bool shooting = PED::IS_PED_SHOOTING(me) != 0;
-    if (shooting && !wasShooting) shotCount.fired();
-    if (shooting && !wasShooting && now - g_lastShotSent < burst::kSendEveryMs && connected) ++g_ownShots.capped;  // in the next SHOOT
-    wasShooting = shooting;
-    if ((shooting && now - g_lastShotSent >= burst::kSendEveryMs) || shotCount.flushDue(shooting, now - g_lastShotSent)) {
+    static Ped shotPed{};
+    static bool shotWasConnected = false;
+    const bool shooting = PED::IS_PED_SHOOTING(me) != 0;
+    if (shotPed != me || shotWasConnected != connected) {
+        shotPed = me;
+        shotWasConnected = connected;
+        shotCount = burst::Count{};
+        shotCount.wasShooting = shooting;  // a true first sample is not evidence of an edge
+    }
+    // This flag is a sampled engine signal, not an ammo oracle. Never infer a new shot from a
+    // held true flag alone. Consecutive engine pulses without a false sample still need live validation.
+    const bool edge = shotCount.sample(shooting);
+    if (edge && now - g_lastShotSent < burst::kSendEveryMs && connected) ++g_ownShots.capped;
+    if (shotCount.ready(now - g_lastShotSent)) {
         float at[3];
         aimPoint(at);
         std::vector<uint8_t> d(13);
@@ -9173,6 +9267,16 @@ void tickBody() {
     ui::prepareFrame(now);
     scripts::beginDrawFrame();
     Ped me = PLAYER::PLAYER_PED_ID();
+    // Offline (lobby.h): the menu, the console and the badge, and nothing that touches the world.
+    lobby::step(ui::worldReady(me, me.valid()), now);
+    if (lobby::g_on) {
+        g_step = "lobby";
+        console::step(now);
+        lobby::draw(pausekeep::menuUp());
+        settings::frame(now);
+        console::frame(now);
+        return;
+    }
     g_step = "pause";
     pausekeep::step(me, now);
     g_step = "receive";
@@ -9788,6 +9892,16 @@ void scriptMain() {
     if (getGameVersion() != 1794606036u) logf("warning: this is not game build 1.0.2.1; natives may not match");
     native_prompts::init(reinterpret_cast<uintptr_t>(getGameBase()), getGameVersion(), [](const char* line) { logf("%s", line); },
                          g_cfg.promptDebug);
+    // A game opened from the layer's own launcher, not by `vimp play`: offline until a server is picked (lobby.h).
+    lobby::g_on = GetEnvironmentVariableA("VIMP_SERVER", nullptr, 0) == 0;
+    if (lobby::g_on) {
+        logf("lobby: no server given (the game was not started by vimp play): offline, %s lists the servers",
+             iniString("menu_key", "F2").c_str());
+        while (true) {
+            tick();
+            WAIT(0);
+        }
+    }
     if (!openSocket()) {
         while (true) {
             drawText("VI:MP: could not open the network (see vimp.log)", 0.01f, 0.965f, 0.02f, 0xFF6060FFu, 0);
