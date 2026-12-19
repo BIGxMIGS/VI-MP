@@ -348,7 +348,13 @@ if IS_SERVER then
 					local ok, v = pcall(json.decode, card)
 					card = ok and v or nil
 				end
-				say('card', table.concat(cardText(card, {}, 0), ' '))
+				-- Adaptive Cards define this text for hosts that can't render the card's version.
+				-- Use it literally on the legacy connection screen. No card action is processed.
+				local fallback = type(card) == 'table' and card.fallbackText or nil
+				if type(fallback) ~= 'string' or not fallback:find('%S') then
+					fallback = table.concat(cardText(card, {}, 0), ' ')
+				end
+				say('card', fallback)
 			end,
 			done = function(reason)
 				if reason == nil then

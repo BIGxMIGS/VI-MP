@@ -171,7 +171,7 @@ line (see [Resources](RESOURCES.md#unknown-slash-commands)).
 
 | Missing | Note |
 |---|---|
-| `presentCard` in `playerConnecting` | VI:MP shows a card's text and never calls its callback. Drawing Adaptive Cards depends on the launcher UI |
+| `presentCard` in `playerConnecting` | VI:MP shows plain-text `fallbackText` (or the card's TextBlocks), not forms, and never calls its callback |
 | `playerEnteredScope`, `playerLeftScope` | The server already filters by distance (300 m): it only has to emit the event |
 | `rconCommand` | Legacy remote-console event; VI:MP does not run an RCON service |
 
