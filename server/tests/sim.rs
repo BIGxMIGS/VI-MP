@@ -3632,6 +3632,37 @@ fn without_the_chat_feature_no_line_is_relayed() {
     assert!(lines(&w.cl[b]).iter().any(|l| l.contains("Lucía is in passive mode")), "{:?}", lines(&w.cl[b]));
 }
 
+/// A client still advertises chat support so a resource can start later without reconnecting,
+/// but leaving chat out must not send a welcome to a chat window that is unavailable.
+#[test]
+fn no_chat_resource_does_not_send_welcome_at_join() {
+    use vimp_proto::blob;
+    use vimp_server::features::Features;
+
+    let mut w = World::new(Conditions::PERFECT, 34);
+    w.core.set_features(Features { chat: false, ..Features::ALL });
+    let a = w.add("Lucía");
+    let b = w.add("Mateo");
+    for i in [a, b] {
+        w.cl[i].send_blob(blob::KIND_HELLO_CHAT, &[]);
+    }
+    let lines = |c: &Client| -> Vec<String> {
+        c.blobs.iter().filter(|(k, _)| *k == blob::KIND_CHAT).filter_map(|(_, body)| blob::read_chat(body)).map(|l| l.2).collect()
+    };
+    w.run(1_000, |_| {});
+    assert!(lines(&w.cl[a]).is_empty(), "{:?}", lines(&w.cl[a]));
+    assert!(lines(&w.cl[b]).is_empty(), "{:?}", lines(&w.cl[b]));
+
+    // Starting the resource keeps the negotiated sessions usable.
+    w.core.set_features(Features::ALL);
+    w.cl[a].send_blob(blob::KIND_CHAT, b"hola");
+    let later = w.add("Ana");
+    w.cl[later].send_blob(blob::KIND_HELLO_CHAT, &[]);
+    w.run(1_000, |_| {});
+    assert_eq!(lines(&w.cl[b]), ["hola"]);
+    assert!(lines(&w.cl[later]).iter().any(|line| line.ends_with(". Enter to chat.")));
+}
+
 /// A client that keeps files on disk (HELLO_CACHE) gets each file's hash and START, asks for the one it does not
 /// have and gets only that one, once; a file it was not offered is never sent.
 #[test]
