@@ -60,6 +60,7 @@
 #include "native_prompts.h"
 #include "scripts.h"
 #include "mapper.h"
+#include "scriptpeds.h"
 #include "nui.h"
 #include "mouseblock.h"
 #include "syscursor.h"
@@ -6554,13 +6555,13 @@ void carStep(Ped me) {
 // script's thread waits for the result (vehicleResult). Made as mission entities, as the test car is: once the player
 // sits in one, it is ours and goes to the others as any car of ours does (sendStage2).
 struct ScriptCar {
-    bool ped = false;
     int ticket = 0;
     uint64_t model = 0;
     Vector3 pos{};
     float heading = 0;
     int state = 0;  // 0 asked, 1 made, -1 refused
     Vehicle out{};
+    bool ped = false;  // CreatePed's (askScriptPed)
 };
 std::deque<ScriptCar> g_scriptCars;
 std::map<int, ScriptCar> g_scriptCarsDone;
@@ -6593,25 +6594,85 @@ int scriptCarResult(int ticket, Entity* out) {
     return st;
 }
 
-// Resource peds live on this client only. Mark them as mission entities before ambient population scanning.
-int askScriptPed(uint64_t model, float x, float y, float z, float heading) {
-    int t = askScriptCar(model, x, y, z, heading);
-    if (t > 0) g_scriptCars.back().ped = true;
+// CreatePed from resources (scripts.h askPed): through the same queue. They live on this client only, as mission
+// entities: the world sweeps (population.h, clearworld.h) leave those alone and npcsync.h does not share them. Each
+// belongs to the resource that asked (scriptpeds.h) and is deleted with it.
+scriptpeds::Registry<Entity> g_scriptPeds;
+
+void deleteBody(Ped p);
+
+int askScriptPed(const std::string& res, uint64_t model, float x, float y, float z, float heading) {
+    g_scriptPeds.prune([](const Entity& e) { return ENTITY::DOES_ENTITY_EXIST(e) != 0; });
+    if (const char* why = g_scriptPeds.refused(res)) {
+        logf("script ped: %s gets no more: %s", res.c_str(), why);
+        return 0;
+    }
+    int t = askScriptCar(model, x, y, z, scriptpeds::heading(heading));
+    if (t <= 0) return 0;
+    g_scriptCars.back().ped = true;
+    g_scriptPeds.ask(t, res);
     return t;
+}
+
+bool guardedPedModel(uint64_t model, bool& out) {
+    __try {
+        out = vh::invoke<BOOL>(0xF848F103C6D37271ull, model) != 0 &&  // IS_MODEL_VALID
+              vh::invoke<BOOL>(0x292E82253C0F6216ull, model) != 0;    // IS_MODEL_A_PED
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool guardedSpawnPed(uint64_t model, Vector3 pos, float heading, Ped* out) {
+    __try {
+        return spawnPed(model, pos, heading, out) && out->valid();
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
 void scriptPedMake(ScriptCar& c) {
     c.state = -1;
-    if (!vh::invoke<BOOL>(0x292E82253C0F6216ull, c.model)) return;  // IS_MODEL_A_PED
-    if (!waitModel(c.model, "script ped")) return;
+    if (!g_scriptPeds.wanted(c.ticket)) return;  // its resource stopped
+    const uint64_t t0 = nowMs();
+    bool pedModel = false;
     Ped p{};
-    if (spawnPed(c.model, c.pos, c.heading, &p) && p.valid()) {
-        ENTITY::SET_ENTITY_AS_MISSION_ENTITY(p, TRUE, TRUE);
-        c.out = p;
-        c.state = 1;
-    } else {
-        logf("script ped %d: spawnPed refused model 0x%016llX", c.ticket, (unsigned long long)c.model);
+    if (!guardedPedModel(c.model, pedModel) || !pedModel)
+        logf("script ped %d: 0x%016llX is no ped model", c.ticket, (unsigned long long)c.model);
+    else if (waitModel(c.model, "script ped", [] { return !g_scriptPeds.wanted(g_scriptCarMaking); })) {
+        if (guardedSpawnPed(c.model, c.pos, c.heading, &p)) {
+            ENTITY::SET_ENTITY_AS_MISSION_ENTITY(p, TRUE, TRUE);
+            if (!g_scriptPeds.made(c.ticket, p)) {
+                deleteBody(p);
+                logf("script ped %d: made after its resource stopped; deleted", c.ticket);
+                return;
+            }
+            c.out = p;
+            c.state = 1;
+            logf("script ped %d: 0x%016llX made in %llu ms", c.ticket, (unsigned long long)c.model, (unsigned long long)(nowMs() - t0));
+            return;
+        }
+        logf("script ped %d: spawnPed 0x%016llX refused", c.ticket, (unsigned long long)c.model);
     }
+    g_scriptPeds.failed(c.ticket);
+}
+
+bool deleteScriptPed(Entity ped) {
+    if (g_scriptPeds.slotOf(ped) < 0) return false;
+    deleteBody(ped);
+    return true;
+}
+
+void scriptPedsStopped(const std::string& res) {
+    const std::vector<Entity> peds = g_scriptPeds.stop(res);
+    for (const Entity& p : peds) deleteBody(p);
+    if (!peds.empty()) logf("script peds: %zu of %s deleted with it", peds.size(), res.c_str());
+}
+
+// A ped far away is kept without some of its parts, and a task then closes the game (the ped guard, animsync.h).
+bool scriptPedTakesOrders(Entity ped) {
+    if (g_scriptPeds.slotOf(ped) < 0) return true;
+    const char* why = "";
+    if (pedOrdersOk(ped, &why)) return true;
+    static int said = 0;
+    if (said++ < 8) logf("script ped: a task for it left out (no %s part: simplified, far?)", why);
+    return false;
 }
 
 void scriptCarStep() {
@@ -7019,7 +7080,7 @@ void playerModelKeep(Ped me, uint64_t now) {
     if (ENTITY::IS_ENTITY_VISIBLE(g_storyPed)) hideBody(g_storyPed, true);
 }
 
-// The script fiber that waits frames for the game: the autotest's car, the scripts' cars, the remotes' copies
+// The script fiber that waits frames for the game: the autotest's car, the scripts' cars and peds, the remotes' copies
 // (spawnJobStep) and the player's own model (playerModelStep).
 void spawnWorker() {
     while (true) {
@@ -8968,6 +9029,21 @@ uint16_t sharedVehicleNet(Vehicle v, bool& shared) {
 #include "paxtest.h"
 #include "carry.h"
 #include "gearsync.h"
+
+// TaskPlayAnim on a ped CreatePed made (scripts.h playPedAnim), the dictionary loaded by the script first. The game
+// reads the parameters while the clip plays, so each ped's stay in a place of its own.
+const char* scriptPedAnim(Entity ped, uint32_t dict, uint32_t clip, int durationMs) {
+    alignas(16) static uint8_t blocks[scriptpeds::kInAll][scriptpeds::kAnimBlock];
+    const int slot = g_scriptPeds.slotOf(ped);
+    if (slot < 0) return "not a ped CreatePed made";
+    if (!ENTITY::DOES_ENTITY_EXIST(ped)) return "the ped is gone";
+    if (ENTITY::IS_ENTITY_DEAD(ped)) return "the ped is dead";
+    if (!scriptPedTakesOrders(ped)) return "the ped is too far away";
+    if (!gearsync::dictLoaded(dict)) return "the dictionary is not loaded";
+    scriptpeds::animParams(blocks[slot], dict, clip, durationMs);
+    return gearsync::playScripted(ped, blocks[slot]) ? nullptr : "the game failed";
+}
+
 #include "lookat.h"
 #include "grimesync.h"
 #include "slowmo.h"
@@ -9866,6 +9942,10 @@ void scriptMain() {
         };
         env.askVehicle = askScriptCar;
         env.askPed = askScriptPed;
+        env.pedsResourceStopped = scriptPedsStopped;
+        env.deletePed = deleteScriptPed;
+        env.pedTakesOrders = scriptPedTakesOrders;
+        env.playPedAnim = scriptPedAnim;
         env.vehicleResult = scriptCarResult;
         env.askObject = askScriptProp;
         env.objectResult = scriptPropResult;

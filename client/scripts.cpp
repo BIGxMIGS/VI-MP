@@ -977,9 +977,16 @@ bool refusedNative(uint64_t id) {
     return false;
 }
 
+// A native that gives its ped a task or ends one (its first argument is the ped, and it returns nothing).
+bool givesOrder(const NativeDef* d) {
+    return d->ret == '-' && d->args[0] == 'e' &&
+           (!strncmp(d->name, "Task", 4) || !strncmp(d->name, "ClearPedTasks", 13) || !strcmp(d->name, "StopAnimTask"));
+}
+
 int callTyped(lua_State* L, const NativeDef* d, int first) {
     // Before anything is pushed or allocated, so the Lua error jumps over nothing.
     if (refusedNative(d->id)) return luaL_error(L, "%s is not available: it hangs the game with these arguments", d->name);
+    if (g_env.pedTakesOrders && givesOrder(d) && !g_env.pedTakesOrders(entityOf(lua_tointeger(L, first)))) return 0;
     if (setsWorld(d->name)) g_worldTouchedAt.store(GetTickCount64(), std::memory_order_relaxed);
     if ((d->id == kScenarioInPlaceHash || d->id == kScenarioAtPosition) && lua_isinteger(L, first)) {
         g_scenarioAsk.ped = entityOf(lua_tointeger(L, first));
@@ -1888,13 +1895,13 @@ int h_spawn_vehicle(lua_State* L) {
     else lua_pushinteger(L, t);
     return 1;
 }
-// A local mission ped uses the same bounded ticket queue as CreateVehicle.
+// CreatePed: as CreateVehicle (the same queue and h_spawn_result), for a ped of this resource.
 int h_spawn_ped(lua_State* L) {
     auto key = static_cast<uint64_t>(luaL_checkinteger(L, 1));
     float x = static_cast<float>(luaL_checknumber(L, 2)), y = static_cast<float>(luaL_checknumber(L, 3));
     float z = static_cast<float>(luaL_checknumber(L, 4)), h = static_cast<float>(luaL_optnumber(L, 5, 0.0));
     int t = g_env.askPed && key && std::isfinite(x) && std::isfinite(y) && std::isfinite(z) && std::isfinite(h)
-        ? g_env.askPed(key, x, y, z, h) : 0;
+        ? g_env.askPed(vmOf(L)->name, key, x, y, z, h) : 0;
     if (t <= 0) lua_pushnil(L);
     else lua_pushinteger(L, t);
     return 1;
@@ -1907,6 +1914,18 @@ int h_spawn_result(lua_State* L) {
     else if (r < 0 || !e.valid()) lua_pushboolean(L, 0);
     else lua_pushinteger(L, handleOf(e));
     return 1;
+}
+// TaskPlayAnim(ped, dictionary, clip, ms): true once the game was asked to play it; false and why otherwise.
+int h_play_ped_anim(lua_State* L) {
+    Entity e = entityOf(luaL_checkinteger(L, 1));
+    const uint32_t dict = argInt(L, 2), clip = argInt(L, 3);
+    const lua_Integer ms = std::clamp<lua_Integer>(luaL_optinteger(L, 4, -1), -1, INT32_MAX);
+    const char* why = !g_env.playPedAnim ? "not available" : !dict || !clip ? "no animation named" :
+                      g_env.playPedAnim(e, dict, clip, static_cast<int>(ms));
+    lua_pushboolean(L, !why);
+    if (!why) return 1;
+    lua_pushstring(L, why);
+    return 2;
 }
 // CreateObject: as CreateVehicle, for a prop.
 int h_spawn_object(lua_State* L) {
@@ -2125,6 +2144,12 @@ int h_reset_ped_body(lua_State* L) { return bodyResult(L, g_env.resetBody ? g_en
 int h_delete_entity(lua_State* L) {
     Entity e = entityOf(luaL_checkinteger(L, 1));
     if (!e.valid()) return 0;
+    nativeInit(0xD1F0E9882BD42914ull);  // DOES_ENTITY_EXIST: deleted already
+    nativePush64(e.a);
+    nativePush64(e.b);
+    const uint64_t* there = nativeCall();
+    if (!there || !(there[0] & 0xFF)) return 0;
+    if (g_env.deletePed && g_env.deletePed(e)) return 0;
     nativeInit(0xF7D1A79123E63D77ull);  // SET_ENTITY_AS_MISSION_ENTITY: the game deletes only its script's
     nativePush64(e.a);
     nativePush64(e.b);
@@ -2408,7 +2433,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"set_ped_body_shape", h_set_ped_body_shape}, {"get_ped_body_shape", h_get_ped_body_shape},
         {"get_ped_body_controls", h_get_ped_body_controls}, {"set_ped_body_scale", h_set_ped_body_scale},
         {"reset_ped_body", h_reset_ped_body},
-        {"nui_has_page", h_nui_has_page}, {"screenshot", h_screenshot}, {"spawn_ped", h_spawn_ped}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"set_player_outfit", h_set_player_outfit}, {"get_player_outfit", h_get_player_outfit}, {"spawn_result", h_spawn_result}, {"spawn_object", h_spawn_object}, {"object_result", h_object_result}, {"model_key", h_model_key},
+        {"nui_has_page", h_nui_has_page}, {"screenshot", h_screenshot}, {"spawn_ped", h_spawn_ped}, {"play_ped_anim", h_play_ped_anim}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"set_player_outfit", h_set_player_outfit}, {"get_player_outfit", h_get_player_outfit}, {"spawn_result", h_spawn_result}, {"spawn_object", h_spawn_object}, {"object_result", h_object_result}, {"model_key", h_model_key},
         {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"press_phone", h_press_phone}, {"block_pause", h_block_pause}, {"open_frontend", h_open_frontend}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model}, {"entity_model_name_hash", h_entity_model_name_hash},
         {"loaded_vehicle_models", h_loaded_vehicle_models},
         {"set_player_model", h_set_player_model}, {"player_model_state", h_player_model_state}, {"rt_ref", h_rt_ref},
@@ -2593,6 +2618,7 @@ void stopResource(const std::string& nameIn) {
     lua_close((*it)->L);
     g_vms.erase(it);
     if (g_env.bodyResourceStopped) g_env.bodyResourceStopped(name);
+    if (g_env.pedsResourceStopped) g_env.pedsResourceStopped(name);  // last: nothing of it holds them any more
     if (name == g_voiceOwner) {  // its voice goes with it: no resource drives voice, the microphone closes
         voice::scripted() = voice::Scripted{};
         g_voiceOwner.clear();
