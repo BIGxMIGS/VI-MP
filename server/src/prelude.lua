@@ -483,6 +483,8 @@ if IS_SERVER then
 	-- VI:MP's own: a command on behalf of a player in the game, as if they had typed it in the chat (with their
 	-- access rights). For a resource that carries the chat itself. True if a command of that name ran.
 	function ExecutePlayerCommand(id, line) return host.execute_as(tonumber(id) or 0, tostring(line or '')) end
+	function SetGameType(name) host.set_game_type(name) end
+	function SetMapName(name) host.set_map_name(name) end
 	function SetConvar(name, v) host.set_convar(name, tostring(v), false) end
 	function SetConvarReplicated(name, v) host.set_convar(name, tostring(v), true) end
 	SetConvarServerInfo = SetConvarReplicated

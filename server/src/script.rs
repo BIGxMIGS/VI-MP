@@ -29,6 +29,21 @@ const COMMAND_FALLBACK: &str = "__cfx_internal:commandFallback";
 const PRELUDE_COMPAT: &str = include_str!("prelude_compat.lua");
 const PRELUDE_RUNTIMES: &str = include_str!("prelude_runtimes.lua");
 
+// Only the two explicit browser-label natives may put a runtime value in these public slots.
+const BROWSER_LABELS: [(&str, &str); 2] = [("set_game_type", "gametype"), ("set_map_name", "mapname")];
+const BROWSER_LABEL_MAX_BYTES: usize = 128;
+
+fn browser_label(text: &str) -> String {
+    let mut label = String::new();
+    for ch in text.trim().chars().filter(|c| !c.is_control()) {
+        if label.len() + ch.len_utf8() > BROWSER_LABEL_MAX_BYTES {
+            break;
+        }
+        label.push(ch);
+    }
+    label
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Lang {
     Js,
@@ -222,6 +237,8 @@ fn metadata(m: &Manifest, key: &str) -> Vec<String> {
 struct Host {
     /// name -> (value, replicated)
     convars: HashMap<String, (String, bool)>,
+    /// Public overrides set explicitly by SetGameType and SetMapName, not by private SetConvar.
+    browser_labels: [Option<String>; BROWSER_LABELS.len()],
     players: BTreeMap<u16, PlayerInfo>,
     /// Discovered resource folders, including those without a running VM.
     resource_catalog: BTreeMap<String, PathBuf>,
@@ -578,6 +595,13 @@ impl Runtime {
         });
     }
 
+    /// Notify AddConvarChangeListener in every resource, after releasing the host lock.
+    fn convar_changed(host: &Arc<Mutex<Host>>, vms: &Arc<Mutex<Vec<Vm>>>, name: &str) {
+        Self::broadcast(host, vms, "__vimp_convar", || format!("convar [{name}]"), |lua| {
+            Ok(MultiValue::from_iter([Value::String(lua.create_string(name)?)]))
+        });
+    }
+
     /// The host functions one resource's prelude builds on.
     fn host_table(&self, lua: &Lua, res: &str) -> mlua::Result<mlua::Table> {
         let t = lua.create_table()?;
@@ -798,6 +822,23 @@ impl Runtime {
             "get_convar",
             lua.create_function(move |_, name: String| Ok(h.lock().unwrap().convars.get(&name).map(|c| c.0.clone())))?,
         )?;
+        for (slot, (native, name)) in BROWSER_LABELS.into_iter().enumerate() {
+            let (h, v) = (host.clone(), vms.clone());
+            t.set(native, lua.create_function(move |_, label: String| {
+                let label = browser_label(&label);
+                let changed = {
+                    let mut h = h.lock().unwrap();
+                    let changed = h.convars.get(name).is_none_or(|(previous, _)| *previous != label);
+                    h.convars.insert(name.into(), (label.clone(), false));
+                    h.browser_labels[slot] = Some(label);
+                    changed
+                };
+                if changed {
+                    Self::convar_changed(&h, &v, name);
+                }
+                Ok(())
+            })?)?;
+        }
         let (h, vc) = (host.clone(), vms.clone());
         t.set(
             "set_convar",
@@ -818,8 +859,7 @@ impl Runtime {
                         h.out.push(Out::Convar { name: key, value });
                     }
                 }
-                // AddConvarChangeListener, in every resource.
-                Self::broadcast(&h, &vc, "__vimp_convar", || format!("convar [{name}]"), |lua| Ok(MultiValue::from_iter([Value::String(lua.create_string(&name)?)])));
+                Self::convar_changed(&h, &vc, &name);
                 Ok(())
             })?,
         )?;
@@ -1578,6 +1618,21 @@ impl Runtime {
         self.host.lock().unwrap().convars.get(name).map(|c| c.0.clone())
     }
 
+    /// Only `sets` from server.cfg and the two public label natives appear in /info.json and /dynamic.json.
+    pub fn browser_vars(&self, configured: &[(String, String)]) -> Vec<(String, String)> {
+        let mut vars = configured.to_vec();
+        let h = self.host.lock().unwrap();
+        for ((_, name), label) in BROWSER_LABELS.into_iter().zip(&h.browser_labels) {
+            let Some(label) = label else { continue };
+            if let Some((_, value)) = vars.iter_mut().find(|(k, _)| k == name) {
+                value.clone_from(label);
+            } else {
+                vars.push((name.into(), label.clone()));
+            }
+        }
+        vars
+    }
+
     /// A convar a manifest declares (convar_category), if nothing set it yet.
     pub fn default_convar(&mut self, name: &str, value: &str) {
         self.host.lock().unwrap().convars.entry(name.to_string()).or_insert((value.to_string(), false));
@@ -2242,6 +2297,78 @@ mod tests {
             std::fs::write(f, s).unwrap();
         }
         Resource::load(name, &dir).unwrap()
+    }
+
+    #[test]
+    fn browser_label_natives_update_the_public_fields_without_exporting_convars() {
+        let root = tmp("browser-labels");
+        let r = res(&root, "labels", &[
+            ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
+            ("s.lua", r#"
+                assert(GetConvar('gametype', '') == 'private-before')
+                AddConvarChangeListener('gametype', function(k)
+                    SetConvar('test_observed', GetConvar(k, ''))
+                end)
+                SetGameType('  Racing  ')
+                SetMapName('Bahía "' .. string.char(10) .. 'Norte"')
+                assert(GetConvar('gametype', '') == 'Racing')
+                assert(GetConvar('mapname', '') == 'Bahía "Norte"')
+                RegisterCommand('update-labels', function()
+                    SetGameType('')
+                    SetMapName(string.rep('ő', 80))
+                    SetConvar('gametype', 'private-after')
+                end, false)
+            "#),
+        ]);
+        let convars = HashMap::from([
+            ("gametype".into(), ("private-before".into(), false)),
+            ("mapname".into(), ("private-map".into(), false)),
+            ("login_token".into(), ("private-secret".into(), false)),
+        ]);
+        let public = [("tags".into(), "events".into()), ("gametype".into(), "Cfg Mode".into())];
+        let mut rt = Runtime::new(convars);
+        assert_eq!(rt.browser_vars(&public), public);
+        rt.start(&r).unwrap();
+        rt.tick();
+        assert_eq!(rt.convar("test_observed").as_deref(), Some("Racing"));
+        let vars = rt.browser_vars(&public);
+        assert_eq!(vars, [("tags".into(), "events".into()), ("gametype".into(), "Racing".into()), ("mapname".into(), r#"Bahía "Norte""#.into())]);
+        assert!(rt.replicated_convars().is_empty());
+        let http = crate::http::Info { vars, ..Default::default() };
+        let info = http.respond("/info.json").unwrap();
+        let dynamic = http.respond("/dynamic.json").unwrap();
+        for json in [&info, &dynamic] {
+            assert!(json.contains(r#""gametype":"Racing""#), "{json}");
+            assert!(json.contains(r#""mapname":"Bahía \"Norte\"""#), "{json}");
+            assert!(!json.contains("private-"));
+            assert_eq!(json.matches(r#""gametype":"#).count(), 1);
+        }
+        assert!(rt.command("update-labels", 0));
+        let vars = rt.browser_vars(&public);
+        assert_eq!(vars[1].1, "", "an explicit empty label clears the browser label");
+        assert_eq!(vars[2].1, "ő".repeat(64), "the byte cap does not split a UTF-8 character");
+        assert_eq!(rt.convar("gametype").as_deref(), Some("private-after"));
+        assert!(rt.stop("labels"));
+        assert_eq!(rt.browser_vars(&public), vars, "the labels describe the server, not the resource lifetime");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn browser_label_natives_are_available_to_javascript() {
+        if !node_here() {
+            return;
+        }
+        let root = tmp("browser-labels-js");
+        let r = res(&root, "labels", &[
+            ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.js'\n"),
+            ("s.js", "SetGameType('Races'); SetMapName('Beach'); console.log('browser labels ready');"),
+        ]);
+        let mut rt = Runtime::new(HashMap::from([("vimp_js".into(), ("1".into(), false))]));
+        rt.start(&r).unwrap();
+        let (mut seen, mut out) = (Vec::new(), Vec::new());
+        run_until(&mut rt, &mut seen, &mut out, |logs, _| logs.iter().any(|l| l.contains("browser labels ready")));
+        assert_eq!(rt.browser_vars(&[]), [("gametype".into(), "Races".into()), ("mapname".into(), "Beach".into())]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
