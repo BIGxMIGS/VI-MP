@@ -28,6 +28,8 @@ needs Windows, and anything that changes what players see needs a run in the gam
 - ViceHook from the `larp-support` branch of [ACDevkit/vicehook](https://github.com/ACDevkit/vicehook) (MIT).
   `tools\fetch-vicehook.ps1` gets it the way a release does (the commit `release.yml` pins, with
   `third_party\vicehook-patches` applied) and builds it in `vicehook` beside this repo (or `-Dest <folder>`).
+  Reusing a checkout verifies both the Git revision and patch state. If a patch conflicts with local changes,
+  the build stops without resetting or replacing that checkout.
 - libopus for the voice chat: `tools\fetch-opus.ps1`.
 - The example server, a submodule (`server-data`, from [VI-MP/server-data](https://github.com/VI-MP/server-data)):
   clone with `--recurse-submodules`, or run `git submodule update --init` once. The server's tests and
