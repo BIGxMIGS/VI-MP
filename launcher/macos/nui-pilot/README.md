@@ -14,6 +14,16 @@ bash launcher/macos/nui-pilot/smoke.sh /path/to/server-data/resources/vimp-derby
 
 The fixture loads the original Derby files in a real WKWebView behind the private broker. It announces a second Trainer page after Derby and verifies that its focus and unload frames leave Derby usable. It checks the loader handshake, rendered car catalog, a synthetic selection and Escape callback. It does not use Wine, physical input, a game window, or measure visible FPS. See [the acceptance checklist](ACCEPTANCE.md) for in-game tests.
 
+## Triage a live lab startup
+
+`python3 -B launcher/macos/nui-pilot/launch_diagnostics.py /path/to/isolated-lab`
+reads the lab's `pilot.log`, `mods/ViceHook.log` and VI:MP client log without
+launching or changing anything. It separates plugin loading, first game-script
+tick, client startup, helper startup, and the Derby page announcement. A missing
+WebKit finish line is not a failure verdict; that line is emitted only when the
+host is logging fixture navigation. Do not interpret a lab that never ticks as
+an NUI regression or automatically dismiss the startup screen.
+
 ## Pilot limits
 
 - The Win64 dispatcher is compiled with `x86_64-w64-mingw32-gcc -municode -Wall -Wextra -Werror -O2 dispatcher.c -lws2_32 -o vimp-nui-dispatch.exe`. Its sibling original `vimp.exe` stays unchanged. The dispatcher is never copied into the current installation.

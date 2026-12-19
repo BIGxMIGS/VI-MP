@@ -8,7 +8,7 @@ python3 -B test_pilot.py
 python3 -B test_geometry_wire.py
 python3 -B test_frame_geometry.py
 python3 -B test_window_pilot.py
-python3 -B -m unittest -q test_nui_status.py
+python3 -B -m unittest -q test_nui_status.py test_launch_diagnostics.py
 swiftc -typecheck NuiPilot.swift
 scratch="$(mktemp -d /tmp/vimp-nui-logic.XXXXXX)"
 trap 'rm -rf -- "$scratch"' EXIT
