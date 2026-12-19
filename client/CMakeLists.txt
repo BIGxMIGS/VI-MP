@@ -411,3 +411,7 @@ target_compile_definitions(voice_test PRIVATE VIMP_VERSION_STR="${VIMP_VERSION}"
 add_executable(script_guard_test script_guard_test.cpp script_sandbox.cpp)
 target_link_libraries(script_guard_test PRIVATE lua54)
 target_compile_options(script_guard_test PRIVATE /W4 /EHsc /utf-8)
+
+# The server/resource namespace of client key-value files; no game, socket, or Lua required.
+add_executable(kvp_namespace_test kvp_namespace_test.cpp)
+target_compile_options(kvp_namespace_test PRIVATE /W4 /EHsc /utf-8)

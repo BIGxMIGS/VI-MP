@@ -9969,6 +9969,7 @@ void scriptMain() {
         env.csAllowed = []() { return g_cfg.cs != "0" && !g_cfg.cs.empty() && csharpFor(g_cfg.cs, g_cfg.server); };
         env.csDir = runtimeDir("cs");
         env.dotnetDir = runtimeDir("dotnet");
+        env.serverAddress = g_cfg.server;
         scripts::init(env, g_dir);
     }
     // Voice starts when a resource uses it (voiceFollowResources).

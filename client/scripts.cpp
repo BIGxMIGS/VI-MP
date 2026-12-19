@@ -15,6 +15,7 @@
 #include "nui_frame.h"
 #include "shot.h"
 #include "script_guard.h"
+#include "kvp_namespace.h"
 #include "script_sandbox.h"
 #include "scripterror.h"
 #include "scripts.h"
@@ -1298,13 +1299,10 @@ int vkOf(std::string k) {
     return f == names.end() ? 0 : f->second;
 }
 
-// The file of a resource's key-value storage; empty when its name cannot make a file in the data folder.
+// Load and save in the same server/resource scope. Never fall back to a legacy resource-only file.
 std::string kvpPath(const Vm* vm) {
-    if (!script_guard::validResourceName(vm->name)) return {};
-    std::filesystem::path base(g_dataDir.empty() ? std::string(".") : g_dataDir);
-    std::filesystem::path file = base / ("vimp-kvp-" + vm->name + ".txt");
-    if (!script_guard::pathInside(base, file)) return {};
-    return file.string();
+    const std::filesystem::path base(g_dataDir.empty() ? std::string(".") : g_dataDir);
+    return kvp_namespace::file(base, g_env.serverAddress, vm->name).string();
 }
 
 void kvpLoad(Vm* vm) {

@@ -93,8 +93,8 @@ for them, as untrusted.
   Windows device name (`CON`, `NUL`, `COM1`...); a blob with any other name is dropped (and said once in
   `vimp.log`). The path of a file in a resource is relative, `/`-separated, with no empty, `.` or `..` part, no
   `\`, `:`, control characters or device names; such a file is left out, and so is a `ui_page` that is not such a
-  path. The one file the client writes for scripts, `vimp-kvp-<resource>.txt` (`SetResourceKvp`), is checked
-  again after its path is resolved: it must stay in the data folder. `vimp nui` checks names and paths again.
+  path. The client writes `SetResourceKvp` data separately per server and resource (`vimp-kvp-v2-<scope>.txt`).
+  The resolved file path must stay in the data folder. `vimp nui` checks names and paths again.
 - **`scripts=0`** in `vimp.ini`: the client does not ask for scripts, and any script blob the server sends anyway
   (files, start, stop, events, state, convars) is ignored, both in `vimp.cpp` and in the script host.
 - **Natives.** `Citizen.InvokeNative` calls only natives in the client's table (`natives_fivem.inc`), with the

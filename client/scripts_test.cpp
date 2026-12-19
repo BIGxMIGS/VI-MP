@@ -551,6 +551,7 @@ int main(int argc, char** argv) {
         }
     }
     if (const char* host = getenv("VIMP_TEST_NUI")) env.nuiHost = host;
+    env.serverAddress = addr;
     scripts::init(env, tmp);
 
     uint64_t start = GetTickCount64(), lastHello = 0, lastPing = 0;
