@@ -18,16 +18,29 @@ the bot shows that too.
 
 ## Now
 
+- Better sync between players: on foot, weapons, cars and NPCs (progress in SYNC-STATUS.md)
+- Find out which GTA VI natives work and what they do (github.com/VI-MP/natives)
+- A better NUI: Chromium pages, drawn inside the game's frame (#329)
+- Keep the scripts a server sends safer: a key of each session (#364)
+- A cleaner launcher with simpler views and several installations (#234)
+
 ## Next
 
-- Enhance the design of the launcher and simplify some views
-- Enhance in-game warning windows (e.g. connection refused) with more info and a description
-- Add MySQL/MariaDB real connection support
-- Avoid players installing their own mods and scripts
-- Enhance resources security for clients who join
-- Add an option to auto-update the server
-- Detect the different game ports on the system better, with tests on GitHub that check it works on all of them
+- Clearer in-game warnings, such as a refused connection, saying why and what to do
+- Turn JavaScript and C# on by default, once tested with real resources and in the game
+- Find each game build on the PC more reliably, with tests on GitHub for every build
 
 ## Later
 
+- Pages drawn on surfaces in the world (DUI) (#349)
+- Loading screens for resources (#350)
+- A base save, so a server opens the map without each player's own savegame (#141)
+
 ## Done
+
+- Pick and switch servers inside the game (F2 > Servers) (#330)
+- Chat, player list, name tags and blips are resources the server can leave out
+- Players' game files are checked: modified clients and trainers are kept out (#215)
+- Servers on Pterodactyl update themselves when a release comes out
+- Resources can use a real MySQL or MariaDB server through FiveM's oxmysql
+- JavaScript and C# resources (off by default while they are tested)
