@@ -221,6 +221,10 @@ target_compile_options(globalblips_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(personal_test personal_test.cpp)
 target_compile_options(personal_test PRIVATE /W4 /EHsc /utf-8)
 
+# serverlist_test: serverlist.h (the in-game server list as text), no game.
+add_executable(serverlist_test serverlist_test.cpp)
+target_compile_options(serverlist_test PRIVATE /W4 /EHsc /utf-8)
+
 # serverui_test: serverui.h (the parts of the built-in interface a server turns off), no game.
 add_executable(serverui_test serverui_test.cpp)
 target_compile_options(serverui_test PRIVATE /W4 /EHsc /utf-8)
