@@ -18,15 +18,16 @@ pink center. This is a snapshot result, not proof of the live panel's opacity.
 On macOS 26+ with a matching SDK, the public SwiftUI WebView API has
 [`webViewContentBackground(.hidden)`](https://developer.apple.com/documentation/swiftui/view/webviewcontentbackground%28_%3A%29).
 The optional local fixture below verifies the prerequisites for replacing the
-renderer: a local custom scheme, injected script at document start, native
-callback and native-to-JavaScript command. It never opens a game, orders a
-window or reads the screen.
+renderer with the original Derby HTML, CSS, JavaScript and two loaded fonts.
+It uses the existing Host shim, verifies real garage preview and synthetic Esc
+callbacks, and checks that a second WebPage cannot open or fetch Derby.
+It never opens a game, orders a window or reads the screen.
 
 ```sh
 work="$(mktemp -d)"
 swiftc -parse-as-library WebPageProbe.swift -o "$work/probe" \
     -framework AppKit -framework SwiftUI -framework WebKit
-/usr/bin/perl -e 'alarm 24; exec @ARGV' "$work/probe"
+/usr/bin/perl -e 'alarm 25; exec @ARGV' "$work/probe" /path/to/vimp-derby/html Host.swift
 ```
 
 Don't swap the default backend based on this fixture alone. Compare the actual
