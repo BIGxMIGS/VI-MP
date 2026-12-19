@@ -296,18 +296,9 @@ if IS_SERVER then
 	end
 	function NetworkGetEntityFromNetworkId(net) return tonumber(net) or 0 end
 	function NetworkGetNetworkIdFromEntity(ent) return tonumber(ent) or 0 end
-	function GetAllVehicles()
-		local r = {}
-		for _, net in ipairs(host.entity_nets()) do
-			if host.entity_kind(net) == 2 then r[#r + 1] = net end
-		end
-		return r
-	end
-	function GetAllPeds()
-		local r = {}
-		for _, id in ipairs(host.players()) do r[#r + 1] = id end
-		return r
-	end
+	function GetGamePool(poolName) return host.game_pool(poolName) end
+	function GetAllVehicles() return GetGamePool('CVehicle') end
+	function GetAllPeds() return GetGamePool('CPed') end
 	local ENTITY_TYPES = { 1, 2, 1 }
 	local UNARMED = GetHashKey('WEAPON_UNARMED')
 	function GetEntityType(ent) return ENTITY_TYPES[host.entity_kind(tonumber(ent) or 0)] or 0 end
@@ -331,6 +322,36 @@ if IS_SERVER then
 		if not seat or seat < -1 or seat > 126 then return 0 end
 		return host.ped_in_seat(tonumber(vehicle) or 0, seat) or 0
 	end
+	function IsPedInAnyVehicle(ped) return host.entity_vehicle(tonumber(ped) or 0, false) ~= nil end
+	function IsPedRagdoll(ped) return host.ped_ragdoll(tonumber(ped) or 0) end
+	function GetPedSourceOfDeath(ped) return (host.ped_death(tonumber(ped) or 0)) end
+	function GetPedCauseOfDeath(ped) return (select(2, host.ped_death(tonumber(ped) or 0))) end
+	function GetEntityRotation(ent) return vector3(host.entity_rotation(tonumber(ent) or 0)) end
+	function GetEntityVelocity(ent) return vector3(host.entity_velocity(tonumber(ent) or 0)) end
+	function GetEntitySpeed(ent) return host.entity_speed(tonumber(ent) or 0) end
+	local function part(bits, index)
+		index = math.tointeger(tonumber(index) or -1)
+		return index ~= nil and index >= 0 and index < 6 and bits >> index & 1 == 1
+	end
+	function GetVehicleEngineHealth(vehicle) return (host.vehicle_damage(tonumber(vehicle) or 0)) end
+	function GetVehicleBodyHealth(vehicle) return (select(2, host.vehicle_damage(tonumber(vehicle) or 0))) end
+	function GetVehicleDoorStatus(vehicle, door)
+		local _, _, doors = host.vehicle_damage(tonumber(vehicle) or 0)
+		return part(doors, door) and 7 or 0
+	end
+	function IsVehicleTyreBurst(vehicle, wheel)
+		local _, _, _, tyres = host.vehicle_damage(tonumber(vehicle) or 0)
+		return part(tyres, wheel)
+	end
+	function IsVehicleSirenOn(vehicle) return (host.vehicle_switches(tonumber(vehicle) or 0)) end
+	function GetVehicleDoorLockStatus(vehicle)
+		local _, locked = host.vehicle_switches(tonumber(vehicle) or 0)
+		return locked == nil and 0 or locked and 2 or 1
+	end
+	function GetVehicleLightsState(vehicle)
+		local _, _, on, high = host.vehicle_switches(tonumber(vehicle) or 0)
+		return on ~= nil, on and 1 or 0, high and 1 or 0
+	end
 end
 
 -- ---- the rest ----------------------------------------------------------------------------------------
@@ -338,7 +359,10 @@ function FormatStackTrace() return debug.traceback('', 2) end
 function DuplicateFunctionReference(ref) return ref end
 function DeleteFunctionReference() end
 function GetInstanceId() return 1 end
-function GetGameBuildNumber() return 0 end
+function GetGameBuildNumber() return host.game_build and host.game_build() or 0 end
+if not IS_SERVER then
+	function GetCurrentServerEndpoint() return host.server_endpoint and host.server_endpoint() end
+end
 -- The profiler (docs/CONSOLE.md): a scope of the script's own in the recording. One left open ends with its thread's turn.
 function ProfilerIsRecording() return host.prof_on ~= nil and host.prof_on() end
 function ProfilerEnterScope(name)

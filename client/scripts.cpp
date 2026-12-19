@@ -15,6 +15,7 @@
 #include "nui_frame.h"
 #include "shot.h"
 #include "script_guard.h"
+#include "kvp_namespace.h"
 #include "script_sandbox.h"
 #include "scripterror.h"
 #include "scripts.h"
@@ -963,7 +964,22 @@ bool setsWorld(const char* name) {
 constexpr uint64_t kScenarioInPlaceHash = 0xEDD6EAB0ADB4ABC9ull, kScenarioAtPosition = 0xCB50C32EB2E09E03ull;
 ScenarioAsk g_scenarioAsk;
 
+// Natives a resource may not call, whatever runtime it uses: their parameters in this table are wrong and calling
+// them hangs the game. SET_AMMO_IN_CLIP takes no weapon hash in GTA VI: given one, its handler faults while it holds a
+// lock of the game's, and the game freezes and aborts 30 s later (0.3.5-beta.8, seen when another player reloaded).
+constexpr uint64_t kRefusedNatives[] = {
+    0x29A34B68232D56CBull,  // SET_AMMO_IN_CLIP
+};
+
+bool refusedNative(uint64_t id) {
+    for (uint64_t r : kRefusedNatives)
+        if (r == id) return true;
+    return false;
+}
+
 int callTyped(lua_State* L, const NativeDef* d, int first) {
+    // Before anything is pushed or allocated, so the Lua error jumps over nothing.
+    if (refusedNative(d->id)) return luaL_error(L, "%s is not available: it hangs the game with these arguments", d->name);
     if (setsWorld(d->name)) g_worldTouchedAt.store(GetTickCount64(), std::memory_order_relaxed);
     if ((d->id == kScenarioInPlaceHash || d->id == kScenarioAtPosition) && lua_isinteger(L, first)) {
         g_scenarioAsk.ped = entityOf(lua_tointeger(L, first));
@@ -1283,13 +1299,10 @@ int vkOf(std::string k) {
     return f == names.end() ? 0 : f->second;
 }
 
-// The file of a resource's key-value storage; empty when its name cannot make a file in the data folder.
+// Load and save in the same server/resource scope. Never fall back to a legacy resource-only file.
 std::string kvpPath(const Vm* vm) {
-    if (!script_guard::validResourceName(vm->name)) return {};
-    std::filesystem::path base(g_dataDir.empty() ? std::string(".") : g_dataDir);
-    std::filesystem::path file = base / ("vimp-kvp-" + vm->name + ".txt");
-    if (!script_guard::pathInside(base, file)) return {};
-    return file.string();
+    const std::filesystem::path base(g_dataDir.empty() ? std::string(".") : g_dataDir);
+    return kvp_namespace::file(base, g_env.serverAddress, vm->name).string();
 }
 
 void kvpLoad(Vm* vm) {
@@ -1679,6 +1692,18 @@ int h_resources(lua_State* L) {
 }
 
 int h_joaat(lua_State* L) { lua_pushinteger(L, static_cast<int32_t>(joaat(luaL_checkstring(L, 1)))); return 1; }
+int h_server_endpoint(lua_State* L) {
+    const auto peer = g_env.serverEndpoint ? g_env.serverEndpoint() : std::string{};
+    if (peer.empty()) lua_pushnil(L);
+    else lua_pushlstring(L, peer.data(), peer.size());
+    return 1;
+}
+
+int h_game_build(lua_State* L) {
+    lua_pushinteger(L, g_env.gameBuild ? static_cast<lua_Integer>(g_env.gameBuild()) : 0);
+    return 1;
+}
+
 int h_my_server_id(lua_State* L) { lua_pushinteger(L, g_env.myServerId ? g_env.myServerId() : -1); return 1; }
 
 // ---- voice: what the prelude's Mumble functions keep, handed over (server/src/prelude.lua) ----
@@ -1750,6 +1775,11 @@ int h_voice(lua_State* L) {
 int h_voice_ptt(lua_State*) {
     voice::scripted().pttUntil = GetTickCount64() + 150;
     return 0;
+}
+// FiveM exposes the script-controlled gate, not the player's voice setting or whether the mic is open.
+int h_voice_active(lua_State* L) {
+    lua_pushboolean(L, !voice::scripted().muted);
+    return 1;
 }
 int h_voice_talking(lua_State* L) {
     lua_pushboolean(L, voice::talkingFn && voice::talkingFn(static_cast<int>(luaL_checkinteger(L, 1))));
@@ -2339,6 +2369,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"player_name", h_player_name}, {"player_ped", h_player_ped}, {"native", h_native},
         {"load_file", h_load_file}, {"resource_state", h_resource_state}, {"resource_path", h_resource_path},
         {"resources", h_resources}, {"joaat", h_joaat}, {"my_server_id", h_my_server_id},
+        {"server_endpoint", h_server_endpoint}, {"game_build", h_game_build},
         {"voice", h_voice}, {"voice_ptt", h_voice_ptt}, {"voice_talking", h_voice_talking}, {"voice_state", h_voice_state},
         {"key_mapping", h_key_mapping}, {"raw_keymap", h_raw_keymap}, {"block_keys", h_block_keys}, {"pad_buttons", h_pad_buttons},
         {"block_mouse", h_block_mouse}, {"kvp_get", h_kvp_get}, {"kvp_set", h_kvp_set},
@@ -2356,6 +2387,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"set_player_model", h_set_player_model}, {"player_model_state", h_player_model_state}, {"rt_ref", h_rt_ref},
         {"prof_on", h_prof_on}, {"prof_enter", h_prof_enter}, {"prof_leave", h_prof_leave}, {"prof_exit", h_prof_exit},
         {"fn_where", h_fn_where},
+        {"voice_active", h_voice_active},
     };
     lua_newtable(L);
     for (auto& f : fns) {
