@@ -13,6 +13,8 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 
+#include "server_endpoint.h"
+
 #include <cctype>
 #include <cmath>
 #include <cstdarg>
@@ -9758,6 +9760,11 @@ void scriptMain() {
         env.logFile = [](const char* line) { logToFile(std::string(line).substr(0, 1023).c_str()); };
         env.myServerId = []() { return g_myId; };
         env.myName = []() { return g_cfg.name; };
+        env.serverEndpoint = []() -> std::string {
+            if (g_myId < 0 || g_sock == INVALID_SOCKET) return {};
+            return server_endpoint::numeric(g_server, g_serverLen);
+        };
+        env.gameBuild = []() -> uint32_t { return getGameVersion(); };
         env.remotes = []() {
             std::vector<scripts::Env::Remote> v;
             for (auto& [net, rm] : g_remotes)
