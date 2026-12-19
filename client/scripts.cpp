@@ -963,7 +963,22 @@ bool setsWorld(const char* name) {
 constexpr uint64_t kScenarioInPlaceHash = 0xEDD6EAB0ADB4ABC9ull, kScenarioAtPosition = 0xCB50C32EB2E09E03ull;
 ScenarioAsk g_scenarioAsk;
 
+// Natives a resource may not call, whatever runtime it uses: their parameters in this table are wrong and calling
+// them hangs the game. SET_AMMO_IN_CLIP takes no weapon hash in GTA VI: given one, its handler faults while it holds a
+// lock of the game's, and the game freezes and aborts 30 s later (0.3.5-beta.8, seen when another player reloaded).
+constexpr uint64_t kRefusedNatives[] = {
+    0x29A34B68232D56CBull,  // SET_AMMO_IN_CLIP
+};
+
+bool refusedNative(uint64_t id) {
+    for (uint64_t r : kRefusedNatives)
+        if (r == id) return true;
+    return false;
+}
+
 int callTyped(lua_State* L, const NativeDef* d, int first) {
+    // Before anything is pushed or allocated, so the Lua error jumps over nothing.
+    if (refusedNative(d->id)) return luaL_error(L, "%s is not available: it hangs the game with these arguments", d->name);
     if (setsWorld(d->name)) g_worldTouchedAt.store(GetTickCount64(), std::memory_order_relaxed);
     if ((d->id == kScenarioInPlaceHash || d->id == kScenarioAtPosition) && lua_isinteger(L, first)) {
         g_scenarioAsk.ped = entityOf(lua_tointeger(L, first));
