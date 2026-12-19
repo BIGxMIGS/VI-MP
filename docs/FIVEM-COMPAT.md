@@ -162,7 +162,9 @@ one, or to all with -1), `TriggerServerEvent`, network event protection, `source
 pieces at a rate, `docs/PROTOCOL.md`), the limits on events from clients (`netEvent`, `netEventFlood`,
 `netEventSize`, with their convars), and the events `playerJoining`, `playerDropped`, `onResourceStart` and
 `onServerResourceStart`. VI:MP adds `onClientScriptError`, the uncaught errors of client scripts and pages
-([CLIENT-API.md](CLIENT-API.md#script-errors)).
+([CLIENT-API.md](CLIENT-API.md#script-errors)). The server also emits `playerEnteredScope` and `playerLeftScope`
+with `(playerId, forPlayerId)` when visibility changes. See [SERVER-API.md](SERVER-API.md#server-events) for the event
+arguments and scope conditions.
 
 **Possible and clear.**
 
@@ -170,7 +172,6 @@ pieces at a rate, `docs/PROTOCOL.md`), the limits on events from clients (`netEv
 |---|---|
 | `presentCard` in `playerConnecting` | VI:MP shows a card's text and never calls its callback. Drawing Adaptive Cards depends on the launcher UI |
 | `onResourceStarting`, `onResourceListRefresh` | `onResourceStop`, `onServerResourceStop`, `onClientResourceStart` and `onClientResourceStop` run |
-| `playerEnteredScope`, `playerLeftScope` | The server already filters by distance (300 m): it only has to emit the event |
 | `rconCommand`, `__cfx_internal:commandFallback` | The second is what the `chat` resource uses for unknown commands |
 
 **Depends on sync.** `entityCreating`, `entityRemoved`, `onPlayerBucketChange` and `onEntityBucketChange` need
@@ -306,13 +307,13 @@ There are 388 that do not depend on GTA V, and VI:MP has 122. The missing ones f
 | Group | Verdict |
 |---|---|
 | ACE, resource metadata, raw state bags, convars with change listeners, registered commands | Done |
-| Players (`GetPlayerIdentifierByType`, `GetPlayerToken`, `DoesPlayerExist`, `GetPlayerPing`, `SetPlayerName`, `TempBanPlayer`, `GetPlayerTimeOnline`) | Possible and clear |
-| Resources (`StartResource`, `StopResource`, `SaveResourceFile`, `ScheduleResourceTick`) | Possible and clear |
+| Players | `GetPlayerIdentifierByType`, `DoesPlayerExist`, `GetPlayerPing` and `TempBanPlayer` work on the server. `SetPlayerName` and `GetPlayerTimeOnline` are not exposed. |
+| Resources | `SaveResourceFile` works on the server. `StartResource` and `StopResource` are not exposed as script functions, and `ScheduleResourceTick` is a no-op. |
 | HTTP (`PerformHttpRequest`, `SetHttpHandler`) | `PerformHttpRequest` and `PerformHttpRequestAwait`: done (the system's `curl`, off the server's loop). `SetHttpHandler`: possible |
-| Entities on the server (about 110: `GetEntityHealth`, `GetVehiclePedIsIn`, `GetAllVehicles`...) | Depends on what VI:MP syncs. Each fact the server knows gives a function |
-| Buckets and culling (`SetPlayerRoutingBucket`, `SetEntityRoutingBucket`, `SetPlayerCullingRadius`) | Possible and clear: it is filtering on the server |
+| Entities on the server | `GetEntityHealth`, `GetVehiclePedIsIn` and `GetAllVehicles` already work with the server's synchronized entities. Other functions depend on which data VI:MP syncs. |
+| Buckets and culling | Server scripts can get and set a player or entity's routing bucket. There is no per-player `SetPlayerCullingRadius` API. |
 | Colshapes | Possible: pure geometry on the server |
-| Raw keys (`IsRawKeyDown`...), `GetCurrentServerEndpoint`, `IsNuiFocused` | Possible and clear in `vimp.asi` |
+| Raw keys (`IsRawKeyDown`...), `GetCurrentServerEndpoint` | Not exposed. `IsNuiFocused` already works on the client. |
 | NUI and DUI | Section 7 |
 | Mumble | Section 8 |
 | Timecycles, runtime textures, fonts, handling, doors (the `gta5` ones) | Research. They touch game memory |
