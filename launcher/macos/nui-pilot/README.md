@@ -46,6 +46,25 @@ on one display. Only those windows are included; it saves two PNGs in a
 private temporary directory. Compare the visible HUD, not raw pixel
 differences between successive frames in a moving scene.
 
+## Optional SwiftUI passive backend
+
+The default remains WKWebView. To test the public SwiftUI WebView backend on
+macOS 26+ with a matching SDK, run the same broker suite twice:
+
+```sh
+VIMP_NUI_BUILD_SWIFTUI=1 bash launcher/macos/nui-pilot/check.sh /path/to/vimp-derby/html
+```
+
+For the isolated game lab only, build the same native host with
+`-D VIMP_NUI_SWIFTUI_WEBPAGE -framework SwiftUI` in addition to the normal
+compiler arguments, and set `VIMP_NUI_RENDERER=swiftui-webpage` in the local
+pilot supervisor's environment. It rejects an interactive launch and an
+incompatible build instead of silently switching renderers. No new setting,
+installed component or Windows behavior changes. The SwiftUI path uses a bounded
+per-page command queue and the same resource allowlist, callbacks, private
+viewport proof and foreground checks as the default host. Rendering and
+transparency on the real VODKA window still need paired capture.
+
 ## Pilot limits
 
 For a trusted MetalSharp Wine bundle on Apple Silicon, `--wine-bundle /absolute/MetalSharp-Wine.app` resolves the nested native Wine window owner. The outer runner executable is not the owner of the macOS game window and will not pass verification. The pilot never matches merely by executable name or window title.

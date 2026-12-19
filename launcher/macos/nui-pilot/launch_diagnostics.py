@@ -61,7 +61,8 @@ def report(lab):
             viewport = evidence[1]
         native_match |= line.startswith("NUI pilot: measured and matched the native game window")
         helper_started |= "vimp-nui-dispatch.exe was started by the game" in line
-        derby_finished |= "finish Optional(vimppack://vimp-derby/" in line
+        derby_finished |= ("finish Optional(vimppack://vimp-derby/" in line
+                           or "finish SwiftUI vimppack://vimp-derby/" in line)
         cleanup_denied |= "PermissionError: [Errno 1] Operation not permitted" in line
     return dict(
         plugin_loaded=hook_load is not None,

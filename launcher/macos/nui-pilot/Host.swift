@@ -207,14 +207,98 @@ func pathOK(_ path:String)->Bool {
         $0 >= 32 && $0 < 127 && !b("%?#:\\\"<>|").contains($0)
     } && path.split(separator:"/",omittingEmptySubsequences:false).allSatisfy{ !$0.isEmpty && $0 != "." && $0 != ".." }
 }
+#if VIMP_NUI_SWIFTUI_WEBPAGE
+import SwiftUI
+
+@available(macOS 26.0,*)
+private struct PassiveScheme:URLSchemeHandler {
+    let serve:@MainActor (URLRequest) -> (URLResponse,Data)?
+    func reply(for request:URLRequest) -> AsyncThrowingStream<URLSchemeTaskResult, any Error> {
+        AsyncThrowingStream { continuation in
+            let job=Task { @MainActor in
+                guard !Task.isCancelled,let (response,data)=serve(request) else {
+                    continuation.finish(throwing:URLError(.resourceUnavailable));return
+                }
+                continuation.yield(.response(response));continuation.yield(.data(data));continuation.finish()
+            }
+            continuation.onTermination={ _ in job.cancel() }
+        }
+    }
+}
+
+@available(macOS 26.0,*)
+@MainActor private final class PassiveNavigation:WebPage.NavigationDeciding {
+    let url:URL
+    var started=false
+    init(_ url:URL){self.url=url}
+    func decidePolicy(for action:WebPage.NavigationAction,
+                      preferences:inout WebPage.NavigationPreferences) async -> WKNavigationActionPolicy {
+        guard !started, action.target?.isMainFrame == true, action.request.url==url,
+              action.request.httpMethod=="GET" else{return .cancel}
+        started=true;return .allow
+    }
+}
+
+@available(macOS 26.0,*)
+@MainActor private final class PassivePage {
+    let page:WebPage, view:NSView, controller:WKUserContentController
+    private var loadTask:Task<Void,Never>?
+    private var commandTask:Task<Void,Never>?
+    private let commands:AsyncStream<(String,[String:Any])>.Continuation
+    init(url:URL,controller:WKUserContentController,scheme:PassiveScheme,onFailure:@escaping () -> Void) {
+        var config=WebPage.Configuration()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController=controller
+        config.defaultNavigationPreferences.preferredContentMode = .desktop
+        config.urlSchemeHandlers[URLScheme("vimppack")!]=scheme
+        let web=WebPage(configuration:config,navigationDecider:PassiveNavigation(url))
+        page=web;self.controller=controller
+        view=NSHostingView(rootView:WebView(web).webViewContentBackground(.hidden))
+        let (stream,next)=AsyncStream<(String,[String:Any])>.makeStream(bufferingPolicy:.bufferingOldest(256))
+        commands=next
+        commandTask=Task { @MainActor in
+            do {
+                for await (source,args) in stream {
+                    guard !Task.isCancelled else{return}
+                    _=try await web.callJavaScript(source,arguments:args,contentWorld:.page)
+                }
+            } catch { if !Task.isCancelled {onFailure()} }
+        }
+    }
+    func start(_ url:URL,onFinish:@escaping ()->Void,onFailure:@escaping ()->Void) {
+        loadTask=Task { @MainActor in
+            do {
+                for try await event in page.load(URLRequest(url:url)) {
+                    guard !Task.isCancelled else{return}
+                    if case .finished=event {onFinish();return}
+                }
+                if !Task.isCancelled {onFailure()}
+            } catch {if !Task.isCancelled {onFailure()}}
+        }
+    }
+    func evaluate(_ js:String,_ args:[String:Any]) -> Bool {
+        if case .enqueued=commands.yield((js,args)) {return true};return false
+    }
+    func stop() {
+        commands.finish();commandTask?.cancel();loadTask?.cancel()
+        page.stopLoading()
+    }
+}
+#endif
+
 private final class ResourcePage {
-    let url: URL, view: WKWebView
-    var navigation: WKNavigation?, ready = false
-    var queue: [(Any, Int)] = [], queuedBytes = 0
-    init(url: URL, view: WKWebView) { self.url = url; self.view = view }
+    let url:URL, view:NSView, controller:WKUserContentController
+    let legacy:WKWebView?
+    var navigation:WKNavigation?,ready=false
+    var queue:[(Any,Int)]=[],queuedBytes=0
+    var sendModern:((String,[String:Any])->Bool)?
+    var stopModern:(()->Void)?
+    init(url:URL,view:NSView,controller:WKUserContentController,legacy:WKWebView?=nil) {
+        self.url=url;self.view=view;self.controller=controller;self.legacy=legacy
+    }
 }
 private final class OverlayContent: NSView {
-    weak var interactiveView: WKWebView?
+    weak var interactiveView: NSView?
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let view = interactiveView else { return nil }
         return view.hitTest(convert(point, from: superview))
@@ -232,12 +316,24 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
     private let content = OverlayContent()
     private var pages: [String: ResourcePage] = [:]
     private var byView: [ObjectIdentifier: String] = [:]
+    private var byController: [ObjectIdentifier: String] = [:]
+    private let modern:Bool
     private var files:[String:Data]=[:]
     private var bytes=0
     private var next:UInt32=1
     private var calls:[String:(resource: String, token: String)]=[:]
     private var fatal=false
     init(io:FileHandle,rect:NSRect,target:VIWindowTarget?,interactive:Bool,deferredFD:Int32?) throws {
+        let renderer=ProcessInfo.processInfo.environment["VIMP_NUI_RENDERER"]
+        modern=renderer=="swiftui-webpage"
+        guard renderer==nil || modern else {throw Invalid.frame}
+        if modern {
+            #if VIMP_NUI_SWIFTUI_WEBPAGE
+            guard #available(macOS 26.0,*),!interactive else {throw Invalid.frame}
+            #else
+            throw Invalid.frame
+            #endif
+        }
         self.deferredFD=deferredFD
         self.target=interactive ? target.flatMap { ModalTarget(pid:$0.pid,window:$0.id) } : nil
         self.io=io
@@ -266,12 +362,17 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
             }
         }
     }
+    private func scriptController() -> WKUserContentController {
+        let controller=WKUserContentController()
+        controller.add(self,name:"nui")
+        controller.addUserScript(WKUserScript(source:Self.shim,injectionTime:.atDocumentStart,forMainFrameOnly:true))
+        return controller
+    }
     private func makeView() -> WKWebView {
         let config=WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.setURLSchemeHandler(self,forURLScheme:"vimppack")
-        config.userContentController.add(self,name:"nui")
-        config.userContentController.addUserScript(WKUserScript(source:Self.shim,injectionTime:.atDocumentStart,forMainFrameOnly:true))
+        config.userContentController=scriptController()
         config.defaultWebpagePreferences.preferredContentMode = .desktop
         let view=WKWebView(frame:content.bounds, configuration:config)
         view.autoresizingMask = [.width, .height]
@@ -287,9 +388,11 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
     private func removePage(_ resource: String) {
         guard let state=pages.removeValue(forKey:resource) else { return }
         byView.removeValue(forKey:ObjectIdentifier(state.view))
-        state.view.navigationDelegate=nil
-        state.view.configuration.userContentController.removeScriptMessageHandler(forName:"nui")
-        state.view.stopLoading()
+        byController.removeValue(forKey:ObjectIdentifier(state.controller))
+        state.controller.removeScriptMessageHandler(forName:"nui")
+        state.legacy?.navigationDelegate=nil
+        state.legacy?.stopLoading()
+        state.stopModern?()
         state.view.removeFromSuperview()
         calls=calls.filter { $0.value.resource != resource }
         if focus.owner == resource { focus.reset(); applyFocus() }
@@ -362,9 +465,45 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
         panel.makeFirstResponder(nil);panel.orderOut(nil)
     }
     func send(_ kind:UInt8,_ fields:[Data]) {do{try io.write(contentsOf:frame(kind,fields))}catch{stop(1)}}
-    private func sendMessage(_ payload:Any, to view:WKWebView) {
-        view.callAsyncJavaScript("window.dispatchEvent(new MessageEvent('message',{data:p}));",arguments:["p":payload],in:nil,in:.page){ _ in }
+    private func evaluate(_ source:String,arguments:[String:Any],in state:ResourcePage) {
+        if let view=state.legacy {
+            view.callAsyncJavaScript(source,arguments:arguments,in:nil,in:.page){ _ in }
+        } else if state.sendModern?(source,arguments) != true, let r=byController[ObjectIdentifier(state.controller)] {
+            removePage(r)
+        }
     }
+    private func sendMessage(_ payload:Any,to p:ResourcePage) {
+        evaluate("window.dispatchEvent(new MessageEvent('message',{data:p}));",arguments:["p":payload],in:p)
+    }
+    private func install(_ p:ResourcePage,resource:String) {
+        p.view.frame=content.bounds;p.view.autoresizingMask=[.width,.height];p.view.isHidden=true
+        pages[resource]=p;byView[ObjectIdentifier(p.view)]=resource
+        byController[ObjectIdentifier(p.controller)]=resource
+        content.addSubview(p.view)
+    }
+    #if VIMP_NUI_SWIFTUI_WEBPAGE
+    @available(macOS 26.0,*)
+    private func installModern(_ url:URL,resource:String) {
+        let controller=scriptController()
+        let key=ObjectIdentifier(controller)
+        let failed={ [weak self] in
+            guard let self, self.byController[key]==resource else{return}
+            self.removePage(resource)
+        }
+        let backend=PassivePage(url:url,controller:controller,scheme:PassiveScheme { [weak self] request in
+            guard let self,self.byController[key]==resource else{return nil}
+            return self.asset(request,resource:resource)
+        },onFailure:failed)
+        let p=ResourcePage(url:url,view:backend.view,controller:controller)
+        p.sendModern=backend.evaluate; p.stopModern=backend.stop
+        install(p,resource:resource)
+        backend.start(url,onFinish:{ [weak self,weak p] in
+            guard let self,let p,self.pages[resource] === p else{return}
+            if self.fixture {fputs("finish SwiftUI \(url)\n",stderr)}
+            self.pageReady(p)
+        },onFailure:failed)
+    }
+    #endif
     // No expansion into arbitrary game or remote pages in the engineering pilot.
     private let pilotResources: Set<String> = ["vimp-derby", "vimp-trainer"]
     private func accept(_ k:UInt8,_ f:[Data]) throws {
@@ -384,9 +523,13 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
                 var u=URLComponents();u.scheme="vimppack";u.host=res;u.path="/"+path
                 guard let url=u.url, files[key] != nil else {throw Invalid.frame}
                 removePage(res)
-                let view=makeView(), state=ResourcePage(url:url,view:view)
-                pages[res]=state;byView[ObjectIdentifier(view)]=res
-                content.addSubview(view)
+                #if VIMP_NUI_SWIFTUI_WEBPAGE
+                if #available(macOS 26.0,*),modern {
+                    installModern(url,resource:res);return
+                }
+                #endif
+                let view=makeView(),state=ResourcePage(url:url,view:view,controller:view.configuration.userContentController,legacy:view)
+                install(state,resource:res)
                 state.navigation=view.load(URLRequest(url:url))
                 if state.navigation == nil { removePage(res) }
             }
@@ -402,7 +545,7 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
             guard nameOK(res) else {throw Invalid.frame}
             guard let state=pages[res] else { return }
             let msg=try JSONSerialization.jsonObject(with:f[1],options:[.fragmentsAllowed])
-            if state.ready { sendMessage(msg,to:state.view) } else {
+            if state.ready { sendMessage(msg,to:state) } else {
                 let size=f[1].count
                 while state.queue.count>=256 || state.queuedBytes+size>2<<20 {
                     state.queuedBytes -= state.queue.removeFirst().1
@@ -423,7 +566,7 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
             guard f.count==2,f[1].count<=256<<10 else {throw Invalid.frame}
             let id=try s(0)
             if let call=calls.removeValue(forKey:id),let state=pages[call.resource]{
-                state.view.callAsyncJavaScript("window.__vimpreply(i,t);",arguments:["i":call.token,"t":try s(1)],in:nil,in:.page){ _ in }
+                evaluate("window.__vimpreply(i,t);",arguments:["i":call.token,"t":try s(1)],in:state)
             }
         case 7,8,9,12,14,16: break  // Do not expose personal/remote pages, Win shared surface, or remote inspector.
         default: throw Invalid.frame
@@ -439,9 +582,12 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
     func webView(_ v: WKWebView, didFinish n: WKNavigation!) {
         if fixture { fputs("finish \(String(describing: v.url))\n",stderr) }
         guard let (_,p)=state(for:v), p.navigation === n, v.url==p.url else { return }
+        pageReady(p)
+    }
+    private func pageReady(_ p:ResourcePage) {
         p.ready=true;p.view.isHidden=false;refreshVisibility();applyFocus()
-        for (payload,_) in p.queue{sendMessage(payload,to:p.view)}
-        p.queue.removeAll();p.queuedBytes=0
+        let queue=p.queue;p.queue.removeAll();p.queuedBytes=0
+        for (payload,_) in queue{sendMessage(payload,to:p)}
     }
     func webView(_ v: WKWebView, didFail n: WKNavigation!, withError error: Error) {
         if let (res,p)=state(for:v), p.navigation === n { removePage(res) }
@@ -453,23 +599,30 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
         if let (res,_)=state(for:v) { removePage(res) }
     }
     func webView(_ v:WKWebView,start task:WKURLSchemeTask) {
-        guard let (host,_)=state(for:v), let url=task.request.url,url.scheme=="vimppack",
+        guard let (host,_)=state(for:v),let (response,data)=asset(task.request,resource:host) else {
+            task.didFailWithError(Invalid.frame);return
+        }
+        task.didReceive(response);task.didReceive(data);task.didFinish()
+    }
+    private func asset(_ request:URLRequest,resource host:String) -> (URLResponse,Data)? {
+        guard let url=request.url,url.scheme=="vimppack",
               url.host==host,url.port==nil,url.user==nil,url.password==nil,
-              task.request.httpMethod=="GET" else {task.didFailWithError(Invalid.frame);return}
+              request.httpMethod=="GET" else {return nil}
         let path=String(url.path.dropFirst())
         if fixture {fputs("asset \(path)\n",stderr)}
-        guard pathOK(path),let stored=files[host+"/"+path] else {task.didFailWithError(Invalid.frame);return}
+        guard pathOK(path),let stored=files[host+"/"+path] else {return nil}
         let type=["html":"text/html","css":"text/css","js":"text/javascript","mjs":"text/javascript","json":"application/json","svg":"image/svg+xml","png":"image/png","jpg":"image/jpeg","woff2":"font/woff2","woff":"font/woff","ttf":"font/ttf","otf":"font/otf"][(path as NSString).pathExtension.lowercased()] ?? "application/octet-stream"
         var data=stored
         if type=="text/html"{data=b("""
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src vimppack: 'unsafe-inline'; style-src vimppack: 'unsafe-inline'; img-src vimppack: data:; font-src vimppack:; media-src vimppack:; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
 """)+data}
-        task.didReceive(URLResponse(url:url,mimeType:type,expectedContentLength:data.count,textEncodingName:nil))
-        task.didReceive(data);task.didFinish()
+        return (URLResponse(url:url,mimeType:type,expectedContentLength:data.count,textEncodingName:nil),data)
     }
     func webView(_ v:WKWebView,stop task:WKURLSchemeTask) {}
     func userContentController(_ c:WKUserContentController,didReceive m:WKScriptMessage) {
-        guard m.frameInfo.isMainFrame,let view=m.webView,let (res,state)=state(for:view),
+        guard m.frameInfo.isMainFrame,let res=byController[ObjectIdentifier(c)],
+              let state=pages[res],state.controller === c,
+              state.legacy==nil || state.legacy===m.webView,
               let url=m.frameInfo.request.url,url==state.url,
               let d=m.body as? [String:String], let kind=d["kind"] else {return}
         if fixture && kind=="fixture" { print("PASS: DOM received message and server callback: "+(d["body"] ?? ""));stop(d["body"]=="2/3 ack" ? 0 : 1);return }

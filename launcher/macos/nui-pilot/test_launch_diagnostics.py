@@ -63,3 +63,9 @@ class LaunchDiagnostics(unittest.TestCase):
         self.assertFalse(result["native_viewport_match_logged"])
         self.assertFalse(result["client_joined"])
         self.assertEqual(result["last_viewport_order"], "not_observed")
+
+    def test_swiftui_finish_does_not_mean_overlay_ordered(self):
+        self.write("pilot.log", "finish SwiftUI vimppack://vimp-derby/html/index.html\n")
+        result = report(self.root)
+        self.assertTrue(result["derby_webkit_finish_logged"])
+        self.assertEqual(result["last_viewport_order"], "not_observed")

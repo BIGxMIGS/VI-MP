@@ -93,6 +93,11 @@ class Session:
         self.listener.close()
         # The native process never inherits the broker token or consumes user-controlled argv.
         native_env = {k: v for k, v in os.environ.items() if k in {"HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "PATH"}}
+        # Accept only enumerated developer choices from this local broker environment.
+        # No values from the game or the resource protocol reach the child environment.
+        for key, value in (("VIMP_NUI_RENDERER", "swiftui-webpage"), ("VIMP_NUI_TRACE_VIEWPORT", "1")):
+            if os.environ.get(key) == value:
+                native_env[key] = value
         # Let the game's listener become connected immediately after PSK authentication;
         # native window attestation can take seconds. A renderer with a deferred
         # viewport can send READY immediately but has no visible/interactive window yet.

@@ -81,6 +81,7 @@ def run(bundle):
     send_json(conn,6,old,document={'destination':'discard'})
     send_json(conn,6,i,document={'status':'ok'})
     preview,i=call(conn,'garagePreview');assert preview['id']=='montagne',preview;send_json(conn,6,i,document={'ok':True})
+    send_json(conn,4,res,document={'type':'fixture-escape'})
     _,i=call(conn,'garageClose');send_json(conn,6,i,document={'ok':True})
     send_json(conn,4,res,document={'type':'garage','open':False})
     print('PASS:',count,'unchanged Derby files; sha256',digest.hexdigest(),'; Derby + Trainer ready → isolated assets/callbacks → Trainer drop with in-flight calls → Derby DOM',state,'→ garagePreview',preview,'→ garageClose')
