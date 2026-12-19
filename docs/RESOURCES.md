@@ -129,7 +129,7 @@ to do without one.
 
 `playerblips`, `hardcap`, `sessionmanager` and `spawnmanager` are adapted from vimp (gecko-vimp), GPL-3.0-or-later
 (`THIRD_PARTY.md`). Its other resources are not included: `chat` and `playernames` are part of VI:MP itself;
-`mapmanager` needs resource metadata on the client and `onResourceStarting`, which VI:MP does not have yet, and
+`mapmanager` still needs resource metadata on the client, and
 `basic-gamemode` needs `mapmanager`; `races` is driven by client commands, which cannot be typed in VI:MP's chat
 yet, and draws with natives VI:MP has no names for; `rconlog` logs chat lines through an event VI:MP's server does
 not raise.
@@ -213,6 +213,19 @@ closes the resource's Lua state, removes its commands and key mappings) and, on 
 Players who join later get the new version. A restart also restarts the resources that depend on the restarted
 one, after it.
 
+**Vetoing a start.** Start the supervising resource first. Its synchronous server handler can
+reject a candidate by name, both during `server.cfg` startup and when using the console:
+
+```lua
+AddEventHandler('onResourceStarting', function(name)
+    if name == 'maintenance_only' then CancelEvent() end
+end)
+```
+
+Call `CancelEvent()` before returning or yielding. A vetoed resource never runs its scripts, registers
+commands/exports, or supplies client files. Its dependents cannot start. On a restart, the old versions
+have already stopped; they are not rolled back. A subsequent `ensure` can try again.
+
 **Autoreload.** With `set vimp_autoreload 1` in `server.cfg` (off by default), the server looks at the files of
 every started resource a few times a second and restarts a resource once its files changed and then stayed unchanged
 for 300 ms (one save often writes several files). Folders starting with a dot and `node_modules` are left out. A
@@ -240,7 +253,7 @@ The command runs once the script that asked has returned, so a resource may rest
 | Convars, commands, msgpack, json, vector2/3/4, GetHashKey | done |
 | State bags: Player(id).state, GlobalState, Entity(id).state, AddStateBagChangeHandler | done; replicated to clients |
 | Players: GetPlayers, GetPlayerName, GetPlayerPed, GetEntityCoords, DropPlayer, `vimp:<name>` identifiers | done |
-| Events playerJoining, playerDropped, onResourceStart, onResourceStop | done |
+| Events playerJoining, playerDropped, onResourceStarting, onResourceStart, onResourceStop | done |
 | `playerConnecting` with deferrals | done (`server/src/deferral.rs`, below) |
 | Latent events: TriggerLatentClientEvent(Internal), TriggerLatentServerEvent(Internal) | done (`proto/src/latent.rs`, `client/latent.h`) |
 | `restart`, `ensure`, `start`, `stop`, `refresh` while the server runs; `vimp_autoreload` | done (`server/src/manager.rs`) |

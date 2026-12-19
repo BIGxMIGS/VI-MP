@@ -258,6 +258,7 @@ A refused query raises an error that names `vimp_db_strict`. `set vimp_db_strict
 | `weaponDropped` | player ID | No | `(dropId, playerId, weaponHex, ammo, x, y, z)` | **VI:MP:** ground weapon drop created (`x, y, z` in **meters**). |
 | `weaponPickedUp` | player ID | No | `(dropId, playerId)` | **VI:MP:** player picked up drop `dropId`. |
 | `weaponDropGone` | `nil` | No | `(dropId)` | **VI:MP:** drop expired or evicted without pickup. |
+| `onResourceStarting` | `nil` | Yes | `(resourceName: string)` | Before starting the resource. An already running server resource may call `CancelEvent()` synchronously to keep it stopped. |
 | `onServerResourceStart` / `onResourceStart` | `nil` | No | `(resourceName: string)` | Resource started. |
 | `onServerResourceStop` / `onResourceStop` | `nil` | No | `(resourceName: string)` | Resource stopping (before Lua state closes). |
 

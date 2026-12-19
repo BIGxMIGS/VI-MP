@@ -160,7 +160,7 @@ C# only to games that said `HELLO_CS`. A native call costs about 2 µs. Tested w
 one, or to all with -1), `TriggerServerEvent`, network event protection, `source`, `GetInvokingResource`,
 `CancelEvent`, `WasEventCanceled`, latent events (`TriggerLatentClientEvent`, `TriggerLatentServerEvent`: in
 pieces at a rate, `docs/PROTOCOL.md`), the limits on events from clients (`netEvent`, `netEventFlood`,
-`netEventSize`, with their convars), and the events `playerJoining`, `playerDropped`, `onResourceStart` and
+`netEventSize`, with their convars), and the events `playerJoining`, `playerDropped`, cancelable server `onResourceStarting`, `onResourceStart` and
 `onServerResourceStart`. VI:MP adds `onClientScriptError`, the uncaught errors of client scripts and pages
 ([CLIENT-API.md](CLIENT-API.md#script-errors)).
 
@@ -169,7 +169,7 @@ pieces at a rate, `docs/PROTOCOL.md`), the limits on events from clients (`netEv
 | Missing | Note |
 |---|---|
 | `presentCard` in `playerConnecting` | VI:MP shows a card's text and never calls its callback. Drawing Adaptive Cards depends on the launcher UI |
-| `onResourceStarting`, `onResourceListRefresh` | `onResourceStop`, `onServerResourceStop`, `onClientResourceStart` and `onClientResourceStop` run |
+| `onResourceListRefresh` | `onResourceStop`, `onServerResourceStop`, `onClientResourceStart` and `onClientResourceStop` run |
 | `playerEnteredScope`, `playerLeftScope` | The server already filters by distance (300 m): it only has to emit the event |
 | `rconCommand`, `__cfx_internal:commandFallback` | The second is what the `chat` resource uses for unknown commands |
 
@@ -351,7 +351,7 @@ the console commands `restart`, `ensure`, `start`, `stop` and `refresh` (also th
 
 | Missing | Note |
 |---|---|
-| `StartResource`, `StopResource`, `onResourceStarting`, `onResourceListRefresh` | The console commands exist; these are the script side of them |
+| `StartResource`, `StopResource`, `onResourceListRefresh` | The console commands exist; these are the script side of them |
 | `provide` | A resource alias |
 | `dependency` constraints (`/server:5000`, `/onesync`, `/gameBuild:...`) | Accept them and answer yes where it makes sense |
 | `server_only`, `lua54`, `game`, `fx_version`, `this_is_a_map` | Accept without complaining. `game 'gta5'` must not prevent loading |

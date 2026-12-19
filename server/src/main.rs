@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 use vimp_proto::{DEFAULT_PORT, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, VERSION};
 use vimp_server::resources::{self, ServerCfg};
 use vimp_proto::blob;
-use vimp_server::manager::{self, Manager};
+use vimp_server::manager::Manager;
 use vimp_server::script::{Out, Runtime};
 use vimp_server::bans::Bans;
-use vimp_server::{admin, entities, features, ClientResource, Config, Core, ScriptIn};
+use vimp_server::{admin, entities, features, Config, Core, ScriptIn};
 
 /// The resources' server side: the Lua runtime, and what starts and stops resources in it.
 struct Scripts {
@@ -419,22 +419,6 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>)
     for l in &loaded.log {
         log(l);
     }
-    let mut client: Vec<ClientResource> = Vec::new();
-    let mut problems = Vec::new();
-    for r in &loaded.resources {
-        client.push(manager::client_resource(r, &mut problems));
-    }
-    for l in &problems {
-        log(l);
-    }
-    let bytes: usize = client.iter().flat_map(|c| c.files.iter()).map(|f| f.2.len()).sum();
-    log(&format!(
-        "{} resource(s), {} convar(s); client files: {:.1} KB",
-        loaded.resources.len(),
-        loaded.convars.len(),
-        bytes as f64 / 1024.0
-    ));
-    core.set_client_resources(client);
     // rateLimiter_<name>_rate and _burst of server.cfg (FiveM's convars).
     for (name, value) in &loaded.convars {
         core.limits.set_convar(name, &value.0);
@@ -481,23 +465,32 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>)
         rt.set_db_strict(false);
         log("database: vimp_db_strict off: a resource's SQL may ATTACH other files, VACUUM, load extensions and read every resource's KVP (vimp_kvp)");
     }
-    let mut started = Vec::new();
-    let mut s = Scripts { rt, mgr: Manager::new(root.clone(), Vec::new()) };
+    let mut s = Scripts { rt, mgr: Manager::new(root, Vec::new()) };
     for l in cfg.ignored.iter().filter(|l| is_ace(l)) {
         s.rt.command(l, 0);
     }
     handle_out(&mut s, core);
     for r in loaded.resources {
-        match s.rt.start(&r) {
-            Ok(()) => {
-                log(&format!("started {}", r.name));
-                started.push(r);
-            }
+        let name = r.name.clone();
+        match s.mgr.start_configured(&mut s.rt, r) {
+            Ok(()) => log(&format!("started {name}")),
             Err(e) => log(&format!("cannot start {e}")),
         }
         handle_out(&mut s, core);
     }
-    s.mgr = Manager::new(root, started);
+    let mut problems = Vec::new();
+    let client = s.mgr.client_resources(&mut problems);
+    for l in &problems {
+        log(l);
+    }
+    let bytes: usize = client.iter().flat_map(|c| c.files.iter()).map(|f| f.2.len()).sum();
+    log(&format!(
+        "{} resource(s), {} convar(s); client files: {:.1} KB",
+        client.len(),
+        loaded.convars.len(),
+        bytes as f64 / 1024.0
+    ));
+    core.set_client_resources(client);
     sync_features(&mut s, core, true);
     Some(s)
 }
@@ -1323,6 +1316,92 @@ fn main() {
             next_stats = now + STATS_EVERY;
         }
         pass_max = pass_max.max(pass_start.elapsed());
+    }
+}
+
+#[cfg(test)]
+mod resource_lifecycle_tests {
+    use super::*;
+    use std::{fs, path::Path};
+
+    fn resource(root: &Path, name: &str, extra: &str, script: &str) {
+        let dir = root.join("resources").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("fxmanifest.lua"), format!("fx_version 'cerulean'\nserver_script 's.lua'\nclient_script 'c.lua'\n{extra}")).unwrap();
+        fs::write(dir.join("s.lua"), script).unwrap();
+        fs::write(dir.join("c.lua"), "-- client file").unwrap();
+    }
+
+    #[test]
+    fn resource_starting_veto_covers_cfg_console_dependencies_and_restart() {
+        let root = std::env::temp_dir().join(format!("vimp-starting-veto-{}", std::process::id()));
+        resource(&root, "guard", "", r#"
+            local attempts = 0
+            RegisterCommand('policy', function(_, args) SetConvar('deny', args[1]) end, false)
+            AddEventHandler('nested', function() end)
+            AddEventHandler('onResourceStarting', function(name)
+                if name ~= 'target' then return end
+                attempts = attempts + 1
+                SetConvar('attempts', tostring(attempts))
+                if GetConvar('deny', 'yes') == 'yes' then
+                    CancelEvent()
+                    TriggerEvent('nested') -- its uncanceled result does not undo the outer veto
+                end
+            end)
+            RegisterCommand('probe', function()
+                SetConvar('exported', tostring(pcall(function() return exports.target:ready() end)))
+            end, false)
+            AddEventHandler('onResourceStart', function(name)
+                if name == 'target' then SetConvar('post', tostring(attempts)) end
+            end)
+        "#);
+        resource(&root, "target", "", r#"
+            SetConvar('ran', 'yes')
+            RegisterCommand('targetcmd', function() end, false)
+            exports('ready', function() return true end)
+        "#);
+        resource(&root, "child", "dependency 'target'", "SetConvar('child_ran', 'yes')");
+        resource(&root, "other", "", "SetConvar('other_ran', 'yes')");
+        let file = root.join("server.cfg");
+        fs::write(&file, "set vimp_db off\nensure guard\nensure child\nensure other\n").unwrap();
+        let opts = Opts { cfg: Some(ServerCfg::load(&file).unwrap()), cfg_path: Some(file.to_str().unwrap().into()), resources: None, master: None };
+        let mut core = Core::new(Config::default());
+        let mut s = load_resources(&opts, &mut core, &mut Vec::new()).unwrap();
+        assert_eq!(s.mgr.started(), ["guard", "other"]);
+        assert_eq!(core.client_resource_names(), ["guard", "other"]);
+        assert_eq!(s.rt.convar("other_ran").as_deref(), Some("yes"));
+        assert_eq!(s.rt.convar("attempts").as_deref(), Some("1"));
+        for name in ["ran", "child_ran", "post"] {
+            assert_eq!(s.rt.convar(name), None, "{name}");
+        }
+        assert!(!s.rt.command("targetcmd", 0));
+        assert!(s.rt.command("probe", 0));
+        assert_eq!(s.rt.convar("exported").as_deref(), Some("false"));
+
+        // An independent, later console command can try again. The veto is per event.
+        assert!(s.rt.command("policy no", 0));
+        assert!(s.rt.command("ensure child", 0));
+        handle_out(&mut s, &mut core);
+        assert!(s.rt.command("targetcmd", 0));
+        assert!(s.rt.command("probe", 0));
+        assert_eq!(s.rt.convar("exported").as_deref(), Some("true"));
+        assert_eq!(s.rt.convar("post").as_deref(), Some("2"));
+        assert_eq!(s.rt.convar("child_ran").as_deref(), Some("yes"));
+        assert_eq!(core.client_resource_names(), ["guard", "other", "target", "child"]);
+
+        // Restart stops the previous versions. A veto leaves both stopped and is not
+        // retried while restoring the dependent; an unrelated resource remains available.
+        assert!(s.rt.command("policy yes", 0));
+        assert!(s.rt.command("restart target", 0));
+        handle_out(&mut s, &mut core);
+        assert_eq!(s.rt.convar("attempts").as_deref(), Some("3"));
+        assert_eq!(s.rt.convar("post").as_deref(), Some("2"));
+        assert_eq!(s.mgr.started(), ["guard", "other"]);
+        assert_eq!(core.client_resource_names(), ["guard", "other"]);
+        assert!(!s.rt.command("targetcmd", 0));
+        assert!(s.rt.command("probe", 0));
+        assert_eq!(s.rt.convar("exported").as_deref(), Some("false"));
+        fs::remove_dir_all(root).unwrap();
     }
 }
 

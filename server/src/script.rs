@@ -1286,6 +1286,15 @@ impl Runtime {
 
     /// Starts a resource: a new Lua state, the prelude, then its server scripts in order.
     pub fn start(&mut self, r: &Resource) -> Result<(), String> {
+        // The candidate must not even have a VM when already running resources vote.
+        let args = luaval_args(&r.name);
+        Self::dispatch(&self.host, &self.vms, "onResourceStarting", &args, None, false, None);
+        if self.host.lock().unwrap().was_canceled {
+            return Err(format!("{}: canceled by onResourceStarting", r.name));
+        }
+        for (k, def) in r.declared_convars() {
+            self.default_convar(&k, &def);
+        }
         // FiveM gives scripts `debug` (tracebacks); mlua leaves it out of the safe set.
         let lua = unsafe { Lua::unsafe_new_with(mlua::StdLib::ALL_SAFE | mlua::StdLib::DEBUG, mlua::LuaOptions::default()) };
         // Known before its prelude runs: the second layer reads the manifest.
@@ -1387,7 +1396,6 @@ impl Runtime {
             }
         }
         let name = r.name.clone();
-        let args = luaval_args(&name);
         Self::dispatch(&self.host, &self.vms, "onResourceStart", &args, None, false, Some(&name));
         Self::dispatch(&self.host, &self.vms, "onServerResourceStart", &args, None, false, Some(&name));
         Ok(())
