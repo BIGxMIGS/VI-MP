@@ -170,7 +170,8 @@ export 'openMenu'
 | `IsVehicleSirenOn(veh)` | `veh: integer` | `boolean` | |
 | `GetVehicleLightsState(veh)` | `veh: integer` | `boolean, integer, integer` | Whether the lights are known, then `1` or `0` for the lights and for the high beams. An array in JavaScript, two `ref bool` in C#. |
 | `GetAllVehicles()` | — | `integer[]` | Network IDs of all synced vehicles (`kind == 2`). |
-| `GetAllPeds()` | — | `integer[]` | Server IDs of all connected player peds. |
+| `GetAllPeds()` | — | `integer[]` | Network IDs of all player and NPC peds in the current server entity snapshot. For connected players only, use `GetPlayers()`. |
+| `GetGamePool(poolName)` | `string` | `integer[]` | `CPed` and `CVehicle` return fresh lists equivalent to `GetAllPeds()` and `GetAllVehicles()`. Other names return an empty list; the server does not track pickup or ambient prop handles. |
 | `NetworkDoesNetworkIdExist(netId)` | `netId: integer` | `boolean` | True if tracked by the server entity registry. |
 | `NetworkGetEntityFromNetworkId(netId)` / `NetworkGetNetworkIdFromEntity(ent)` | `id: integer` | `integer` | Identity mapping on server. |
 | `SetPlayerRoutingBucket(id, bucket)` | `id`, `bucket: integer` (default `0`) | — | Isolates player into dimension `bucket`. Proximity voice stays in it too; voice channels and targeted players do not (`docs/VOICE.md`). |

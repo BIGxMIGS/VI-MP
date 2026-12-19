@@ -129,6 +129,7 @@ namespace CitizenFX.Core.Native
         IS_PED_RAGDOLL = 125,
         IS_VEHICLE_SIREN_ON = 126,
         IS_VEHICLE_TYRE_BURST = 127,
+        GET_GAME_POOL = 128,
     }
 
     internal static class HashNames
@@ -263,6 +264,7 @@ namespace CitizenFX.Core.Native
             "IsPedRagdoll",
             "IsVehicleSirenOn",
             "IsVehicleTyreBurst",
+            "GetGamePool",
         };
     }
 }
