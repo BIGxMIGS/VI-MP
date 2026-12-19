@@ -472,9 +472,11 @@ end)
   A resource that stops while it defers a player refuses that player.
 - The player sees `update`'s text above the connection badge, and the reason when refused. A client of VI:MP 0.2
   keeps showing "Connecting..." and reads only the first 32 bytes of a reason.
-- `presentCard`: VI:MP draws no Adaptive Cards. It shows the text of the card's TextBlocks as an update, says so
-  once in the console, and never calls the callback: a resource that waits for an answer to a card keeps the
-  player waiting until the time runs out.
+- `presentCard`: VI:MP draws no Adaptive Cards. It shows a non-blank
+  [`fallbackText`](https://learn.microsoft.com/en-us/adaptive-cards/schema-explorer/adaptive-card) as plain text,
+  or the card's TextBlocks when no fallback was supplied. It logs this limitation once and never calls the
+  callback: a resource that waits for a card submission keeps the player waiting until the deferral times out.
+  Use fallback text to explain how to proceed; it may not depend on submitting the card.
 - `handover` does nothing (there is no loading screen that would read it).
 - `set vimp_deferral_timeout 300` in `server.cfg` gives a long queue more time (seconds; 120 by default).
 

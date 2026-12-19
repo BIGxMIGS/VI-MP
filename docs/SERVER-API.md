@@ -242,7 +242,7 @@ A refused query raises an error that names `vimp_db_strict`. `set vimp_db_strict
 
 | Event | `source` | Cancelable | Arguments & units | Description |
 |---|---|---|---|---|
-| `playerConnecting` | temp ID | Yes | `(name, setKickReason, deferrals)` | Connection gate before join. `deferrals`: `.defer()`, `.update(msg)`, `.presentCard(card)` *(TextBlock text only)*, `.done(rejectReason?)`, `.handover()`. |
+| `playerConnecting` | temp ID | Yes | `(name, setKickReason, deferrals)` | Connection gate before join. `deferrals`: `.defer()`, `.update(msg)`, `.presentCard(card)` *(plain `fallbackText` or TextBlocks, no actions)*, `.done(rejectReason?)`, `.handover()`. |
 | `playerJoining` | player ID | No | `(oldTempId: string)` | Player entered the session. |
 | `playerDropped` | player ID | No | `(reason: string)` | Player disconnected; state bag still readable during handler. |
 | `chatMessage` | player ID | Yes | `(playerId, playerName, message)` | Non-command chat line. `CancelEvent()` suppresses global broadcast. |

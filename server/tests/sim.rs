@@ -2668,6 +2668,58 @@ fn pump(w: &mut World, rt: &mut vimp_server::script::Runtime, log: &mut Vec<Stri
     }
 }
 
+#[test]
+fn adaptive_card_fallback_is_plain_connecting_text_not_a_submission() {
+    use vimp_server::{resources::Resource, script::Runtime};
+    let dir = std::env::temp_dir().join(format!("vimp-sim-card-fallback-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("fxmanifest.lua"), "fx_version 'cerulean'\nserver_script 'server.lua'").unwrap();
+    std::fs::write(dir.join("server.lua"), r#"
+        AddEventHandler('playerConnecting', function(name, _, deferrals)
+            deferrals.defer()
+            Wait(0)
+            local card = {
+                type = 'AdaptiveCard', version = '1.5',
+                body = { { type = 'TextBlock', text = 'Interactive form' } },
+                actions = { { type = 'Action.Submit', data = { accepted = true } } },
+            }
+            if name == 'Table' then
+                card.fallbackText = '<b>Open the portal to accept the rules.</b>'
+            elseif name == 'Json' then
+                card.fallbackText = 'Este formulario requiere otra versión.'
+                card = json.encode(card)
+            elseif name == 'Blank' then
+                card.fallbackText = '   '
+            elseif name == 'Long' then
+                card.fallbackText = ('é'):rep(300)
+            end
+            deferrals.presentCard(card, function()
+                SetConvar('card_callback_ran', '1')
+                deferrals.done()
+            end)
+        end)
+    "#).unwrap();
+    let mut rt = Runtime::new(Default::default());
+    rt.start(&Resource::load("card", &dir).unwrap()).unwrap();
+    let mut w = World::new(Conditions::PERFECT, 56);
+    w.core.ask_before_joining(true);
+    for name in ["Table", "Json", "Blank", "Long"] {
+        w.cl.push(Client::new(name));
+        w.skew.push(1_000_000 * w.cl.len() as u64 + 37);
+        w.dead.push(false);
+    }
+    let mut log = Vec::new();
+    w.run(500, |w| pump(w, &mut rt, &mut log));
+    let text = |i: usize| w.cl[i].connecting.as_deref().unwrap_or("");
+    assert_eq!(text(0), "card: <b>Open the portal to accept the rules.</b>");
+    assert_eq!(text(1), "card: Este formulario requiere otra versión.");
+    assert_eq!(text(2), "card: Interactive form");
+    assert_eq!(text(3), format!("card: {}", "é".repeat(253)));
+    assert!(w.cl.iter().all(|c| c.id.is_none() && c.refused.is_none()));
+    assert_eq!(rt.convar("card_callback_ran"), None);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// playerConnecting with deferrals: an allow list lets one in and not another, the screen shows what
 /// it says meanwhile, a canceled event gives the kick reason, and one nobody decides about times out.
 #[test]
