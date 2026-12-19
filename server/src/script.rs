@@ -5,7 +5,7 @@
 //! The runtime knows nothing of sockets: main.rs feeds it what players did (`ScriptIn`) and the
 //! players' names and positions, and takes what scripts asked for (`Out`).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,6 +24,7 @@ use crate::profiler::{self, Profiler};
 use crate::resources::{Manifest, Resource, Val};
 
 const PRELUDE: &str = include_str!("prelude.lua");
+const COMMAND_FALLBACK: &str = "__cfx_internal:commandFallback";
 /// The second layer of the FiveM API (ACE, raw state bags, exports as events, metadata...).
 const PRELUDE_COMPAT: &str = include_str!("prelude_compat.lua");
 const PRELUDE_RUNTIMES: &str = include_str!("prelude_runtimes.lua");
@@ -233,6 +234,7 @@ struct Host {
     states: HashMap<String, HashMap<String, (Vec<u8>, bool)>>,
     /// command -> (resource, restricted)
     commands: HashMap<String, (String, bool)>,
+    command_fallback_handlers: HashSet<String>,
     /// The access entries RegisterCommand added: (resource, principal, object), taken away when
     /// the resource stops. Entries that were there before (server.cfg's) are not listed.
     command_aces: Vec<(String, String, String)>,
@@ -672,6 +674,19 @@ impl Runtime {
                 p.leave(depth);
                 let packed = packed?;
                 lua.create_string(&*packed.as_bytes())
+            })?,
+        )?;
+        let (h, r) = (host.clone(), res.clone());
+        t.set(
+            "command_fallback_registered",
+            lua.create_function(move |_, present: bool| {
+                let mut h = h.lock().unwrap();
+                if present {
+                    h.command_fallback_handlers.insert(r.clone());
+                } else {
+                    h.command_fallback_handlers.remove(&r);
+                }
+                Ok(())
             })?,
         )?;
         let (h, r) = (host.clone(), res.clone());
@@ -1295,6 +1310,15 @@ impl Runtime {
 
     /// Starts a resource: a new Lua state, the prelude, then its server scripts in order.
     pub fn start(&mut self, r: &Resource) -> Result<(), String> {
+        // The candidate must not even have a VM when already running resources vote.
+        let args = luaval_args(&r.name);
+        Self::dispatch(&self.host, &self.vms, "onResourceStarting", &args, None, false, None);
+        if self.host.lock().unwrap().was_canceled {
+            return Err(format!("{}: canceled by onResourceStarting", r.name));
+        }
+        for (k, def) in r.declared_convars() {
+            self.default_convar(&k, &def);
+        }
         // FiveM gives scripts `debug` (tracebacks); mlua leaves it out of the safe set.
         let lua = unsafe { Lua::unsafe_new_with(mlua::StdLib::ALL_SAFE | mlua::StdLib::DEBUG, mlua::LuaOptions::default()) };
         // Known before its prelude runs: the second layer reads the manifest.
@@ -1396,7 +1420,6 @@ impl Runtime {
             }
         }
         let name = r.name.clone();
-        let args = luaval_args(&name);
         Self::dispatch(&self.host, &self.vms, "onResourceStart", &args, None, false, Some(&name));
         Self::dispatch(&self.host, &self.vms, "onServerResourceStart", &args, None, false, Some(&name));
         Ok(())
@@ -1448,6 +1471,7 @@ impl Runtime {
             let mut h = self.host.lock().unwrap();
             h.usage.remove(name);
             h.commands.retain(|_, (r, _)| r != name);
+            h.command_fallback_handlers.remove(name);
             let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut h.command_aces).into_iter().partition(|(r, _, _)| r == name);
             h.command_aces = rest;
             for (_, p, o) in mine {
@@ -1719,6 +1743,10 @@ impl Runtime {
 
     /// TriggerServerEvent from a player: only handlers of RegisterNetEvent'd names run.
     pub fn net_event(&mut self, from: u16, name: &str, args: &[u8]) {
+        // This internal event must come from command routing, even if a resource calls RegisterNetEvent for it.
+        if name == COMMAND_FALLBACK {
+            return;
+        }
         Self::dispatch(&self.host, &self.vms, name, args, Some(from), true, None);
     }
 
@@ -1728,6 +1756,20 @@ impl Runtime {
     pub fn weapon_damage_event(&mut self, from: u16, target: u16, damage: u16, weapon: u64) -> bool {
         let args = weapon_damage_args(from, target, damage, weapon);
         Self::dispatch(&self.host, &self.vms, "weaponDamageEvent", &args, Some(from), false, None);
+        self.host.lock().unwrap().was_canceled
+    }
+
+    pub fn has_command_fallback(&self) -> bool {
+        !self.host.lock().unwrap().command_fallback_handlers.is_empty()
+    }
+
+    /// An unknown slash command from accepted player chat. True if a handler consumed it.
+    pub fn command_fallback(&mut self, from: u16, command: &str) -> bool {
+        if !self.has_command_fallback() {
+            return false;
+        }
+        let args = luaval_args(command);
+        Self::dispatch(&self.host, &self.vms, COMMAND_FALLBACK, &args, Some(from), false, None);
         self.host.lock().unwrap().was_canceled
     }
 

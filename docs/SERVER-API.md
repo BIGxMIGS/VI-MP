@@ -210,6 +210,8 @@ For FiveM resources expecting `oxmysql` / `mysql-async`, ensure the bundled `oxm
 
 **One database for every resource.** All resources share `vimp.db`, as they would share one MySQL database: a resource can read and change another resource's tables. A query may hold several statements, so a resource's install `.sql` runs whole (`DROP TABLE IF EXISTS ...; CREATE TABLE ...; INSERT ...`, comments included); several statements take no parameters, and the answer is the last one's. MySQL lines with no meaning here are skipped (`SET NAMES`, `SET SQL_MODE`, `USE`, `CREATE DATABASE`, `LOCK TABLES`), `SET FOREIGN_KEY_CHECKS` becomes `PRAGMA foreign_keys`, and `START TRANSACTION` becomes `BEGIN`. PRAGMAs work. A trigger in SQLite's form (`CREATE TRIGGER ... BEGIN ...; END`) is one statement, `;` inside included; MySQL's `DELIMITER` is not supported.
 
+MySQL's `\0` escape in a quoted string becomes an embedded NUL in the SQLite text value, not SQL `NULL` or the characters `\0`. This works in queries and in `CREATE TABLE` defaults. SQLite does not allow an expression default in `ALTER TABLE ... ADD COLUMN` on an existing populated table; add the column and backfill it separately if you need this value.
+
 Which resources run, and what their SQL does, is the server owner's call. A resource that pastes a player's text into its SQL is open to SQL injection, as on FiveM: pass a player's text as a parameter (`?` or `@name`), never pasted into the SQL.
 
 **What a resource's SQL may not do** (`vimp_db_strict`, on by default) is only what reaches past the database's tables:
@@ -263,6 +265,7 @@ the next refresh. Client-side resource discovery is unchanged.
 | `weaponDropped` | player ID | No | `(dropId, playerId, weaponHex, ammo, x, y, z)` | **VI:MP:** ground weapon drop created (`x, y, z` in **meters**). |
 | `weaponPickedUp` | player ID | No | `(dropId, playerId)` | **VI:MP:** player picked up drop `dropId`. |
 | `weaponDropGone` | `nil` | No | `(dropId)` | **VI:MP:** drop expired or evicted without pickup. |
+| `onResourceStarting` | `nil` | Yes | `(resourceName: string)` | Before starting the resource. An already running server resource may call `CancelEvent()` synchronously to keep it stopped. |
 | `onResourceListRefresh` | `nil` | No | `()` | Fired once after each `refresh` updates the known server resource list. Does not start or stop anything. |
 | `onServerResourceStart` / `onResourceStart` | `nil` | No | `(resourceName: string)` | Resource started. |
 | `onServerResourceStop` / `onResourceStop` | `nil` | No | `(resourceName: string)` | Resource stopping (before Lua state closes). |
