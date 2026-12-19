@@ -17,7 +17,7 @@ from [FIVEM-NATIVES.md](FIVEM-NATIVES.md), which `tools/compat_report.py` genera
 | Events | The basics, `playerConnecting` with deferrals | Fully possible. Missing: resource and game events |
 | Exports | Done between Lua resources | Fully possible, including the `__cfx_export_` scheme bridges use |
 | Game natives | 1501 by name | Partial forever: GTA VI shares only 26 % of GTA V's names |
-| FiveM's own functions | 122 of 388 | Those that do not depend on the game are possible. Entity ones depend on sync |
+| FiveM's own functions | [Counts by side](FIVEM-NATIVES.md) | Entity functions depend on which data is synced |
 | State bags | Player, global, entity | Fully possible |
 | Resources | `fxmanifest` (run as Lua), `server.cfg`, hot `restart`/`ensure`/`start`/`stop`/`refresh` | Possible. Missing: cached download |
 | NUI | WebView2 window over the game: `ui_page`, messages, callbacks, focus | Done for menus and HUDs. No DUI, no exclusive fullscreen |
@@ -251,8 +251,8 @@ UiPromptRegisterEnd(p)
 - The game draws its prompts in the bottom right corner; the `voice` resource's HUD sits above them.
 - Test resource: `vimp-server --cfg testdata\prompts\server.cfg` (resource `native-prompt`).
 
-**The real state.** Of 273 natives heavily used by resources, 169 exist (158 under the same name and 11 provided by
-VI:MP) and 104 do not exist under that name. The full list is in FIVEM-NATIVES.md. By group:
+[FIVEM-NATIVES.md](FIVEM-NATIVES.md) lists the names common resources use on the client and distinguishes
+Lua functions from game natives. The overlap by group gives a first indication of the work needed.
 
 | Group | Same name in VI | Reading |
 |---|---|---|
@@ -301,7 +301,8 @@ VI:MP) and 104 do not exist under that name. The full list is in FIVEM-NATIVES.m
 
 ### FiveM's own
 
-There are 388 that do not depend on GTA V, and VI:MP has 122. The missing ones fall into these groups:
+See [FIVEM-NATIVES.md](FIVEM-NATIVES.md) for the current counts. They measure which names a script
+can find on each side. Some are stubs. For example, the server's `GetPlayerToken` always returns `nil`.
 
 | Group | Verdict |
 |---|---|
