@@ -322,6 +322,19 @@ oxmysql in place of VI:MP's:
 `..`, no full paths), making the folders on the way. With `vimp_autoreload 1` a resource that saves into its own
 folder restarts itself: save into another resource's folder, or use KVP.
 
+## Server browser labels
+
+Call `SetGameType('Racing')` or `SetMapName('Vice City')` from a server resource to publish these
+two labels while the server is running. These calls override `sets gametype` and `sets mapname` in
+`/info.json` and `/dynamic.json`. The launcher uses the game type to display its Mode; the map name is
+available to panels that read server metadata. Neither call loads a map, changes gameplay, or
+replicates a client convar. A private `SetConvar` does not publish or change a browser label.
+Other convars stay private unless configured with `sets`.
+
+The labels remain after a resource stops, until changed or the process restarts. An empty value
+clears a label. Labels have leading/trailing whitespace and control characters removed and are
+limited to 128 bytes, without cutting a UTF-8 character.
+
 ## The chat
 
 VI:MP's chat is part of VI:MP, not a resource. What a server script says to it with FiveM's

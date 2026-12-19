@@ -115,6 +115,8 @@ namespace CitizenFX.Core.Native
         GET_VEHICLE_PED_IS_IN = 111,
         IS_PED_A_PLAYER = 112,
         NETWORK_GET_ENTITY_OWNER = 113,
+        SET_GAME_TYPE = 114,
+        SET_MAP_NAME = 115,
     }
 
     internal static class HashNames
@@ -235,6 +237,8 @@ namespace CitizenFX.Core.Native
             "GetVehiclePedIsIn",
             "IsPedAPlayer",
             "NetworkGetEntityOwner",
+            "SetGameType",
+            "SetMapName",
         };
     }
 }
