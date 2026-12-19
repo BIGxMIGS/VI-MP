@@ -60,6 +60,7 @@
 #include "mapper.h"
 #include "nui.h"
 #include "mouseblock.h"
+#include "syscursor.h"
 #include "personal.h"
 #include "voice.h"
 #include "pending.h"
@@ -9292,6 +9293,7 @@ void tickBody() {
     phone::step(me, now);
     g_step = "mouse";
     mouseblock::step(nui::cursorTaken(), scripts::gameMouseBlockedBy(), now);  // the mouse under a page
+    syscursor::step(now);                                                      // and Windows' cursor for it
     playerModelKeep(me, now);
     population::step(me, now);
     clearworld::step(me, now);
@@ -9740,6 +9742,7 @@ void scriptMain() {
             logf("pads: %s", pads::install(choice, reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr))).c_str());
     }
     mouseblock::init([](const char* line) { logf("%s", line); });
+    syscursor::init([](const char* line) { logf("%s", line); });
     {
         scripts::Env env;
         env.sendBlob = [](uint8_t kind, const std::vector<uint8_t>& body) { sendBlob(kind, body); };
@@ -9957,6 +9960,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         if (!reserved) keyfilter::restore();  // and GetAsyncKeyState's at user32 (phone_key)
         if (!reserved) mouseblock::restore();  // and GetRawInputData's and GetRawInputBuffer's
         if (!reserved) nui::shutdown();  // and the page window goes (ViceHook's reload: else two of each page)
+        if (!reserved) syscursor::restore();  // after the pages: the cursor's functions at user32
         if (g_log) fclose(g_log);
         if (!g_sessionMark.empty()) DeleteFileA(g_sessionMark.c_str());  // closed cleanly (keepPreviousLog)
     }
