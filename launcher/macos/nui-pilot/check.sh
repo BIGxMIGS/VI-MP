@@ -5,6 +5,9 @@ cd "$here"
 bash smoke.sh "$1"
 python3 -B -I pilot.py --help >/dev/null
 python3 -B test_pilot.py
+python3 -B test_geometry_wire.py
+python3 -B test_frame_geometry.py
+python3 -B test_window_pilot.py
 python3 -B -m unittest -q test_nui_status.py
 swiftc -typecheck NuiPilot.swift
 scratch="$(mktemp -d /tmp/vimp-nui-logic.XXXXXX)"

@@ -7,6 +7,7 @@ struct VIWindowTarget {
     let pid: pid_t, id: CGWindowID
     // Content crop in Quartz logical points, measured at the launcher. Never assume a title bar height.
     let inset: NSEdgeInsets
+    var pinSize: CGSize? = nil
 }
 
 struct VIWindowObservation {
@@ -22,6 +23,7 @@ enum VIWindowDecision: Equatable {
               row.pid == target.pid, row.id == target.id, row.layer == 0, row.onScreen,
               row.opacity.isFinite, row.opacity > 0, !primary.isEmpty else { return .hidden }
         let i = target.inset, r = row.frame
+        if let pin = target.pinSize, (abs(r.width-pin.width)>0.1 || abs(r.height-pin.height)>0.1) { return .hidden }
         guard [i.left,i.top,i.right,i.bottom].allSatisfy({ $0.isFinite && $0 >= 0 }),
               [r.origin.x,r.origin.y,r.width,r.height].allSatisfy({ $0.isFinite }),
               r.width-i.left-i.right >= 64, r.height-i.top-i.bottom >= 64 else { return .hidden }

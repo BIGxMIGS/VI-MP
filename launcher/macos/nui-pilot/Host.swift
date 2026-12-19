@@ -118,12 +118,19 @@ struct Params {
                   [x,y,w,h].allSatisfy({$0.isFinite}),w>0,h>0,w<=4096,h<=4096 else{return nil}
             rect=NSRect(x:x,y:y,width:w,height:h);target=nil;interactive=false;return
         }
-        interactive = a.count == 13 && a[12] == "--interactive"
-        guard (a.count==12 || interactive), a[3]=="--pid",a[5]=="--window-id",a[7]=="--content-insets",
+        interactive = (a.count == 13 || a.count == 16) && a.last == "--interactive"
+        let n = interactive ? a.count-1 : a.count
+        guard (n==12 || n==15), a[3]=="--pid",a[5]=="--window-id",a[7]=="--content-insets",
               let pid=Int32(a[4]),pid>1,pid != getpid(),let id=UInt32(a[6]),id>0,
               let top=Double(a[8]),let left=Double(a[9]),let bottom=Double(a[10]),let right=Double(a[11]),
               [top,left,bottom,right].allSatisfy({$0.isFinite && $0>=0 && $0<=512}) else{return nil}
-        target=VIWindowTarget(pid:pid,id:id,inset:NSEdgeInsets(top:top,left:left,bottom:bottom,right:right))
+        var pin:CGSize?
+        if n == 15 {
+            guard a[12] == "--pin-size", let w=Double(a[13]), let h=Double(a[14]),
+                  [w,h].allSatisfy({$0.isFinite && $0>=64 && $0<=32768}) else {return nil}
+            pin=CGSize(width:w,height:h)
+        }
+        target=VIWindowTarget(pid:pid,id:id,inset:NSEdgeInsets(top:top,left:left,bottom:bottom,right:right),pinSize:pin)
         rect=NSRect(x:0,y:0,width:1280,height:720) // hidden until exact target is observed
     }
 }

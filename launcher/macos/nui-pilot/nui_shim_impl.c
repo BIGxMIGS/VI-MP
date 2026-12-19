@@ -2,6 +2,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <stdio.h>
+#include "WinClientGeometry.h"
 #include <string.h>
 
 static unsigned number(const char *t, unsigned long long max, unsigned long long *out) {
@@ -38,8 +39,13 @@ int main(int argc, char **argv) {
     a.sin_family=AF_INET; a.sin_port=htons((u_short)port); a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     int code=5;
     if (s!=INVALID_SOCKET && !connect(s,(void*)&a,sizeof a)) {
-        char req[72];
+        char req[144], opt[3];
+        VIClientCrop crop;
         int len=snprintf(req,sizeof req,"%s %u\n",token,(unsigned)game);
+        if (GetEnvironmentVariableA("VIMP_NUI_MAC_GEOMETRY_V1",opt,sizeof opt)==1 && opt[0]=='1' &&
+            vi_measure((HWND)(uintptr_t)hwnd,(DWORD)pid,&crop))
+            len=snprintf(req,sizeof req,"%s %u G1 %d %d %d %d %d %d\n",token,(unsigned)game,
+                         crop.width,crop.height,crop.left,crop.top,crop.right,crop.bottom);
         SecureZeroMemory(token,sizeof token);
         int off=0;
         for (; off<len;) {

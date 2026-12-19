@@ -13,22 +13,36 @@ def exact(s, n):
         buf.extend(part)
     return bytes(buf)
 
-def control(conn, token):
+def request(conn, token):
     conn.settimeout(0.5)
     frame = bytearray()
-    while len(frame) < 71:
+    while len(frame) < 144:
         ch = exact(conn, 1)
         frame.extend(ch)
         if ch == b"\n":
             break
-    match = TOKEN_PORT.fullmatch(frame)
+    if not frame.endswith(b"\n"):
+        raise ValueError("invalid frame")
+    fields = frame[:-1].split(b" ")
+    match = TOKEN_PORT.fullmatch(b" ".join(fields[:2])+b"\n")
     if not match or not hmac.compare_digest(match[1], token.encode()):
         raise ValueError("invalid token/request")
     port = int(match[2])
     if port > 65535:
         raise ValueError("invalid port")
+    geometry = None
+    if len(fields) != 2:
+        if len(fields) != 9 or fields[2] != b"G1" or not all(re.fullmatch(rb"(?:0|[1-9][0-9]{0,4})", f) for f in fields[3:]):
+            raise ValueError("invalid geometry frame")
+        w,h,l,t,r,b = (int(f) for f in fields[3:])
+        if max(w,h)>32768 or w-l-r<64 or h-t-b<64:
+            raise ValueError("invalid geometry bounds")
+        geometry = (w,h,l,t,r,b)
     conn.settimeout(None)
-    return port
+    return port, geometry
+
+def control(conn, token):
+    return request(conn, token)[0]
 
 def peer_uid(conn):
     uid, gid = ctypes.c_uint(), ctypes.c_uint()
@@ -57,11 +71,11 @@ class Session:
         self.listener.listen(4)
         self.listener.settimeout(30)
 
-    def environment(self):
-        return {"VIMP_NUI_MAC_BROKER_PORT": str(self.listener.getsockname()[1]),
+    def environment(self, geometry=False):
+        return {**({"VIMP_NUI_MAC_GEOMETRY_V1": "1"} if geometry else {}), "VIMP_NUI_MAC_BROKER_PORT": str(self.listener.getsockname()[1]),
                 "VIMP_NUI_MAC_BROKER_TOKEN": self.token}
 
-    def serve(self, directory, host_argv, bounds=()):
+    def serve(self, directory, host_argv, bounds=(), *, on_geometry=None, host_selection=None):
         # The caller owns a fresh mkdtemp/0700 directory. Neither path is supplied by the shim.
         info = os.stat(directory, follow_symlinks=False)
         if not os.path.isdir(directory) or os.path.islink(directory) or info.st_uid != os.getuid() or info.st_mode & 0o077:
@@ -70,7 +84,7 @@ class Session:
         for _attempt in range(8):
             conn, _ = self.listener.accept()
             try:
-                port = control(conn, self.token)
+                port, crop = request(conn, self.token)
                 break
             except (ValueError, OSError, EOFError):
                 conn.close()
@@ -80,6 +94,10 @@ class Session:
         # The native process never inherits the broker token or consumes user-controlled argv.
         native_env = {k: v for k, v in os.environ.items() if k in {"HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "PATH"}}
         with conn, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as unix:
+            if crop is not None and on_geometry is not None:
+                on_geometry(crop)  # receiver must independently attest native window, never use Wine PID
+            if host_selection is not None:
+                host_argv, bounds = host_selection(crop)
             unix.bind(path)
             os.chmod(path, 0o600)
             unix.listen(1)

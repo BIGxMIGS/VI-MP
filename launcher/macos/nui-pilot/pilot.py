@@ -4,6 +4,8 @@ import importlib.util
 _spec = importlib.util.spec_from_file_location("nui_bundled_broker", pathlib.Path(__file__).resolve().with_name("broker.py"))
 _broker = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(_broker)
 Session = _broker.Session
+_spec = importlib.util.spec_from_file_location("nui_window_pilot", pathlib.Path(__file__).resolve().with_name("window_pilot.py"))
+_window = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(_window)
 P = pathlib.Path
 def stop_group(proc):
     # This helper starts a fresh group and owns all its children, including the renderer.
@@ -16,7 +18,6 @@ def stop_group(proc):
     except ProcessLookupError: pass
     proc.wait()
 def child_port(fd, sock):
-    from types import SimpleNamespace
     cfg=json.loads(sys.stdin.buffer.readline(8192))
     # The parent is the owner. Closing its keepalive fd ends the broker and any rendering helper.
     def watch():
@@ -25,9 +26,17 @@ def child_port(fd, sock):
     session=Session.__new__(Session)
     session.listener=socket.socket(fileno=sock);session.listener.settimeout(600)
     session.token=cfg['secret']
-    session.serve(cfg['directory'],cfg['host'],bounds=cfg['bounds'])
+    def choose(crop):
+        if cfg.get('live'):
+            args=_window.resolve(cfg['live'],crop)
+            if args is not None:
+                print('NUI pilot: measured and matched the native game window',file=sys.stderr,flush=True)
+                return [cfg['native_host']],args
+            print('NUI pilot: no unambiguous window match; staying invisible',file=sys.stderr,flush=True)
+        return cfg['host'],cfg['bounds']
+    session.serve(cfg['directory'],cfg['host'],bounds=cfg['bounds'],host_selection=choose)
     return 0
-def supervise(env,args,mods,dispatcher,host,host_prefix,bounds):
+def supervise(env,args,mods,dispatcher,host,host_prefix,bounds,live=None,verbose=False):
     # env is the sanitized Process.environment prepared by MacPlay.make, not a saved profile.
     # Browser fixture is selected only by explicit host_prefix and cannot be sent by the game.
     game=None; broker=None; childfd=None; keep=None; listener=None; staged=None
@@ -50,18 +59,31 @@ def supervise(env,args,mods,dispatcher,host,host_prefix,bounds):
                 childfd,keep=os.pipe()
                 broker=subprocess.Popen([sys.executable,'-I','-B',str(P(__file__).resolve()),'--broker',
                     str(childfd),str(listener.fileno())],stdin=subprocess.PIPE,
-                    stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                    stdout=None if verbose else subprocess.DEVNULL,stderr=None if verbose else subprocess.DEVNULL,
                     pass_fds=(childfd,listener.fileno()),start_new_session=True)
                 os.close(childfd);childfd=None
-                broker.stdin.write((json.dumps(dict(directory=directory,host=host_prefix+[str(host)],
-                    bounds=bounds,secret=session.token))+'\n').encode());broker.stdin.close()
-                trial={**env,**session.environment(),'VIMP_NUI_HOST':'Z:'+str(target.resolve()).replace('/','\\')}
+                trial={**env,**session.environment(geometry=bool(live)),'VIMP_NUI_HOST':'Z:'+str(target.resolve()).replace('/','\\')}
                 listener.close();listener=None
             except (OSError,ValueError,RuntimeError):
                 if broker is not None: stop_group(broker);broker=None
                 trial=env.copy()
                 print('NUI pilot not available; launching with original settings.',file=sys.stderr)
             game=subprocess.Popen(args,env=trial,start_new_session=True)
+            if broker is not None:
+                selected=None
+                if live:
+                    # start_new_session made the child its own group leader; capture its
+                    # actual birth stamp before the broker accepts metadata from a game.
+                    try:
+                        born=subprocess.run([live[0],'--capture-launch-birth',str(game.pid)],
+                                            check=True,capture_output=True,timeout=1.2)
+                        birth=int(born.stdout.strip())
+                        if birth>0: selected=dict(probe=live[0],wine=live[1],group=game.pid,birth=birth)
+                    except (OSError,ValueError,subprocess.SubprocessError):
+                        print('NUI pilot: could not attest launch group; staying invisible',file=sys.stderr)
+                cfg=dict(directory=directory,host=host_prefix+[str(host)],native_host=str(host),
+                         bounds=bounds,secret=session.token,live=selected)
+                broker.stdin.write((json.dumps(cfg)+'\n').encode());broker.stdin.close()
             return game.wait()
     except KeyboardInterrupt:
         return 130
@@ -77,12 +99,16 @@ def main():
     if sys.argv[1:2]==['--broker']:return child_port(int(sys.argv[2]),int(sys.argv[3]))
     p=argparse.ArgumentParser()
     p.add_argument('--mods',required=True);p.add_argument('--dispatcher',required=True);p.add_argument('--host',required=True)
-    p.add_argument('--bounds',nargs=4,required=True,type=int);p.add_argument('--hidden-fixture',action='store_true')
+    p.add_argument('--bounds',nargs=4,type=int,default=(0,0,1280,720));p.add_argument('--hidden-fixture',action='store_true')
+    p.add_argument('--live-probe');p.add_argument('--wine');p.add_argument('--verbose',action='store_true')
     p.add_argument('command',nargs=argparse.REMAINDER);a=p.parse_args()
     if len(a.command)<2 or a.command[0]!='--' or not P(a.command[1]).is_absolute():
         p.error('expected -- /absolute/path [original args ...]')
+    live=None
     if not a.hidden_fixture:
-        p.error('live overlay must have a verified game-window target; this pilot only accepts hidden fixtures')
+        if not (a.live_probe and a.wine and all(P(x).is_absolute() and P(x).is_file() and os.access(x,os.X_OK) for x in (a.live_probe,a.wine))):
+            p.error('live pilot requires an explicit absolute identity probe and native Wine executable')
+        live=(a.live_probe,a.wine)
     return supervise(os.environ.copy(),a.command[1:],a.mods,a.dispatcher,a.host,
-                     ['/usr/bin/env','VIMP_NUI_OFFLINE_FIXTURE=1'],a.bounds)
+                     ['/usr/bin/env','VIMP_NUI_OFFLINE_FIXTURE=1'],a.bounds,live=live,verbose=a.verbose)
 if __name__=='__main__':raise SystemExit(main())
