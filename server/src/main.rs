@@ -1207,7 +1207,7 @@ fn main() {
                 max,
                 players: core.player_ids().into_iter().map(|id| (id, core.player_shown_name(id).unwrap_or("").to_string(), core.player_ping(id))).collect(),
                 resources: rt.as_ref().map(|s| s.rt.resource_names()).unwrap_or_default(),
-                vars: public.clone(),
+                vars: rt.as_ref().map_or_else(|| public.clone(), |s| s.rt.browser_vars(&public)),
                 icon: icon.clone(),
                 banner: banner.clone(),
                 chat_commands: core.chat_commands(),
