@@ -1,4 +1,4 @@
-import os, socket, struct, sys, tempfile, threading, unittest
+import json, os, socket, struct, sys, tempfile, threading, unittest
 from broker import Session, MAX, exact
 
 def frame(kind, *fields):
@@ -16,6 +16,14 @@ if sys.argv[1:2] == ["--socket"]:
         if exact(renderer,len(MESSAGE)) != MESSAGE:
             sys.exit(1)
         renderer.sendall(CALL)
+        if "--deferred-window-fd" in sys.argv:
+            fd=int(sys.argv[sys.argv.index("--deferred-window-fd")+1])
+            with socket.socket(fileno=fd) as control:
+                control.settimeout(2)
+                data=bytearray()
+                while chunk:=control.recv(512): data.extend(chunk)
+            # Report back along the fake renderer data channel only in this fixture.
+            renderer.sendall(frame(6, bytes(data)))
         if renderer.recv(1):
             sys.exit(1)
     sys.exit(0)
@@ -91,6 +99,43 @@ class BridgeTests(unittest.TestCase):
             finally:
                 unblock.set()
                 worker.join(4)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(failures,[])
+
+    def test_native_renderer_ready_before_deferred_attestation(self):
+        with tempfile.TemporaryDirectory(prefix="vnd.",dir="/tmp") as d, socket.socket() as game:
+            game.bind(("127.0.0.1",0)); game.listen(1); game.settimeout(2)
+            gate=threading.Event()
+            failures=[]
+            broker=Session()
+            evidence=json.dumps(["private", "native proof"]).encode()
+            def attest(crop, control, cancel):
+                if crop != (1600,900,4,48,4,4) or not gate.wait(4) or cancel.is_set():
+                    failures.append("probe was not reached with a live connection")
+                    return
+                control.sendall(evidence)
+            def root():
+                try: broker.serve(d,[sys.executable,__file__],deferred_window=attest)
+                except Exception as error: failures.append(error)
+            worker=threading.Thread(target=root); worker.start()
+            try:
+                with socket.create_connection(broker.listener.getsockname(),2) as shim:
+                    shim.settimeout(2)
+                    shim.sendall(f"{broker.token} {game.getsockname()[1]} G1 1600 900 4 48 4 4\n".encode())
+                    self.assertEqual(exact(shim,1),b"\x01")
+                    with game.accept()[0] as client:
+                        client.settimeout(2)
+                        self.assertFalse(gate.is_set())
+                        self.assertEqual(exact(client,5),frame(11))
+                        client.sendall(MESSAGE)
+                        self.assertEqual(exact(client,len(CALL)),CALL)
+                        # Resume exact native attestation after NUI is already running.
+                        gate.set()
+                        proof=frame(6,evidence)
+                        self.assertEqual(exact(client,len(proof)),proof)
+                self.assertTrue(gate.is_set())
+            finally:
+                gate.set();worker.join(4)
             self.assertFalse(worker.is_alive())
             self.assertEqual(failures,[])
 

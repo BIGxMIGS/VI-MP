@@ -25,3 +25,13 @@ PY
 cp test_modal_focus.swift "$scratch/main.swift"
 swiftc "$scratch/ModalFocus.swift" "$scratch/main.swift" -o "$scratch/modal-policy"
 "$scratch/modal-policy"
+
+python3 - "$here/Host.swift" "$scratch/ViewportProof.swift" <<'PYEOF'
+from pathlib import Path
+import sys
+s=Path(sys.argv[1]).read_text()
+Path(sys.argv[2]).write_text("import Cocoa\nimport Darwin\n"+s[s.index("struct Params {"):s.index("func attach(_ path:")])
+PYEOF
+cp test_deferred_viewport.swift "$scratch/main.swift"
+swiftc GameWindowFollower.swift "$scratch/ViewportProof.swift" "$scratch/main.swift" -o "$scratch/viewport-wire" -framework AppKit
+"$scratch/viewport-wire"

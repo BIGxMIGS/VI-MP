@@ -75,7 +75,7 @@ class Session:
         return {**({"VIMP_NUI_MAC_GEOMETRY_V1": "1"} if geometry else {}), "VIMP_NUI_MAC_BROKER_PORT": str(self.listener.getsockname()[1]),
                 "VIMP_NUI_MAC_BROKER_TOKEN": self.token}
 
-    def serve(self, directory, host_argv, bounds=(), *, on_geometry=None, host_selection=None):
+    def serve(self, directory, host_argv, bounds=(), *, on_geometry=None, host_selection=None, deferred_window=None):
         # The caller owns a fresh mkdtemp/0700 directory. Neither path is supplied by the shim.
         info = os.stat(directory, follow_symlinks=False)
         if not os.path.isdir(directory) or os.path.islink(directory) or info.st_uid != os.getuid() or info.st_mode & 0o077:
@@ -94,8 +94,8 @@ class Session:
         # The native process never inherits the broker token or consumes user-controlled argv.
         native_env = {k: v for k, v in os.environ.items() if k in {"HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "PATH"}}
         # Let the game's listener become connected immediately after PSK authentication;
-        # native window attestation can take seconds. Stream forwarding and the
-        # dispatcher acknowledgement still wait for the private, verified renderer.
+        # native window attestation can take seconds. A renderer with a deferred
+        # viewport can send READY immediately but has no visible/interactive window yet.
         with conn, socket.create_connection(("127.0.0.1", port), 2) as game, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as unix:
             game.settimeout(None)
             game.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -107,8 +107,18 @@ class Session:
             os.chmod(path, 0o600)
             unix.listen(1)
             unix.settimeout(5)
-            host = subprocess.Popen([*host_argv, "--socket", path, *map(str, bounds)], env=native_env)
+            control = reader = attester = None
+            host = None
+            cancel=threading.Event()
             try:
+                argv=[*host_argv, "--socket", path, *map(str, bounds)]
+                pass_fds=()
+                if deferred_window is not None:
+                    control,reader=socket.socketpair()
+                    pass_fds=(reader.fileno(),)
+                    argv.extend(["--deferred-window-fd",str(reader.fileno())])
+                host=subprocess.Popen(argv,env=native_env,pass_fds=pass_fds)
+                if reader is not None: reader.close()
                 with unix.accept()[0] as renderer:
                     if peer_uid(renderer) != os.getuid():
                         raise PermissionError("unexpected helper uid")
@@ -116,6 +126,7 @@ class Session:
                     conn.sendall(b"\x01")
                     # Shutdown all peers on either direction's EOF or invalid frame.
                     def shutdown():
+                        cancel.set()
                         for sock in (conn, game, renderer):
                             try: sock.shutdown(socket.SHUT_RDWR)
                             except OSError: pass
@@ -129,10 +140,24 @@ class Session:
                     threads = [threading.Thread(target=bridge, args=(game, renderer)),
                                threading.Thread(target=bridge, args=(renderer, game)),
                                threading.Thread(target=watch)]
+                    if deferred_window is not None:
+                        def attest():
+                            try:
+                                deferred_window(crop,control,cancel)
+                            except (OSError,ValueError):
+                                pass  # viewport remains hidden
+                            finally:
+                                control.close() # one-shot evidence followed by EOF
+                        attester=threading.Thread(target=attest,daemon=True)
+                        attester.start()
                     for worker in threads: worker.start()
                     for worker in threads: worker.join()
             finally:
-                if host.poll() is None:
+                cancel.set()
+                if reader is not None: reader.close()
+                if attester is not None: attester.join(1.5)
+                if control is not None: control.close()
+                if host is not None and host.poll() is None:
                     try: host.wait(timeout=0.5)
                     except subprocess.TimeoutExpired:
                         host.terminate()

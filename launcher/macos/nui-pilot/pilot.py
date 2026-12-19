@@ -42,16 +42,16 @@ def child_port(fd, sock):
     session=Session.__new__(Session)
     session.listener=socket.socket(fileno=sock);session.listener.settimeout(600)
     session.token=cfg['secret']
-    def choose(crop):
-        if cfg.get('live'):
-            args=_window.resolve(cfg['live'],crop)
-            if args is not None:
-                print('NUI pilot: measured and matched the native game window',file=sys.stderr,flush=True)
-                return [cfg['native_host']],args
+    def attest(crop, control, cancel):
+        if _window.deferred(cfg['live'],crop,control,cancel):
+            print('NUI pilot: measured and matched the native game window',file=sys.stderr,flush=True)
+        elif not cancel.is_set():
             print('NUI pilot: no unambiguous window match; staying invisible',file=sys.stderr,flush=True)
-        return cfg['host'],cfg['bounds']
     try:
-        session.serve(cfg['directory'],cfg['host'],bounds=cfg['bounds'],host_selection=choose)
+        if cfg.get('defer_window'):
+            session.serve(cfg['directory'],[cfg['native_host']],deferred_window=attest)
+        else:
+            session.serve(cfg['directory'],cfg['host'],bounds=cfg['bounds'])
     except (ConnectionRefusedError,ConnectionResetError,EOFError):
         print('NUI pilot: game listener closed before the first frame',file=sys.stderr)
         return 1
@@ -102,7 +102,7 @@ def supervise(env,args,mods,dispatcher,host,host_prefix,bounds,live=None,verbose
                     except (OSError,ValueError,subprocess.SubprocessError):
                         print('NUI pilot: could not attest launch group; staying invisible',file=sys.stderr)
                 cfg=dict(directory=directory,host=host_prefix+[str(host)],native_host=str(host),
-                         bounds=bounds,secret=session.token,live=selected)
+                         bounds=bounds,secret=session.token,live=selected,defer_window=bool(live))
                 broker.stdin.write((json.dumps(cfg)+'\n').encode());broker.stdin.close()
             return game.wait()
     except KeyboardInterrupt:

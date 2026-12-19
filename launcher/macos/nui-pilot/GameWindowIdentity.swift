@@ -77,8 +77,9 @@ if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--self-test"
                          size:CGSize(width:w.doubleValue,height:h.doubleValue),sameExecutable:true)
     }
     guard let id=select(candidates,group:pg,foreground:front) else {exit(3)}
-    guard let frame=frames[id.id] else{exit(3)}
-    var out:[String:Any]=["pid":id.pid,"windowID":id.id,"frameQuartzPoints":[frame.minX,frame.minY,frame.width,frame.height],"contentInsets":NSNull()]
+    guard let frame=frames[id.id], let app=NSRunningApplication(processIdentifier:id.pid),
+          !app.isTerminated, let launched=app.launchDate else{exit(3)}
+    var out:[String:Any]=["pid":id.pid,"windowID":id.id,"ownerLaunchTime":launched.timeIntervalSince1970,"frameQuartzPoints":[frame.minX,frame.minY,frame.width,frame.height],"contentInsets":NSNull()]
     if a.count==10 {
         let ns=a[6...9].compactMap{Double($0)}
         guard ns.count==4,let measured=insets(frame:frame,content:CGRect(x:ns[0],y:ns[1],width:ns[2],height:ns[3])) else{exit(3)}

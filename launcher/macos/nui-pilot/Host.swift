@@ -112,29 +112,64 @@ struct Params {
     let rect:NSRect
     let target:VIWindowTarget?
     let interactive:Bool
+    let deferredFD:Int32?
     init?(_ a:[String]) {
         guard a.count>=3, a[1]=="--socket", a[2].hasPrefix("/") else {return nil}
         socket=a[2]
         if ProcessInfo.processInfo.environment["VIMP_NUI_OFFLINE_FIXTURE"] == "1" {
             guard a.count==7,let x=Double(a[3]),let y=Double(a[4]),let w=Double(a[5]),let h=Double(a[6]),
                   [x,y,w,h].allSatisfy({$0.isFinite}),w>0,h>0,w<=4096,h<=4096 else{return nil}
-            rect=NSRect(x:x,y:y,width:w,height:h);target=nil;interactive=false;return
+            rect=NSRect(x:x,y:y,width:w,height:h);target=nil;interactive=false;deferredFD=nil;return
+        }
+        rect=NSRect(x:0,y:0,width:1280,height:720) // hidden until exact target is observed
+        if a.count==5, a[3]=="--deferred-window-fd", let fd=Int32(a[4]), fd>=3 {
+            var peer:uid_t=0, group:gid_t=0
+            guard getpeereid(fd,&peer,&group)==0, peer==getuid(),
+                  fcntl(fd,F_SETFD,FD_CLOEXEC)==0 else {return nil}
+            target=nil;interactive=false;deferredFD=fd;return
         }
         interactive = (a.count == 13 || a.count == 16) && a.last == "--interactive"
         let n = interactive ? a.count-1 : a.count
-        guard (n==12 || n==15), a[3]=="--pid",a[5]=="--window-id",a[7]=="--content-insets",
-              let pid=Int32(a[4]),pid>1,pid != getpid(),let id=UInt32(a[6]),id>0,
-              let top=Double(a[8]),let left=Double(a[9]),let bottom=Double(a[10]),let right=Double(a[11]),
+        guard n>=3, let parsed=Self.window(Array(a[3..<n])) else { return nil }
+        target=parsed;deferredFD=nil
+    }
+    static func window(_ a:[String]) -> VIWindowTarget? {
+        guard (a.count==9 || a.count==12),a[0]=="--pid",a[2]=="--window-id",a[4]=="--content-insets",
+              let pid=Int32(a[1]),pid>1,pid != getpid(),let id=UInt32(a[3]),id>0,
+              let top=Double(a[5]),let left=Double(a[6]),let bottom=Double(a[7]),let right=Double(a[8]),
               [top,left,bottom,right].allSatisfy({$0.isFinite && $0>=0 && $0<=512}) else{return nil}
         var pin:CGSize?
-        if n == 15 {
-            guard a[12] == "--pin-size", let w=Double(a[13]), let h=Double(a[14]),
+        if a.count == 12 {
+            guard a[9] == "--pin-size", let w=Double(a[10]), let h=Double(a[11]),
                   [w,h].allSatisfy({$0.isFinite && $0>=64 && $0<=32768}) else {return nil}
             pin=CGSize(width:w,height:h)
         }
-        target=VIWindowTarget(pid:pid,id:id,inset:NSEdgeInsets(top:top,left:left,bottom:bottom,right:right),pinSize:pin)
-        rect=NSRect(x:0,y:0,width:1280,height:720) // hidden until exact target is observed
+        return VIWindowTarget(pid:pid,id:id,inset:NSEdgeInsets(top:top,left:left,bottom:bottom,right:right),pinSize:pin)
     }
+}
+struct DeferredViewport {
+    let target:VIWindowTarget
+    let ownerBirth:Double
+    init?(_ args:[String]) {
+        guard args.count==14,args[12]=="--owner-birth",
+              let ownerBirth=Double(args[13]),ownerBirth.isFinite,ownerBirth>0,
+              let target=Params.window(Array(args.prefix(12))) else {return nil}
+        self.target=target;self.ownerBirth=ownerBirth
+    }
+}
+func readViewport(_ fd:Int32) -> DeferredViewport? {
+    defer {_ = Darwin.close(fd)}
+    // Read exactly one length-bounded JSON record, followed by EOF; never read the data-plane socket.
+    var data=Data(),chunk=[UInt8](repeating:0,count:256)
+    while true {
+        let n=chunk.withUnsafeMutableBytes {Darwin.read(fd,$0.baseAddress,$0.count)}
+        if n==0 {break}
+        if n<0 {if errno==EINTR {continue};return nil}
+        guard data.count+n<=512 else{return nil}
+        data.append(contentsOf:chunk.prefix(n))
+    }
+    guard let args=try? JSONDecoder().decode([String].self,from:data) else{return nil}
+    return DeferredViewport(args)
 }
 func attach(_ path:String) throws -> FileHandle {
     var dir=stat(), node=stat(), sa=sockaddr_un()
@@ -191,6 +226,7 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
     private let panel:ModalPanel
     private let target:ModalTarget?
     private var follower:VIGameWindowFollower?
+    private let deferredFD:Int32?
     private var focus=ModalFocus(), monitor:Timer?
     private var applying=false
     private let content = OverlayContent()
@@ -201,7 +237,8 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
     private var next:UInt32=1
     private var calls:[String:(resource: String, token: String)]=[:]
     private var fatal=false
-    init(io:FileHandle,rect:NSRect,target:VIWindowTarget?,interactive:Bool) throws {
+    init(io:FileHandle,rect:NSRect,target:VIWindowTarget?,interactive:Bool,deferredFD:Int32?) throws {
+        self.deferredFD=deferredFD
         self.target=interactive ? target.flatMap { ModalTarget(pid:$0.pid,window:$0.id) } : nil
         self.io=io
         panel=ModalPanel(contentRect:rect,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
@@ -220,7 +257,7 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
         if let target=target {
             guard let f=VIGameWindowFollower(panel:panel,target:target) else {throw Invalid.frame}
             follower=f;f.start()
-        } else if !fixture {throw Invalid.frame}
+        } else if !fixture && deferredFD == nil {throw Invalid.frame}
         if self.target != nil {
             monitor=Timer.scheduledTimer(withTimeInterval:0.12,repeats:true) {[weak self] _ in
                 guard let self=self, self.focus.owner != nil,
@@ -303,7 +340,21 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
                 DispatchQueue.main.async {self.stop(d.buffer.isEmpty ? 0:1)}
             }catch{DispatchQueue.main.async{self.stop(1)}}
         }
+        if let fd=deferredFD {
+            DispatchQueue.global(qos:.utility).async { [weak self] in
+                guard let evidence=readViewport(fd) else {return}
+                DispatchQueue.main.async { [weak self] in self?.attachViewport(evidence) }
+            }
+        }
         send(11,[])
+    }
+    private func attachViewport(_ evidence:DeferredViewport) {
+        guard !fatal,!fixture,deferredFD != nil,target==nil,follower==nil,
+              let app=NSRunningApplication(processIdentifier:evidence.target.pid),!app.isTerminated,
+              let bound=app.launchDate?.timeIntervalSince1970,bound==evidence.ownerBirth,
+              let verified=VIGameWindowFollower(panel:panel,target:evidence.target) else{return}
+        // Deferred activation is passive for the whole session; no stored focus request can arm it.
+        follower=verified;verified.start();refreshVisibility()
     }
     func stop(_ rc:Int32){if !fatal{fatal=true; hide();try? io.close();exit(rc)}}
     private func hide(){
@@ -446,9 +497,9 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
 })();
 """#
 }
-guard let p=Params(CommandLine.arguments) else {fputs("usage: Host --socket PATH --pid MAC_PID --window-id CG_ID --content-insets TOP LEFT BOTTOM RIGHT [--interactive]\n",stderr);exit(2)}
+guard let p=Params(CommandLine.arguments) else {fputs("usage: Host --socket PATH --pid MAC_PID --window-id CG_ID --content-insets TOP LEFT BOTTOM RIGHT [--interactive] | --deferred-window-fd FD\n",stderr);exit(2)}
 let app=NSApplication.shared
 app.setActivationPolicy(.accessory)
-let host=try Host(io:attach(p.socket),rect:p.rect,target:p.target,interactive:p.interactive)
+let host=try Host(io:attach(p.socket),rect:p.rect,target:p.target,interactive:p.interactive,deferredFD:p.deferredFD)
 host.start()
 app.run()

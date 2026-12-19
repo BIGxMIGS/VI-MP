@@ -85,4 +85,4 @@ def run(bundle):
     send_json(conn,4,res,document={'type':'garage','open':False})
     print('PASS:',count,'unchanged Derby files; sha256',digest.hexdigest(),'; Derby + Trainer ready → isolated assets/callbacks → Trainer drop with in-flight calls → Derby DOM',state,'→ garagePreview',preview,'→ garageClose')
   worker.join(5);assert not worker.is_alive() and not failures,failures
-run(sys.argv[1])
+if __name__ == "__main__": run(sys.argv[1])
