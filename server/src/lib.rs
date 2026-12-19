@@ -1511,10 +1511,25 @@ impl Core {
         let (Some(net), true) = (net, value != [0xc0]) else {
             return self.send_blob(-1, blob::KIND_STATE, &body);
         };
-        let owner = self.entities.get(&net).map(|e| e.owner);
-        let tell: Vec<u16> = self.players.iter().filter(|(&i, p)| p.scripts && (p.sees.contains(&net) || Some(i) == owner)).map(|(&i, _)| i).collect();
-        for i in tell {
-            self.send_blob(i as i32, blob::KIND_STATE, &body);
+        let Some(entity) = self.entities.get(&net) else { return };
+        for (&id, player) in &mut self.players {
+            if player.scripts && Self::entity_state_visible(id, player, net, entity) {
+                push_blob(&mut player.tx, blob::KIND_STATE, &body);
+            }
+        }
+    }
+
+    fn entity_state_visible(id: u16, player: &Player, net: u16, entity: &Entity) -> bool {
+        // The scope set is rebuilt on ticks, but a resource can change buckets and write state immediately.
+        entity.owner == id || (entity.bucket == player.bucket && player.sees.contains(&net))
+    }
+
+    /// Send a state snapshot for an entity that came into scope. The queued notification can outlive
+    /// its scope if a resource changed routing buckets while earlier events were being handled.
+    pub fn send_entity_state_snapshot(&mut self, id: u16, net: u16, key: &str, value: &[u8]) {
+        let (Some(player), Some(entity)) = (self.players.get_mut(&id), self.entities.get(&net)) else { return };
+        if player.scripts && Self::entity_state_visible(id, player, net, entity) {
+            push_blob(&mut player.tx, blob::KIND_STATE, &blob::state(&format!("entity:{net}"), key, value));
         }
     }
 
@@ -2547,7 +2562,7 @@ impl Core {
                         // before ScriptsReady queues the resources. Owners never see their own entities
                         // in the scope set. This runs once per connection, not per tick.
                         for (&net, entity) in &self.entities {
-                            if entity.owner == id || (entity.bucket == p.bucket && p.sees.contains(&net)) {
+                            if Self::entity_state_visible(id, p, net, entity) {
                                 self.script_in.push(ScriptIn::EntitySeen { for_player: id, net });
                             }
                         }
