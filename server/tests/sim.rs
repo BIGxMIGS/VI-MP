@@ -3330,6 +3330,83 @@ fn routing_buckets_hide_players_in_other_worlds() {
     assert!(sees(ida).is_empty(), "Ana must not see Bob in bucket 3");
 }
 
+/// Two nearby players, both visible in the default bucket after an ordinary scope tick.
+fn nearby_bucket_switch_pair(batch_ms: u64) -> (Core, u16, u16) {
+    let mut cfg = Config::default();
+    cfg.relay_instant = true;
+    cfg.relay_batch_ms = batch_ms;
+    let mut core = Core::new(cfg);
+    for (peer, name) in [(1, "Ana"), (2, "Beto")] {
+        core.on_datagram(addr(peer), &Msg::Hello { version: vimp_proto::VERSION, name: name.into() }.encode(), 0);
+    }
+    let ids = core.player_ids();
+    let (a, b) = (ids[0], ids[1]);
+    bucket_switch_pose(&mut core, 1, a, 1, 1, 0.0);
+    bucket_switch_pose(&mut core, 2, b, 1, 1, 1.0);
+    core.step(50);
+    assert!(bucket_switch_positions(&mut core, a).contains(&0.0));
+    (core, a, b)
+}
+
+fn bucket_switch_pose(core: &mut Core, peer: usize, net: u16, seq: u32, ms: u64, x: f32) {
+    core.on_datagram(addr(peer), &Msg::Move { net, seq, t: ms as u32, pose: at(x) }.encode(), ms);
+}
+
+fn bucket_switch_positions(core: &mut Core, net: u16) -> Vec<f32> {
+    core.take_out().into_iter().filter(|(dest, _)| *dest == addr(2)).flat_map(|(_, b)| match Msg::decode(&b) {
+        Some(Msg::Snapshot { moved, .. }) => moved.into_iter().filter(|m| m.net == net).map(|m| m.pose.pos[0]).collect(),
+        _ => Vec::new(),
+    }).collect()
+}
+
+#[test]
+fn instant_pose_relay_stops_before_next_tick_when_a_player_switches_buckets() {
+    let (mut core, a, b) = nearby_bucket_switch_pair(0);
+    for (i, switched) in [a, b].into_iter().enumerate() {
+        assert!(core.set_player_routing_bucket(switched, 8));
+        let seq = 2 + i as u32 * 2;
+        bucket_switch_pose(&mut core, 1, a, seq, 51 + i as u64 * 2, 2.0);
+        assert!(bucket_switch_positions(&mut core, a).is_empty(), "old seer after moving player {switched}");
+        assert!(core.set_player_routing_bucket(switched, 0));
+        bucket_switch_pose(&mut core, 1, a, seq + 1, 52 + i as u64 * 2, 3.0);
+        assert_eq!(bucket_switch_positions(&mut core, a), [3.0]);
+    }
+}
+
+#[test]
+fn queued_pose_batch_is_rechecked_after_a_bucket_switch() {
+    let (mut core, a, b) = nearby_bucket_switch_pair(10);
+    bucket_switch_pose(&mut core, 1, a, 2, 51, 2.0);
+    assert_eq!(bucket_switch_positions(&mut core, a), [2.0]);
+    bucket_switch_pose(&mut core, 1, a, 3, 53, 3.0);
+    assert!(bucket_switch_positions(&mut core, a).is_empty(), "pose is waiting for its batch");
+    assert!(core.set_player_routing_bucket(b, 8));
+    core.poll(62);
+    assert!(bucket_switch_positions(&mut core, a).is_empty(), "do not send the buffered position to the old bucket");
+    assert!(core.set_player_routing_bucket(b, 0));
+    bucket_switch_pose(&mut core, 1, a, 4, 75, 4.0);
+    assert_eq!(bucket_switch_positions(&mut core, a), [4.0]);
+}
+
+#[test]
+fn new_identity_is_not_sent_to_seers_in_the_previous_bucket() {
+    let (mut core, a, b) = nearby_bucket_switch_pair(0);
+    assert!(core.set_player_routing_bucket(b, 8));
+    assert!(core.set_shown_name(a, "New display name"));
+    core.step(100);
+    let names = |core: &mut Core| -> Vec<String> {
+        core.take_out().into_iter().filter(|(dest, _)| *dest == addr(2)).filter_map(|(_, bytes)| match Msg::decode(&bytes) {
+            Some(Msg::Rel { item: vimp_proto::Item::Node { net, node: NODE_IDENTITY, data, .. }, .. }) if net == a =>
+                String::from_utf8(data).ok(),
+            _ => None,
+        }).collect()
+    };
+    assert!(!names(&mut core).iter().any(|n| n == "New display name"));
+    assert!(core.set_player_routing_bucket(b, 0));
+    core.step(150);
+    assert!(names(&mut core).iter().any(|n| n == "New display name"), "scope-in still includes the latest identity");
+}
+
 /// vimp_client_logs: a game that offers its log is asked for it, and what it sends comes out for its file in order,
 /// with 20 % loss; a game that does not offer it, or a server with it off, gets no ask; over the rate is cut and said.
 #[test]

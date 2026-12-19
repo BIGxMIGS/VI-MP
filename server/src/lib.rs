@@ -2052,8 +2052,10 @@ impl Core {
             let Some((mut moved, _)) = self.relay_out.remove(&i) else { continue };
             let Some(p) = self.players.get_mut(&i) else { continue };
             self.relay_last.insert(i, now);
-            // Still seen and still there (a pose after its entity's GONE would bring it back).
-            moved.retain(|m| p.sees.contains(&m.net) && self.entities.contains_key(&m.net));
+            // A resource can change buckets while a pose is waiting in the batch, before scope is rebuilt.
+            moved.retain(|m| {
+                p.sees.contains(&m.net) && self.entities.get(&m.net).is_some_and(|e| e.bucket == p.bucket)
+            });
             let a = p.addr;
             let tok = p.session_token;
             let use_quant = (p.net_caps & blob::NET_QUANT) != 0;
@@ -2395,10 +2397,11 @@ impl Core {
 
     /// Something to every player who sees entity `net`, but its owner.
     fn to_seers(&mut self, net: u16, item: Item) {
+        let Some(bucket) = self.entity_bucket(net) else { return };
         let Some(list) = self.seers.get(&net) else { return };
         for i in list {
             if let Some(p) = self.players.get_mut(i) {
-                if p.sees.contains(&net) {
+                if p.bucket == bucket && p.sees.contains(&net) {
                     p.tx.push(item.clone());
                 }
             }
@@ -2407,7 +2410,11 @@ impl Core {
 
     /// The players that see `net` now, ascending (not its owner: it never sees its own).
     fn seers_of(&self, net: u16) -> Vec<u16> {
-        self.seers.get(&net).map_or_else(Vec::new, |l| l.iter().copied().filter(|i| self.players.get(i).is_some_and(|p| p.sees.contains(&net))).collect())
+        // The cached seers can still contain players who have changed buckets since the previous tick.
+        let Some(bucket) = self.entity_bucket(net) else { return Vec::new() };
+        self.seers.get(&net).map_or_else(Vec::new, |list| {
+            list.iter().copied().filter(|i| self.players.get(i).is_some_and(|p| p.bucket == bucket && p.sees.contains(&net))).collect()
+        })
     }
 
     /// `seers` from the players' `sees`: once a tick, after they are built.
