@@ -549,7 +549,7 @@ pub enum ScriptIn {
     MoveSuspicious { id: u16, speed: f64, from: [f32; 3], to: [f32; 3] },
     /// An entity was removed: its state bag goes (its network id will be reused).
     EntityRemoved { net: u16 },
-    /// `for_player` came to see entity `net`: it is sent the entity's replicated state.
+    /// Send this eligible entity's replicated keys on script startup or scope entry.
     EntitySeen { for_player: u16, net: u16 },
 }
 
@@ -2543,8 +2543,14 @@ impl Core {
                 match kind {
                     blob::KIND_HELLO_SCRIPTS if !p.scripts => {
                         p.scripts = true;
-                        // The caller sends the replicated convars and state, then the resources
-                        // (send_resources): scripts start with them in place.
+                        // Scope can predate HELLO_SCRIPTS. Replay current visible and owned entity bags
+                        // before ScriptsReady queues the resources. Owners never see their own entities
+                        // in the scope set. This runs once per connection, not per tick.
+                        for (&net, entity) in &self.entities {
+                            if entity.owner == id || (entity.bucket == p.bucket && p.sees.contains(&net)) {
+                                self.script_in.push(ScriptIn::EntitySeen { for_player: id, net });
+                            }
+                        }
                         self.script_in.push(ScriptIn::ScriptsReady { id });
                     }
                     blob::KIND_HELLO_CACHE if !p.scripts => p.cache = true,
@@ -4055,7 +4061,9 @@ impl Core {
                     if e.kind == ENTITY_PLAYER && net != id {
                         scope_in.push(net);
                     }
-                    self.script_in.push(ScriptIn::EntitySeen { for_player: id, net });
+                    if p.scripts {
+                        self.script_in.push(ScriptIn::EntitySeen { for_player: id, net });
+                    }
                     // Coming into range: the entity and everything known of it, in that order.
                     if e.kind == ENTITY_PLAYER && p.net_caps & blob::NET_PLAYER_BASELINE != 0 {
                         // Actual player MOVEs have no spin; do not include the vehicle-only tail in the baseline.
