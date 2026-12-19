@@ -267,6 +267,9 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
     private func sendMessage(_ payload:Any) {
         view.callAsyncJavaScript("window.dispatchEvent(new MessageEvent('message',{data:p}));",arguments:["p":payload],in:nil,in:.page){ _ in }
     }
+    // This single-view engineering pilot renders Derby only. Other resources are
+    // announced on the same connection; their arrival order must not select our page.
+    private let pilotResource = "vimp-derby"
     private func accept(_ k:UInt8,_ f:[Data]) throws {
         func s(_ i:Int) throws -> String {guard i<f.count,let result=String(data:f[i],encoding:.utf8) else {throw Invalid.frame};return result}
         switch k {
@@ -274,6 +277,7 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
             guard f.count == (k==1 ? 3 : 2) else {throw Invalid.frame}
             let res=try s(0).lowercased(),path=try s(1).replacingOccurrences(of:"\\",with:"/")
             guard nameOK(res),pathOK(path) else {throw Invalid.frame}
+            guard res == pilotResource else { return }
             let key=res+"/"+path
             if k==1 {
                 bytes-=files[key]?.count ?? 0; bytes+=f[2].count
@@ -287,17 +291,21 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
         case 3:
             guard f.count==1,nameOK(try s(0)) else {throw Invalid.frame}
             let res=try s(0).lowercased()
+            guard res == pilotResource else { return }
             if res==active {hide();page=nil;active=nil;view.stopLoading()}
             for key in Array(files.keys) where key.hasPrefix(res+"/"){bytes-=files.removeValue(forKey:key)?.count ?? 0}
         case 4:
             guard f.count==2,f[1].count<=256<<10 else {throw Invalid.frame}
-            if try s(0).lowercased() != active { return }
+            let res=try s(0).lowercased()
+            guard nameOK(res) else {throw Invalid.frame}
+            guard res == pilotResource && res == active else { return }
             let msg=try JSONSerialization.jsonObject(with:f[1],options:[.fragmentsAllowed])
             if ready {sendMessage(msg)} else {if queue.count==256{queue.removeFirst()};queue.append(msg)}
         case 5:
             guard f.count==3 || f.count==4 else {throw Invalid.frame}
             let res=try s(0).lowercased()
             guard nameOK(res),f.dropFirst().allSatisfy({$0==Data([48]) || $0==Data([49])}) else {throw Invalid.frame}
+            guard res == pilotResource else { return }
             // A request received while another app is foreground cannot arm a future auto-activation.
             focus.set(resource:res,page:active,keyboard:f[1]==Data([49]),cursor:f[2]==Data([49]),
                       keep:f.count==4 && f[3]==Data([49]),foreground:!fixture && target?.foreground()==true)

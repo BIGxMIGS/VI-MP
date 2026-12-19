@@ -41,6 +41,13 @@ def run(bundle):
      digest.update(name+b'\0'+contents);count+=1
      f=fr(1,res,name,contents); conn.sendall(f[:3]);conn.sendall(f[3:])
     conn.sendall(fr(2,res,b'html/index.html')); payload,i=call(conn,'ready');send_json(conn,6,i,document={})
+    # This is the observed live order. Trainer's page, focus and teardown
+    # must not navigate the single Derby view, drop its assets, or reset its callbacks.
+    trainer=b'vimp-trainer'; page=b'html/index.html'
+    conn.sendall(fr(1,trainer,page,b'<html><title>Trainer</title></html>')+fr(2,trainer,page))
+    conn.sendall(fr(5,trainer,b'1',b'1',b'0'))
+    send_json(conn,4,trainer,document={'type':'garage','open':False})
+    conn.sendall(fr(3,trainer))
     send_json(conn,4,res,document={'type':'garage','open':True,'models':[{'id':'dominatorbuggy','label':'Dominator Buggy'},{'id':'montagne','label':'Vapid Montagne'}],'selected':'dominatorbuggy','preview':'dominatorbuggy','previewStatus':'unavailable','previewRequest':0})
     state,i=call(conn,'fixtureassert')
     assert state['visible'] and state['title']=='Tu garaje.' and state['selected']=='Dominator Buggy' and len(state['models'])==2 and 'Vapid Montagne' in state['models'][1],state
@@ -48,6 +55,6 @@ def run(bundle):
     preview,i=call(conn,'garagePreview');assert preview['id']=='montagne',preview;send_json(conn,6,i,document={'ok':True})
     _,i=call(conn,'garageClose');send_json(conn,6,i,document={'ok':True})
     send_json(conn,4,res,document={'type':'garage','open':False})
-    print('PASS:',count,'unchanged Derby files; sha256',digest.hexdigest(),'; ready → DOM',state,'→ garagePreview',preview,'→ garageClose')
+    print('PASS:',count,'unchanged Derby files; sha256',digest.hexdigest(),'; Derby ready → Trainer page/focus/drop → Derby DOM',state,'→ garagePreview',preview,'→ garageClose')
   worker.join(5);assert not worker.is_alive() and not failures,failures
 run(sys.argv[1])
