@@ -664,6 +664,7 @@ fn handle_in_batch(scripts: Option<&mut Scripts>, core: &mut Core, ins: Vec<Scri
                 ScriptIn::ScriptsReady { id } => core.send_resources(id),
                 // With no scripts there are no access lists: no player may.
                 ScriptIn::Command { from, .. } => core.tell(from, "Access denied: this server has no admins."),
+                ScriptIn::CommandFallback { from, .. } if !dropped.contains(&from) => core.tell(from, "Unknown command."),
                 ScriptIn::Resmon { from } => core.send_blob(from as i32, blob::KIND_RESMON, &blob::resmon(blob::RESMON_NO_SCRIPTS, &[])),
                 ScriptIn::Devtools { from } => core.send_blob(from as i32, blob::KIND_DEVTOOLS, &[0]),
                 ScriptIn::WeaponDamage { from, target, damage, weapon } => core.deliver_hurt(from, target, damage, weapon),
@@ -722,6 +723,15 @@ fn handle_in_batch(scripts: Option<&mut Scripts>, core: &mut Core, ins: Vec<Scri
                     core.hurt_canceled();
                 } else {
                     core.deliver_hurt(from, target, damage, weapon);
+                }
+            }
+            ScriptIn::CommandFallback { from, line } => {
+                if !dropped.contains(&from) && !core.reject_muted_chat(from) {
+                    // A stale command list can route a known command here. Use the live, ACE-checked registry first.
+                    let cmd = line.trim_start_matches('/').trim_start();
+                    if !rt.command(cmd, from) && !rt.command_fallback(from, cmd) {
+                        core.tell(from, "Unknown command.");
+                    }
                 }
             }
             ScriptIn::Chat { from, name, line } => {
@@ -1200,6 +1210,7 @@ fn main() {
                 icon: icon.clone(),
                 banner: banner.clone(),
                 chat_commands: core.chat_commands(),
+                chat_fallback: core.features().chat && rt.as_ref().is_some_and(|s| s.rt.has_command_fallback()),
                 files: core.file_index(),
                 stream: core.stream_index(),
                 password: core.password(),
@@ -1469,6 +1480,95 @@ mod chat_moderation_tests {
         handle_out(&mut scripts, &mut core);
         assert!(!core.reject_muted_chat(1));
 
+        std::fs::remove_file(script).unwrap();
+        std::fs::remove_file(manifest).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn unknown_player_commands_fall_back_without_bypassing_chat_or_ace() {
+        let root = std::env::temp_dir().join(format!("vimp-command-fallback-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let manifest = root.join("fxmanifest.lua");
+        let script = root.join("server.lua");
+        std::fs::write(&manifest, "fx_version 'cerulean'\nserver_script 'server.lua'\n").unwrap();
+        std::fs::write(&script, r#"
+            local fallback = RegisterNetEvent('__cfx_internal:commandFallback', function(command)
+                SetConvar('test_command_seen', tostring(source) .. ':' .. command)
+                if command == 'unknown "two words" á' then CancelEvent() end
+            end)
+            AddEventHandler('chatMessage', function(_, _, line) SetConvar('test_chat_seen', line) end)
+            RegisterCommand('restricted', function() SetConvar('test_restricted_ran', 'yes') end, true)
+            RegisterCommand('known', function() SetConvar('test_known_ran', tostring(source)) end, false)
+            RegisterCommand('unlisten', function() RemoveEventHandler(fallback) end, true)
+        "#).unwrap();
+        let spy = Resource::load("spy", &root).unwrap();
+        let mut rt = Runtime::new(Default::default());
+        rt.start(&spy).unwrap();
+        let mut scripts = Scripts { rt, mgr: Manager::new(root.clone(), vec![spy]) };
+        let mut core = Core::new(Config::default());
+        core.script_chat = true;
+        let addr = "127.0.0.1:10001".parse().unwrap();
+        let observer = "127.0.0.1:10002".parse().unwrap();
+        for (peer, name) in [(addr, "Ana"), (observer, "Bo")] {
+            core.on_datagram(peer, &Msg::Hello { version: VERSION, name: name.into() }.encode(), 0);
+        }
+        handle_in(Some(&mut scripts), &mut core);
+        let rel = |seq, kind, data| Msg::Rel { seq, item: Item::Blob { kind, more: false, data } }.encode();
+        for peer in [addr, observer] {
+            core.on_datagram(peer, &rel(1, blob::KIND_HELLO_CHAT, vec![]), 1);
+        }
+        assert!(scripts.rt.has_command_fallback());
+        // Even with RegisterNetEvent in a resource, a client event cannot raise the internal event directly.
+        let forged = blob::event("__cfx_internal:commandFallback", b"\x91\xa4fake");
+        core.on_datagram(addr, &rel(2, blob::KIND_EVENT, forged), 1);
+        handle_in(Some(&mut scripts), &mut core);
+        assert_eq!(scripts.rt.convar("test_command_seen"), None);
+        let fallback = |seq, line: &str| rel(seq, blob::KIND_EVENT, blob::event(blob::CHAT_FALLBACK_REQUEST, line.as_bytes()));
+        let quoted = r#"/unknown "two words" á"#;
+        core.on_datagram(addr, &fallback(3, quoted), 10);
+        handle_in(Some(&mut scripts), &mut core);
+        let consumed = scripts.rt.convar("test_command_seen");
+        assert_eq!(consumed.as_deref(), Some(r#"1:unknown "two words" á"#));
+        assert_eq!(scripts.rt.convar("test_chat_seen"), None);
+
+        // No cached commands yet: routing still handles known commands, including an ACE-denied one.
+        core.on_datagram(addr, &fallback(4, "/restricted"), 1000);
+        core.on_datagram(addr, &fallback(5, "/known"), 2000);
+        handle_in(Some(&mut scripts), &mut core);
+        assert_eq!(scripts.rt.convar("test_restricted_ran"), None);
+        assert_eq!(scripts.rt.convar("test_known_ran").as_deref(), Some("1"));
+        assert_eq!(scripts.rt.convar("test_command_seen"), consumed);
+
+        core.on_datagram(addr, &fallback(6, "/private words"), 3000);
+        handle_in(Some(&mut scripts), &mut core);
+        assert_eq!(scripts.rt.convar("test_command_seen").as_deref(), Some("1:private words"));
+        assert_eq!(scripts.rt.convar("test_chat_seen"), None);
+        core.step(3050);
+        let replies: Vec<_> = core.take_out().into_iter().filter_map(|(to, packet)| {
+            let Some(Msg::Rel { item: Item::Blob { kind: blob::KIND_CHAT, data, .. }, .. }) = Msg::decode(&packet) else { return None; };
+            blob::read_chat(&data).filter(|(_, _, line)| line == "Unknown command.").map(|_| to)
+        }).collect();
+        assert_eq!(replies, vec![addr]);
+
+        // Ordinary chat has exactly its previous behavior.
+        core.on_datagram(addr, &rel(7, blob::KIND_CHAT, b"/legacy".to_vec()), 4000);
+        handle_in(Some(&mut scripts), &mut core);
+        assert_eq!(scripts.rt.convar("test_command_seen").as_deref(), Some("1:private words"));
+        assert_eq!(scripts.rt.convar("test_chat_seen").as_deref(), Some("/legacy"));
+
+        assert!(core.set_chat_muted(1, true));
+        core.on_datagram(addr, &fallback(8, "/muted"), 5000);
+        handle_in(Some(&mut scripts), &mut core);
+        assert_eq!(scripts.rt.convar("test_command_seen").as_deref(), Some("1:private words"));
+        assert!(core.set_chat_muted(1, false));
+        assert!(scripts.rt.command("unlisten", 0));
+        assert!(!scripts.rt.has_command_fallback());
+        // A stale client may still send a private fallback briefly; it must not go to public chat.
+        core.on_datagram(addr, &fallback(9, "/stale"), 6000);
+        handle_in(Some(&mut scripts), &mut core);
+        assert_eq!(scripts.rt.convar("test_command_seen").as_deref(), Some("1:private words"));
+        assert_eq!(scripts.rt.convar("test_chat_seen").as_deref(), Some("/legacy"));
         std::fs::remove_file(script).unwrap();
         std::fs::remove_file(manifest).unwrap();
         std::fs::remove_dir(root).unwrap();

@@ -7434,6 +7434,9 @@ bool line(const std::string& l, uint64_t now) {
     switch (r) {
     case chatcmd::RUN_HERE: return run(w, l, srv, now);
     case chatcmd::TO_SERVER: return false;
+    case chatcmd::TO_FALLBACK:
+        sendBlob(2, chatcmd::fallbackRequest(l)); // KIND_EVENT, never ordinary chat.
+        return true;
     case chatcmd::UNKNOWN:
         note("chat", "no command /" + w + " here or on this server: /help lists them", kit::kWarn);
         return true;
