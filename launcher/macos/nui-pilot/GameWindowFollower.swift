@@ -42,6 +42,12 @@ final class VIGameWindowFollower: NSObject {
     private weak var panel: NSPanel?
     private var timer: Timer?, last: VIWindowDecision = .hidden, ready = false
     private let workspace = NSWorkspace.shared
+    private let traceViewport = ProcessInfo.processInfo.environment["VIMP_NUI_TRACE_VIEWPORT"] == "1"
+    private func trace(_ state: String, panelNumber: Int) {
+        guard traceViewport else { return }
+        // IDs only; no title, pixels, filesystem path or resource data.
+        fputs("NUI viewport: \(state) gamePID=\(target.pid) gameWindowID=\(target.id) hostPID=\(getpid()) panelWindowID=\(panelNumber)\n", stderr)
+    }
     init?(panel:NSPanel, target:VIWindowTarget) {
         guard target.pid > 1, target.pid != getpid(), target.id != 0,
               let app = NSRunningApplication(processIdentifier:target.pid), !app.isTerminated,
@@ -71,7 +77,13 @@ final class VIGameWindowFollower: NSObject {
         workspace.notificationCenter.removeObserver(self);NotificationCenter.default.removeObserver(self)
         hide()
     }
-    private func hide() { if panel?.isVisible==true {panel?.orderOut(nil)}; last = .hidden }
+    private func hide() {
+        if let panel, panel.isVisible {
+            trace("hidden", panelNumber: panel.windowNumber)
+            panel.orderOut(nil)
+        }
+        last = .hidden
+    }
     @objc private func changed() {
         guard let panel, ready, !game.isTerminated, !game.isHidden,
               workspace.frontmostApplication?.processIdentifier==target.pid,
@@ -94,7 +106,12 @@ final class VIGameWindowFollower: NSObject {
         case .hidden: hide()
         case .visible(let frame):
             if last != decision {panel.setFrame(frame,display:true)}
-            if !panel.isVisible || last == .hidden {panel.order(.above,relativeTo:Int(target.id))}
+            if !panel.isVisible || last == .hidden {
+                panel.order(.above,relativeTo:Int(target.id))
+                if panel.isVisible && panel.windowNumber > 0 {
+                    trace("ordered", panelNumber: panel.windowNumber)
+                }
+            }
             last=decision
         }
     }

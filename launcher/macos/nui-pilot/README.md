@@ -33,6 +33,18 @@ Enter prompt. Login, consent and ambiguous prompts are never acted on. The probe
 does not request permissions, send input, capture a desktop, or save OCR text
 or pixels. It is not wired into the installed launcher.
 
+An opt-in local lab can set `VIMP_NUI_TRACE_VIEWPORT=1` in the supervisor
+environment (and pass `--verbose`) to log the native game and host window
+IDs when the panel is ordered or hidden. Ordering is not pixel evidence:
+capture a restricted composition of these two verified windows for the HUD
+check, since capturing the game window alone excludes the native panel.
+The macOS 14+ `PairedNUICapture.swift` lab tool takes those four IDs with
+`--verified-pair GAME_PID GAME_WINDOW_ID HOST_PID PANEL_WINDOW_ID`. It
+requires existing screen recording permission and a foreground, stable pair
+on one display. Only those windows are included; it saves two PNGs in a
+private temporary directory. Compare the visible HUD, not raw pixel
+differences between successive frames in a moving scene.
+
 ## Pilot limits
 
 For a trusted MetalSharp Wine bundle on Apple Silicon, `--wine-bundle /absolute/MetalSharp-Wine.app` resolves the nested native Wine window owner. The outer runner executable is not the owner of the macOS game window and will not pass verification. The pilot never matches merely by executable name or window title.
