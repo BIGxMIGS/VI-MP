@@ -1,0 +1,372 @@
+import Foundation
+
+/// Pure ownership model. Escape is pinned through a complete down/up sequence from our own key panel.
+struct ModalFocus {
+    private(set) var keyboard = false, cursor = false, escDown = false, deferredOff = false
+    private(set) var owner: String?
+    mutating func reset() { self = .init() }
+    mutating func set(resource: String, page: String?, keyboard kb: Bool, cursor cu: Bool,
+                      keep: Bool, foreground: Bool) {
+        guard page == resource else { return }
+        if !kb && !cu {
+            guard owner == resource else { return }
+            if keyboard && escDown { deferredOff = true; return }
+            reset(); return
+        }
+        guard foreground else { reset(); return }
+        // A native key window cannot simultaneously give real keys to another process.
+        // For keepInput leave keyboard with the game. Cursor-only controls still work.
+        let wantKey = kb && !keep
+        if !wantKey && keyboard && escDown {
+            // A partial release is conservative: avoid retaining unwanted pointer input.
+            cursor = false; deferredOff = true; return
+        }
+        keyboard = wantKey; cursor = cu; owner = (keyboard || cursor) ? resource : nil
+        deferredOff = false
+    }
+    mutating func down(repeated: Bool) {
+        guard keyboard, !repeated else { return }
+        escDown = true
+    }
+    mutating func up() {
+        guard escDown else { return }
+        escDown = false
+        if deferredOff { reset() }
+    }
+}
+import Cocoa
+import WebKit
+import Foundation
+
+// Offline probe only: reads no game files, opens no ports and accepts no remote web pages.
+enum Invalid: Error { case frame }
+func le(_ n: Int) -> [UInt8] { (0..<4).map { UInt8(truncatingIfNeeded:n >> (8 * $0)) } }
+func frame(_ kind: UInt8, _ fields: [Data]) -> Data {
+    var body = Data([kind])
+    for field in fields { body.append(contentsOf:le(field.count)); body.append(field) }
+    return Data(le(body.count)) + body
+}
+struct Decoder {
+    var buffer = Data()
+    mutating func read(_ bytes: Data) throws -> [(UInt8,[Data])] {
+        buffer.append(bytes)
+        var out:[(UInt8,[Data])] = []
+        func n(_ i:Int)->Int { (0..<4).reduce(0){$0 | Int(buffer[buffer.startIndex+i+$1]) << (8*$1)} }
+        while buffer.count >= 4 {
+            let end = 4+n(0)
+            guard end > 4 && end <= (64 << 20)+4 else { throw Invalid.frame }
+            if end > buffer.count { break }
+            let start = buffer.startIndex; var p=5; var fields:[Data]=[]
+            while p < end {
+                guard end-p>=4 else {throw Invalid.frame}
+                let size=n(p); p+=4
+                guard end-p>=size else {throw Invalid.frame}
+                fields.append(buffer.subdata(in: start+p..<start+p+size)); p+=size
+            }
+            out.append((buffer[start+4],fields)); buffer.removeFirst(end)
+        }
+        return out
+    }
+}
+func b(_ s:String)->Data { Data(s.utf8) }
+
+// Only native launcher-provided identity is trustworthy. A Win32 HWND/PID is not a CGWindowID/macOS PID.
+struct ModalTarget {
+    let pid: pid_t, window: CGWindowID, started: Date
+    init?(pid: pid_t, window: CGWindowID) {
+        guard pid > 0, window > 0, let a=NSRunningApplication(processIdentifier:pid),
+              let d=a.launchDate, !a.isTerminated else{return nil}
+        self.pid=pid;self.window=window;started=d
+    }
+    func foreground() -> Bool {
+        guard let a=NSWorkspace.shared.frontmostApplication, a.processIdentifier==pid,
+              !a.isTerminated, a.launchDate==started,
+              let wins=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID)
+                    as? [[String:Any]] else{return false}
+        // Frontmost normal window in that exact process; only ID, PID and layer, never titles or pixels.
+        for w in wins where (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value==pid &&
+                         (w[kCGWindowLayer as String] as? NSNumber)?.intValue==0 {
+            return (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value==window
+        }
+        return false
+    }
+}
+final class ModalPanel:NSPanel {
+    var allowKeys=false
+    var keyEdge:((Bool,Bool)->Void)?
+    override var canBecomeKey: Bool { allowKeys }
+    override var canBecomeMain: Bool { false }
+    override func sendEvent(_ e:NSEvent) {
+        guard allowKeys, e.windowNumber==windowNumber, (e.type == .keyDown || e.type == .keyUp),
+              e.keyCode == 53 else {super.sendEvent(e);return}
+        if e.type == .keyDown {keyEdge?(true,e.isARepeat);super.sendEvent(e)}
+        else {super.sendEvent(e);keyEdge?(false,false)}
+    }
+    // WKWebView owns the page's Escape behavior. Never dismiss during the physical keydown.
+    override func cancelOperation(_ sender:Any?) {}
+}
+struct Params {
+    let socket:String
+    let rect:NSRect
+    let target:VIWindowTarget?
+    let interactive:Bool
+    init?(_ a:[String]) {
+        guard a.count>=3, a[1]=="--socket", a[2].hasPrefix("/") else {return nil}
+        socket=a[2]
+        if ProcessInfo.processInfo.environment["VIMP_NUI_OFFLINE_FIXTURE"] == "1" {
+            guard a.count==7,let x=Double(a[3]),let y=Double(a[4]),let w=Double(a[5]),let h=Double(a[6]),
+                  [x,y,w,h].allSatisfy({$0.isFinite}),w>0,h>0,w<=4096,h<=4096 else{return nil}
+            rect=NSRect(x:x,y:y,width:w,height:h);target=nil;interactive=false;return
+        }
+        interactive = a.count == 13 && a[12] == "--interactive"
+        guard (a.count==12 || interactive), a[3]=="--pid",a[5]=="--window-id",a[7]=="--content-insets",
+              let pid=Int32(a[4]),pid>1,pid != getpid(),let id=UInt32(a[6]),id>0,
+              let top=Double(a[8]),let left=Double(a[9]),let bottom=Double(a[10]),let right=Double(a[11]),
+              [top,left,bottom,right].allSatisfy({$0.isFinite && $0>=0 && $0<=512}) else{return nil}
+        target=VIWindowTarget(pid:pid,id:id,inset:NSEdgeInsets(top:top,left:left,bottom:bottom,right:right))
+        rect=NSRect(x:0,y:0,width:1280,height:720) // hidden until exact target is observed
+    }
+}
+func attach(_ path:String) throws -> FileHandle {
+    var dir=stat(), node=stat(), sa=sockaddr_un()
+    let parent=(path as NSString).deletingLastPathComponent
+    guard lstat(parent,&dir)==0, dir.st_uid==getuid(), dir.st_mode & 0o777 == 0o700,
+      dir.st_mode & S_IFMT == S_IFDIR, lstat(path,&node)==0, node.st_uid==getuid(),
+      node.st_mode & 0o777 == 0o600, node.st_mode & S_IFMT == S_IFSOCK else {throw Invalid.frame}
+    let bytes=Array(path.utf8CString)
+    guard bytes.count <= MemoryLayout.size(ofValue:sa.sun_path) else {throw Invalid.frame}
+    sa.sun_family=sa_family_t(AF_UNIX)
+    let size=UInt8(MemoryLayout<sockaddr_un>.offset(of:\.sun_path)!+bytes.count)
+    sa.sun_len=size
+    withUnsafeMutableBytes(of:&sa.sun_path){ dest in
+      for (i,c) in bytes.enumerated(){dest[i]=UInt8(bitPattern:c)}
+    }
+    let fd=Darwin.socket(AF_UNIX,SOCK_STREAM,0)
+    guard fd >= 0 else {throw Invalid.frame}
+    var ok=false
+    defer {if !ok {_ = close(fd)}}
+    var flag:Int32=1
+    guard setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&flag,socklen_t(MemoryLayout<Int32>.size))==0 else {throw Invalid.frame}
+    let rc=withUnsafePointer(to:&sa){$0.withMemoryRebound(to:sockaddr.self,capacity:1){Darwin.connect(fd,$0,socklen_t(size))}}
+    var uid:uid_t=0,gid:gid_t=0
+    guard rc==0,getpeereid(fd,&uid,&gid)==0,uid==getuid() else {throw Invalid.frame}
+    ok=true
+    return FileHandle(fileDescriptor:fd,closeOnDealloc:true)
+}
+func nameOK(_ name:String)->Bool {
+    (1...64).contains(name.utf8.count) && name.utf8.allSatisfy {
+        (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0==95 || $0==45
+    }
+}
+func pathOK(_ path:String)->Bool {
+    (1...260).contains(path.utf8.count) && path.utf8.allSatisfy {
+        $0 >= 32 && $0 < 127 && !b("%?#:\\\"<>|").contains($0)
+    } && path.split(separator:"/",omittingEmptySubsequences:false).allSatisfy{ !$0.isEmpty && $0 != "." && $0 != ".." }
+}
+final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMessageHandler, NSWindowDelegate {
+    private let io:FileHandle
+    private let fixture=ProcessInfo.processInfo.environment["VIMP_NUI_OFFLINE_FIXTURE"] == "1"
+    private let panel:ModalPanel
+    private let target:ModalTarget?
+    private var follower:VIGameWindowFollower?
+    private var focus=ModalFocus(), monitor:Timer?
+    private var applying=false
+    private var view:WKWebView!
+    private var files:[String:Data]=[:]
+    private var bytes=0
+    private var active:String?
+    private var page:URL?
+    private var ready=false
+    private var queue:[Any]=[]
+    private var next:UInt32=1
+    private var calls:[String:String]=[:]
+    private var fatal=false
+    init(io:FileHandle,rect:NSRect,target:VIWindowTarget?,interactive:Bool) throws {
+        self.target=interactive ? target.flatMap { ModalTarget(pid:$0.pid,window:$0.id) } : nil
+        self.io=io
+        panel=ModalPanel(contentRect:rect,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        super.init()
+        panel.backgroundColor = .clear; panel.isOpaque=false; panel.hasShadow=false
+        panel.ignoresMouseEvents=true; panel.level = .floating;panel.delegate=self
+        let config=WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.setURLSchemeHandler(self,forURLScheme:"vimppack")
+        config.userContentController.add(self,name:"nui")
+        config.userContentController.addUserScript(WKUserScript(source:Self.shim,injectionTime:.atDocumentStart,forMainFrameOnly:true))
+        config.defaultWebpagePreferences.preferredContentMode = .desktop
+        view=WKWebView(frame:NSRect(origin:.zero,size:rect.size), configuration:config)
+        view.navigationDelegate=self
+        if #available(macOS 13.3, *) { view.isInspectable = fixture }
+        if #available(macOS 12, *) { view.underPageBackgroundColor = .clear }
+        panel.contentView=view
+        panel.becomesKeyOnlyIfNeeded=true
+        panel.keyEdge={ [weak self] down,rep in
+            guard let self=self else{return}
+            if down {self.focus.down(repeated:rep)}
+            else {let had=self.focus.deferredOff;self.focus.up(); if had {self.applyFocus()}}
+        }
+        if let target=target {
+            guard let f=VIGameWindowFollower(panel:panel,target:target) else {throw Invalid.frame}
+            follower=f;f.start()
+        } else if !fixture {throw Invalid.frame}
+        if self.target != nil {
+            monitor=Timer.scheduledTimer(withTimeInterval:0.12,repeats:true) {[weak self] _ in
+                guard let self=self, self.focus.owner != nil,
+                      self.target?.foreground() != true else{return}
+                self.focus.reset();self.applyFocus()
+            }
+        }
+    }
+    private func applyFocus() {
+        guard !applying else{return}
+        applying=true;defer{applying=false}
+        let canInteract = !fixture && ready && panel.isVisible && target?.foreground()==true
+        let key = canInteract && focus.keyboard
+        panel.ignoresMouseEvents = !(canInteract && focus.cursor)
+        if !key && panel.isKeyWindow {
+            panel.makeFirstResponder(nil);panel.orderOut(nil)
+        }
+        panel.allowKeys=key
+        if key {
+            panel.makeKey()
+            if panel.isKeyWindow {panel.makeFirstResponder(view)}
+            else {focus.reset();panel.allowKeys=false;panel.ignoresMouseEvents=true}
+        }
+    }
+    func windowDidResignKey(_ notification:Notification) {
+        guard !applying else{return}
+        focus.reset();applyFocus()
+    }
+    func windowWillClose(_ notification:Notification) { focus.reset();panel.ignoresMouseEvents=true }
+    func start(){
+        DispatchQueue.global(qos:.userInitiated).async {
+            var d=Decoder()
+            do {
+                var chunk = [UInt8](repeating:0,count:64<<10)
+                while true {
+                    let count = chunk.withUnsafeMutableBytes { Darwin.read(self.io.fileDescriptor,$0.baseAddress,$0.count) }
+                    if count == 0 { break }
+                    if count < 0 { if errno == EINTR { continue }; throw Invalid.frame }
+                    let data = Data(chunk.prefix(count))
+                    let frames=try d.read(data)
+                    if !frames.isEmpty{ DispatchQueue.main.sync{
+                        for (k,f) in frames {do{try self.accept(k,f)}catch{self.stop(1);break}}
+                    }}
+                }
+                DispatchQueue.main.async {self.stop(d.buffer.isEmpty ? 0:1)}
+            }catch{DispatchQueue.main.async{self.stop(1)}}
+        }
+        send(11,[])
+    }
+    func stop(_ rc:Int32){if !fatal{fatal=true; hide();try? io.close();exit(rc)}}
+    private func hide(){
+        focus.reset();ready=false;applyFocus();follower?.setPageReady(false);calls.removeAll();queue.removeAll();panel.ignoresMouseEvents=true
+        panel.makeFirstResponder(nil);panel.orderOut(nil)
+    }
+    func send(_ kind:UInt8,_ fields:[Data]) {do{try io.write(contentsOf:frame(kind,fields))}catch{stop(1)}}
+    private func sendMessage(_ payload:Any) {
+        view.callAsyncJavaScript("window.dispatchEvent(new MessageEvent('message',{data:p}));",arguments:["p":payload],in:nil,in:.page){ _ in }
+    }
+    private func accept(_ k:UInt8,_ f:[Data]) throws {
+        func s(_ i:Int) throws -> String {guard i<f.count,let result=String(data:f[i],encoding:.utf8) else {throw Invalid.frame};return result}
+        switch k {
+        case 1,2:
+            guard f.count == (k==1 ? 3 : 2) else {throw Invalid.frame}
+            let res=try s(0).lowercased(),path=try s(1).replacingOccurrences(of:"\\",with:"/")
+            guard nameOK(res),pathOK(path) else {throw Invalid.frame}
+            let key=res+"/"+path
+            if k==1 {
+                bytes-=files[key]?.count ?? 0; bytes+=f[2].count
+                guard bytes<=64<<20,files.count<2048 else {throw Invalid.frame}
+                files[key]=f[2]
+            } else {
+                var u=URLComponents();u.scheme="vimppack";u.host=res;u.path="/"+path
+                guard let url=u.url, files[key] != nil else {throw Invalid.frame}
+                hide();active=res;page=url;view.load(URLRequest(url:url))
+            }
+        case 3:
+            guard f.count==1,nameOK(try s(0)) else {throw Invalid.frame}
+            let res=try s(0).lowercased()
+            if res==active {hide();page=nil;active=nil;view.stopLoading()}
+            for key in Array(files.keys) where key.hasPrefix(res+"/"){bytes-=files.removeValue(forKey:key)?.count ?? 0}
+        case 4:
+            guard f.count==2,f[1].count<=256<<10 else {throw Invalid.frame}
+            if try s(0).lowercased() != active { return }
+            let msg=try JSONSerialization.jsonObject(with:f[1],options:[.fragmentsAllowed])
+            if ready {sendMessage(msg)} else {if queue.count==256{queue.removeFirst()};queue.append(msg)}
+        case 5:
+            guard f.count==3 || f.count==4 else {throw Invalid.frame}
+            let res=try s(0).lowercased()
+            guard nameOK(res),f.dropFirst().allSatisfy({$0==Data([48]) || $0==Data([49])}) else {throw Invalid.frame}
+            // A request received while another app is foreground cannot arm a future auto-activation.
+            focus.set(resource:res,page:active,keyboard:f[1]==Data([49]),cursor:f[2]==Data([49]),
+                      keep:f.count==4 && f[3]==Data([49]),foreground:!fixture && target?.foreground()==true)
+            applyFocus()
+        case 6:
+            guard f.count==2,f[1].count<=256<<10 else {throw Invalid.frame}
+            let id=try s(0)
+            if let token=calls.removeValue(forKey:id){
+                view.callAsyncJavaScript("window.__vimpreply(i,t);",arguments:["i":token,"t":try s(1)],in:nil,in:.page){ _ in }
+            }
+        case 7,8,9,12,14,16: break  // Do not expose personal/remote pages, Win shared surface, or remote inspector.
+        default: throw Invalid.frame
+        }
+    }
+    private func contains(_ url:URL)->Bool {url.scheme=="vimppack" && url.host==active}
+    func webView(_ v:WKWebView,decidePolicyFor a:WKNavigationAction,decisionHandler:(WKNavigationActionPolicy)->Void){
+        decisionHandler(a.targetFrame?.isMainFrame==true && a.request.url==page ? .allow : .cancel)
+    }
+    func webView(_ v:WKWebView,didFinish n:WKNavigation!){
+        if fixture {fputs("finish \(String(describing: v.url))\n",stderr)}
+        guard let url=v.url,url==page else{return}
+        ready=true; follower?.setPageReady(true);applyFocus();for p in queue{sendMessage(p)};queue.removeAll()
+    }
+    func webViewWebContentProcessDidTerminate(_ webView:WKWebView){stop(1)}
+    func webView(_ v:WKWebView,start task:WKURLSchemeTask) {
+        guard let url=task.request.url,contains(url),let host=url.host, task.request.httpMethod=="GET" else {task.didFailWithError(Invalid.frame);return}
+        let path=String(url.path.dropFirst())
+        if fixture {fputs("asset \(path)\n",stderr)}
+        guard pathOK(path),let stored=files[host+"/"+path] else {task.didFailWithError(Invalid.frame);return}
+        let type=["html":"text/html","css":"text/css","js":"text/javascript","mjs":"text/javascript","json":"application/json","svg":"image/svg+xml","png":"image/png","jpg":"image/jpeg","woff2":"font/woff2","woff":"font/woff","ttf":"font/ttf","otf":"font/otf"][(path as NSString).pathExtension.lowercased()] ?? "application/octet-stream"
+        var data=stored
+        if type=="text/html"{data=b("""
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src vimppack: 'unsafe-inline'; style-src vimppack: 'unsafe-inline'; img-src vimppack: data:; font-src vimppack:; media-src vimppack:; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+""")+data}
+        task.didReceive(URLResponse(url:url,mimeType:type,expectedContentLength:data.count,textEncodingName:nil))
+        task.didReceive(data);task.didFinish()
+    }
+    func webView(_ v:WKWebView,stop task:WKURLSchemeTask) {}
+    func userContentController(_ c:WKUserContentController,didReceive m:WKScriptMessage) {
+        guard m.frameInfo.isMainFrame,let url=m.frameInfo.request.url,url==page,let res=active,
+              let d=m.body as? [String:String], let kind=d["kind"] else {return}
+        if fixture && kind=="fixture" { print("PASS: DOM received message and server callback: "+(d["body"] ?? ""));stop(d["body"]=="2/3 ack" ? 0 : 1);return }
+        guard kind=="call",let name=d["name"],nameOK(name),let body=d["body"],body.utf8.count<=64<<10,
+              let token=d["id"],let t=UInt32(token),t>0,calls.count<128,next<UInt32.max else{return}
+        let id=String(next);next+=1;calls[id]=token
+        send(10,[b(res),b(name),b(body),b(id)])
+        DispatchQueue.main.asyncAfter(deadline:.now()+5) { [weak self] in self?.calls.removeValue(forKey:id) }
+    }
+    static let shim=#"""
+(() => {
+ const real=window.fetch.bind(window), pending=new Map(); let seq=1;
+ window.GetParentResourceName=()=>location.hostname;
+ window.__vimpreply=(i,t)=>{const p=pending.get(i);if(p){pending.delete(i);p.resolve(new Response(t||'{}',{headers:{'Content-Type':'application/json'}}))}};
+ window.fetch=(u,o={})=>{
+   let href; try{ href=new URL(u,location.href) }catch{return Promise.reject(new Error('Invalid URL'))}
+   const same = ['https:','http:'].includes(href.protocol) && [location.hostname,'cfx-nui-'+location.hostname].includes(href.hostname);
+   if(!same || String(o.method||'GET').toUpperCase()!=='POST')return href.protocol==='vimppack:' ? real(u,o) : Promise.reject(new Error('Network disabled'));
+   return new Promise((resolve,reject)=>{
+      if(pending.size>=128){reject(new Error('Callback queue full'));return} const id=String(seq++);pending.set(id,{resolve,reject});
+      setTimeout(()=>{if(pending.delete(id))reject(new Error('Callback timeout'))},5000);
+      window.webkit.messageHandlers.nui.postMessage({kind:'call',id,name:href.pathname.slice(1),body:String(o.body??'{}')});
+   })
+ }
+})();
+"""#
+}
+guard let p=Params(CommandLine.arguments) else {fputs("usage: Host --socket PATH --pid MAC_PID --window-id CG_ID --content-insets TOP LEFT BOTTOM RIGHT [--interactive]\n",stderr);exit(2)}
+let app=NSApplication.shared
+app.setActivationPolicy(.accessory)
+let host=try Host(io:attach(p.socket),rect:p.rect,target:p.target,interactive:p.interactive)
+host.start()
+app.run()
