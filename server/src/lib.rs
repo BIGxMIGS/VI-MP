@@ -256,6 +256,7 @@ pub struct Config {
 
 /// A death is put down to the last player who hurt the victim this long before it, at most.
 pub const KILL_CREDIT_MS: u64 = 10_000;
+const STILL_AFTER_MS: u64 = 2_000;
 /// Player movement is compared over windows of at least this much server time.
 pub const MOVE_SAMPLE_INTERVAL_MS: u64 = 1_000;
 /// A revive is allowed this long to settle before movement is reported.
@@ -453,6 +454,7 @@ struct Player {
     log_dropped: usize,
     /// The last player whose hit reached it: who, when, with what (0: their car).
     last_hurt: Option<(u16, u64, u64)>,
+    death: Option<(u16, u64)>,
     /// Negotiated `KIND_HELLO_NET` capability bits (`blob::NET_*`) and per-session token (N12).
     net_caps: u8,
     session_token: u32,
@@ -1654,6 +1656,12 @@ impl Core {
     fn view(&self, net: u16, e: &Entity) -> entities::EntityView {
         let node = |kind: u8| e.nodes.get(&kind).map(|(_, d)| d.as_slice());
         let person = e.kind != ENTITY_VEHICLE;
+        let moving = e.owner != 0 && e.last_pose_at.is_some_and(|at| self.now.saturating_sub(at) <= STILL_AFTER_MS);
+        let ragdoll = match e.kind {
+            ENTITY_PLAYER => node(vimp_proto::NODE_MOTION).and_then(vimp_proto::read_motion).is_some_and(|m| m.0 == vimp_proto::MOTION_RAGDOLL),
+            ENTITY_PED => node(vimp_proto::NODE_NPC_REACT).and_then(vimp_proto::read_npc_react).is_some_and(|r| r.0 == vimp_proto::REACT_KNOCKDOWN),
+            _ => false,
+        };
         let sits = |(v, s): &(u16, i8)| {
             let vehicle = self.entities.get(v).filter(|x| x.kind == ENTITY_VEHICLE);
             vehicle.is_some_and(|x| e.kind == ENTITY_PED || x.seats.get(s).is_some_and(|&(id, _, said)| id == net && said))
@@ -1669,6 +1677,11 @@ impl Core {
             health: node(NODE_HEALTH).and_then(vimp_proto::read_health).map_or(0, |(hp, dead)| if dead { 0 } else { hp }),
             weapon: node(NODE_WEAPON).filter(|_| person).and_then(sync::read_weapon_node).map(|h| h.weapon),
             vehicle: node(NODE_VEHICLE).filter(|_| person).and_then(read_vehicle).filter(sits),
+            tilt: e.pose.map_or([0.0; 2], |(_, p)| p.rot),
+            velocity: e.pose.filter(|_| moving).map_or([0.0; 3], |(_, p)| p.vel),
+            ragdoll,
+            death: self.players.get(&net).and_then(|p| p.death),
+            state: (!person).then(|| node(vimp_proto::NODE_VEHSTATE).and_then(vimp_proto::read_vehstate).unwrap_or(vimp_proto::VehState::UNSAID)),
         }
     }
 
@@ -2371,6 +2384,7 @@ impl Core {
                 bucket: entities::DEFAULT_BUCKET,
                 dead: false,
                 last_hurt: None,
+                death: None,
                 log_file: None,
                 log_window: (0, 0),
                 log_dropped: 0,
@@ -3135,6 +3149,7 @@ impl Core {
         let Some(p) = self.players.get_mut(&id) else { return };
         let was = std::mem::replace(&mut p.dead, dead);
         if !dead {
+            p.death = None;
             if was {
                 p.last_hurt = None;  // alive again: an old hit kills no one
                 p.move_sample = None;
@@ -3148,6 +3163,7 @@ impl Core {
         }
         let victim = p.name.clone();
         let by = p.last_hurt.take().filter(|&(k, at, _)| k != id && now.saturating_sub(at) <= KILL_CREDIT_MS);
+        p.death = Some(by.map_or((0, 0), |(k, _, w)| (k, w)));
         self.script_in.push(ScriptIn::Life { id, dead: true, killer: by.map(|(k, _, _)| k), weapon: by.map_or(0, |(_, _, w)| w) });
         let line = match by.and_then(|(k, _, w)| self.players.get(&k).map(|kp| (kp.name.clone(), w))) {
             Some((killer, 0)) => format!("{killer} ran over {victim}"),

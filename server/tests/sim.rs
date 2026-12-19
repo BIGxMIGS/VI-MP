@@ -1597,6 +1597,59 @@ mod handover {
     }
 
     #[test]
+    fn scripts_read_how_a_car_moves_and_what_state_it_is_in() {
+        use vimp_proto::{VehState, NODE_MOTION, NODE_NPC_REACT, NODE_VEHSTATE};
+        let xs = [0.0, 200.0];
+        let (mut w, ids, car) = setup(Conditions::PERFECT, 5, &xs);
+        let (a, ida) = (ids[0], w.id(ids[0]));
+        let see = |w: &World, net: u16| w.core.entity_view(net).unwrap();
+        let drive = |w: &mut World| {
+            if w.now % 50 == 0 {
+                let l = w.local(a);
+                w.walk(a, at(0.0));
+                w.walk(ids[1], at(200.0));
+                w.cl[a].send_vehicle_move(car, vimp_proto::Pose { vel: [3.0, 4.0, 0.0], rot: [0.5, -0.25], ..at(1.0) }, l);
+            }
+        };
+        w.run(500, drive);
+        let seen = see(&w, car);
+        assert_eq!((seen.velocity, seen.tilt, seen.state), ([3.0, 4.0, 0.0], [0.5, -0.25], Some(VehState::UNSAID)));
+        assert_eq!((see(&w, ida).state, see(&w, ida).ragdoll), (None, false));
+        w.cl[a].set_node(car, NODE_VEHSTATE, vec![1, 0, 2, 0, 200, 25, 0b0100_1110, 0, 0, 0, 0, 0b0101_0000, 3, 0]);
+        w.cl[a].set_node(ida, NODE_MOTION, vimp_proto::motion(vimp_proto::MOTION_RAGDOLL, 0, 0, 0));
+        w.cl[a].send_blob(blob::KIND_HELLO_NPCS, &[]);
+        w.run(500, drive);
+        w.cl[a].claim(2, vimp_proto::ENTITY_PED);
+        w.run(500, drive);
+        let want = VehState {
+            doors_open: 1,
+            tyres_burst: 2,
+            body: 200,
+            engine: 25,
+            lights: Some((true, true)),
+            siren: true,
+            locked: Some(true),
+        };
+        assert_eq!(see(&w, car).state, Some(want));
+        assert!(see(&w, ida).ragdoll);
+        let npc = w.cl[a].mine[&2];
+        assert!(!see(&w, npc).ragdoll);
+        w.cl[a].set_node(npc, NODE_NPC_REACT, vimp_proto::npc_react(vimp_proto::REACT_KNOCKDOWN, 0, 0));
+        w.run(500, drive);
+        assert!(see(&w, npc).ragdoll);
+        w.run(2_500, |w| w.walk(ids[1], at(200.0)));
+        assert_eq!((see(&w, car).owner, see(&w, car).velocity), (ida, [0.0; 3]), "its game went silent");
+        w.run(500, drive);
+        assert_eq!(see(&w, car).velocity, [3.0, 4.0, 0.0]);
+        let bye = w.cl[a].bye();
+        w.net.send(w.now, a + 1, SERVER, bye);
+        w.dead[a] = true;
+        w.run(1000, |w| w.walk(ids[1], at(200.0)));
+        let kept = see(&w, car);
+        assert_eq!((kept.owner, kept.velocity, kept.tilt, kept.state), (0, [0.0; 3], [0.5, -0.25], Some(want)), "kept still, as it was left");
+    }
+
+    #[test]
     fn a_player_who_says_it_sits_at_a_held_wheel_does_not_take_the_car() {
         // A derby: B's game mistook A's car (the same model, a crash away) for a parked one of its own and asks
         // for A's wheel, then says it sits there. The seat is refused as taken, and the car stays A's.
@@ -2856,9 +2909,12 @@ mod pvp {
             near(&mut w, a, b, 1_000);
             w.cl[b].set_node(idb, NODE_HEALTH, health(0, true));
             near(&mut w, a, b, 2_000);
+            let death = |w: &World, id: u16| w.core.entity_view(id).unwrap().death;
+            assert_eq!((death(&w, idb), death(&w, ida)), (Some((ida, PISTOL as u64)), None));
             // He comes back; then dies with no one's hit (a fall).
             w.cl[b].set_node(idb, NODE_HEALTH, health(200, false));
             near(&mut w, a, b, 1_000);
+            assert_eq!(death(&w, idb), None);
             w.cl[b].set_node(idb, NODE_HEALTH, health(0, true));
             near(&mut w, a, b, 2_000);
             // Beto runs Ana over.
@@ -2867,6 +2923,7 @@ mod pvp {
             near(&mut w, a, b, 2_000);
             w.cl[a].set_node(ida, NODE_HEALTH, health(0, true));
             near(&mut w, a, b, 3_000);
+            assert_eq!(death(&w, ida), Some((idb, 0)));
             let want = vec![(idb, Some(ida), PISTOL as u64), (idb, None, 0), (ida, Some(idb), 0)];
             assert_eq!(deaths(&mut w), want, "seed {seed}");
             // The line is the chat resource's: the server itself says nothing.

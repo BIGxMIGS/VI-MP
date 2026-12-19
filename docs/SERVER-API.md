@@ -156,6 +156,19 @@ export 'openMenu'
 | `GetVehiclePedIsIn(ped [, last])` | `ped: integer`, `last?: boolean` | `integer` (`0` if none) | The vehicle it sits in; with `last`, the one it was in before that. A seat the server refused (taken, or too far from the player) does not count. |
 | `GetPedInVehicleSeat(veh, seat)` | `veh: integer`, `seat: integer` (`-1` the driver) | `integer` (`0` if free) | Who sits there. |
 | `NetworkGetEntityOwner(ent)` | `ent: integer` | `integer` | The player whose game drives the entity; `-1` when the server keeps it, `0` when there is no such entity. |
+| `GetEntityRotation(ent)` | `ent: integer` | `vector3` (**radians**) | Pitch, roll and heading, as the client's `GetEntityRotation(ent, 2)`. A person only has a heading. |
+| `GetEntityVelocity(ent)` | `ent: integer` | `vector3` (**m/s**) | Along the world's axes. Zero for a vehicle the server keeps (its owner left), and for anything whose game has sent no position for 2 s. |
+| `GetEntitySpeed(ent)` | `ent: integer` | `number` (**m/s**) | As its game says it: `* 3.6` for km/h, `* 2.236936` for mph. `playerMoveSuspicious` is the server's own check, made from positions. |
+| `IsPedInAnyVehicle(ped)` | `ped: integer` | `boolean` | True when `GetVehiclePedIsIn(ped)` gives a vehicle. |
+| `IsPedRagdoll(ped)` | `ped: integer` | `boolean` | False for a player who is dead or sits in a vehicle: its game says that instead. |
+| `GetPedSourceOfDeath(ped)` | `ped: integer` | `integer` | While a player is dead, the player credited with it (as `playerDied` says it); `0` for nobody, or an NPC. |
+| `GetPedCauseOfDeath(ped)` | `ped: integer` | `integer` (hash) | The weapon of that kill, to compare with `GetHashKey('WEAPON_...')`; `0` for a vehicle, or when nobody is credited. |
+| `GetVehicleEngineHealth(veh)` / `GetVehicleBodyHealth(veh)` | `veh: integer` | `number` (`0.0` to `1.0`) | `1.0` is whole, as the client's, and what a vehicle has until its game says otherwise. `0.0` when there is no such vehicle. |
+| `GetVehicleDoorStatus(veh, door)` | `veh: integer`, `door: integer` (`0` to `5`) | `integer` | `7` fully open, else `0`: games do not say that a door is half open. |
+| `GetVehicleDoorLockStatus(veh)` | `veh: integer` | `integer` | `2` locked, `1` not locked, `0` not known. |
+| `IsVehicleTyreBurst(veh, wheel)` | `veh: integer`, `wheel: integer` (`0` to `5`) | `boolean` | A third argument (`completely`) is ignored: games only say that a tyre is burst. |
+| `IsVehicleSirenOn(veh)` | `veh: integer` | `boolean` | |
+| `GetVehicleLightsState(veh)` | `veh: integer` | `boolean, integer, integer` | Whether the lights are known, then `1` or `0` for the lights and for the high beams. An array in JavaScript, two `ref bool` in C#. |
 | `GetAllVehicles()` | — | `integer[]` | Network IDs of all synced vehicles (`kind == 2`). |
 | `GetAllPeds()` | — | `integer[]` | Server IDs of all connected player peds. |
 | `NetworkDoesNetworkIdExist(netId)` | `netId: integer` | `boolean` | True if tracked by the server entity registry. |
