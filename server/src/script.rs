@@ -172,7 +172,7 @@ impl Host {
                 }
                 if !self.card_warned {
                     self.card_warned = true;
-                    self.out.push(Out::Print(format!("[{resource}] presentCard: VI:MP shows no cards, only their text, and never calls the callback")));
+                    self.out.push(Out::Print(format!("[{resource}] presentCard: VI:MP only displays fallback text, with no card actions or callback")));
                 }
                 if text.is_empty() {
                     return;

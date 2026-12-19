@@ -173,7 +173,7 @@ line (see [Resources](RESOURCES.md#unknown-slash-commands)).
 
 | Missing | Note |
 |---|---|
-| `presentCard` in `playerConnecting` | VI:MP shows a card's text and never calls its callback. Drawing Adaptive Cards depends on the launcher UI |
+| `presentCard` in `playerConnecting` | VI:MP shows plain-text `fallbackText` (or the card's TextBlocks), not forms, and never calls its callback |
 | `rconCommand` | Legacy remote-console event; VI:MP does not run an RCON service |
 
 **Depends on sync.** `entityCreating`, `entityRemoved`, `onPlayerBucketChange` and `onEntityBucketChange` need
