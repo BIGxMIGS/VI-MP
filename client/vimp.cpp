@@ -1382,6 +1382,7 @@ struct Remote {
     bool left = false;
     Ped ped;
     bool spawned = false;
+    uint8_t npcReaction = 0;  // latest NPC_REACT for this continuous scope, even before the copy exists
     Ped lipsPed{};             // lipsFrame: the copy its mouth was last set on, and whether it was set talking
     bool lipsTalking = false;
     uint64_t nextSpawnTry = 0;
@@ -2759,6 +2760,7 @@ void onItem(const Item& it, uint64_t now) {
         auto f = g_remotes.find(it.net);
         if (f != g_remotes.end() && !f->second.left) {
             f->second.left = true;
+            f->second.npcReaction = 0;  // GONE and ENTITY can arrive before the sweep erases the old copy
             if (f->second.kind == ENTITY_PLAYER) {
                 csync::forget(it.net);
                 osync::forgetCopy(it.net, now);
@@ -5024,6 +5026,7 @@ void applyWeapon(uint16_t id, Remote& rm) {
 namespace csync { void tame(uint16_t id, Remote& rm); }  // combatsync.h
 
 namespace npcsync {  // npcsync.h
+void applyReact(Remote& rm);
 bool mayMake(const Remote& rm);
 bool holdDead(Remote& rm);
 }
@@ -5045,6 +5048,7 @@ bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
             ENTITY::SET_ENTITY_INVINCIBLE(adopted, TRUE);
             PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(adopted, TRUE);
             csync::tame(id, rm);
+            npcsync::applyReact(rm);
             setState(id, rm, "adopted", now);
             return true;
         }
@@ -5127,6 +5131,7 @@ bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
         logf("player %u: accepted spawn (scope=%llu appearance=%llu life=%llu)", id,
              (unsigned long long)got.playerStamp.occurrence, (unsigned long long)got.playerStamp.appearance,
              (unsigned long long)got.playerStamp.life);
+    if (rm.kind == ENTITY_PED) npcsync::applyReact(rm);
     setState(id, rm, "made", after);
     return true;
 }
