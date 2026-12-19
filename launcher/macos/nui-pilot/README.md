@@ -24,6 +24,15 @@ WebKit finish line is not a failure verdict; that line is emitted only when the
 host is logging fixture navigation. Do not interpret a lab that never ticks as
 an NUI regression or automatically dismiss the startup screen.
 
+The optional `StartupPrompt.swift` probe reads one already-authorized foreground
+window by launch group, launch birth, Wine executable, owner PID and window ID.
+It returns a status only. Use `--joined` once the VI:MP log confirms the client
+joined; this returns immediately and does not capture. The observed
+`ACCOUNT PICKER / F / PLAYER / Shift` screen is `profile_picker_manual`, not an
+Enter prompt. Login, consent and ambiguous prompts are never acted on. The probe
+does not request permissions, send input, capture a desktop, or save OCR text
+or pixels. It is not wired into the installed launcher.
+
 ## Pilot limits
 
 - The Win64 dispatcher is compiled with `x86_64-w64-mingw32-gcc -municode -Wall -Wextra -Werror -O2 dispatcher.c -lws2_32 -o vimp-nui-dispatch.exe`. Its sibling original `vimp.exe` stays unchanged. The dispatcher is never copied into the current installation.

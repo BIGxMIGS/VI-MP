@@ -13,6 +13,9 @@ python3 -B -m unittest -q test_nui_status.py test_launch_diagnostics.py
 swiftc -typecheck NuiPilot.swift
 scratch="$(mktemp -d /tmp/vimp-nui-logic.XXXXXX)"
 trap 'rm -rf -- "$scratch"' EXIT
+clang -Wall -Wextra -Werror -c VIProcessIdentity.c -o "$scratch/identity.o"
+swiftc -parse-as-library StartupPrompt.swift "$scratch/identity.o" -o "$scratch/startup-prompt" -framework AppKit -framework ScreenCaptureKit -framework Vision
+"$scratch/startup-prompt" --self-test
 cp test_window_follow.swift "$scratch/main.swift"
 swiftc GameWindowFollower.swift "$scratch/main.swift" -o "$scratch/window-policy" -framework AppKit
 "$scratch/window-policy"
