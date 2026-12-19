@@ -524,6 +524,8 @@ pub enum ScriptIn {
     State { from: u16, bag: String, key: String, value: Vec<u8> },
     /// A chat line that is one of the server's own commands (`admin::COMMANDS`): "/ban 3 10 rude".
     Command { from: u16, line: String },
+    /// An unknown slash command sent by a client that supports the private fallback path.
+    CommandFallback { from: u16, line: String },
     /// A player's F8 console asked what the resources use (KIND_RESMON_ASK): answered with KIND_RESMON.
     Resmon { from: u16 },
     Devtools { from: u16 },
@@ -2052,8 +2054,10 @@ impl Core {
             let Some((mut moved, _)) = self.relay_out.remove(&i) else { continue };
             let Some(p) = self.players.get_mut(&i) else { continue };
             self.relay_last.insert(i, now);
-            // Still seen and still there (a pose after its entity's GONE would bring it back).
-            moved.retain(|m| p.sees.contains(&m.net) && self.entities.contains_key(&m.net));
+            // A resource can change buckets while a pose is waiting in the batch, before scope is rebuilt.
+            moved.retain(|m| {
+                p.sees.contains(&m.net) && self.entities.get(&m.net).is_some_and(|e| e.bucket == p.bucket)
+            });
             let a = p.addr;
             let tok = p.session_token;
             let use_quant = (p.net_caps & blob::NET_QUANT) != 0;
@@ -2395,10 +2399,11 @@ impl Core {
 
     /// Something to every player who sees entity `net`, but its owner.
     fn to_seers(&mut self, net: u16, item: Item) {
+        let Some(bucket) = self.entity_bucket(net) else { return };
         let Some(list) = self.seers.get(&net) else { return };
         for i in list {
             if let Some(p) = self.players.get_mut(i) {
-                if p.sees.contains(&net) {
+                if p.bucket == bucket && p.sees.contains(&net) {
                     p.tx.push(item.clone());
                 }
             }
@@ -2407,7 +2412,11 @@ impl Core {
 
     /// The players that see `net` now, ascending (not its owner: it never sees its own).
     fn seers_of(&self, net: u16) -> Vec<u16> {
-        self.seers.get(&net).map_or_else(Vec::new, |l| l.iter().copied().filter(|i| self.players.get(i).is_some_and(|p| p.sees.contains(&net))).collect())
+        // The cached seers can still contain players who have changed buckets since the previous tick.
+        let Some(bucket) = self.entity_bucket(net) else { return Vec::new() };
+        self.seers.get(&net).map_or_else(Vec::new, |list| {
+            list.iter().copied().filter(|i| self.players.get(i).is_some_and(|p| p.bucket == bucket && p.sees.contains(&net))).collect()
+        })
     }
 
     /// `seers` from the players' `sees`: once a tick, after they are built.
@@ -2591,8 +2600,15 @@ impl Core {
                     }
                     blob::KIND_EVENT => {
                         if let Some((name, args)) = blob::read_event(&body) {
-                            let verdict = self.limits.event(id, &name, args.len(), self.now);
-                            self.net_event(id, name, args, verdict);
+                            if name == blob::CHAT_FALLBACK_REQUEST {
+                                // No extra budget: slash commands use the same limiter and sanitization as chat.
+                                if args.len() <= 4 * blob::MAX_CHAT_CHARS {
+                                    self.on_chat(id, &args, true);
+                                }
+                            } else {
+                                let verdict = self.limits.event(id, &name, args.len(), self.now);
+                                self.net_event(id, name, args, verdict);
+                            }
                         }
                     }
                     blob::KIND_HELLO_LATENT if !p.latent => {
@@ -2601,16 +2617,20 @@ impl Core {
                     }
                     blob::KIND_LATENT => {
                         if let Some((name, args)) = p.latent_in.push(&body).and_then(|b| blob::read_event(&b)) {
-                            let verdict = self.limits.latent_event(id, self.now);
-                            self.net_event(id, name, args, verdict);
+                            if name != blob::CHAT_FALLBACK_REQUEST {
+                                let verdict = self.limits.latent_event(id, self.now);
+                                self.net_event(id, name, args, verdict);
+                            }
                         }
                     }
                     blob::KIND_HELLO_CHAT if !p.chat => {
                         p.chat = true;
-                        let hi = format!("Welcome to {}. Enter to chat.", self.cfg.name);
-                        self.chat_to(id, 0, "", &hi);
+                        if self.features.chat {
+                            let hi = format!("Welcome to {}. Enter to chat.", self.cfg.name);
+                            self.chat_to(id, 0, "", &hi);
+                        }
                     }
-                    blob::KIND_CHAT => self.on_chat(id, &body),
+                    blob::KIND_CHAT => self.on_chat(id, &body, false),
                     blob::KIND_RESMON_ASK => self.script_in.push(ScriptIn::Resmon { from: id }),
                     blob::KIND_DEVTOOLS_ASK => self.script_in.push(ScriptIn::Devtools { from: id }),
                     blob::KIND_HELLO_PLAYERS if !p.roster => {
@@ -3172,8 +3192,12 @@ impl Core {
 
     /// A chat line from player id: cleaned, rate limited, then to every player that shows chat (the
     /// sender too: that is how it sees its line went through).
-    fn on_chat(&mut self, id: u16, body: &[u8]) {
+    fn on_chat(&mut self, id: u16, body: &[u8], fallback: bool) {
         let Some(line) = blob::clean_chat(body) else { return };
+        let word = line.strip_prefix('/').and_then(|l| l.split_whitespace().next()).map(str::to_ascii_lowercase);
+        if fallback && word.as_deref().is_none_or(|w| w == "me" || w.starts_with('/')) {
+            return;
+        }
         let now = self.now;
         let Some(p) = self.players.get_mut(&id) else { return };
         while p.said.front().is_some_and(|&t| now.saturating_sub(t) >= CHAT_WINDOW_MS) {
@@ -3185,10 +3209,15 @@ impl Core {
         }
         p.said.push_back(now);
         let name = p.name.clone();
+        if fallback {
+            if self.features.chat && !self.reject_muted_chat(id) {
+                self.script_in.push(ScriptIn::CommandFallback { from: id, line });
+            }
+            return;
+        }
         self.log.push(format!("chat: {name}: {line}"));
         // "/kick 3", "/ban ..", "/players": a command of the server's or of a resource, not a line
         // for the others.
-        let word = line.strip_prefix('/').and_then(|l| l.split_whitespace().next()).map(str::to_ascii_lowercase);
         if word.is_some_and(|w| admin::COMMANDS.contains(&w.as_str()) || self.script_commands.contains(&w)) {
             self.script_in.push(ScriptIn::Command { from: id, line });
             return;
