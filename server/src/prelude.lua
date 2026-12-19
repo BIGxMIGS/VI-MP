@@ -652,6 +652,7 @@ if not IS_SERVER then
 		if p >= REMOTE then return host.player_ped(p - REMOTE) or 0 end
 		return 0
 	end
+	function GetPlayerLanguage() return host.launcher_language() or nil end
 	function GetPlayerName(p)
 		if isMe(p) then return host.player_name(me()) end
 		if p >= REMOTE then return host.player_name(p - REMOTE) end

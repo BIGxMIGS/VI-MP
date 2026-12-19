@@ -1241,6 +1241,9 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
             }
         }
     }
+    // The window resolves Automatic. A direct CLI launch only knows an explicit config choice.
+    let language = locales::launch_language(std::env::var("VIMP_WINDOW_LANGUAGE").ok(), ctx.get("language"));
+    env.insert("VIMP_LAUNCHER_LANGUAGE".into(), language);
     env.insert("VIMP_SERVER".into(), server.clone());
     // Per-server keys (docs/SERVER-KEYS.md): whether this server already has the install's key.
     env.insert("VIMP_KNOWN_SERVER".into(), if known_server { "1" } else { "0" }.into());

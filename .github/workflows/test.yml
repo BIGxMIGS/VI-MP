@@ -226,5 +226,7 @@ jobs:
             & "build/client/Release/${test}.exe"
             if ($LASTEXITCODE) { throw "$test failed" }
           }
+          & "build/client/Release/scripts_test.exe" --language-test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & "build/client/Release/scripts_test.exe" --session-test
           if ($LASTEXITCODE) { throw "Client session API test failed" }
