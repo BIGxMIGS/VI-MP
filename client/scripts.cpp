@@ -1778,6 +1778,11 @@ int h_voice_ptt(lua_State*) {
     voice::scripted().pttUntil = GetTickCount64() + 150;
     return 0;
 }
+// FiveM exposes the script-controlled gate, not the player's voice setting or whether the mic is open.
+int h_voice_active(lua_State* L) {
+    lua_pushboolean(L, !voice::scripted().muted);
+    return 1;
+}
 int h_voice_talking(lua_State* L) {
     lua_pushboolean(L, voice::talkingFn && voice::talkingFn(static_cast<int>(luaL_checkinteger(L, 1))));
     return 1;
@@ -2384,6 +2389,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"set_player_model", h_set_player_model}, {"player_model_state", h_player_model_state}, {"rt_ref", h_rt_ref},
         {"prof_on", h_prof_on}, {"prof_enter", h_prof_enter}, {"prof_leave", h_prof_leave}, {"prof_exit", h_prof_exit},
         {"fn_where", h_fn_where},
+        {"voice_active", h_voice_active},
     };
     lua_newtable(L);
     for (auto& f : fns) {
