@@ -81,7 +81,8 @@ namespace CitizenFX.Core.Native
             return r.Count > 0 && (bool)Conv.To(r[0], typeof(bool));
         }
 
-        public static int GetGameBuildNumber() => Get<int>("GetGameBuildNumber");
+        public static int GetGameBuildNumber() => unchecked((int)Get<uint>("GetGameBuildNumber"));
+        public static string GetCurrentServerEndpoint() => Get<string>("GetCurrentServerEndpoint");
         public static string GetGameName() => Get<string>("GetGameName");
         public static bool IsDuplicityVersion() => false;
         public static bool IsPauseMenuActive() => Get<bool>("IsPauseMenuActive");
@@ -142,6 +143,7 @@ namespace CitizenFX.Core.Native
         public static void SetCursorLocation(float x, float y) => Run("SetCursorLocation", x, y);
 
         public static bool MumbleIsConnected() => Get<bool>("MumbleIsConnected");
+        public static bool MumbleIsActive() => Get<bool>("MumbleIsActive");
         public static void MumbleSetActive(bool state) => Run("MumbleSetActive", state);
         public static bool MumbleIsPlayerTalking(int player) => Get<bool>("MumbleIsPlayerTalking", player);
         public static void MumbleSetVoiceChannel(int channel) => Run("MumbleSetVoiceChannel", channel);

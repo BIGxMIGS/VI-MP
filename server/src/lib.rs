@@ -256,6 +256,7 @@ pub struct Config {
 
 /// A death is put down to the last player who hurt the victim this long before it, at most.
 pub const KILL_CREDIT_MS: u64 = 10_000;
+const STILL_AFTER_MS: u64 = 2_000;
 /// Player movement is compared over windows of at least this much server time.
 pub const MOVE_SAMPLE_INTERVAL_MS: u64 = 1_000;
 /// A revive is allowed this long to settle before movement is reported.
@@ -453,6 +454,7 @@ struct Player {
     log_dropped: usize,
     /// The last player whose hit reached it: who, when, with what (0: their car).
     last_hurt: Option<(u16, u64, u64)>,
+    death: Option<(u16, u64)>,
     /// Negotiated `KIND_HELLO_NET` capability bits (`blob::NET_*`) and per-session token (N12).
     net_caps: u8,
     session_token: u32,
@@ -524,6 +526,8 @@ pub enum ScriptIn {
     State { from: u16, bag: String, key: String, value: Vec<u8> },
     /// A chat line that is one of the server's own commands (`admin::COMMANDS`): "/ban 3 10 rude".
     Command { from: u16, line: String },
+    /// An unknown slash command sent by a client that supports the private fallback path.
+    CommandFallback { from: u16, line: String },
     /// A player's F8 console asked what the resources use (KIND_RESMON_ASK): answered with KIND_RESMON.
     Resmon { from: u16 },
     Devtools { from: u16 },
@@ -1652,6 +1656,12 @@ impl Core {
     fn view(&self, net: u16, e: &Entity) -> entities::EntityView {
         let node = |kind: u8| e.nodes.get(&kind).map(|(_, d)| d.as_slice());
         let person = e.kind != ENTITY_VEHICLE;
+        let moving = e.owner != 0 && e.last_pose_at.is_some_and(|at| self.now.saturating_sub(at) <= STILL_AFTER_MS);
+        let ragdoll = match e.kind {
+            ENTITY_PLAYER => node(vimp_proto::NODE_MOTION).and_then(vimp_proto::read_motion).is_some_and(|m| m.0 == vimp_proto::MOTION_RAGDOLL),
+            ENTITY_PED => node(vimp_proto::NODE_NPC_REACT).and_then(vimp_proto::read_npc_react).is_some_and(|r| r.0 == vimp_proto::REACT_KNOCKDOWN),
+            _ => false,
+        };
         let sits = |(v, s): &(u16, i8)| {
             let vehicle = self.entities.get(v).filter(|x| x.kind == ENTITY_VEHICLE);
             vehicle.is_some_and(|x| e.kind == ENTITY_PED || x.seats.get(s).is_some_and(|&(id, _, said)| id == net && said))
@@ -1667,6 +1677,11 @@ impl Core {
             health: node(NODE_HEALTH).and_then(vimp_proto::read_health).map_or(0, |(hp, dead)| if dead { 0 } else { hp }),
             weapon: node(NODE_WEAPON).filter(|_| person).and_then(sync::read_weapon_node).map(|h| h.weapon),
             vehicle: node(NODE_VEHICLE).filter(|_| person).and_then(read_vehicle).filter(sits),
+            tilt: e.pose.map_or([0.0; 2], |(_, p)| p.rot),
+            velocity: e.pose.filter(|_| moving).map_or([0.0; 3], |(_, p)| p.vel),
+            ragdoll,
+            death: self.players.get(&net).and_then(|p| p.death),
+            state: (!person).then(|| node(vimp_proto::NODE_VEHSTATE).and_then(vimp_proto::read_vehstate).unwrap_or(vimp_proto::VehState::UNSAID)),
         }
     }
 
@@ -2052,8 +2067,10 @@ impl Core {
             let Some((mut moved, _)) = self.relay_out.remove(&i) else { continue };
             let Some(p) = self.players.get_mut(&i) else { continue };
             self.relay_last.insert(i, now);
-            // Still seen and still there (a pose after its entity's GONE would bring it back).
-            moved.retain(|m| p.sees.contains(&m.net) && self.entities.contains_key(&m.net));
+            // A resource can change buckets while a pose is waiting in the batch, before scope is rebuilt.
+            moved.retain(|m| {
+                p.sees.contains(&m.net) && self.entities.get(&m.net).is_some_and(|e| e.bucket == p.bucket)
+            });
             let a = p.addr;
             let tok = p.session_token;
             let use_quant = (p.net_caps & blob::NET_QUANT) != 0;
@@ -2367,6 +2384,7 @@ impl Core {
                 bucket: entities::DEFAULT_BUCKET,
                 dead: false,
                 last_hurt: None,
+                death: None,
                 log_file: None,
                 log_window: (0, 0),
                 log_dropped: 0,
@@ -2395,10 +2413,11 @@ impl Core {
 
     /// Something to every player who sees entity `net`, but its owner.
     fn to_seers(&mut self, net: u16, item: Item) {
+        let Some(bucket) = self.entity_bucket(net) else { return };
         let Some(list) = self.seers.get(&net) else { return };
         for i in list {
             if let Some(p) = self.players.get_mut(i) {
-                if p.sees.contains(&net) {
+                if p.bucket == bucket && p.sees.contains(&net) {
                     p.tx.push(item.clone());
                 }
             }
@@ -2407,7 +2426,11 @@ impl Core {
 
     /// The players that see `net` now, ascending (not its owner: it never sees its own).
     fn seers_of(&self, net: u16) -> Vec<u16> {
-        self.seers.get(&net).map_or_else(Vec::new, |l| l.iter().copied().filter(|i| self.players.get(i).is_some_and(|p| p.sees.contains(&net))).collect())
+        // The cached seers can still contain players who have changed buckets since the previous tick.
+        let Some(bucket) = self.entity_bucket(net) else { return Vec::new() };
+        self.seers.get(&net).map_or_else(Vec::new, |list| {
+            list.iter().copied().filter(|i| self.players.get(i).is_some_and(|p| p.bucket == bucket && p.sees.contains(&net))).collect()
+        })
     }
 
     /// `seers` from the players' `sees`: once a tick, after they are built.
@@ -2591,8 +2614,15 @@ impl Core {
                     }
                     blob::KIND_EVENT => {
                         if let Some((name, args)) = blob::read_event(&body) {
-                            let verdict = self.limits.event(id, &name, args.len(), self.now);
-                            self.net_event(id, name, args, verdict);
+                            if name == blob::CHAT_FALLBACK_REQUEST {
+                                // No extra budget: slash commands use the same limiter and sanitization as chat.
+                                if args.len() <= 4 * blob::MAX_CHAT_CHARS {
+                                    self.on_chat(id, &args, true);
+                                }
+                            } else {
+                                let verdict = self.limits.event(id, &name, args.len(), self.now);
+                                self.net_event(id, name, args, verdict);
+                            }
                         }
                     }
                     blob::KIND_HELLO_LATENT if !p.latent => {
@@ -2601,16 +2631,20 @@ impl Core {
                     }
                     blob::KIND_LATENT => {
                         if let Some((name, args)) = p.latent_in.push(&body).and_then(|b| blob::read_event(&b)) {
-                            let verdict = self.limits.latent_event(id, self.now);
-                            self.net_event(id, name, args, verdict);
+                            if name != blob::CHAT_FALLBACK_REQUEST {
+                                let verdict = self.limits.latent_event(id, self.now);
+                                self.net_event(id, name, args, verdict);
+                            }
                         }
                     }
                     blob::KIND_HELLO_CHAT if !p.chat => {
                         p.chat = true;
-                        let hi = format!("Welcome to {}. Enter to chat.", self.cfg.name);
-                        self.chat_to(id, 0, "", &hi);
+                        if self.features.chat {
+                            let hi = format!("Welcome to {}. Enter to chat.", self.cfg.name);
+                            self.chat_to(id, 0, "", &hi);
+                        }
                     }
-                    blob::KIND_CHAT => self.on_chat(id, &body),
+                    blob::KIND_CHAT => self.on_chat(id, &body, false),
                     blob::KIND_RESMON_ASK => self.script_in.push(ScriptIn::Resmon { from: id }),
                     blob::KIND_DEVTOOLS_ASK => self.script_in.push(ScriptIn::Devtools { from: id }),
                     blob::KIND_HELLO_PLAYERS if !p.roster => {
@@ -3115,6 +3149,7 @@ impl Core {
         let Some(p) = self.players.get_mut(&id) else { return };
         let was = std::mem::replace(&mut p.dead, dead);
         if !dead {
+            p.death = None;
             if was {
                 p.last_hurt = None;  // alive again: an old hit kills no one
                 p.move_sample = None;
@@ -3128,6 +3163,7 @@ impl Core {
         }
         let victim = p.name.clone();
         let by = p.last_hurt.take().filter(|&(k, at, _)| k != id && now.saturating_sub(at) <= KILL_CREDIT_MS);
+        p.death = Some(by.map_or((0, 0), |(k, _, w)| (k, w)));
         self.script_in.push(ScriptIn::Life { id, dead: true, killer: by.map(|(k, _, _)| k), weapon: by.map_or(0, |(_, _, w)| w) });
         let line = match by.and_then(|(k, _, w)| self.players.get(&k).map(|kp| (kp.name.clone(), w))) {
             Some((killer, 0)) => format!("{killer} ran over {victim}"),
@@ -3172,8 +3208,12 @@ impl Core {
 
     /// A chat line from player id: cleaned, rate limited, then to every player that shows chat (the
     /// sender too: that is how it sees its line went through).
-    fn on_chat(&mut self, id: u16, body: &[u8]) {
+    fn on_chat(&mut self, id: u16, body: &[u8], fallback: bool) {
         let Some(line) = blob::clean_chat(body) else { return };
+        let word = line.strip_prefix('/').and_then(|l| l.split_whitespace().next()).map(str::to_ascii_lowercase);
+        if fallback && word.as_deref().is_none_or(|w| w == "me" || w.starts_with('/')) {
+            return;
+        }
         let now = self.now;
         let Some(p) = self.players.get_mut(&id) else { return };
         while p.said.front().is_some_and(|&t| now.saturating_sub(t) >= CHAT_WINDOW_MS) {
@@ -3185,10 +3225,15 @@ impl Core {
         }
         p.said.push_back(now);
         let name = p.name.clone();
+        if fallback {
+            if self.features.chat && !self.reject_muted_chat(id) {
+                self.script_in.push(ScriptIn::CommandFallback { from: id, line });
+            }
+            return;
+        }
         self.log.push(format!("chat: {name}: {line}"));
         // "/kick 3", "/ban ..", "/players": a command of the server's or of a resource, not a line
         // for the others.
-        let word = line.strip_prefix('/').and_then(|l| l.split_whitespace().next()).map(str::to_ascii_lowercase);
         if word.is_some_and(|w| admin::COMMANDS.contains(&w.as_str()) || self.script_commands.contains(&w)) {
             self.script_in.push(ScriptIn::Command { from: id, line });
             return;

@@ -160,18 +160,21 @@ C# only to games that said `HELLO_CS`. A native call costs about 2 µs. Tested w
 one, or to all with -1), `TriggerServerEvent`, network event protection, `source`, `GetInvokingResource`,
 `CancelEvent`, `WasEventCanceled`, latent events (`TriggerLatentClientEvent`, `TriggerLatentServerEvent`: in
 pieces at a rate, `docs/PROTOCOL.md`), the limits on events from clients (`netEvent`, `netEventFlood`,
-`netEventSize`, with their convars), and the events `playerJoining`, `playerDropped`, `onResourceStart` and
+`netEventSize`, with their convars), and the events `playerJoining`, `playerDropped`, cancelable server `onResourceStarting`, `onResourceStart` and
 `onServerResourceStart`. VI:MP adds `onClientScriptError`, the uncaught errors of client scripts and pages
 ([CLIENT-API.md](CLIENT-API.md#script-errors)).
+
+For unknown player chat commands, `__cfx_internal:commandFallback` is server-origin only and can consume the
+line (see [Resources](RESOURCES.md#unknown-slash-commands)).
 
 **Possible and clear.**
 
 | Missing | Note |
 |---|---|
 | `presentCard` in `playerConnecting` | VI:MP shows a card's text and never calls its callback. Drawing Adaptive Cards depends on the launcher UI |
-| `onResourceStarting`, `onResourceListRefresh` | `onResourceStop`, `onServerResourceStop`, `onClientResourceStart` and `onClientResourceStop` run |
+| `onResourceListRefresh` | `onResourceStop`, `onServerResourceStop`, `onClientResourceStart` and `onClientResourceStop` run |
 | `playerEnteredScope`, `playerLeftScope` | The server already filters by distance (300 m): it only has to emit the event |
-| `rconCommand`, `__cfx_internal:commandFallback` | The second is what the `chat` resource uses for unknown commands |
+| `rconCommand` | Legacy remote-console event; VI:MP does not run an RCON service |
 
 **Depends on sync.** `entityCreating`, `entityRemoved`, `onPlayerBucketChange` and `onEntityBucketChange` need
 the server's entity registry (section 9). `entityCreated` runs when a player claims a vehicle or a shared person,
@@ -312,11 +315,20 @@ There are 388 that do not depend on GTA V, and VI:MP has 122. The missing ones f
 | Entities on the server (about 110: `GetEntityHealth`, `GetVehiclePedIsIn`, `GetAllVehicles`...) | Depends on what VI:MP syncs. Each fact the server knows gives a function |
 | Buckets and culling (`SetPlayerRoutingBucket`, `SetEntityRoutingBucket`, `SetPlayerCullingRadius`) | Possible and clear: it is filtering on the server |
 | Colshapes | Possible: pure geometry on the server |
-| Raw keys (`IsRawKeyDown`...), `GetCurrentServerEndpoint`, `IsNuiFocused` | Possible and clear in `vimp.asi` |
+| Raw keys (`IsRawKeyDown`...) | Possible in `vimp.asi` |
+| Client session (`GetCurrentServerEndpoint`, `GetGameBuildNumber`) | Implemented |
 | NUI and DUI | Section 7 |
 | Mumble | Section 8 |
 | Timecycles, runtime textures, fonts, handling, doors (the `gta5` ones) | Research. They touch game memory |
 | Commerce (`DoesPlayerOwnSku`...), Discord, `GetPlayerGuid` | Do not apply. They can stay as functions that answer "no" |
+
+`GetCurrentServerEndpoint()` is client-only. It returns the connected game server's numeric UDP address and
+port (`127.0.0.1:7788` or `[::1]:7788`), or `nil` if the session is not active. It does not do DNS lookups
+or return the player's local address. The value can be a private address; avoid forwarding it to telemetry.
+
+Client `GetGameBuildNumber()` returns the loaded GTA VI executable's unsigned PE build stamp (e.g.
+`1794606036` for the 1.0.2.1 build), not a GTA V build number or a semantic version. Unknown builds
+without a stamp return `0`; the server still returns `0` because it does not load the game executable.
 
 ## 5. State bags
 
@@ -351,7 +363,7 @@ the console commands `restart`, `ensure`, `start`, `stop` and `refresh` (also th
 
 | Missing | Note |
 |---|---|
-| `StartResource`, `StopResource`, `onResourceStarting`, `onResourceListRefresh` | The console commands exist; these are the script side of them |
+| `StartResource`, `StopResource`, `onResourceListRefresh` | The console commands exist; these are the script side of them |
 | `provide` | A resource alias |
 | `dependency` constraints (`/server:5000`, `/onesync`, `/gameBuild:...`) | Accept them and answer yes where it makes sense |
 | `server_only`, `lua54`, `game`, `fx_version`, `this_is_a_map` | Accept without complaining. `game 'gta5'` must not prevent loading |
@@ -451,7 +463,14 @@ the server and a distance filter. Cars are in progress.
   owner functions, `GetAllPeds`, `GetAllVehicles`, `GetEntityCoords`/`Heading`/`Model`/`Type` on the server,
   `DoesEntityExist`, `DeleteEntity`, and the `entityCreated` and `entityRemoved` events.
   Done, with `GetEntityHealth`, `GetSelectedPedWeapon`, `GetVehiclePedIsIn` and `GetPedInVehicleSeat`, all but
-  `DeleteEntity`.
+  `DeleteEntity`. So are the reads of what the sync already shares: rotation, velocity and speed, ragdoll, cause and
+  source of death, and a vehicle's engine and body health, doors, locks, tyres, siren and lights. Not offered, because
+  no game sends them: armour, maximum health, number plate, livery, and colours as FiveM numbers them.
+  `GetIsVehicleEngineRunning` neither: `kEngineOn` only says that the owner sits in a vehicle whose engine is not
+  wrecked.
+  Server resources can also enumerate the same ped and vehicle snapshots with
+  `GetGamePool('CPed')` and `GetGamePool('CVehicle')`. This does not enumerate local game entities
+  or provide client-side pool access.
 - Routing buckets: separate worlds on the same server. One number per player and per entity, and one more filter
   where distance is filtered today.
 - Creating entities from the server (server-side `CreateVehicle`, `CreatePed`, `CreateObject`): the server asks a
@@ -564,3 +583,14 @@ Tested with `cargo test`, the pma-voice server with a bot joining radio 5, and t
 7. **The game's natives as they are.** GTA VI's names in CamelCase and GTA VI's arguments, with no GTA V or RedM
    aliases, at least for now; see "As in the game" in section 4. What the engine needs on top is done by
    `vimp.asi` underneath. The GTA V-named functions proposed above (`CreatePed`, `AddBlipForCoord`...) wait.
+
+## Resource API parity checks (2026-12-19)
+
+These are comparisons with the FiveM server and NUI implementation at
+`7ed0acb05ce13a581b6b244ccddee724dfe4a9ea`, not claims that the GTA V game natives carry over.
+
+| Resource scenario | FiveM reference and VI:MP finding | Acceptance check |
+|---|---|---|
+| A server resource lists replicated NPCs for its bot monitor. | [FiveM server pools and ped enumeration](https://github.com/citizenfx/fivem/blob/7ed0acb05ce13a581b6b244ccddee724dfe4a9ea/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp#L1151-L1235). VI:MP previously enumerated connections for peds. Server `GetAllPeds()` and `GetGamePool('CPed')` now read the same snapshot; neither sees ambient-only NPCs. | Load a resource, enumerate two players, an NPC and two cars, drop the NPC and a car, verify fresh results and no stale handles. Covered by `lua_resource_enumerates_live_server_game_pools`. |
+| A delayed state-bag callback sees an entity that already left. | [FiveM server resolver](https://github.com/citizenfx/fivem/blob/7ed0acb05ce13a581b6b244ccddee724dfe4a9ea/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp#L2428-L2491) consults live registries. VI:MP's `GetEntityFromStateBagName` and `GetPlayerFromStateBagName` in `server/src/prelude.lua` parse the numeric suffix without checking liveness. **Next:** establish correct consumer-visible handles on each side, not just parse the number. | Check a live, removed and never-seen ID and wrong bag type on the server. On a client, verify an in-scope entity maps to its local handle and an out-of-scope one returns 0. |
+| A garage UI needs an explicit layer relative to passive HUD resources. | [FiveM SetNuiZindex](https://github.com/citizenfx/fivem/blob/7ed0acb05ce13a581b6b244ccddee724dfe4a9ea/code/components/nui-resources/src/ResourceUIScripting.cpp#L445-L473) changes the invoking resource's frame ordering. VI:MP's Windows root page (`cli/src/nui.rs`) assigns its own layers; the shared Lua NUI API has no setter. **Separate client work:** keep drawing order distinct from keyboard focus. | Open two overlapping pages in both orders. Change the visual layer without stealing input, then close/restart the top resource. Repeat on each renderer that implements the feature. |
