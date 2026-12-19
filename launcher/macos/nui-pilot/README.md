@@ -20,7 +20,7 @@ The fixture loads the original Derby files in a real WKWebView behind the privat
 reads the lab's `pilot.log`, `mods/ViceHook.log` and VI:MP client log without
 launching or changing anything. It separates plugin loading, first game-script
 tick, client startup, helper startup, and the Derby page announcement. A missing
-WebKit finish line is not a failure verdict; that line is emitted only when the
+WebKit finish line or order trace is not a failure verdict; that line is emitted only when the
 host is logging fixture navigation. Do not interpret a lab that never ticks as
 an NUI regression or automatically dismiss the startup screen.
 
@@ -35,7 +35,8 @@ or pixels. It is not wired into the installed launcher.
 
 An opt-in local lab can set `VIMP_NUI_TRACE_VIEWPORT=1` in the supervisor
 environment (and pass `--verbose`) to log the native game and host window
-IDs when the panel is ordered or hidden. Ordering is not pixel evidence:
+IDs when the panel is ordered or hidden. The diagnostic reports the last order
+without repeating these IDs. Ordering is not pixel evidence:
 capture a restricted composition of these two verified windows for the HUD
 check, since capturing the game window alone excludes the native panel.
 The macOS 14+ `PairedNUICapture.swift` lab tool takes those four IDs with

@@ -42,3 +42,24 @@ class LaunchDiagnostics(unittest.TestCase):
         self.assertTrue(result["helper_started"])
         self.assertTrue(result["derby_page_announced"])
         self.assertFalse(result["derby_webkit_finish_logged"])
+
+    def test_order_is_not_visual_success_and_does_not_copy_ids(self):
+        self.write("mods/vimp-lab.log", "[00:02:45.230] welcome: we are player 17\n")
+        self.write("pilot.log", "NUI pilot: measured and matched the native game window\n"
+                   "NUI viewport: ordered gamePID=721 gameWindowID=722 hostPID=423 panelWindowID=444\n"
+                   "NUI viewport: hidden gamePID=721 gameWindowID=722 hostPID=423 panelWindowID=444\n"
+                   "mock contains NUI viewport: ordered gamePID=721 gameWindowID=722 hostPID=423 panelWindowID=444\n")
+        result = report(self.root)
+        self.assertTrue(result["client_joined"])
+        self.assertTrue(result["native_viewport_match_logged"])
+        self.assertEqual(result["last_viewport_order"], "hidden")
+        self.assertNotIn("722", str(result))
+        self.assertNotIn("visible_pass", result)
+
+    def test_old_uninstrumented_run_stays_unknown(self):
+        self.write("pilot.log", "finish Optional(vimppack://vimp-derby/html/index.html)\n")
+        result = report(self.root)
+        self.assertTrue(result["derby_webkit_finish_logged"])
+        self.assertFalse(result["native_viewport_match_logged"])
+        self.assertFalse(result["client_joined"])
+        self.assertEqual(result["last_viewport_order"], "not_observed")

@@ -7,3 +7,29 @@
 5. Rendering: use an in-game camera pan, agreed 10–15 s clips of the composited output with the game visible (recording disabled by default). Compare the same device/display/scene at 30 then 60 game FPS and frame generation off first; align native game-present and overlay draw/publish counters on a monotonic timeline. Distinguish rAF callbacks, consumed messages, unique HUD updates, real visible game frames and duplicates. Record p50/p95 frame delivery and longest gaps, resolution/refresh/cap. Claim 60 only with genuinely distinct animated UI samples advancing on the presented game at that rate. If only 30 Hz was observed or measurement adds too much overhead, report that limit rather than extrapolate. Static text need not repaint itself every frame.
 6. Windows control: unmodified Windows launcher/CEF or WebView2 path still launches with shim opt-in absent; compare J/select/equip/Escape and HUD. Mac pilot failure must not touch anyone's Windows helper, multiplayer authentication, stable Wine prefix, installed app, save or live Derby server. Remove the opt-in and relaunch a new pilot session to roll back; do not claim Windows parity until tested.
 7. Evidence table per test: scenario, exact builds, PASS/FAIL/NOT RUN, visible result, native host state, callback/server ack, any artifacts. Redact tokens and identifiers. Keep a zero-error log distinct from a visual pass.
+
+## Optional transparent background feasibility check
+
+Mac WebKit's `underPageBackgroundColor` controls the area visible beyond
+the page bounds. A synthetic `WKWebView.takeSnapshot` with a transparent CSS
+background and painted pink center produced opaque white corners and the expected
+pink center. This is a snapshot result, not proof of the live panel's opacity.
+
+On macOS 26+ with a matching SDK, the public SwiftUI WebView API has
+[`webViewContentBackground(.hidden)`](https://developer.apple.com/documentation/swiftui/view/webviewcontentbackground%28_%3A%29).
+The optional local fixture below verifies the prerequisites for replacing the
+renderer: a local custom scheme, injected script at document start, native
+callback and native-to-JavaScript command. It never opens a game, orders a
+window or reads the screen.
+
+```sh
+work="$(mktemp -d)"
+swiftc -parse-as-library WebPageProbe.swift -o "$work/probe" \
+    -framework AppKit -framework SwiftUI -framework WebKit
+/usr/bin/perl -e 'alarm 24; exec @ARGV' "$work/probe"
+```
+
+Don't swap the default backend based on this fixture alone. Compare the actual
+compositor over a known non-uniform background, with a solid foreground marker
+and transparent corners, against the existing panel. For the game, require the
+matched game-only and game-plus-NUI captures, callbacks and Escape tests above.
