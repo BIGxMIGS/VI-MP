@@ -44,7 +44,12 @@ The macOS 14+ `PairedNUICapture.swift` lab tool takes those four IDs with
 requires existing screen recording permission and a foreground, stable pair
 on one display. Only those windows are included; it saves two PNGs in a
 private temporary directory. Compare the visible HUD, not raw pixel
-differences between successive frames in a moving scene.
+differences between successive frames in a moving scene. A separately requested
+`--clip-seconds 5` (macOS 15+, 3–10 seconds) adds a silent MP4 of that same
+composition. It aborts and deletes evidence from that attempt if the verified
+game loses foreground or panel bounds/ordering change during capture. The
+configured frame interval is a ceiling, not a measurement of unique HUD or game
+frames. This silent clip does not establish any bot's audio cues.
 
 ## Optional SwiftUI passive backend
 

@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import ScreenCaptureKit
 import ImageIO
 import UniformTypeIdentifiers
@@ -29,6 +30,13 @@ func ordered(_ ids: [UInt32], _ game: UInt32, _ panel: UInt32) -> Bool {
     guard panel != game, let p = ids.firstIndex(of:panel), let g = ids.firstIndex(of:game) else { return false }
     return p < g  // CGWindowList returns front-to-back.
 }
+func clipSeconds(_ args:[String]) throws -> Int? {
+    if args.count==5{return nil}
+    guard args.count==7,args[5]=="--clip-seconds",let n=Int(args[6]),(3...10).contains(n) else {
+        throw Failure("clip duration must be 3–10 seconds")
+    }
+    return n
+}
 func selftest() throws {
     let d = CGRect(x:-1440,y:-200,width:1440,height:900)
     let g = CGRect(x:-1410,y:-190,width:800,height:620)
@@ -38,7 +46,13 @@ func selftest() throws {
     precondition((try? crop(d,g,p.offsetBy(dx:500,dy:0))) == nil)
     precondition((try? crop(d,g.offsetBy(dx:-500,dy:0),p)) == nil)
     precondition(ordered([4,2,1],1,2) && !ordered([1,2],1,2) && !ordered([1],1,2) && !ordered([1],1,1))
-    print("PASS: negative-origin display crop, straddled display, wrong panel bounds, absent/reversed IDs")
+    let sample=["--verified-pair","123","124","234","235"]
+    let defaultClip=try clipSeconds(sample)
+    let timed=try clipSeconds(sample+["--clip-seconds","5"])
+    precondition(defaultClip==nil && timed==5)
+    precondition((try? clipSeconds(sample+["--clip-seconds","0"])) == nil)
+    precondition((try? clipSeconds(sample+["--clip-seconds","11"])) == nil)
+    print("PASS: negative-origin display crop, wrong window geometry/order, bounded optional clip duration")
 }
 @available(macOS 14.0,*)
 @MainActor struct AuthorisedPair {
@@ -73,6 +87,60 @@ func selftest() throws {
         }
         guard selected.count==2,ordered(selected,game.id,panel.id) else {throw Failure("target hidden, geometry changed, or panel not above game; inconclusive")}
     }
+    @available(macOS 15.0,*)
+    func clip(to url:URL, seconds:Int) async throws {
+        try checkWindowState()
+        let filter=SCContentFilter(display:display,including:[gameSC,panelSC])
+        let config=SCStreamConfiguration()
+        let boundedScale=min(scale,3840/local.width,2160/local.height)
+        config.width=Int(local.width*boundedScale)/2*2
+        config.height=Int(local.height*boundedScale)/2*2
+        config.sourceRect=local;config.showsCursor=false;config.ignoreShadowsDisplay=true
+        config.capturesAudio=false;config.captureMicrophone=false
+        config.minimumFrameInterval=CMTime(value:1,timescale:60)
+        config.queueDepth=3
+        let state=ClipState()
+        let opts=SCRecordingOutputConfiguration()
+        opts.outputURL=url;opts.outputFileType = .mp4;opts.videoCodecType = .h264
+        guard opts.availableOutputFileTypes.contains(.mp4),opts.availableVideoCodecTypes.contains(.h264) else {
+            throw Failure("MP4 recording unavailable")
+        }
+        let output=SCRecordingOutput(configuration:opts,delegate:state)
+        let stream=SCStream(filter:filter,configuration:config,delegate:nil)
+        try stream.addRecordingOutput(output)
+        var capturing=false
+        do {
+            try await stream.startCapture()
+            capturing=true
+            let startup=DispatchTime.now().uptimeNanoseconds+1_500_000_000
+            while !state.read().started && DispatchTime.now().uptimeNanoseconds<startup {
+                try checkWindowState(); try await Task.sleep(nanoseconds:100_000_000)
+                if state.read().error {throw Failure("recording failed to start")}
+            }
+            guard state.read().started else{throw Failure("recording start not observed")}
+            let until=DispatchTime.now().uptimeNanoseconds+UInt64(seconds)*1_000_000_000
+            while DispatchTime.now().uptimeNanoseconds<until {
+                try checkWindowState()
+                guard !state.read().error else{throw Failure("recording failed")}
+                try await Task.sleep(nanoseconds:100_000_000)
+            }
+            try checkWindowState()
+            try await stream.stopCapture()
+            capturing=false
+            let flush=DispatchTime.now().uptimeNanoseconds+2_000_000_000
+            while !state.read().finished && DispatchTime.now().uptimeNanoseconds<flush {
+                guard !state.read().error else{throw Failure("recording could not finish")}
+                try await Task.sleep(nanoseconds:100_000_000)
+            }
+            let final=state.read()
+            guard final.finished,!final.error,
+                  CMTimeGetSeconds(output.recordedDuration)>=Double(seconds)-0.5,
+                  output.recordedFileSize>0 else{throw Failure("recording incomplete")}
+        } catch {
+            if capturing {try? await stream.stopCapture()}
+            throw error
+        }
+    }
     func image(_ combined:Bool) async throws -> CGImage {
         try checkWindowState()
         let filter=SCContentFilter(display:display,including:combined ? [gameSC,panelSC] : [gameSC])
@@ -86,6 +154,15 @@ func selftest() throws {
         return image
     }
 }
+@available(macOS 15.0,*)
+private final class ClipState:NSObject,SCRecordingOutputDelegate {
+    private let lock=NSLock()
+    private var status=(started:false,finished:false,error:false)
+    func read() -> (started:Bool,finished:Bool,error:Bool) {lock.withLock{status}}
+    func recordingOutputDidStartRecording(_ recordingOutput:SCRecordingOutput) {lock.withLock{status.started=true}}
+    func recordingOutputDidFinishRecording(_ recordingOutput:SCRecordingOutput) {lock.withLock{status.finished=true}}
+    func recordingOutput(_ recordingOutput:SCRecordingOutput,didFailWithError error:Error) {lock.withLock{status.error=true}}
+}
 func png(_ im:CGImage, _ to:URL) throws {
     guard let dest=CGImageDestinationCreateWithURL(to as CFURL,UTType.png.identifier as CFString,1,nil) else { throw Failure("cannot create PNG") }
     CGImageDestinationAddImage(dest,im,nil)
@@ -96,7 +173,10 @@ func png(_ im:CGImage, _ to:URL) throws {
         do {
             let args=Array(CommandLine.arguments.dropFirst())
             if args == ["--self-test"] {try selftest(); return}
-            guard #available(macOS 14.0,*), args.count==5, args[0]=="--verified-pair" else {throw Failure("usage: --self-test | --verified-pair GAME_PID GAME_ID HOST_PID PANEL_ID")}
+            guard #available(macOS 14.0,*),args.count>=5,args[0]=="--verified-pair" else {
+                throw Failure("usage: --self-test | --verified-pair GAME_PID GAME_ID HOST_PID PANEL_ID [--clip-seconds N]")
+            }
+            let seconds=try clipSeconds(args)
             let pair=try await AuthorisedPair(try identity(args[1],args[2]),try identity(args[3],args[4]))
             let a=DispatchTime.now().uptimeNanoseconds
             let base=try await pair.image(false), b=DispatchTime.now().uptimeNanoseconds
@@ -106,6 +186,10 @@ func png(_ im:CGImage, _ to:URL) throws {
             do {
                 try png(base,dir.appendingPathComponent("game-only.png"))
                 try png(composite,dir.appendingPathComponent("game-and-nui.png"))
+                if let seconds {
+                    guard #available(macOS 15.0,*) else{throw Failure("clip requires macOS 15 or newer")}
+                    try await pair.clip(to:dir.appendingPathComponent("game-and-nui.mp4"),seconds:seconds)
+                }
             } catch {try? FileManager.default.removeItem(at:dir);throw error}
             print("\(dir.path)\n\(base.width)x\(base.height); sequential intervals (ms): \((b-a)/1000000), \((c-b)/1000000); visual inspection required, never pixel-diff a moving scene")
         } catch {
