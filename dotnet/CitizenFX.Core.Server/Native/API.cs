@@ -58,6 +58,7 @@ namespace CitizenFX.Core.Native
         public static int NetworkGetEntityFromNetworkId(int netId) => Get<int>("NetworkGetEntityFromNetworkId", netId);
         public static int NetworkGetNetworkIdFromEntity(int entity) => Get<int>("NetworkGetNetworkIdFromEntity", entity);
         public static int GetEntityFromStateBagName(string bagName) => Get<int>("GetEntityFromStateBagName", bagName);
+        public static object GetGamePool(string poolName) => Get<object>("GetGamePool", poolName);
         public static object GetAllPeds() => Get<object>("GetAllPeds");
         public static object GetAllVehicles() => Get<object>("GetAllVehicles");
 

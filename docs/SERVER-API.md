@@ -157,7 +157,8 @@ export 'openMenu'
 | `GetPedInVehicleSeat(veh, seat)` | `veh: integer`, `seat: integer` (`-1` the driver) | `integer` (`0` if free) | Who sits there. |
 | `NetworkGetEntityOwner(ent)` | `ent: integer` | `integer` | The player whose game drives the entity; `-1` when the server keeps it, `0` when there is no such entity. |
 | `GetAllVehicles()` | — | `integer[]` | Network IDs of all synced vehicles (`kind == 2`). |
-| `GetAllPeds()` | — | `integer[]` | Server IDs of all connected player peds. |
+| `GetAllPeds()` | — | `integer[]` | Network IDs of all player and NPC peds in the current server entity snapshot. For connected players only, use `GetPlayers()`. |
+| `GetGamePool(poolName)` | `string` | `integer[]` | `CPed` and `CVehicle` return fresh lists equivalent to `GetAllPeds()` and `GetAllVehicles()`. Other names return an empty list; the server does not track pickup or ambient prop handles. |
 | `NetworkDoesNetworkIdExist(netId)` | `netId: integer` | `boolean` | True if tracked by the server entity registry. |
 | `NetworkGetEntityFromNetworkId(netId)` / `NetworkGetNetworkIdFromEntity(ent)` | `id: integer` | `integer` | Identity mapping on server. |
 | `SetPlayerRoutingBucket(id, bucket)` | `id`, `bucket: integer` (default `0`) | — | Isolates player into dimension `bucket`. Proximity voice stays in it too; voice channels and targeted players do not (`docs/VOICE.md`). |

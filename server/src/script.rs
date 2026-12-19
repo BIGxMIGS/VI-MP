@@ -1028,8 +1028,8 @@ impl Runtime {
         t.set("ped_in_seat", lua.create_function(move |_, (net, seat): (u16, i8)| Ok(h.lock().unwrap().entities.ped_in_seat(net, seat)))?)?;
         let h = host.clone();
         t.set(
-            "entity_nets",
-            lua.create_function(move |_, ()| Ok(h.lock().unwrap().entities.nets().collect::<Vec<u16>>()))?,
+            "game_pool",
+            lua.create_function(move |_, name: String| Ok(h.lock().unwrap().entities.game_pool(&name)))?,
         )?;
         let (h, v, j, c) = (host.clone(), vms.clone(), self.js.clone(), self.cs.clone());
         t.set(
@@ -3577,6 +3577,38 @@ mod tests {
     }
 
     #[test]
+    fn lua_resource_enumerates_live_server_game_pools() {
+        let root = tmp("pools");
+        let resource = res(&root, "pools", &[
+            ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'pools.lua'\n"),
+            ("pools.lua", r#"
+                AddEventHandler('read', function()
+                    local peds = GetAllPeds()
+                    assert(table.concat(peds, ',') == table.concat(GetGamePool('CPed'), ','))
+                    local cars = GetAllVehicles()
+                    assert(table.concat(cars, ',') == table.concat(GetGamePool('CVehicle'), ','))
+                    for _, pool in ipairs({'CObject', 'CNetObject', 'CPickup', 'cped', 'other'}) do
+                        assert(#GetGamePool(pool) == 0)
+                    end
+                    local snapshot = table.concat(peds, ',') .. '|' .. table.concat(cars, ',')
+                    if #peds > 0 then peds[1] = -1; assert(GetAllPeds()[1] ~= -1) end
+                    print('pool:' .. snapshot)
+                end)
+            "#),
+        ]);
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&resource).unwrap();
+        fire(&rt, "read");
+        rt.sync_entities(parked_and_driven());
+        fire(&rt, "read");
+        rt.sync_entities(parked_and_driven().into_iter().filter(|e| e.net == 8 || e.net == 21).collect());
+        fire(&rt, "read");
+        let rows: Vec<_> = prints(&mut rt).into_iter().filter(|s| s.starts_with("[pools] pool:")).collect();
+        assert_eq!(rows, ["[pools] pool:|", "[pools] pool:7,8,30|20,21", "[pools] pool:8|21"]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn lua_reads_players_and_vehicles_on_the_server() {
         let root = tmp("ents");
         let a = res(
@@ -3647,6 +3679,7 @@ mod tests {
                     on('read', () => {
                         const car = GetVehiclePedIsIn(GetPlayerPed('7'), false);
                         const model = BigInt.asUintN(64, BigInt(GetEntityModel(car))).toString(16);
+                        console.log(`pools ${GetGamePool('CPed').join(',')}|${GetAllVehicles().join(',')}`);
                         console.log(`js ${car} ${GetPedInVehicleSeat(car, -1)} ${GetEntityType(car)} ${NetworkGetEntityOwner(car)} ${GetEntityHealth(7)} ${GetEntityHeading(7)} ${model}`);
                     });
                     console.log('js ready');
@@ -3664,6 +3697,7 @@ mod tests {
         fire(&rt, "read");
         run_until(&mut rt, &mut seen, &mut out, |p, _| p.iter().any(|s| s.contains("js 20")));
         assert!(seen.iter().any(|s| s == "[j] js 20 7 2 7 175 -1.5 c0b127649d0e3347"), "{seen:#?}");
+        assert!(seen.iter().any(|s| s == "[j] pools 7,8,30|20,21"), "{seen:#?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

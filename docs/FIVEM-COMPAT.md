@@ -451,7 +451,9 @@ the server and a distance filter. Cars are in progress.
   owner functions, `GetAllPeds`, `GetAllVehicles`, `GetEntityCoords`/`Heading`/`Model`/`Type` on the server,
   `DoesEntityExist`, `DeleteEntity`, and the `entityCreated` and `entityRemoved` events.
   Done, with `GetEntityHealth`, `GetSelectedPedWeapon`, `GetVehiclePedIsIn` and `GetPedInVehicleSeat`, all but
-  `DeleteEntity`.
+  `DeleteEntity`. Server resources can also enumerate the same ped and vehicle snapshots with
+  `GetGamePool('CPed')` and `GetGamePool('CVehicle')`. This does not enumerate local game entities
+  or provide client-side pool access.
 - Routing buckets: separate worlds on the same server. One number per player and per entity, and one more filter
   where distance is filtered today.
 - Creating entities from the server (server-side `CreateVehicle`, `CreatePed`, `CreateObject`): the server asks a
@@ -564,3 +566,14 @@ Tested with `cargo test`, the pma-voice server with a bot joining radio 5, and t
 7. **The game's natives as they are.** GTA VI's names in CamelCase and GTA VI's arguments, with no GTA V or RedM
    aliases, at least for now; see "As in the game" in section 4. What the engine needs on top is done by
    `vimp.asi` underneath. The GTA V-named functions proposed above (`CreatePed`, `AddBlipForCoord`...) wait.
+
+## Resource API parity checks (2026-12-19)
+
+These are comparisons with the FiveM server and NUI implementation at
+`7ed0acb05ce13a581b6b244ccddee724dfe4a9ea`, not claims that the GTA V game natives carry over.
+
+| Resource scenario | FiveM reference and VI:MP finding | Acceptance check |
+|---|---|---|
+| A server resource lists replicated NPCs for its bot monitor. | [FiveM server pools and ped enumeration](https://github.com/citizenfx/fivem/blob/7ed0acb05ce13a581b6b244ccddee724dfe4a9ea/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp#L1151-L1235). VI:MP previously enumerated connections for peds. Server `GetAllPeds()` and `GetGamePool('CPed')` now read the same snapshot; neither sees ambient-only NPCs. | Load a resource, enumerate two players, an NPC and two cars, drop the NPC and a car, verify fresh results and no stale handles. Covered by `lua_resource_enumerates_live_server_game_pools`. |
+| A delayed state-bag callback sees an entity that already left. | [FiveM server resolver](https://github.com/citizenfx/fivem/blob/7ed0acb05ce13a581b6b244ccddee724dfe4a9ea/code/components/citizen-server-impl/src/state/ServerGameState_Scripting.cpp#L2428-L2491) consults live registries. VI:MP's `GetEntityFromStateBagName` and `GetPlayerFromStateBagName` in `server/src/prelude.lua` parse the numeric suffix without checking liveness. **Next:** establish correct consumer-visible handles on each side, not just parse the number. | Check a live, removed and never-seen ID and wrong bag type on the server. On a client, verify an in-scope entity maps to its local handle and an out-of-scope one returns 0. |
+| A garage UI needs an explicit layer relative to passive HUD resources. | [FiveM SetNuiZindex](https://github.com/citizenfx/fivem/blob/7ed0acb05ce13a581b6b244ccddee724dfe4a9ea/code/components/nui-resources/src/ResourceUIScripting.cpp#L445-L473) changes the invoking resource's frame ordering. VI:MP's Windows root page (`cli/src/nui.rs`) assigns its own layers; the shared Lua NUI API has no setter. **Separate client work:** keep drawing order distinct from keyboard focus. | Open two overlapping pages in both orders. Change the visual layer without stealing input, then close/restart the top resource. Repeat on each renderer that implements the feature. |
