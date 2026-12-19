@@ -5,7 +5,7 @@
 //! The runtime knows nothing of sockets: main.rs feeds it what players did (`ScriptIn`) and the
 //! players' names and positions, and takes what scripts asked for (`Out`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -223,6 +223,8 @@ struct Host {
     /// name -> (value, replicated)
     convars: HashMap<String, (String, bool)>,
     players: BTreeMap<u16, PlayerInfo>,
+    /// Discovered resource folders, including those without a running VM.
+    resource_catalog: BTreeMap<String, PathBuf>,
     /// Players still connecting, by their temporary id: GetPlayerName and the identifiers answer
     /// for them, GetPlayers does not list them.
     connecting: HashMap<u16, Connecting>,
@@ -964,22 +966,29 @@ impl Runtime {
                 Ok(std::fs::read(dir.join(path)).ok().map(|b| lua.create_string(&b)).transpose()?)
             })?,
         )?;
-        let v = vms.clone();
+        let (h, v) = (host.clone(), vms.clone());
         t.set(
             "resource_state",
             lua.create_function(move |_, r: String| {
-                Ok(if v.lock().unwrap().iter().any(|x| x.name == r) { "started" } else { "missing" })
+                let started = v.lock().unwrap().iter().any(|x| x.name == r);
+                Ok(if started { "started" } else if h.lock().unwrap().resource_catalog.contains_key(&r) { "stopped" } else { "missing" })
             })?,
         )?;
-        let v = vms.clone();
+        let (h, v) = (host.clone(), vms.clone());
         t.set(
             "resource_path",
             lua.create_function(move |_, r: String| {
-                Ok(v.lock().unwrap().iter().find(|x| x.name == r).map(|x| x.dir.to_string_lossy().to_string()))
+                let running = v.lock().unwrap().iter().find(|x| x.name == r).map(|x| x.dir.clone());
+                let path = running.or_else(|| h.lock().unwrap().resource_catalog.get(&r).cloned());
+                Ok(path.map(|p| p.to_string_lossy().into_owned()))
             })?,
         )?;
-        let v = vms.clone();
-        t.set("resources", lua.create_function(move |_, ()| Ok(v.lock().unwrap().iter().map(|x| x.name.clone()).collect::<Vec<_>>()))?)?;
+        let (h, v) = (host.clone(), vms.clone());
+        t.set("resources", lua.create_function(move |_, ()| {
+            let mut names: BTreeSet<String> = v.lock().unwrap().iter().map(|x| x.name.clone()).collect();
+            names.extend(h.lock().unwrap().resource_catalog.keys().cloned());
+            Ok(names.into_iter().collect::<Vec<_>>())
+        })?)?;
         t.set("joaat", lua.create_function(|_, s: String| Ok(joaat(&s) as i32 as i64))?)?;
         t.set("my_server_id", lua.create_function(|_, ()| Ok(0))?)?;
         let h = host.clone();
@@ -1494,6 +1503,18 @@ impl Runtime {
 
     fn print(&self, s: String) {
         self.host.lock().unwrap().out.push(Out::Print(s));
+    }
+
+    pub(crate) fn resource_discovered(&mut self, name: &str, dir: &Path) {
+        self.host.lock().unwrap().resource_catalog.insert(name.to_string(), dir.to_path_buf());
+    }
+
+    pub(crate) fn set_resource_catalog(&mut self, catalog: BTreeMap<String, PathBuf>) {
+        self.host.lock().unwrap().resource_catalog = catalog;
+    }
+
+    pub(crate) fn resource_list_refreshed(&mut self) {
+        Self::dispatch(&self.host, &self.vms, "onResourceListRefresh", &[0x90], None, false, None);
     }
 
     pub fn is_started(&self, name: &str) -> bool {

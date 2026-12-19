@@ -160,7 +160,7 @@ C# only to games that said `HELLO_CS`. A native call costs about 2 µs. Tested w
 one, or to all with -1), `TriggerServerEvent`, network event protection, `source`, `GetInvokingResource`,
 `CancelEvent`, `WasEventCanceled`, latent events (`TriggerLatentClientEvent`, `TriggerLatentServerEvent`: in
 pieces at a rate, `docs/PROTOCOL.md`), the limits on events from clients (`netEvent`, `netEventFlood`,
-`netEventSize`, with their convars), and the events `playerJoining`, `playerDropped`, cancelable server `onResourceStarting`, `onResourceStart` and
+`netEventSize`, with their convars), and the events `playerJoining`, `playerDropped`, cancelable server `onResourceStarting`, server `onResourceListRefresh` after a catalog refresh, `onResourceStart` and
 `onServerResourceStart`. VI:MP adds `onClientScriptError`, the uncaught errors of client scripts and pages
 ([CLIENT-API.md](CLIENT-API.md#script-errors)).
 
@@ -172,7 +172,6 @@ line (see [Resources](RESOURCES.md#unknown-slash-commands)).
 | Missing | Note |
 |---|---|
 | `presentCard` in `playerConnecting` | VI:MP shows a card's text and never calls its callback. Drawing Adaptive Cards depends on the launcher UI |
-| `onResourceListRefresh` | `onResourceStop`, `onServerResourceStop`, `onClientResourceStart` and `onClientResourceStop` run |
 | `playerEnteredScope`, `playerLeftScope` | The server already filters by distance (300 m): it only has to emit the event |
 | `rconCommand` | Legacy remote-console event; VI:MP does not run an RCON service |
 
@@ -357,13 +356,13 @@ without a stamp return `0`; the server still returns `0` because it does not loa
 `GetResourceState`, `GetResourcePath`, `GetResourceMetadata`, `GetNumResourceMetadata`; on the server, KVP kept on
 disk, `SaveResourceFile` and SQL through oxmysql's calls on SQLite (`docs/RESOURCES.md`, "Saving data"). While the server runs:
 the console commands `restart`, `ensure`, `start`, `stop` and `refresh` (also through `ExecuteCommand` with the
-`command.<name>` right), `onResourceStop`, and `vimp_autoreload` (`docs/RESOURCES.md`).
+`command.<name>` right), `onResourceStop`, cancelable server `onResourceStarting`, `onResourceListRefresh`, and `vimp_autoreload` (`docs/RESOURCES.md`).
 
 **Possible and clear.**
 
 | Missing | Note |
 |---|---|
-| `StartResource`, `StopResource`, `onResourceListRefresh` | The console commands exist; these are the script side of them |
+| `StartResource`, `StopResource` | The console commands exist; synchronous results for those script functions are still missing |
 | `provide` | A resource alias |
 | `dependency` constraints (`/server:5000`, `/onesync`, `/gameBuild:...`) | Accept them and answer yes where it makes sense |
 | `server_only`, `lua54`, `game`, `fx_version`, `this_is_a_map` | Accept without complaining. `game 'gta5'` must not prevent loading |

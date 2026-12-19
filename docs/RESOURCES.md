@@ -203,7 +203,14 @@ Edit a script and restart its resource from the server window; the server keeps 
 | `ensure <resource>` | Starts it if it is stopped, restarts it if it runs |
 | `start <resource>` | Starts it, and first its dependencies that are not running |
 | `stop <resource>` | Stops it, and first the started resources that depend on it |
-| `refresh` | Scans `resources\` again and lists new resources (start reads the folder anyway, so this is only needed to see what is there) |
+| `refresh` | Scans `resources\` again, updates the server script catalog, and fires `onResourceListRefresh` |
+
+Each explicit refresh fires the server-side `onResourceListRefresh()` event once, with no arguments, after the
+catalog has been updated. Refresh does not start or stop resources. Server scripts can enumerate installed resources
+(including stopped ones) with `GetNumResources` and `GetResourceByFindIndex`; a running resource remains listed even
+if its manifest is removed. A resource that chooses to start something from the handler can use
+`ExecuteCommand('start name')` with its existing ACE permission; the command is processed after the handler, not
+reentrantly.
 
 Stopping a resource runs `onResourceStop` and `onServerResourceStop` in every resource (the stopping one too), then
 closes its Lua state: its event handlers, threads, timers and exports go with it, and so do its commands
