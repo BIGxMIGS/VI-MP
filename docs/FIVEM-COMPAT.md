@@ -315,11 +315,20 @@ There are 388 that do not depend on GTA V, and VI:MP has 122. The missing ones f
 | Entities on the server (about 110: `GetEntityHealth`, `GetVehiclePedIsIn`, `GetAllVehicles`...) | Depends on what VI:MP syncs. Each fact the server knows gives a function |
 | Buckets and culling (`SetPlayerRoutingBucket`, `SetEntityRoutingBucket`, `SetPlayerCullingRadius`) | Possible and clear: it is filtering on the server |
 | Colshapes | Possible: pure geometry on the server |
-| Raw keys (`IsRawKeyDown`...), `GetCurrentServerEndpoint`, `IsNuiFocused` | Possible and clear in `vimp.asi` |
+| Raw keys (`IsRawKeyDown`...) | Possible in `vimp.asi` |
+| Client session (`GetCurrentServerEndpoint`, `GetGameBuildNumber`) | Implemented |
 | NUI and DUI | Section 7 |
 | Mumble | Section 8 |
 | Timecycles, runtime textures, fonts, handling, doors (the `gta5` ones) | Research. They touch game memory |
 | Commerce (`DoesPlayerOwnSku`...), Discord, `GetPlayerGuid` | Do not apply. They can stay as functions that answer "no" |
+
+`GetCurrentServerEndpoint()` is client-only. It returns the connected game server's numeric UDP address and
+port (`127.0.0.1:7788` or `[::1]:7788`), or `nil` if the session is not active. It does not do DNS lookups
+or return the player's local address. The value can be a private address; avoid forwarding it to telemetry.
+
+Client `GetGameBuildNumber()` returns the loaded GTA VI executable's unsigned PE build stamp (e.g.
+`1794606036` for the 1.0.2.1 build), not a GTA V build number or a semantic version. Unknown builds
+without a stamp return `0`; the server still returns `0` because it does not load the game executable.
 
 ## 5. State bags
 

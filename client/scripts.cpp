@@ -1694,6 +1694,18 @@ int h_resources(lua_State* L) {
 }
 
 int h_joaat(lua_State* L) { lua_pushinteger(L, static_cast<int32_t>(joaat(luaL_checkstring(L, 1)))); return 1; }
+int h_server_endpoint(lua_State* L) {
+    const auto peer = g_env.serverEndpoint ? g_env.serverEndpoint() : std::string{};
+    if (peer.empty()) lua_pushnil(L);
+    else lua_pushlstring(L, peer.data(), peer.size());
+    return 1;
+}
+
+int h_game_build(lua_State* L) {
+    lua_pushinteger(L, g_env.gameBuild ? static_cast<lua_Integer>(g_env.gameBuild()) : 0);
+    return 1;
+}
+
 int h_my_server_id(lua_State* L) { lua_pushinteger(L, g_env.myServerId ? g_env.myServerId() : -1); return 1; }
 
 // ---- voice: what the prelude's Mumble functions keep, handed over (server/src/prelude.lua) ----
@@ -2354,6 +2366,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"player_name", h_player_name}, {"player_ped", h_player_ped}, {"native", h_native},
         {"load_file", h_load_file}, {"resource_state", h_resource_state}, {"resource_path", h_resource_path},
         {"resources", h_resources}, {"joaat", h_joaat}, {"my_server_id", h_my_server_id},
+        {"server_endpoint", h_server_endpoint}, {"game_build", h_game_build},
         {"voice", h_voice}, {"voice_ptt", h_voice_ptt}, {"voice_talking", h_voice_talking}, {"voice_state", h_voice_state},
         {"key_mapping", h_key_mapping}, {"raw_keymap", h_raw_keymap}, {"block_keys", h_block_keys}, {"pad_buttons", h_pad_buttons},
         {"block_mouse", h_block_mouse}, {"kvp_get", h_kvp_get}, {"kvp_set", h_kvp_set},
