@@ -259,7 +259,8 @@ VI:MP carries 48 kHz Opus voice over UDP; the voice chat itself is a resource th
 | `MumbleIsPlayerTalking(idx)` / `NetworkIsPlayerTalking(idx)` | `idx: integer` | True while transmitting or voice arrived in the last **250 ms**. |
 | `MumbleSetVolumeOverrideByServerId(id, vol)` / `MumbleSetVolumeOverride(idx, vol)` | `vol: number` (`0.0..1.0`, `-1` resets) | Flat volume playback (no 3D falloff). |
 | `CreateAudioSubmix(name)` & `MumbleSetSubmixForServerId(id, submix)` | `submix: integer` (`-1` clears) | Applies band-limited radio voice filter to speaker. |
-| `MumbleSetActive(active)` / `NetworkSetVoiceActive(active)` | `active: boolean` | Enables/mutes outgoing microphone. |
+| `MumbleSetActive(active)` / `NetworkSetVoiceActive(active)` | `active: boolean` | Allows/mutes outgoing voice at the next voice resource tick. |
+| `MumbleIsActive()` | — | Returns the current script-controlled voice gate (default `true`). It does not report the player's voice setting, microphone state, or connection. |
 | `SetControlNormal(0, 249, 1.0)` | control `249` (`INPUT_PUSH_TO_TALK`) | Triggers push-to-talk for the current frame (used by pma-voice radio). |
 
 ---

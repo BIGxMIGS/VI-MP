@@ -689,6 +689,7 @@ if not IS_SERVER then
 		end
 	end)
 	function MumbleIsConnected() return true end
+	function MumbleIsActive() return host.voice_active() end
 	function MumbleSetServerAddress() end
 	function MumbleSetVoiceTarget(t) voice.target = t; changed() end
 	function MumbleClearVoiceTarget(t) voice.targets[t] = nil; changed() end
