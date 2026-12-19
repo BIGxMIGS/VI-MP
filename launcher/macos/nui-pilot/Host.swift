@@ -16,6 +16,8 @@ struct ModalFocus {
         guard foreground else { reset(); return }
         // A native key window cannot simultaneously give real keys to another process.
         // For keepInput leave keyboard with the game. Cursor-only controls still work.
+        // Do not transfer ownership while a physical Escape press belongs to this view.
+        if escDown && owner != resource { return }
         let wantKey = kb && !keep
         if !wantKey && keyboard && escDown {
             // A partial release is conservative: avoid retaining unwanted pointer input.
@@ -170,6 +172,19 @@ func pathOK(_ path:String)->Bool {
         $0 >= 32 && $0 < 127 && !b("%?#:\\\"<>|").contains($0)
     } && path.split(separator:"/",omittingEmptySubsequences:false).allSatisfy{ !$0.isEmpty && $0 != "." && $0 != ".." }
 }
+private final class ResourcePage {
+    let url: URL, view: WKWebView
+    var navigation: WKNavigation?, ready = false
+    var queue: [(Any, Int)] = [], queuedBytes = 0
+    init(url: URL, view: WKWebView) { self.url = url; self.view = view }
+}
+private final class OverlayContent: NSView {
+    weak var interactiveView: WKWebView?
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let view = interactiveView else { return nil }
+        return view.hitTest(convert(point, from: superview))
+    }
+}
 final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMessageHandler, NSWindowDelegate {
     private let io:FileHandle
     private let fixture=ProcessInfo.processInfo.environment["VIMP_NUI_OFFLINE_FIXTURE"] == "1"
@@ -178,15 +193,13 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
     private var follower:VIGameWindowFollower?
     private var focus=ModalFocus(), monitor:Timer?
     private var applying=false
-    private var view:WKWebView!
+    private let content = OverlayContent()
+    private var pages: [String: ResourcePage] = [:]
+    private var byView: [ObjectIdentifier: String] = [:]
     private var files:[String:Data]=[:]
     private var bytes=0
-    private var active:String?
-    private var page:URL?
-    private var ready=false
-    private var queue:[Any]=[]
     private var next:UInt32=1
-    private var calls:[String:String]=[:]
+    private var calls:[String:(resource: String, token: String)]=[:]
     private var fatal=false
     init(io:FileHandle,rect:NSRect,target:VIWindowTarget?,interactive:Bool) throws {
         self.target=interactive ? target.flatMap { ModalTarget(pid:$0.pid,window:$0.id) } : nil
@@ -195,17 +208,9 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
         super.init()
         panel.backgroundColor = .clear; panel.isOpaque=false; panel.hasShadow=false
         panel.ignoresMouseEvents=true; panel.level = .floating;panel.delegate=self
-        let config=WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        config.setURLSchemeHandler(self,forURLScheme:"vimppack")
-        config.userContentController.add(self,name:"nui")
-        config.userContentController.addUserScript(WKUserScript(source:Self.shim,injectionTime:.atDocumentStart,forMainFrameOnly:true))
-        config.defaultWebpagePreferences.preferredContentMode = .desktop
-        view=WKWebView(frame:NSRect(origin:.zero,size:rect.size), configuration:config)
-        view.navigationDelegate=self
-        if #available(macOS 13.3, *) { view.isInspectable = fixture }
-        if #available(macOS 12, *) { view.underPageBackgroundColor = .clear }
-        panel.contentView=view
+        content.frame=NSRect(origin:.zero,size:rect.size)
+        content.autoresizingMask = [.width, .height]
+        panel.contentView=content
         panel.becomesKeyOnlyIfNeeded=true
         panel.keyEdge={ [weak self] down,rep in
             guard let self=self else{return}
@@ -224,20 +229,55 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
             }
         }
     }
+    private func makeView() -> WKWebView {
+        let config=WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.setURLSchemeHandler(self,forURLScheme:"vimppack")
+        config.userContentController.add(self,name:"nui")
+        config.userContentController.addUserScript(WKUserScript(source:Self.shim,injectionTime:.atDocumentStart,forMainFrameOnly:true))
+        config.defaultWebpagePreferences.preferredContentMode = .desktop
+        let view=WKWebView(frame:content.bounds, configuration:config)
+        view.autoresizingMask = [.width, .height]
+        view.isHidden=true
+        view.navigationDelegate=self
+        if #available(macOS 13.3, *) { view.isInspectable = fixture }
+        if #available(macOS 12, *) { view.underPageBackgroundColor = .clear }
+        return view
+    }
+    private func refreshVisibility() {
+        follower?.setPageReady(pages.values.contains { $0.ready })
+    }
+    private func removePage(_ resource: String) {
+        guard let state=pages.removeValue(forKey:resource) else { return }
+        byView.removeValue(forKey:ObjectIdentifier(state.view))
+        state.view.navigationDelegate=nil
+        state.view.configuration.userContentController.removeScriptMessageHandler(forName:"nui")
+        state.view.stopLoading()
+        state.view.removeFromSuperview()
+        calls=calls.filter { $0.value.resource != resource }
+        if focus.owner == resource { focus.reset(); applyFocus() }
+        refreshVisibility()
+    }
+    private func state(for view: WKWebView) -> (String, ResourcePage)? {
+        guard let r=byView[ObjectIdentifier(view)], let p=pages[r], p.view === view else { return nil }
+        return (r,p)
+    }
     private func applyFocus() {
         guard !applying else{return}
         applying=true;defer{applying=false}
-        let canInteract = !fixture && ready && panel.isVisible && target?.foreground()==true
+        let owner = focus.owner.flatMap { pages[$0] }
+        let canInteract = !fixture && owner?.ready == true && panel.isVisible && target?.foreground()==true
         let key = canInteract && focus.keyboard
-        panel.ignoresMouseEvents = !(canInteract && focus.cursor)
+        content.interactiveView = canInteract && focus.cursor ? owner?.view : nil
+        panel.ignoresMouseEvents = content.interactiveView == nil
         if !key && panel.isKeyWindow {
-            panel.makeFirstResponder(nil);panel.orderOut(nil)
+            panel.makeFirstResponder(nil);panel.resignKey()
         }
         panel.allowKeys=key
         if key {
             panel.makeKey()
-            if panel.isKeyWindow {panel.makeFirstResponder(view)}
-            else {focus.reset();panel.allowKeys=false;panel.ignoresMouseEvents=true}
+            if panel.isKeyWindow {panel.makeFirstResponder(owner?.view)}
+            else {focus.reset();panel.allowKeys=false;content.interactiveView=nil;panel.ignoresMouseEvents=true}
         }
     }
     func windowDidResignKey(_ notification:Notification) {
@@ -267,16 +307,15 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
     }
     func stop(_ rc:Int32){if !fatal{fatal=true; hide();try? io.close();exit(rc)}}
     private func hide(){
-        focus.reset();ready=false;applyFocus();follower?.setPageReady(false);calls.removeAll();queue.removeAll();panel.ignoresMouseEvents=true
+        focus.reset();applyFocus();for resource in Array(pages.keys){removePage(resource)};panel.ignoresMouseEvents=true
         panel.makeFirstResponder(nil);panel.orderOut(nil)
     }
     func send(_ kind:UInt8,_ fields:[Data]) {do{try io.write(contentsOf:frame(kind,fields))}catch{stop(1)}}
-    private func sendMessage(_ payload:Any) {
+    private func sendMessage(_ payload:Any, to view:WKWebView) {
         view.callAsyncJavaScript("window.dispatchEvent(new MessageEvent('message',{data:p}));",arguments:["p":payload],in:nil,in:.page){ _ in }
     }
-    // This single-view engineering pilot renders Derby only. Other resources are
-    // announced on the same connection; their arrival order must not select our page.
-    private let pilotResource = "vimp-derby"
+    // No expansion into arbitrary game or remote pages in the engineering pilot.
+    private let pilotResources: Set<String> = ["vimp-derby", "vimp-trainer"]
     private func accept(_ k:UInt8,_ f:[Data]) throws {
         func s(_ i:Int) throws -> String {guard i<f.count,let result=String(data:f[i],encoding:.utf8) else {throw Invalid.frame};return result}
         switch k {
@@ -284,7 +323,7 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
             guard f.count == (k==1 ? 3 : 2) else {throw Invalid.frame}
             let res=try s(0).lowercased(),path=try s(1).replacingOccurrences(of:"\\",with:"/")
             guard nameOK(res),pathOK(path) else {throw Invalid.frame}
-            guard res == pilotResource else { return }
+            guard pilotResources.contains(res) else { return }
             let key=res+"/"+path
             if k==1 {
                 bytes-=files[key]?.count ?? 0; bytes+=f[2].count
@@ -293,52 +332,79 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
             } else {
                 var u=URLComponents();u.scheme="vimppack";u.host=res;u.path="/"+path
                 guard let url=u.url, files[key] != nil else {throw Invalid.frame}
-                hide();active=res;page=url;view.load(URLRequest(url:url))
+                removePage(res)
+                let view=makeView(), state=ResourcePage(url:url,view:view)
+                pages[res]=state;byView[ObjectIdentifier(view)]=res
+                content.addSubview(view)
+                state.navigation=view.load(URLRequest(url:url))
+                if state.navigation == nil { removePage(res) }
             }
         case 3:
             guard f.count==1,nameOK(try s(0)) else {throw Invalid.frame}
             let res=try s(0).lowercased()
-            guard res == pilotResource else { return }
-            if res==active {hide();page=nil;active=nil;view.stopLoading()}
+            guard pilotResources.contains(res) else { return }
+            removePage(res)
             for key in Array(files.keys) where key.hasPrefix(res+"/"){bytes-=files.removeValue(forKey:key)?.count ?? 0}
         case 4:
             guard f.count==2,f[1].count<=256<<10 else {throw Invalid.frame}
             let res=try s(0).lowercased()
             guard nameOK(res) else {throw Invalid.frame}
-            guard res == pilotResource && res == active else { return }
+            guard let state=pages[res] else { return }
             let msg=try JSONSerialization.jsonObject(with:f[1],options:[.fragmentsAllowed])
-            if ready {sendMessage(msg)} else {if queue.count==256{queue.removeFirst()};queue.append(msg)}
+            if state.ready { sendMessage(msg,to:state.view) } else {
+                let size=f[1].count
+                while state.queue.count>=256 || state.queuedBytes+size>2<<20 {
+                    state.queuedBytes -= state.queue.removeFirst().1
+                }
+                state.queue.append((msg,size));state.queuedBytes+=size
+            }
         case 5:
             guard f.count==3 || f.count==4 else {throw Invalid.frame}
             let res=try s(0).lowercased()
             guard nameOK(res),f.dropFirst().allSatisfy({$0==Data([48]) || $0==Data([49])}) else {throw Invalid.frame}
-            guard res == pilotResource else { return }
+            guard pilotResources.contains(res) else { return }
             // A request received while another app is foreground cannot arm a future auto-activation.
-            focus.set(resource:res,page:active,keyboard:f[1]==Data([49]),cursor:f[2]==Data([49]),
+            guard pages[res] != nil else { return }
+            focus.set(resource:res,page:res,keyboard:f[1]==Data([49]),cursor:f[2]==Data([49]),
                       keep:f.count==4 && f[3]==Data([49]),foreground:!fixture && target?.foreground()==true)
             applyFocus()
         case 6:
             guard f.count==2,f[1].count<=256<<10 else {throw Invalid.frame}
             let id=try s(0)
-            if let token=calls.removeValue(forKey:id){
-                view.callAsyncJavaScript("window.__vimpreply(i,t);",arguments:["i":token,"t":try s(1)],in:nil,in:.page){ _ in }
+            if let call=calls.removeValue(forKey:id),let state=pages[call.resource]{
+                state.view.callAsyncJavaScript("window.__vimpreply(i,t);",arguments:["i":call.token,"t":try s(1)],in:nil,in:.page){ _ in }
             }
         case 7,8,9,12,14,16: break  // Do not expose personal/remote pages, Win shared surface, or remote inspector.
         default: throw Invalid.frame
         }
     }
-    private func contains(_ url:URL)->Bool {url.scheme=="vimppack" && url.host==active}
-    func webView(_ v:WKWebView,decidePolicyFor a:WKNavigationAction,decisionHandler:(WKNavigationActionPolicy)->Void){
-        decisionHandler(a.targetFrame?.isMainFrame==true && a.request.url==page ? .allow : .cancel)
+    func webView(_ v: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler: (WKNavigationActionPolicy) -> Void) {
+        let samePage = state(for:v).map { state in
+            !state.1.ready && a.targetFrame?.isMainFrame == true && a.request.url == state.1.url
+            && a.request.httpMethod == "GET"
+        } ?? false
+        decisionHandler(samePage ? .allow : .cancel)
     }
-    func webView(_ v:WKWebView,didFinish n:WKNavigation!){
-        if fixture {fputs("finish \(String(describing: v.url))\n",stderr)}
-        guard let url=v.url,url==page else{return}
-        ready=true; follower?.setPageReady(true);applyFocus();for p in queue{sendMessage(p)};queue.removeAll()
+    func webView(_ v: WKWebView, didFinish n: WKNavigation!) {
+        if fixture { fputs("finish \(String(describing: v.url))\n",stderr) }
+        guard let (_,p)=state(for:v), p.navigation === n, v.url==p.url else { return }
+        p.ready=true;p.view.isHidden=false;refreshVisibility();applyFocus()
+        for (payload,_) in p.queue{sendMessage(payload,to:p.view)}
+        p.queue.removeAll();p.queuedBytes=0
     }
-    func webViewWebContentProcessDidTerminate(_ webView:WKWebView){stop(1)}
+    func webView(_ v: WKWebView, didFail n: WKNavigation!, withError error: Error) {
+        if let (res,p)=state(for:v), p.navigation === n { removePage(res) }
+    }
+    func webView(_ v: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError error: Error) {
+        if let (res,p)=state(for:v), p.navigation === n { removePage(res) }
+    }
+    func webViewWebContentProcessDidTerminate(_ v: WKWebView) {
+        if let (res,_)=state(for:v) { removePage(res) }
+    }
     func webView(_ v:WKWebView,start task:WKURLSchemeTask) {
-        guard let url=task.request.url,contains(url),let host=url.host, task.request.httpMethod=="GET" else {task.didFailWithError(Invalid.frame);return}
+        guard let (host,_)=state(for:v), let url=task.request.url,url.scheme=="vimppack",
+              url.host==host,url.port==nil,url.user==nil,url.password==nil,
+              task.request.httpMethod=="GET" else {task.didFailWithError(Invalid.frame);return}
         let path=String(url.path.dropFirst())
         if fixture {fputs("asset \(path)\n",stderr)}
         guard pathOK(path),let stored=files[host+"/"+path] else {task.didFailWithError(Invalid.frame);return}
@@ -352,12 +418,13 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
     }
     func webView(_ v:WKWebView,stop task:WKURLSchemeTask) {}
     func userContentController(_ c:WKUserContentController,didReceive m:WKScriptMessage) {
-        guard m.frameInfo.isMainFrame,let url=m.frameInfo.request.url,url==page,let res=active,
+        guard m.frameInfo.isMainFrame,let view=m.webView,let (res,state)=state(for:view),
+              let url=m.frameInfo.request.url,url==state.url,
               let d=m.body as? [String:String], let kind=d["kind"] else {return}
         if fixture && kind=="fixture" { print("PASS: DOM received message and server callback: "+(d["body"] ?? ""));stop(d["body"]=="2/3 ack" ? 0 : 1);return }
         guard kind=="call",let name=d["name"],nameOK(name),let body=d["body"],body.utf8.count<=64<<10,
               let token=d["id"],let t=UInt32(token),t>0,calls.count<128,next<UInt32.max else{return}
-        let id=String(next);next+=1;calls[id]=token
+        let id=String(next);next+=1;calls[id]=(resource:res,token:token)
         send(10,[b(res),b(name),b(body),b(id)])
         DispatchQueue.main.asyncAfter(deadline:.now()+5) { [weak self] in self?.calls.removeValue(forKey:id) }
     }
@@ -368,7 +435,7 @@ final class Host:NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKScriptMes
  window.__vimpreply=(i,t)=>{const p=pending.get(i);if(p){pending.delete(i);p.resolve(new Response(t||'{}',{headers:{'Content-Type':'application/json'}}))}};
  window.fetch=(u,o={})=>{
    let href; try{ href=new URL(u,location.href) }catch{return Promise.reject(new Error('Invalid URL'))}
-   const same = ['https:','http:'].includes(href.protocol) && [location.hostname,'cfx-nui-'+location.hostname].includes(href.hostname);
+   const same = ['https:','http:'].includes(href.protocol) && !href.port && !href.username && !href.password && !href.search && !href.hash && [location.hostname,'cfx-nui-'+location.hostname].includes(href.hostname);
    if(!same || String(o.method||'GET').toUpperCase()!=='POST')return href.protocol==='vimppack:' ? real(u,o) : Promise.reject(new Error('Network disabled'));
    return new Promise((resolve,reject)=>{
       if(pending.size>=128){reject(new Error('Callback queue full'));return} const id=String(seq++);pending.set(id,{resolve,reject});

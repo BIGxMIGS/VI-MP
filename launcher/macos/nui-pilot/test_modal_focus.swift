@@ -18,4 +18,12 @@ set("derby",true,false);f.down(repeated:false);set("derby",false,false);f.reset(
 f.up();assert(f.owner == nil && !f.deferredOff && !f.escDown)
 set("derby",true,true);f.down(repeated:false);set("derby",false,false)
 set("derby",true,true);f.up();assert(f.keyboard && !f.deferredOff)
+func trainer(_ kb:Bool, _ cursor:Bool) {
+    f.set(resource:"trainer",page:"trainer",keyboard:kb,cursor:cursor,keep:false,foreground:true)
+}
+trainer(false,false);assert(f.owner == "derby")
+f.down(repeated:false);trainer(true,true);assert(f.owner == "derby")
+set("derby",false,false);f.up();assert(f.owner == nil)
+trainer(true,true);assert(f.owner == "trainer")
+set("derby",false,false);assert(f.owner == "trainer")
 print("PASS: focus owner/scope, game foreground, held/repeated Escape, keyup handoff, refocus, mouse close, keepInput, blur/disconnect")
