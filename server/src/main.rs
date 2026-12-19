@@ -5,6 +5,8 @@
 //!
 //! Std only, one thread, no game: runs on the host's PC or on a VPS.
 
+mod preflight;
+
 use std::collections::HashSet;
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
@@ -29,7 +31,8 @@ const TEMP_BAN_MINUTES: u64 = 10;
 
 fn usage() -> ! {
     eprintln!(
-        "vimp-server [--bind 127.0.0.1:{DEFAULT_PORT}] [--max 32] [--range 300] [--hz 20] [--name VI:MP] [--spawn x,y,z[,heading]]
+        "vimp-server check [--json] [same server flags]: check local configuration, resources and UDP/TCP, then exit.
+         vimp-server [--bind 127.0.0.1:{DEFAULT_PORT}] [--max 32] [--range 300] [--hz 20] [--name VI:MP] [--spawn x,y,z[,heading]]
                      [--password P] [--cfg server.cfg] [--resources dir]
          --range: metres within which players see each other ({MIN_RANGE} to {MAX_RANGE}; cfg: vimp_range).
          --hz: snapshots a second ({MIN_TICK_HZ} to {MAX_TICK_HZ}; cfg: vimp_tick_hz). Clients send 30 poses a second (fixed since 0.3.3; older clients follow setr vimp_pose_hz).
@@ -50,6 +53,7 @@ fn usage() -> ! {
 }
 
 struct Opts {
+    json: bool,
     cfg_path: Option<String>,
     cfg: Option<ServerCfg>,
     resources: Option<String>,
@@ -65,7 +69,7 @@ fn parse_spawn(s: &str) -> Option<[f32; 4]> {
     Some([n[0], n[1], n[2], n.get(3).copied().unwrap_or(0.0)])
 }
 
-fn movement_config(c: &mut Config, max_speed: Option<&str>) {
+fn movement_config(c: &mut Config, max_speed: Option<&str>, log: &dyn Fn(&str)) {
     if let Some(v) = max_speed.filter(|s| !s.trim().is_empty()) {
         match v.trim().parse::<f32>() {
             Ok(n) if n.is_finite() && n > 0.0 => c.move_max_speed = n,
@@ -74,17 +78,17 @@ fn movement_config(c: &mut Config, max_speed: Option<&str>) {
     }
 }
 
-fn config() -> (String, Config, Opts) {
-    let mut o = Opts { cfg_path: None, cfg: None, resources: None, master: None };
+fn config(mut a: impl Iterator<Item = String>, check: bool, log: &dyn Fn(&str)) -> (String, Config, Opts) {
+    let mut o = Opts { json: false, cfg_path: None, cfg: None, resources: None, master: None };
     let mut bind: Option<String> = None;
     let mut c = Config::default();
     c.min_client = Some(env!("CARGO_PKG_VERSION").to_string());  // vimp_min_client_version server (see below)
     let (mut name, mut max, mut spawn, mut password) = (None, None, None, None);
     let (mut range, mut hz): (Option<f32>, Option<u16>) = (None, None);
-    let mut a = std::env::args().skip(1);
     while let Some(k) = a.next() {
         let mut v = || a.next().unwrap_or_else(|| usage());
         match k.as_str() {
+            "--json" if check => o.json = true,
             "--bind" => bind = Some(v()),
             "--cfg" => o.cfg_path = Some(v()),
             "--resources" => o.resources = Some(v()),
@@ -189,7 +193,7 @@ fn config() -> (String, Config, Opts) {
                         _ => log(&format!("server.cfg: vimp_world {d} is not on or off: keeping {}", if c.world { "on" } else { "off" })),
                     }
                 }
-                movement_config(&mut c, cfg.var("vimp_move_max_speed"));
+                movement_config(&mut c, cfg.var("vimp_move_max_speed"), log);
                 for name in vimp_server::world::CONVARS {
                     if let Some(v) = cfg.var(name).filter(|s| !s.trim().is_empty()) {
                         c.world_settings.push((name.to_string(), v.trim().to_string()));
@@ -400,6 +404,12 @@ fn config() -> (String, Config, Opts) {
     (bind.unwrap_or_else(|| format!("127.0.0.1:{DEFAULT_PORT}")), c, o)
 }
 
+fn resource_root(o: &Opts, cfg_path: &std::path::Path) -> std::path::PathBuf {
+    o.resources.as_ref().map(std::path::PathBuf::from).unwrap_or_else(|| {
+        cfg_path.parent().unwrap_or(std::path::Path::new(".")).join("resources")
+    })
+}
+
 /// Reads the resources server.cfg starts, and starts their server scripts; the client side goes to
 /// `core`. None: no --cfg.
 fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>) -> Option<Scripts> {
@@ -411,10 +421,7 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>)
         log(&format!("server.cfg: ignored: {l}"));
     }
     *public = cfg.info.iter().filter_map(|k| cfg.convars.get(k).map(|v| (k.clone(), v.0.clone()))).collect();
-    let root = match &o.resources {
-        Some(r) => std::path::PathBuf::from(r),
-        None => cfg_path.parent().unwrap_or(std::path::Path::new(".")).join("resources"),
-    };
+    let root = resource_root(o, cfg_path);
     let mut loaded = resources::load(cfg, &root);
     for l in &loaded.log {
         log(l);
@@ -968,7 +975,15 @@ fn resource_key_line(path: &std::path::Path, r: &Result<([u8; 32], bool), String
 }
 
 fn main() {
-    let (bind, cfg, opts) = config();
+    let mut args = std::env::args().skip(1).peekable();
+    if args.peek().is_some_and(|a| a == "check") {
+        args.next();
+        // Normal diagnostics can quote arbitrary cfg values. Never mix them with a check report.
+        let notices = std::cell::Cell::new(0usize);
+        let (bind, cfg, opts) = config(args, true, &|_| notices.set(notices.get() + 1));
+        std::process::exit(preflight::run(&bind, &cfg, &opts, notices.get()));
+    }
+    let (bind, cfg, opts) = config(args, false, &log);
     let sock = UdpSocket::bind(&bind).unwrap_or_else(|e| {
         eprintln!("cannot bind {bind}: {e}");
         std::process::exit(1)
@@ -1613,13 +1628,13 @@ mod resource_key_tests {
             let mut c = Config::default();
             assert_eq!(c.move_max_speed, 150.0);
 
-            movement_config(&mut c, Some("175.5"));
+            movement_config(&mut c, Some("175.5"), &crate::log);
             assert_eq!(c.move_max_speed, 175.5);
 
-            movement_config(&mut c, Some("NaN"));
+            movement_config(&mut c, Some("NaN"), &crate::log);
             assert_eq!(c.move_max_speed, 175.5);
 
-            movement_config(&mut c, Some("0"));
+            movement_config(&mut c, Some("0"), &crate::log);
             assert_eq!(c.move_max_speed, 175.5);
         }
     }
