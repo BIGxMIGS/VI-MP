@@ -2753,6 +2753,8 @@ void onItem(const Item& it, uint64_t now) {
         break;
     }
     case ITEM_GONE: {
+        // On re-entry the server sends occupied seats only; an old occupant may have left while out of scope.
+        g_vehInfo.erase(it.net);
         pedactivity::forget(it.net);
         trafficsync::forget(it.net);
         polishsync::forget(it.net);
