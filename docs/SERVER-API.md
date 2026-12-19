@@ -236,6 +236,11 @@ A refused query raises an error that names `vimp_db_strict`. `set vimp_db_strict
 
 `GetCurrentResourceName()`, `GetResourceState(res)`, `GetResourcePath(res)`, `GetNumResources()`, `GetResourceByFindIndex(i)`, `GetNumResourceMetadata(res, key)` *(server)*, `GetResourceMetadata(res, key, i)` *(server)*, `IsDuplicityVersion()`, `IsVimp()` *(VI:MP extension — returns `true`)*, `GetGameName()` *(returns `'fivem'` by default)*, `GetGameTimer()` *(uptime in **ms**)*, `GetHashKey(s)` / `joaat(s)` *(32-bit JOAAT hash)*.
 
+On the server, the resource list includes both running resources and installed resources from the last discovery
+scan, sorted by name with zero-based indexes. `GetResourceState` returns `started`, `stopped`, or `missing` and
+`GetResourcePath` also resolves installed stopped resources. Starting an installed resource can discover it before
+the next refresh. Client-side resource discovery is unchanged.
+
 ---
 
 ## Server events
@@ -258,6 +263,7 @@ A refused query raises an error that names `vimp_db_strict`. `set vimp_db_strict
 | `weaponDropped` | player ID | No | `(dropId, playerId, weaponHex, ammo, x, y, z)` | **VI:MP:** ground weapon drop created (`x, y, z` in **meters**). |
 | `weaponPickedUp` | player ID | No | `(dropId, playerId)` | **VI:MP:** player picked up drop `dropId`. |
 | `weaponDropGone` | `nil` | No | `(dropId)` | **VI:MP:** drop expired or evicted without pickup. |
+| `onResourceListRefresh` | `nil` | No | `()` | Fired once after each `refresh` updates the known server resource list. Does not start or stop anything. |
 | `onServerResourceStart` / `onResourceStart` | `nil` | No | `(resourceName: string)` | Resource started. |
 | `onServerResourceStop` / `onResourceStop` | `nil` | No | `(resourceName: string)` | Resource stopping (before Lua state closes). |
 

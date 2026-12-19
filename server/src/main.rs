@@ -483,6 +483,7 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>)
     }
     let mut started = Vec::new();
     let mut s = Scripts { rt, mgr: Manager::new(root.clone(), Vec::new()) };
+    s.mgr.publish_catalog(&mut s.rt);
     for l in cfg.ignored.iter().filter(|l| is_ace(l)) {
         s.rt.command(l, 0);
     }

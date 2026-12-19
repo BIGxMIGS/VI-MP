@@ -169,7 +169,7 @@ pieces at a rate, `docs/PROTOCOL.md`), the limits on events from clients (`netEv
 | Missing | Note |
 |---|---|
 | `presentCard` in `playerConnecting` | VI:MP shows a card's text and never calls its callback. Drawing Adaptive Cards depends on the launcher UI |
-| `onResourceStarting`, `onResourceListRefresh` | `onResourceStop`, `onServerResourceStop`, `onClientResourceStart` and `onClientResourceStop` run |
+| `onResourceStarting` | `onResourceStop`, `onServerResourceStop`, `onClientResourceStart` and `onClientResourceStop` run |
 | `playerEnteredScope`, `playerLeftScope` | The server already filters by distance (300 m): it only has to emit the event |
 | `rconCommand`, `__cfx_internal:commandFallback` | The second is what the `chat` resource uses for unknown commands |
 
@@ -345,13 +345,13 @@ There are 388 that do not depend on GTA V, and VI:MP has 122. The missing ones f
 `GetResourceState`, `GetResourcePath`, `GetResourceMetadata`, `GetNumResourceMetadata`; on the server, KVP kept on
 disk, `SaveResourceFile` and SQL through oxmysql's calls on SQLite (`docs/RESOURCES.md`, "Saving data"). While the server runs:
 the console commands `restart`, `ensure`, `start`, `stop` and `refresh` (also through `ExecuteCommand` with the
-`command.<name>` right), `onResourceStop`, and `vimp_autoreload` (`docs/RESOURCES.md`).
+`command.<name>` right), `onResourceStop`, `onResourceListRefresh`, and `vimp_autoreload` (`docs/RESOURCES.md`).
 
 **Possible and clear.**
 
 | Missing | Note |
 |---|---|
-| `StartResource`, `StopResource`, `onResourceStarting`, `onResourceListRefresh` | The console commands exist; these are the script side of them |
+| `StartResource`, `StopResource`, `onResourceStarting` | The console commands exist; synchronous script results and the start veto are still missing |
 | `provide` | A resource alias |
 | `dependency` constraints (`/server:5000`, `/onesync`, `/gameBuild:...`) | Accept them and answer yes where it makes sense |
 | `server_only`, `lua54`, `game`, `fx_version`, `this_is_a_map` | Accept without complaining. `game 'gta5'` must not prevent loading |
