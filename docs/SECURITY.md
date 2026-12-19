@@ -42,7 +42,9 @@ Every program VI:MP starts is one of these, started with ordinary user rights.
   `vimp.ini` there once (your in-game settings; never replaced; `nui_host` in it says where `vimp.exe` is), and for a layer with no mods loader of its own,
   ViceHook's loader as `xinput1_4.dll` beside the layer's program. A foreign `xinput1_4.dll` is never overwritten:
   VI:MP refuses to start instead. `vimp-play-<name>.log` (the layer's output) goes in the layer's folder;
-  `vimp.log` (the client's) in `mods`.
+  `vimp.log` (the client's) in `mods`. Client resource key-value data stays in the client data folder, in a
+  separate file for each configured server address and resource. Old unscoped files are left on disk but not
+  imported automatically because they do not identify which server wrote them.
 - **`%TEMP%\vimp-update\`**: an update's download, deleted after installing or when the check fails.
 - **The folder `vimp.exe` is in**: an update replaces the release files there (the running ones are renamed to
   `<name>.old` and deleted at the next start). `config.ini`, `vimp.ini` and files already in `server\` are never
@@ -273,6 +275,10 @@ What this stops, and what it does not:
   commands and admin rights by ACE, the limits on a client's events and state writes, the flood limits on
   movement and nodes, the distance checks on seats, damage caps and the PvP rule, and the checks a resource makes
   in its own server events (never give money or items because a client event said so).
+- **What a script reads about a player or a vehicle is what a game said.** The server checks who may speak for an
+  entity, seats and kills, but `GetEntitySpeed`, `GetEntityHealth`, `GetVehicleEngineHealth`,
+  `GetVehicleDoorLockStatus` and the like repeat the game that drives it, and a modified client can lie. They are fine
+  to show or to refuse something; do not ban, pay or unlock on them alone.
 
 ## What VI:MP never does
 

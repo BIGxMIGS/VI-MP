@@ -1451,7 +1451,7 @@
     const pw = s.locked ? ($('#join-pw') || {}).value || '' : '';
     if (s.locked && !pw) { $('#join-pw').focus(); return window.vimp.notice({ kind: 'info', text: t('toast.password', { name: s.name }) }); }
     startJoin(s);
-    const payload = { cmd: 'play', id: s.id, serverName: s.name, resources: (s.resources || []).join('\n') };
+    const payload = { cmd: 'play', launcherLanguage: pickLang(I18N.pref), id: s.id, serverName: s.name, resources: (s.resources || []).join('\n') };
     if (s.locked) payload.password = pw;
     send(payload);
   };
@@ -1517,7 +1517,7 @@
     if (!a || waitForGame(null)) return;
     toggleDirect(false);
     startJoin({ name: a, addr: a, resources: [] });
-    send({ cmd: 'direct', addr: a, serverName: a });
+    send({ cmd: 'direct', launcherLanguage: pickLang(I18N.pref), addr: a, serverName: a });
   };
 
   document.addEventListener('click', (e) => {
@@ -1591,7 +1591,7 @@
       if (tg.closest('#h-save')) return saveHost(false);
       if (tg.closest('#h-start')) return saveHost(true);
       if (tg.closest('#h-stop')) return send({ cmd: 'host_stop' });
-      if (tg.closest('#h-play')) { const h = st.info.hosting; if (waitForGame(null)) return; return send({ cmd: 'play', id: `127.0.0.1:${h.port}`, password: f.password || '' }); }
+      if (tg.closest('#h-play')) { const h = st.info.hosting; if (waitForGame(null)) return; return send({ cmd: 'play', launcherLanguage: pickLang(I18N.pref), id: `127.0.0.1:${h.port}`, password: f.password || '' }); }
       if (tg.closest('#h-showpw')) { const i = $('#h-password'); i.type = i.type === 'password' ? 'text' : 'password'; tg.closest('#h-showpw').textContent = t(i.type === 'password' ? 'host.password.show' : 'host.password.hide'); return; }
       if (tg.closest('#h-adv')) { readHost(); f.errors = {}; f.advOpen = st.advOpen = !f.advOpen; return drawHost(); }
       if (tg.closest('#h-advreset')) { const a = f.advanced || { tickHz: [10, 20, 30], range: [50, 300, 1000] }; $('#h-hz').value = a.tickHz[1]; $('#h-range').value = a.range[1]; return; }

@@ -179,6 +179,58 @@ void startTestResource(const std::string& name, const std::string& code) {
     scripts::onBlob(4, start);
 }
 
+int languageTest() {
+    scripts::Env env;
+    env.log = [](const char* line) {
+        std::printf("%s\n", line);
+        if (std::strstr(line, "script error")) ++g_errors;
+    };
+    scripts::init(env, ".");
+    SetEnvironmentVariableA("VIMP_LAUNCHER_LANGUAGE", nullptr);
+    startTestResource("automatic", "assert(GetPlayerLanguage() == nil)");
+    SetEnvironmentVariableA("VIMP_LAUNCHER_LANGUAGE", "pt-BR");
+    startTestResource("explicit", "assert(GetPlayerLanguage() == 'pt-BR')");
+    SetEnvironmentVariableA("VIMP_LAUNCHER_LANGUAGE", "invalid/value");
+    startTestResource("invalid", "assert(GetPlayerLanguage() == nil)");
+    return g_errors ? 1 : 0;
+}
+
+int sessionTest() {
+    scripts::Env env;
+    env.log = [](const char* line) {
+        std::printf("%s\n", line);
+        if (std::strstr(line, "script error")) ++g_errors;
+    };
+    scripts::init(env, ".");
+    startTestResource("session_no_provider", R"lua(
+        assert(GetCurrentServerEndpoint() == nil)
+        assert(GetGameBuildNumber() == 0)
+    )lua");
+    scripts::reset();
+
+    static std::string peer;
+    env.serverEndpoint = []() { return peer; };
+    env.gameBuild = []() -> uint32_t { return 1794606036u; };
+    scripts::init(env, ".");
+    startTestResource("session_test", R"lua(
+        assert(GetCurrentServerEndpoint() == nil)
+        assert(GetGameBuildNumber() == 1794606036)
+        RegisterCommand('checkpeer', function(_, args)
+            assert(GetCurrentServerEndpoint() == args[1])
+            assert(GetGameBuildNumber() == 1794606036)
+        end, false)
+    )lua");
+    peer = "127.0.0.1:7788";
+    if (!scripts::command("checkpeer 127.0.0.1:7788")) ++g_errors;
+    peer.clear();
+    if (!scripts::command("checkpeer")) ++g_errors;
+    peer = "[::1]:7790";
+    if (!scripts::command("checkpeer [::1]:7790")) ++g_errors;
+    scripts::reset();
+    std::printf(g_errors ? "session API test failed: %d\n" : "session API test passed\n", g_errors);
+    return g_errors ? 1 : 0;
+}
+
 int g_quits = 0;
 
 int quitTest() {
@@ -444,7 +496,9 @@ int profilerTest() {
 
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc > 1 && std::strcmp(argv[1], "--session-test") == 0) return sessionTest();
     if (argc > 1 && std::strcmp(argv[1], "--profiler-test") == 0) return profilerTest();
+    if (argc > 1 && std::strcmp(argv[1], "--language-test") == 0) return languageTest();
     if (argc > 1 && std::strcmp(argv[1], "--quit-test") == 0) return quitTest();
     if (argc > 1 && std::strcmp(argv[1], "--draw-test") == 0) return drawingTest();
     if (argc > 1 && std::strcmp(argv[1], "--pause-test") == 0) return pauseTest();
@@ -514,6 +568,7 @@ int main(int argc, char** argv) {
         }
     }
     if (const char* host = getenv("VIMP_TEST_NUI")) env.nuiHost = host;
+    env.serverAddress = addr;
     scripts::init(env, tmp);
 
     uint64_t start = GetTickCount64(), lastHello = 0, lastPing = 0;

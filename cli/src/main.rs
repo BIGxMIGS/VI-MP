@@ -1241,11 +1241,14 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
             }
         }
     }
+    // The window resolves Automatic. A direct CLI launch only knows an explicit config choice.
+    let language = locales::launch_language(std::env::var("VIMP_WINDOW_LANGUAGE").ok(), ctx.get("language"));
+    env.insert("VIMP_LAUNCHER_LANGUAGE".into(), language);
     env.insert("VIMP_SERVER".into(), server.clone());
     // Per-server keys (docs/SERVER-KEYS.md): whether this server already has the install's key.
     env.insert("VIMP_KNOWN_SERVER".into(), if known_server { "1" } else { "0" }.into());
     // A Discord pass for this server, when this PC is linked (gamelink.rs, docs/DISCORD.md).
-    match gamelink::pass_for(&window::hub_base(), &server) {
+    match gamelink::pass_for(&hub::base(ctx.get("resources_hub")), &server) {
         Some(p) => {
             env.insert("VIMP_DISCORD_PASS".into(), p);
         }

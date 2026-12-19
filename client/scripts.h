@@ -17,6 +17,8 @@ namespace scripts {
 
 // What the script host needs from vimp.cpp.
 struct Env {
+    // The locally configured endpoint, not a name or address supplied by scripts or server replies.
+    std::string serverAddress;
     // A blob to the server (proto/src/blob.rs kinds), reliably and in order.
     void (*sendBlob)(uint8_t kind, const std::vector<uint8_t>& body) = nullptr;
     // Reliable items sent to the server and not acked yet (latent events wait while there are many).
@@ -26,6 +28,10 @@ struct Env {
     // My server id (-1 before WELCOME).
     int (*myServerId)() = nullptr;
     std::string (*myName)() = nullptr;
+    // Numeric address of the active game's remote peer (empty until WELCOME or after disconnect).
+    std::string (*serverEndpoint)() = nullptr;
+    // The loaded game's PE build stamp, or 0 if unknown.
+    uint32_t (*gameBuild)() = nullptr;
     // The other players as the client knows them: server id, name and ped (none: not in range).
     struct Remote {
         int id;

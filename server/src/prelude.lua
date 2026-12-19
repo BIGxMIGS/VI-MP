@@ -274,18 +274,24 @@ end
 -- ---- events --------------------------------------------------------------------------------------
 local handlers, netSafe, nextKey = {}, {}, 0
 local invoking = nil
+local FALLBACK_EVENT = '__cfx_internal:commandFallback'
 
 function AddEventHandler(name, fn)
 	nextKey = nextKey + 1
 	handlers[name] = handlers[name] or {}
 	handlers[name][#handlers[name] + 1] = { key = nextKey, fn = fn }
+	if IS_SERVER and name == FALLBACK_EVENT then host.command_fallback_registered(true) end
 	return { key = nextKey, name = name }
 end
 function RemoveEventHandler(h)
 	local list = h and handlers[h.name]
 	if not list then return end
 	for i, e in ipairs(list) do
-		if e.key == h.key then table.remove(list, i) return end
+		if e.key == h.key then
+			table.remove(list, i)
+			if IS_SERVER and h.name == FALLBACK_EVENT and #list == 0 then host.command_fallback_registered(false) end
+			return
+		end
 	end
 end
 function RegisterNetEvent(name, fn)
@@ -342,7 +348,13 @@ if IS_SERVER then
 					local ok, v = pcall(json.decode, card)
 					card = ok and v or nil
 				end
-				say('card', table.concat(cardText(card, {}, 0), ' '))
+				-- Adaptive Cards define this text for hosts that can't render the card's version.
+				-- Use it literally on the legacy connection screen. No card action is processed.
+				local fallback = type(card) == 'table' and card.fallbackText or nil
+				if type(fallback) ~= 'string' or not fallback:find('%S') then
+					fallback = table.concat(cardText(card, {}, 0), ' ')
+				end
+				say('card', fallback)
 			end,
 			done = function(reason)
 				if reason == nil then
@@ -471,6 +483,8 @@ if IS_SERVER then
 	-- VI:MP's own: a command on behalf of a player in the game, as if they had typed it in the chat (with their
 	-- access rights). For a resource that carries the chat itself. True if a command of that name ran.
 	function ExecutePlayerCommand(id, line) return host.execute_as(tonumber(id) or 0, tostring(line or '')) end
+	function SetGameType(name) host.set_game_type(name) end
+	function SetMapName(name) host.set_map_name(name) end
 	function SetConvar(name, v) host.set_convar(name, tostring(v), false) end
 	function SetConvarReplicated(name, v) host.set_convar(name, tostring(v), true) end
 	SetConvarServerInfo = SetConvarReplicated
@@ -640,6 +654,7 @@ if not IS_SERVER then
 		if p >= REMOTE then return host.player_ped(p - REMOTE) or 0 end
 		return 0
 	end
+	function GetPlayerLanguage() return host.launcher_language() or nil end
 	function GetPlayerName(p)
 		if isMe(p) then return host.player_name(me()) end
 		if p >= REMOTE then return host.player_name(p - REMOTE) end
@@ -689,6 +704,7 @@ if not IS_SERVER then
 		end
 	end)
 	function MumbleIsConnected() return true end
+	function MumbleIsActive() return host.voice_active() end
 	function MumbleSetServerAddress() end
 	function MumbleSetVoiceTarget(t) voice.target = t; changed() end
 	function MumbleClearVoiceTarget(t) voice.targets[t] = nil; changed() end
