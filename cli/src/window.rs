@@ -1971,7 +1971,7 @@ impl Host {
                 }
                 let me = self.clone();
                 std::thread::spawn(move || {
-                    match crate::gamelink::link(&hub_base()) {
+                    match crate::gamelink::link(&hub_base(), open_url) {
                         Ok(name) if name.is_empty() => me.notice("ok", "Linked to Discord."),
                         Ok(name) => me.notice("ok", &format!("Linked to Discord as {name}.")),
                         Err(e) => me.notice("bad", &e),
