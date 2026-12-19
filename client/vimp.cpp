@@ -1359,7 +1359,7 @@ struct Remote {
     bool standPending = false;
     int turnLogs = 0;  // stop_ahead: its player stood while the copy still went to the spot
     int psGiven = 0, psKept = 0, psDead = 0;
-    int psWhy[6] = {};    // why a go-straight order was given again: none before / 3 s / turned / near its end / off its line / dead
+    int psWhy[7] = {};    // why a go-straight order was given again: none before / 3 s / turned / near its end / off its line / dead / faster gait
     int psReset[3] = {};  // why the order was forgotten: its player stopped / placed / stand
     uint64_t farLogAt = 0;  // placings from far: when the last log line went, and how many since
     int farPlaced = 0;
@@ -3549,6 +3549,14 @@ bool keepStraight(Remote& rm, const float cur[3], float tx, float ty, float mbr,
         renew = turned || nearEnd || lateral > 1.5f;
         why = turned ? 2 : (nearEnd ? 3 : 4);
     }
+    // An order given at a walk while its player sets off (the first one goes at the first poses, 0.7 m/s) is not
+    // sped up by the blend ratio held every frame: the copy walked on at 0.6-1.7 m/s for 2 s while its player ran
+    // 4 m/s, fell 4.5 m behind and was placed (synctest 19-12, run and sprint lanes, at the start of every leg). A new
+    // order once the pace it needs is half a gait over the order's.
+    if (!renew && rm.psMbr >= 0.0f && mbr - rm.psMbr > 0.5f) {
+        renew = true;
+        why = 6;
+    }
     if (!renew && mbr > 0.2f && now - rm.psAt > 600 && ENTITY::GET_ENTITY_SPEED(rm.ped) < 0.3f) {
         renew = true;
         ++rm.psDead;
@@ -4608,7 +4616,15 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     Vector3 rRot{};
     const float rotScale = 1.0f;  // SET_ENTITY_ROTATION takes radians in this build
     rRot = vh::invoke<Vector3>(0x3CD34B701F635079ull, rm.ped, 2);  // GET_ENTITY_ROTATION
-    if (!snap) {
+    // At rest on its wheels (it stood still last frame and stands now): its pitch and roll are our ground's, only its
+    // heading is its driver's car's. A parked car's pose tilted as on its driver's slope (the park lane: 0.064 / -0.011
+    // rad) was written every frame against its springs on our flatter ground: it rocked and crept forward, never
+    // still (synctest 19-12, park lane).
+    const bool resting = !snap && rm.carStill && grounded && wheels && poseSpeed < 0.3f;
+    if (resting) {
+        float d = std::fmod(std::fabs(ENTITY::GET_ENTITY_HEADING(rm.ped) - p.heading), 6.2831853f);
+        rotOff = std::min(d, 6.2831853f - d) > 2.0f / 57.29578f;
+    } else if (!snap) {
         float lim = 2.0f / 57.29578f * rotScale, full = 6.2831853f / 57.29578f * rotScale;
         auto off = [&](float a, float b) {
             float d = std::fmod(std::fabs(a - b), full);
@@ -4630,7 +4646,9 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now) {
     };
     if (rotOff) {
         bool localTilted = std::fabs(rRot.x) >= 0.04f || std::fabs(rRot.y) >= 0.04f;
-        if (grounded && !snap && !pitchRollLarge && !rampTilt && !localTilted) {
+        if (resting) {
+            vh::invoke<void>(0x0121BBE16337CEB2ull, rm.ped, vec(rRot.x, rRot.y, p.heading * rotScale), 2, TRUE);  // SET_ENTITY_ROTATION
+        } else if (grounded && !snap && !pitchRollLarge && !rampTilt && !localTilted) {
             setHeadingRad(p.heading);
         } else {
             // Preserve local suspension tilt on bumps when pose is flat; apply pose ramp/stunt pitch & roll otherwise.
@@ -5756,7 +5774,10 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
             rm.jumpPrevZ = cur.z;
             rm.jumpPrevAt = now;
             if (now - rm.jumpAnimAt >= 300) {
-                float vz = std::max(p.vel[2], std::clamp(ownVz, -8.0f, 8.0f));
+                // Its own up speed, but never more than its player's: set back every frame, its own speed cancelled the
+                // fall and the copy rose 1.3-1.9 m where its player rose 0.55 (synctest 19-12, jump lane: "it jumps much
+                // higher"). Its own when lower: its player's every frame lifted it only 0.1 m (0.3.3-beta.11).
+                float vz = std::min(p.vel[2], std::clamp(ownVz, -8.0f, 8.0f));
                 vh::invoke<void>(0x91692E90E3664484ull, rm.ped, vec(0.0f, 0.0f, vz));  // SET_ENTITY_VELOCITY
             }
         }
@@ -5896,12 +5917,17 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
     float spNow = std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]);
     float catchCap = 1.4f * spNow + 1.0f;
     if (spNow < 2.4f) catchCap = std::fmin(catchCap, g_cfg.walkCatchup * spNow);  // walk_catchup: a walk stays a walk
-    float straightMbr = gait::pace(mbrForSpeed(std::fmin(spNow + 0.6f * std::fmax(o.behind, 0.0f), catchCap)),
+    // ...and less while it is ahead (down to 0.6 v): a copy past its pose kept its player's pace, and a runner that had
+    // caught up ran on 2-4 m ahead at 5.5-6 m/s against 4, so it was 4-8 m past the end of the lane when its player
+    // stopped, and was placed back 8 m (synctest 19-12, run, sprint and runjump lanes).
+    float paceFor = o.behind >= 0.0f ? spNow + 0.6f * o.behind : std::fmax(spNow + 0.6f * o.behind, 0.6f * spNow);
+    float straightMbr = gait::pace(mbrForSpeed(std::fmin(paceFor, catchCap)),
                                    g_cfg.inputGait ? static_cast<uint8_t>(p.flags & GAIT_MASK) : 0);
     // aim_sync: an aiming copy keeps its weapon up; its walk and stand orders become aim orders.
-    // The blend ratio it gets has no lag in it.
-    float aimBaseMbr = gait::pace(mbrForSpeed(spNow), g_cfg.inputGait ? static_cast<uint8_t>(p.flags & GAIT_MASK) : 0);
-    bool aimHolds = aimsync::frame(id, rm, o, curA, p.pos, now, p.vel, aimBaseMbr);
+    // The blend ratio held while it walks aiming is the one with the gap in it (straightMbr: more while behind, less while
+    // ahead). With its player's speed alone the copy walked aiming at 1.0-1.1 m/s against 1.4, fell 5 m behind in a
+    // 25 m walk and was placed (synctest 19-12, aim lane, 30 placings). The orders themselves keep their class's blend.
+    bool aimHolds = aimsync::frame(id, rm, o, curA, p.pos, now, p.vel, straightMbr);
     // stop_ahead: its player's newest pose has stopped (drawn ~0.1 s later here): one go-straight order to that spot,
     // which the copy slows down for, and no other walk order until it stands or its player moves again.
     bool stopping = false;
@@ -5912,7 +5938,9 @@ void drive(uint16_t id, Remote& rm, uint64_t now) {
         // Also when the drawn pose stops in the same frame as the newest (a short delay): the copy under a go-straight
         // order still moving (else the go-to took it to the spot and it ran 1.5 m past and walked back, jumptest 16-12).
         bool stillGoing = rm.psAt && ENTITY::GET_ENTITY_SPEED(rm.ped) > 1.0f;
-        if (lastSp < 0.3f && (spNow > 0.5f || rm.psStopping || stillGoing) && d < 4.0f) {
+        // Up to the placing distance (was 4 m): a copy that ran past the spot is told to go back to it at once, where
+        // before it ran on under its go-straight order to the far end of it, 8 m past, and was placed (synctest 19-12).
+        if (lastSp < 0.3f && (spNow > 0.5f || rm.psStopping || stillGoing) && d < g_cfg.teleportM) {
             if (!rm.psStopping) {
                 rm.psStopping = true;
                 rm.psStopAt = now;
@@ -7041,11 +7069,11 @@ std::string moveText(const Remote& rm) {
     // rp-sync-v2: straight = go-straight orders given / kept running / given again because the last one stopped moving
     // the copy (since the start); snaps = placings because a gap lasted.
     std::snprintf(b, sizeof b, " | moving: %.2f m behind, %.2f m beside, placed %d, caught up %d frames, trimmed %d, rate %.2f, orders %d (%d held back, %d as it went slow), pace %.2f"
-                  " | straight %d given %d kept %d dead, snaps %d | renew first/3s/turn/near/off/dead %d/%d/%d/%d/%d/%d, forgot stop/place/stand %d/%d/%d",
+                  " | straight %d given %d kept %d dead, snaps %d | renew first/3s/turn/near/off/dead/gait %d/%d/%d/%d/%d/%d/%d, forgot stop/place/stand %d/%d/%d",
                   m.behindSum / m.n, m.besideSum / m.n, m.places, m.caught, m.trimmed, m.rateN ? m.rateSum / m.rateN : 0.0, m.orders, m.held, m.slowOrders,
                   m.blendN ? m.blendSum / m.blendN : 0.0,
                   rm.psGiven, rm.psKept, rm.psDead, rm.follow.snaps, rm.psWhy[0], rm.psWhy[1], rm.psWhy[2], rm.psWhy[3], rm.psWhy[4],
-                  rm.psWhy[5], rm.psReset[0], rm.psReset[1], rm.psReset[2]);
+                  rm.psWhy[5], rm.psWhy[6], rm.psReset[0], rm.psReset[1], rm.psReset[2]);
     return b;
 }
 
