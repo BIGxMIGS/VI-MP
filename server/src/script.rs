@@ -1216,10 +1216,31 @@ impl Runtime {
             // Every resource's turn in one call: the host tells when each had it.
             let prof = self.profiler();
             let depth = prof.enter(lang.name(), "every resource's tick");
-            if let Ok(b) = Self::rt_call(&self.host, &self.vms, bridge, &[b"tick"]) {
+            let js_detail = matches!(lang, Lang::Js) && depth != profiler::OFF;
+            let filter;
+            let request: &[&[u8]] = if js_detail {
+                filter = prof.recording_filter();
+                &[b"tick", b"setTick", filter.as_bytes()]
+            } else {
+                &[b"tick"]
+            };
+            if let Ok(b) = Self::rt_call(&self.host, &self.vms, bridge, request) {
                 let text = String::from_utf8_lossy(&b);
                 let mut turns = Vec::new();
+                let mut callbacks = BTreeMap::<&str, Vec<profiler::TickCallback>>::new();
                 for line in text.lines() {
+                    if let Some(detail) = line.strip_prefix('\t') {
+                        if js_detail {
+                            // Additional rows from the in-process adapter; offsets are relative to the turn.
+                            let mut fields = detail.split('\t');
+                            let Some(res) = fields.next().filter(|s| !s.is_empty()) else { continue };
+                            let [Some(id), Some(at), Some(took)] = std::array::from_fn(|_| fields.next().and_then(|n| n.parse::<u64>().ok())) else { continue };
+                            if id != 0 {
+                                callbacks.entry(res).or_default().push(profiler::TickCallback { id, at, took });
+                            }
+                        }
+                        continue;
+                    }
                     let (res, n) = rt_usage(line);
                     if let Some(us) = n[0] {
                         charge(&self.host, res, Duration::from_micros(us));
@@ -1229,7 +1250,7 @@ impl Runtime {
                     }
                 }
                 turns.sort_by_key(|t| t.1);
-                prof.turns(depth, "tick", &turns);
+                prof.turns(depth, "tick", &turns, &callbacks);
             }
             prof.leave(depth);
         }
@@ -3485,6 +3506,43 @@ mod tests {
         let (mut seen, mut out) = (Vec::new(), Vec::new());
         run_until(&mut rt, &mut seen, &mut out, |p, _| p.iter().any(|s| s.contains("from js")));
         assert!(seen.iter().any(|s| s == "[j] from js 2 nil"), "{seen:#?}");
+    }
+
+    #[test]
+    fn javascript_profiler_records_individual_set_tick_calls_only_while_enabled() {
+        if !node_here() {
+            return;
+        }
+        let root = tmp("js-profile-ticks");
+        let noisy = res(
+            &root, "noise", &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'tick.js'"),
+                ("tick.js", "for(let i=0; i<1030; i++) setTick(()=>{});"),
+            ],
+        );
+        let target = res(
+            &root, "target", &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 'tick.js'"),
+                ("tick.js", "setTick(function notInTheTrace() {}); setTick(() => new Promise(() => {}));"),
+            ],
+        );
+        let mut rt = Runtime::new(HashMap::from([("vimp_js".into(), ("1".into(), false))]));
+        rt.start(&noisy).unwrap();
+        rt.start(&target).unwrap();
+        let prof = rt.profiler();
+        assert_eq!(prof.command(&["profiler", "resource", "target", "2"], &root, &["target".into()]), ["Started recording 2 frames"]);
+        rt.tick();
+        rt.tick();
+        rt.tick(); // closes the second frame and must not record this one
+        assert!(!prof.on());
+        let trace = prof.json();
+        assert_eq!(trace.matches(r#""name":"setTick #1""#).count(), 2, "{trace}");
+        assert_eq!(trace.matches(r#""name":"setTick #2""#).count(), 1, "a pending tick callback is not called again");
+        assert!(!trace.contains("notInTheTrace") && !trace.contains("noise"), "{trace}");
+        assert!(!trace.contains("setTick #1024"), "{trace}");
+        rt.tick();
+        assert_eq!(prof.json(), trace, "ticks run normally while the recording is stopped");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
