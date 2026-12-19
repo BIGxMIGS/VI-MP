@@ -2,6 +2,8 @@
 import importlib.util
 import json
 import math
+import os
+import platform
 from pathlib import Path
 import subprocess
 import time
@@ -9,6 +11,23 @@ import time
 _spec = importlib.util.spec_from_file_location("nui_frame_geometry", Path(__file__).resolve().with_name("frame_geometry.py"))
 _module = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(_module)
 content_insets = _module.content_insets
+
+def crossarch_window_owner(bundle, *, architecture=None):
+    # The outer Contents/MacOS/wine is a launcher. CoreGraphics windows belong
+    # to the nested, native Wine app in the trusted MetalSharp distribution.
+    # Do not broaden matching to a filename or infer a different installation.
+    arch=architecture or platform.machine()
+    if arch not in ("arm64","aarch64"):
+        return None
+    input_path=Path(bundle)
+    if not input_path.is_absolute():
+        return None
+    root=input_path.resolve()
+    relative=Path("Contents/lib/wine/aarch64-unix/wine.app/Contents/MacOS/wine")
+    expected=(root/relative).resolve()
+    if not expected.is_relative_to(root) or not expected.is_file() or not os.access(expected,os.X_OK):
+        return None
+    return str(expected)
 
 def resolve(config, geometry, *, run=subprocess.run, clock=time.monotonic, sleep=time.sleep,
             timeout=4, cancel=None, try_later=False, require_birth=False):

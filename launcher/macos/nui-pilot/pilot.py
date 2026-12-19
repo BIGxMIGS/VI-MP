@@ -120,15 +120,16 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument('--mods',required=True);p.add_argument('--dispatcher',required=True);p.add_argument('--host',required=True)
     p.add_argument('--bounds',nargs=4,type=int,default=(0,0,1280,720));p.add_argument('--hidden-fixture',action='store_true')
-    p.add_argument('--live-probe');p.add_argument('--wine');p.add_argument('--verbose',action='store_true')
+    p.add_argument('--live-probe'); owner=p.add_mutually_exclusive_group(); owner.add_argument('--wine'); owner.add_argument('--wine-bundle');p.add_argument('--verbose',action='store_true')
     p.add_argument('command',nargs=argparse.REMAINDER);a=p.parse_args()
     if len(a.command)<2 or a.command[0]!='--' or not P(a.command[1]).is_absolute():
         p.error('expected -- /absolute/path [original args ...]')
     live=None
     if not a.hidden_fixture:
-        if not (a.live_probe and a.wine and all(P(x).is_absolute() and P(x).is_file() and os.access(x,os.X_OK) for x in (a.live_probe,a.wine))):
-            p.error('live pilot requires an explicit absolute identity probe and native Wine executable')
-        live=(a.live_probe,a.wine)
+        wine=a.wine or (_window.crossarch_window_owner(a.wine_bundle) if a.wine_bundle else None)
+        if not (a.live_probe and wine and all(P(x).is_absolute() and P(x).is_file() and os.access(x,os.X_OK) for x in (a.live_probe,wine))):
+            p.error('live pilot requires an explicit identity probe and exact native Wine executable or trusted bundle')
+        live=(a.live_probe,wine)
     return supervise(os.environ.copy(),a.command[1:],a.mods,a.dispatcher,a.host,
                      ['/usr/bin/env','VIMP_NUI_OFFLINE_FIXTURE=1'],a.bounds,live=live,verbose=a.verbose)
 if __name__=='__main__':raise SystemExit(main())

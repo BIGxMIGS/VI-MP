@@ -35,6 +35,8 @@ or pixels. It is not wired into the installed launcher.
 
 ## Pilot limits
 
+For a trusted MetalSharp Wine bundle on Apple Silicon, `--wine-bundle /absolute/MetalSharp-Wine.app` resolves the nested native Wine window owner. The outer runner executable is not the owner of the macOS game window and will not pass verification. The pilot never matches merely by executable name or window title.
+
 - The Win64 dispatcher is compiled with `x86_64-w64-mingw32-gcc -municode -Wall -Wextra -Werror -O2 dispatcher.c -lws2_32 -o vimp-nui-dispatch.exe`. Its sibling original `vimp.exe` stays unchanged. The dispatcher is never copied into the current installation.
 - The developer supervisor is hidden by default in the launcher adapter. From the explicit lab CLI, a passive run can supply `--live-probe /absolute/Identity --wine /absolute/wine --verbose` instead of `--hidden-fixture`. The broker accepts crop measured by the authenticated helper only for its own HWND and runs a separate native window-identity probe against the freshly launched process group and its start timestamp. The native host starts hidden and read-only while the probe retries for up to 90 seconds. Only a private inherited channel can deliver one measured viewport and native process start time. No valid proof, ambiguity, loss of foreground, or a change in measured window size leaves it invisible. Wine PID/HWND never stand in for native identity. No window selection by title.
 - Passive rendering never requests input. `--interactive` opts into native modal focus only for the verified active target; test physical input and Escape only after passive acceptance. The browser fixture verifies events, not real mouse capture or frame cadence.

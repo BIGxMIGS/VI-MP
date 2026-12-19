@@ -1,8 +1,27 @@
 import json
 import subprocess
+import tempfile
+from pathlib import Path
 import unittest
-from window_pilot import resolve
+from window_pilot import resolve, crossarch_window_owner
 class PilotSelectionTests(unittest.TestCase):
+    def test_crossarch_bundle_resolves_nested_owner_not_launcher(self):
+        with tempfile.TemporaryDirectory() as td:
+            bundle=Path(td)/"Wine.app"
+            bundle.mkdir()
+            top=bundle/"Contents/MacOS/wine"
+            top.parent.mkdir(parents=True)
+            top.touch();top.chmod(0o700)
+            self.assertIsNone(crossarch_window_owner(bundle,architecture="arm64"))
+            inner=bundle/"Contents/lib/wine/aarch64-unix/wine.app/Contents/MacOS/wine"
+            inner.parent.mkdir(parents=True)
+            inner.touch();inner.chmod(0o700)
+            self.assertEqual(crossarch_window_owner(bundle,architecture="arm64"),str(inner.resolve()))
+            self.assertIsNone(crossarch_window_owner(bundle,architecture="x86_64"))
+            outside=Path(td)/"outside"
+            outside.touch();outside.chmod(0o700)
+            inner.unlink();inner.symlink_to(outside)
+            self.assertIsNone(crossarch_window_owner(bundle,architecture="arm64"))
     def test_emits_exact_owner_and_measured_bounds(self):
         calls=[]
         def run(args,**kwargs):
