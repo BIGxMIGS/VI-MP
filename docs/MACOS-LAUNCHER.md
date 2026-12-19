@@ -20,8 +20,9 @@ list from the real masterlist and marks the advertised counts separately from a 
 The Mac launcher shares the server browser and artwork with Windows. The optional Play
 button starts a separately installed macOS VODKA checkout through its normal `macos/run.sh`
 entry point. The Windows VI:MP plugin runs under Wine; there is no native Mac game binary in the launcher.
-Intel gets the server browser only. The launcher has an integration point for separately obtained native NUI helpers. This repository
-provides neither the external helpers nor a self-contained game launch package.
+Intel gets the server browser only. Resource pages (NUI) are drawn by the helpers in
+`launcher/macos/nui`: a native page window over the game and a small Win64 program that the
+plugin starts in place of its own page process. See that folder's README.
 
 Use a working Apple Silicon VODKA cross-architecture setup and your existing copy of
 GTA VI 1.0.2.1. On first Play, select the VODKA checkout and game directory if they are
@@ -56,8 +57,9 @@ The default build is a native, browse-only preview on a Mac with Xcode:
 
     bash tools/package-macos-launcher.sh dist
 
-For local Play integration, explicitly supply a compatible helper set that you already have
-permission to use. None is included, downloaded, or built by this repository:
+With `x86_64-w64-mingw32-gcc` already installed, the package builds the helpers of
+`launcher/macos/nui` and can start the game. Nothing is downloaded. Without that compiler the
+package is the server browser only. A helper set built elsewhere can be supplied instead:
 
     VIMP_MACOS_WITH_NUI=1 VIMP_MACOS_NUI_DIRECTORY=/path/to/compatible-helpers \
       bash tools/package-macos-launcher.sh dist
@@ -77,7 +79,7 @@ by the script. The default ZIP is a **development preview**, not notarized.
 | Build input | Behavior |
 | --- | --- |
 | `VIMP_MACOS_NUI_DIRECTORY` | Use manually supplied, compatible helper files from this local folder; never fetched automatically. |
-| `VIMP_MACOS_WITH_NUI=1` / `0` | Require the supplied helpers or explicitly build the browser without them. `auto` (default) uses them only when the local folder is supplied. |
+| `VIMP_MACOS_WITH_NUI=1` / `0` | Require the supplied helpers or explicitly build the browser without them. `auto` (default) bundles them when the folder is supplied or when they can be built here. |
 | `VIMP_MACOS_DMG=1` | Also stage a read-only DMG and verify its container checksum. The DMG is not notarized. |
 | `SOURCE_DATE_EPOCH` | Fix ZIP member timestamps. Defaults to the commit time. |
 | `VIMP_MACOS_PLAY_BETA8_ZIP` | Bundle a local, pinned Windows client; do not fetch it. |
@@ -118,6 +120,20 @@ to invoke the existing signed/notarized ZIP path. Neither is used by the preview
 script never publishes a release. The optional development DMG is not a public distribution format.
 
 A green preview verifies packaging and offline fixtures only. It does not establish that GTA VI
-runs on the target runtime or that server NUI renders in-game. The external helper implementation
-and stock game HUD/overlay behavior are out of scope for the self-contained browser preview. Keep the runtime acceptance check
+runs on the target runtime or that server NUI renders in-game. Keep the runtime acceptance check
 separate on macOS 27 with the intended VODKA setup.
+
+## Seen in play, and what is still open
+
+One Apple M5 Pro on macOS 27.0.1, VODKA `mathiash98/vodka-macos` (branch `crossarch-quick-start`)
+with MetalSharp Wine, client 0.3.5-beta.9 against a loopback server:
+
+- Resource pages are drawn over the game and take the mouse and the keyboard (the Derby HUD and a
+  test page with a text box).
+- VI:MP's own chat and status bar are not drawn: under Wine the plugin logs
+  `overlay: no Direct2D DC target`. That needs a change in ViceHook, not in the launcher.
+- Two faults were in VODKA, not here, and need changes there. Its own tags set as private data on
+  D3D12 resources end the game about one launch in four (`signal 11` in a thread Wine did not
+  create, when D3DMetal frees a resource on Metal's completion thread). And with `-skipToIIS` the
+  title waits at its account picker for a button that VODKA's quick start never presses.
+- Not tried: public servers, Intel, any other Mac or macOS version, sessions over 20 minutes.

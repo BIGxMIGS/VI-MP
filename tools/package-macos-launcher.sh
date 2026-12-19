@@ -40,8 +40,11 @@ if [[ "$nui_mode" != 0 && -n "$external_nui" ]]; then
     exit 1
   fi
   build_nui=1
+elif [[ "$nui_mode" != 0 && -f "$src/nui/build.sh" ]] && command -v x86_64-w64-mingw32-gcc >/dev/null; then
+  # No folder supplied: build the helpers of launcher/macos/nui with tools that are already here.
+  build_nui=1
 elif [[ "$nui_mode" == 1 ]]; then
-  echo "A Play-enabled preview requires separately obtained compatible helpers in VIMP_MACOS_NUI_DIRECTORY." >&2
+  echo "A Play-enabled preview requires x86_64-w64-mingw32-gcc for launcher/macos/nui, or compatible helpers in VIMP_MACOS_NUI_DIRECTORY." >&2
   exit 1
 fi
 file_sha256() {
@@ -128,6 +131,10 @@ if [[ -f "$src/ClientUpdater.swift" || -f "$src/ClientUpdaterTests.swift" ]]; th
   launcher_flags+=(-lz)
 fi
 launcher_sources+=("$src/main.swift")
+# The page host's own offline tests: hidden WebKit and loopback only, no Win64 toolchain, no game.
+if [[ "$nui_mode" != 0 && -f "$src/nui/test.sh" ]]; then
+  sh "$src/nui/test.sh" "$tmp"
+fi
 for arch in arm64 x86_64; do
   xcrun swiftc "${launcher_flags[@]}" -target "$arch-apple-macos13.0" \
     "${launcher_sources[@]}" -o "$tmp/VI-MP-$arch"
@@ -146,8 +153,13 @@ verify_archs "$bin"
 # Optional external native NUI binaries: the launcher itself is built entirely from this repository.
 nui="$app/Contents/Resources/nui"
 if [[ "$build_nui" == 1 ]]; then
+  if [[ -z "$external_nui" ]]; then
+    sh "$src/nui/build.sh" "$tmp/nui"
+    external_nui="$tmp/nui"
+  fi
   mkdir -p "$nui"
   for name in vimp-nui-host vimp-nui-mac.exe page.js; do
+    [[ -s "$external_nui/$name" ]] || { echo "The native NUI helpers lack $name." >&2; exit 1; }
     cp "$external_nui/$name" "$nui/$name"
   done
 else
