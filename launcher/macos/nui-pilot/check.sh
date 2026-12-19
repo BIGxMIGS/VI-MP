@@ -2,7 +2,11 @@
 set -euo pipefail
 here="$(cd -- "$(dirname -- "$0")" && pwd)"
 cd "$here"
-bash smoke.sh "$1"
+usage() { echo "usage: check.sh DERBY_HTML_DIR | --compile-and-policy" >&2; exit 2; }
+[[ $# == 1 ]] || usage
+if [[ "$1" != --compile-and-policy ]]; then
+    bash smoke.sh "$1"
+fi
 python3 -B -I pilot.py --help >/dev/null
 python3 -B test_pilot.py
 python3 -B test_pilot_cleanup.py
@@ -13,6 +17,13 @@ python3 -B -m unittest -q test_nui_status.py test_launch_diagnostics.py
 swiftc -typecheck NuiPilot.swift
 scratch="$(mktemp -d /tmp/vimp-nui-logic.XXXXXX)"
 trap 'rm -rf -- "$scratch"' EXIT
+if [[ "$1" == --compile-and-policy ]]; then
+    # Hosted CI never starts a window or requires recording permissions.
+    cp Host.swift "$scratch/main.swift"
+    swiftc "$scratch/main.swift" GameWindowFollower.swift -o "$scratch/HostWK" -framework AppKit -framework WebKit
+    swiftc -D VIMP_NUI_SWIFTUI_WEBPAGE "$scratch/main.swift" GameWindowFollower.swift -o "$scratch/HostSwiftUI" -framework AppKit -framework WebKit -framework SwiftUI
+    swiftc -parse-as-library WebPageProbe.swift -o "$scratch/WebPageProbe" -framework AppKit -framework SwiftUI -framework WebKit
+fi
 clang -Wall -Wextra -Werror -c VIProcessIdentity.c -o "$scratch/identity.o"
 swiftc -parse-as-library StartupPrompt.swift "$scratch/identity.o" -o "$scratch/startup-prompt" -framework AppKit -framework ScreenCaptureKit -framework Vision
 "$scratch/startup-prompt" --self-test
