@@ -333,6 +333,16 @@ A line typed with a slash runs the command of that name that a **server** script
 (`RegisterCommand`); it needs ACE `command.<name>` when the command is restricted. Commands registered by client
 scripts do not run from the chat yet (key mappings and `ExecuteCommand` do run them).
 
+### Unknown slash commands
+
+When a running resource has a handler for `__cfx_internal:commandFallback`, the server advertises
+`vimpChat.commandFallback` in `/info.json`. A compatible client sends an unknown slash command from in-game
+chat privately. The handler receives the command without its leading slash, with the player as `source`.
+Call `CancelEvent()` synchronously to consume it; otherwise only the sender sees “Unknown command.”
+The line is never broadcast or sent to `chatMessage`. The normal chat mute and rate limits still apply.
+Known commands still run through their ACE checks. Console commands, `ExecuteCommand` and ordinary chat
+do not raise it; clients cannot send this internal handler name directly as a net event.
+
 ### chatMessage
 
 A line that is not a command goes to the server scripts first, as FiveM's chat resource does it:

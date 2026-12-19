@@ -164,6 +164,9 @@ pieces at a rate, `docs/PROTOCOL.md`), the limits on events from clients (`netEv
 `onServerResourceStart`. VI:MP adds `onClientScriptError`, the uncaught errors of client scripts and pages
 ([CLIENT-API.md](CLIENT-API.md#script-errors)).
 
+For unknown player chat commands, `__cfx_internal:commandFallback` is server-origin only and can consume the
+line (see [Resources](RESOURCES.md#unknown-slash-commands)).
+
 **Possible and clear.**
 
 | Missing | Note |
@@ -171,7 +174,7 @@ pieces at a rate, `docs/PROTOCOL.md`), the limits on events from clients (`netEv
 | `presentCard` in `playerConnecting` | VI:MP shows a card's text and never calls its callback. Drawing Adaptive Cards depends on the launcher UI |
 | `onResourceStarting`, `onResourceListRefresh` | `onResourceStop`, `onServerResourceStop`, `onClientResourceStart` and `onClientResourceStop` run |
 | `playerEnteredScope`, `playerLeftScope` | The server already filters by distance (300 m): it only has to emit the event |
-| `rconCommand`, `__cfx_internal:commandFallback` | The second is what the `chat` resource uses for unknown commands |
+| `rconCommand` | Legacy remote-console event; VI:MP does not run an RCON service |
 
 **Depends on sync.** `entityCreating`, `entityRemoved`, `onPlayerBucketChange` and `onEntityBucketChange` need
 the server's entity registry (section 9). `entityCreated` runs when a player claims a vehicle or a shared person,

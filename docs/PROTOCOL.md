@@ -251,7 +251,7 @@ u16 length and UTF-8. A blob over 4 MB is dropped. Kinds:
 | Kind | Name | Body | Direction |
 |---|---|---|---|
 | 1 | HELLO_SCRIPTS | (none) | client: I run scripts. Until then the server sends this client no BLOB, so an older vimp.asi never gets an item it cannot read |
-| 2 | EVENT | string name, msgpack arguments | both ways: TriggerServerEvent / TriggerClientEvent |
+| 2 | EVENT | string name, msgpack arguments | both ways: TriggerServerEvent / TriggerClientEvent, except for the reserved chat request below |
 | 3 | FILE | string resource, string path, bytes | server: a client file of a started resource |
 | 4 | START | string resource, then its client scripts in run order (strings) | server: every file of it was sent; start it. A START of a resource that already runs replaces it |
 | 5 | STOP | resource name, the whole body (no length) | server: stop it and forget its files. A restart is STOP, the new FILEs, START |
@@ -451,7 +451,17 @@ only once the resources have let the player in, so that they can keep a queue.
 A player kicked or banned (`kick`, `ban`, DropPlayer, TempBanPlayer) is sent REFUSE and dropped; for 30 s its
 PINGs, and a HELLO of the same session, are answered with that REFUSE again, in case the first was lost. A banned
 client's HELLO is answered with REFUSE. A client refused sends no more HELLOs. The short reason fits what an
-older client reads (32 bytes); the whole one follows it. A chat line that starts with `/kick`, `/ban`, `/unban`,
+older client reads (32 bytes); the whole one follows it.
+
+A client that sees `vimpChat.commandFallback: true` in `/info.json` can ask about an unknown slash
+command with a reliable EVENT named `__vimp_internal:chatFallback`. For this reserved name only, the
+body after the string name is the UTF-8 command line (leading slash included, at most 600 bytes), not
+msgpack. The request is subject to the normal chat limit and mute, cannot be sent as LATENT, and is
+never dispatched as a resource net event or broadcast as chat. A running resource must listen for
+`__cfx_internal:commandFallback` before the server advertises support. If no handler consumes the
+request, only the originating player gets an ordinary CHAT reply. Existing CHAT packets are unchanged.
+
+A chat line that starts with `/kick`, `/ban`, `/unban`,
 `/banlist`, `/license_links`, `/license_link`, `/license_unlink` or the name of a command a server script registered (`RegisterCommand`) is a command, not chat: it is
 not shown to anyone, and needs ACE `command.<name>` unless the command is not restricted.
 
