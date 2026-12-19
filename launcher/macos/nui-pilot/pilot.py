@@ -8,20 +8,36 @@ _spec = importlib.util.spec_from_file_location("nui_window_pilot", pathlib.Path(
 _window = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(_window)
 P = pathlib.Path
 def stop_group(proc):
-    # This helper starts a fresh group and owns all its children, including the renderer.
-    if proc is None: return
-    try: os.killpg(proc.pid,signal.SIGTERM)
-    except ProcessLookupError: return
-    try: proc.wait(timeout=1)
-    except subprocess.TimeoutExpired: pass
-    try: os.killpg(proc.pid,signal.SIGKILL)
-    except ProcessLookupError: pass
-    proc.wait()
+    # The short-lived supervisor started a new group. If macOS denies a group signal,
+    # try only the exact child we launched (Popen) instead of aborting file/FD cleanup.
+    if proc is None or proc.poll() is not None:
+        return
+    for sig in (signal.SIGTERM,signal.SIGKILL):
+        try:
+            os.killpg(proc.pid,sig)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            try:
+                proc.send_signal(sig)
+            except (ProcessLookupError,PermissionError):
+                print('NUI pilot: macOS denied a cleanup signal',file=sys.stderr)
+                return
+        try:
+            proc.wait(timeout=1)
+            return
+        except subprocess.TimeoutExpired:
+            if proc.poll() is not None:
+                return
+    print('NUI pilot: owned child did not exit within cleanup deadline',file=sys.stderr)
+
 def child_port(fd, sock):
     cfg=json.loads(sys.stdin.buffer.readline(8192))
     # The parent is the owner. Closing its keepalive fd ends the broker and any rendering helper.
     def watch():
-        if not os.read(fd,1): os.killpg(os.getpid(),signal.SIGTERM)
+        if not os.read(fd,1):
+            try: os.killpg(os.getpid(),signal.SIGTERM)
+            except PermissionError: os.kill(os.getpid(),signal.SIGTERM)
     threading.Thread(target=watch,daemon=True).start()
     session=Session.__new__(Session)
     session.listener=socket.socket(fileno=sock);session.listener.settimeout(600)
@@ -34,7 +50,11 @@ def child_port(fd, sock):
                 return [cfg['native_host']],args
             print('NUI pilot: no unambiguous window match; staying invisible',file=sys.stderr,flush=True)
         return cfg['host'],cfg['bounds']
-    session.serve(cfg['directory'],cfg['host'],bounds=cfg['bounds'],host_selection=choose)
+    try:
+        session.serve(cfg['directory'],cfg['host'],bounds=cfg['bounds'],host_selection=choose)
+    except (ConnectionRefusedError,ConnectionResetError,EOFError):
+        print('NUI pilot: game listener closed before the first frame',file=sys.stderr)
+        return 1
     return 0
 def supervise(env,args,mods,dispatcher,host,host_prefix,bounds,live=None,verbose=False):
     # env is the sanitized Process.environment prepared by MacPlay.make, not a saved profile.

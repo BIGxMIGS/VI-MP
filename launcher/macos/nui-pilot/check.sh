@@ -5,6 +5,7 @@ cd "$here"
 bash smoke.sh "$1"
 python3 -B -I pilot.py --help >/dev/null
 python3 -B test_pilot.py
+python3 -B test_pilot_cleanup.py
 python3 -B test_geometry_wire.py
 python3 -B test_frame_geometry.py
 python3 -B test_window_pilot.py
