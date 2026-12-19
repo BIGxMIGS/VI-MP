@@ -179,6 +179,22 @@ void startTestResource(const std::string& name, const std::string& code) {
     scripts::onBlob(4, start);
 }
 
+int languageTest() {
+    scripts::Env env;
+    env.log = [](const char* line) {
+        std::printf("%s\n", line);
+        if (std::strstr(line, "script error")) ++g_errors;
+    };
+    scripts::init(env, ".");
+    SetEnvironmentVariableA("VIMP_LAUNCHER_LANGUAGE", nullptr);
+    startTestResource("automatic", "assert(GetPlayerLanguage() == nil)");
+    SetEnvironmentVariableA("VIMP_LAUNCHER_LANGUAGE", "pt-BR");
+    startTestResource("explicit", "assert(GetPlayerLanguage() == 'pt-BR')");
+    SetEnvironmentVariableA("VIMP_LAUNCHER_LANGUAGE", "invalid/value");
+    startTestResource("invalid", "assert(GetPlayerLanguage() == nil)");
+    return g_errors ? 1 : 0;
+}
+
 int sessionTest() {
     scripts::Env env;
     env.log = [](const char* line) {
@@ -482,6 +498,7 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc > 1 && std::strcmp(argv[1], "--session-test") == 0) return sessionTest();
     if (argc > 1 && std::strcmp(argv[1], "--profiler-test") == 0) return profilerTest();
+    if (argc > 1 && std::strcmp(argv[1], "--language-test") == 0) return languageTest();
     if (argc > 1 && std::strcmp(argv[1], "--quit-test") == 0) return quitTest();
     if (argc > 1 && std::strcmp(argv[1], "--draw-test") == 0) return drawingTest();
     if (argc > 1 && std::strcmp(argv[1], "--pause-test") == 0) return pauseTest();
