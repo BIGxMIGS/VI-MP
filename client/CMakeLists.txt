@@ -152,6 +152,11 @@ add_subdirectory("${OPUS_DIR}" opus EXCLUDE_FROM_ALL)
 add_library(vimp SHARED vimp.cpp trace.cpp scripts.cpp script_sandbox.cpp nui.cpp nui_surface.cpp nui_frame.cpp mouseblock.cpp syscursor.cpp native_prompts.cpp voice.cpp ui_fonts.rc
             "${CMAKE_CURRENT_BINARY_DIR}/gen/version.rc")
 target_include_directories(vimp PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
+# Reuse ViceHook's MinHook dependency.
+find_library(POSE_MINHOOK minhook PATHS "${VICEHOOK_DIR}/build/Release" "${VICEHOOK_DIR}/build" NO_DEFAULT_PATH REQUIRED)
+target_include_directories(vimp PRIVATE "${VICEHOOK_DIR}/build/_deps/minhook-src/include")
+target_link_libraries(vimp PRIVATE "${POSE_MINHOOK}")
+add_executable(bonepreview_test bonepreview_test.cpp)
 target_link_libraries(vimp PRIVATE "${VICEHOOK_LIB}" ws2_32 lua54 opus winmm shcore windowscodecs ole32)
 target_compile_options(vimp PRIVATE /W4 /EHsc /utf-8)
 target_compile_definitions(vimp PRIVATE VIMP_VERSION_STR="${VIMP_VERSION}")
@@ -196,6 +201,10 @@ target_compile_options(netlost_test PRIVATE /W4 /EHsc /utf-8)
 # filecache_test: filecache.h (the resource cache on disk: SHA-256, the layout, only a right file read back), no game.
 add_executable(filecache_test filecache_test.cpp)
 target_compile_options(filecache_test PRIVATE /W4 /EHsc /utf-8)
+
+# sessionseal_test: sessionseal.h (X25519, HMAC-SHA256, the session key and the wrapped file key), no game.
+add_executable(sessionseal_test sessionseal_test.cpp)
+target_compile_options(sessionseal_test PRIVATE /W4 /EHsc /utf-8)
 
 # mapper_test: mapper.h (map files of resources: .rmp and IMZ, props made and removed by distance), no game.
 add_executable(mapper_test mapper_test.cpp)

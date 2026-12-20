@@ -59,6 +59,7 @@
 #include "concore.h"
 #include "native_prompts.h"
 #include "scripts.h"
+#include <MinHook.h>
 #include "mapper.h"
 #include "scriptpeds.h"
 #include "nui.h"
@@ -73,6 +74,7 @@
 #include "arm.h"
 #include "gear.h"
 #include "outfit.h"
+#include "outfit_reader.h"
 #include "bodyshape.h"
 #include "combat.h"
 #include "speclists.h"
@@ -3351,7 +3353,12 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             sendBlob(56, {});                    // KIND_HELLO_STREAM_LIVE: tell us when they change (STREAM_CHANGED)
             if (g_cfg.scripts) {
                 sendBlob(14, {});                 // KIND_HELLO_LATENT: before the scripts, so none is sent whole
-                if (scripts::caching()) sendBlob(32, {});  // KIND_HELLO_CACHE: the files' hashes, not the files
+                if (scripts::caching()) {
+                    // KIND_HELLO_SEAL: a key of this session, so the file key does not come in the clear
+                    auto seal = scripts::sealHello();
+                    if (!seal.empty()) sendBlob(61, seal);
+                    sendBlob(32, {});             // KIND_HELLO_CACHE: the files' hashes, not the files
+                }
                 if (scripts::javascript()) sendBlob(50, {});
                 if (scripts::csharp() && csharpFor(g_cfg.cs, g_cfg.server)) sendBlob(51, {});
                 sendBlob(1, {});                  // KIND_HELLO_SCRIPTS
@@ -5338,6 +5345,7 @@ namespace {
 
 #include "pendingguard.h"
 #include "pedbody.h"
+#include "playerbones.h"
 #include "boom.h"
 #include "worldsync.h"
 #include "vehsync.h"
@@ -9488,6 +9496,7 @@ void tickBody() {
     g_carMe = me;  // spawnWorker makes the car
     g_step = "scripts";
     scripts::tick();
+    playerbones::tick();
     pedbody::g_peds.step(now);
     native_prompts::tick();
     g_step = "voice";
@@ -9908,6 +9917,96 @@ void tickBody() {
     console::frame(now);
 }
 
+// ---- world markers (CreateWorldMarker / DeleteWorldMarker) ---------------------------------------------------------
+// The game's marker object: _CREATE_MARKER (0x3EE3A8EDB00C611A) takes a pointer to it and returns an id, _REMOVE_MARKER
+// (0xAD5DE3C4D6CD6A2C) takes the id back. Layout from another mod's comment ("checked in game on 1.0.2.1"), not yet
+// confirmed by us: a type record pointer, the marker type hash, a position, a colour name hash, rotation (radians),
+// scale and opacity; the object sits at 8 mod 16. The vectors are 16 bytes, the fourth float 0.
+namespace worldmarker {
+struct TypeRecord { uint64_t pad0; uint64_t pad8; uint64_t hash; };
+static_assert(offsetof(TypeRecord, hash) == 0x10);
+struct Obj {
+    const TypeRecord* type;  // 0x00
+    uint32_t markerType;     // 0x08
+    uint32_t pad0C[3];       // 0x0C
+    float pos[4];            // 0x18
+    uint32_t colour;         // 0x28
+    uint32_t pad2C[3];       // 0x2C
+    float rot[4];            // 0x38
+    float scale[4];          // 0x48
+    float opacity;           // 0x58
+    uint32_t pad5C;          // 0x5C
+};
+static_assert(offsetof(Obj, markerType) == 0x08);
+static_assert(offsetof(Obj, pos) == 0x18);
+static_assert(offsetof(Obj, colour) == 0x28);
+static_assert(offsetof(Obj, rot) == 0x38);
+static_assert(offsetof(Obj, scale) == 0x48);
+static_assert(offsetof(Obj, opacity) == 0x58);
+static_assert(sizeof(Obj) == 0x60);
+// The object is the last 0x60 bytes of a 16-aligned block, 8 bytes in: it sits at 8 mod 16.
+#pragma warning(suppress : 4324)  // the padding is the point
+struct alignas(16) Block { uint8_t head[8]; Obj obj; };
+static_assert(offsetof(Block, obj) == 8);
+const TypeRecord kType{0, 0, 0x5BEAAD65474B79D6ull};
+constexpr uint64_t kCreate = 0x3EE3A8EDB00C611Aull, kRemove = 0xAD5DE3C4D6CD6A2Cull;
+// Guarded game calls: POD only (no destructors in a function with __try).
+bool guardedCreate(Obj* o, int& id) {
+    __try {
+        id = vh::invoke<int>(kCreate, static_cast<void*>(o));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool guardedRemove(int id, int& out) {
+    __try {
+        out = vh::invoke<int>(kRemove, id);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+bool guardedReady() {
+    __try {
+        return PLAYER::PLAYER_PED_ID().valid();
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+int g_made = 0, g_failed = 0, g_removed = 0;
+// -1 refused or failed (a fault in the game call is caught), -2 the game is not ready, else the game's marker id.
+int make(const scripts::Env::WorldMarkerSpec& m) {
+    if (!guardedReady()) return -2;
+    Block b{};
+    b.obj.type = &kType;
+    b.obj.markerType = m.type;
+    for (int k = 0; k < 3; k++) {
+        b.obj.pos[k] = m.pos[k];
+        b.obj.rot[k] = m.rot[k];
+        b.obj.scale[k] = m.scale[k];
+    }
+    b.obj.colour = m.colour;
+    b.obj.opacity = m.opacity;
+    int id = -1;
+    if (!guardedCreate(&b.obj, id)) {
+        g_failed++;
+        logf("marker: the game faulted making type 0x%08X (caught); nothing was made", m.type);
+        return -1;
+    }
+    if (g_made + g_failed < 12 || id < 0)
+        logf("marker: type 0x%08X colour 0x%08X at %.1f %.1f %.1f scale %.2f %.2f %.2f alpha %.2f -> id %d", m.type, m.colour,
+             m.pos[0], m.pos[1], m.pos[2], m.scale[0], m.scale[1], m.scale[2], m.opacity, id);
+    if (id < 0) { g_failed++; return -1; }
+    g_made++;
+    return id;
+}
+bool remove(int id) {
+    int out = 0;
+    if (!guardedRemove(id, out)) {
+        logf("marker: the game faulted removing id %d (caught)", id);
+        return false;
+    }
+    g_removed++;
+    if (g_removed <= 12) logf("marker: removed id %d -> %d (%d made, %d refused, %d removed)", id, out, g_made, g_failed, g_removed);
+    return true;
+}
+}  // namespace worldmarker
+
 void scriptMain() {
     loadSettings();
     loadTheme();
@@ -9970,6 +10069,8 @@ void scriptMain() {
             logf("weapon: a resource gave us 0x%08X with %u rounds: %s", item, ammo, ok ? "asked" : inv ? "refused" : "no inventory");
             return ok ? 1 : 0;
         };
+        env.createMarker = [](const scripts::Env::WorldMarkerSpec& m) -> int { return worldmarker::make(m); };
+        env.removeMarker = [](int id) -> bool { return worldmarker::remove(id); };
         // SetPlayerOutfit: our own ped, dressed with the function that dresses the copies (outfit_metaped.h). What we
         // wear after is read within a second and sent to the others (osync::readMine), as any change of clothes.
         // The bodies those items are made for go on the game's list first, as for a copy (osync::allow): the game leaves
@@ -9990,6 +10091,9 @@ void scriptMain() {
             logf("outfit: a resource dressed us in %zu items%s: %s", l.size(), variants.empty() ? "" : ", each in its style", ok ? "asked" : why);
             return ok ? 1 : 0;
         };
+        env.scanBones = playerbones::scan;
+        env.previewBones = playerbones::preview;
+        env.clearBones = playerbones::clear;
         env.setBodyShape = [](Entity ped, const std::vector<bodyshape::Control>& offsets, const std::string& resource) {
             return pedbody::g_peds.setShape(ped.a, ped.b, offsets, resource, nowMs());
         };
@@ -10027,6 +10131,24 @@ void scriptMain() {
             const char* why = "";
             nextEdit = now + 1500;
             return ometa::dressPed(me, worn, &why, true) ? nullptr : why;
+        };
+        env.readOutfit = [](bool components, outfit::Snapshot& rows) -> const char* {
+            // Bound work across resources on the script thread, independently for each reader.
+            static uint64_t next[2] = {};
+            const auto now = GetTickCount64();
+            auto& due = next[components ? 1 : 0];
+            if (now < due) return "busy";
+            due = now + 100;
+            const Ped me = PLAYER::PLAYER_PED_ID();
+            if (g_modelAsk.state || !me.valid() || !osync::on() || !osync::hasClothes(me)) return "unavailable";
+            if (components) {
+                const auto meta = ometa::componentOwner(me);
+                return outfit::components(meta, rows, readU32, readU64) ? nullptr : "unavailable";
+            }
+            outfit::List worn;
+            if (!osync::wears(me, worn)) return "capture failed";
+            for (const auto& item : worn) rows.push_back({item.hash, item.variant, osync::g_body ? osync::nSlot(item.hash) : 0u});
+            return nullptr;
         };
         env.myOutfit = []() {
             std::vector<std::array<uint32_t, 3>> v;
@@ -10148,6 +10270,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         scriptUnregister(module);
         if (g_sock != INVALID_SOCKET) closesocket(g_sock);
         if (!reserved) gameHudRestore();
+        if (!reserved) playerbones::shutdown();
         if (!reserved) pedbody::leave();  // the peds' own body values go back
         if (!reserved) pads::restore();  // unloaded while the game goes on: its imports point back at XInput
         if (!reserved) keyfilter::restore();  // and GetAsyncKeyState's at user32 (phone_key)

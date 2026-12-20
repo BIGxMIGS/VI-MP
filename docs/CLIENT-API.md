@@ -103,6 +103,8 @@ See [NATIVES.md](NATIVES.md) or browse all 6,829 entries interactively at **[vim
 | `GetEntityPlayerIsFreeAimingAt(player)` | `player: PlayerId()` | `aiming: bool, entity` | Who or what the player aims at, as FiveM gives it: the same handle `CreatePed` returned. The pointer (`Citizen.PointerValueEntity()`) may still be passed as the second argument. |
 | `CreateObject(model, x, y, z [, isNetwork, netMissionEntity, dynamic])`, `CreateObjectNoOffset` | `model: int\|string` (**64-bit model key**, or a name such as `'prop_bench_01a'`), coords (**meters**, or `vector3`), `dynamic` (default `false`: frozen) | `entity` (`0` on fail) | **Must be called inside a thread**, as `CreateVehicle`. Local to this game (`isNetwork` is ignored). `GetModelKey(name)` gives a name's key. Map files: docs/MAPS.md. |
 | `GiveWeaponToPed(ped, weapon [, ammo])` | `ped` (must be `PlayerPedId()`), `weapon` (`'WEAPONSPEC_...'` name or joaat hash), `ammo` (default `120`) | `ok: bool, reason?: string` | Adds a GTA VI inventory weapon item. |
+| `CreateWorldMarker(type, x, y, z [, rotx, roty, rotz, scalex, scaley, scalez, colour, alpha])` | `type: int\|string` (marker type hash or name; `0x0C5B4035` is the race chevron), coords (meters), rotations (**degrees**, default `0`), scales (`0.01..500`, default `1`), `colour: string\|int` (game colour name such as `'COLOR_RED'`, or its hash; default `COLOR_RED`), `alpha` (`0..255`, default `255`) | `handle: integer \| false, reason?: string` | **VI:MP extension:** the game's own world marker, drawn until `DeleteWorldMarker` or the resource stops (also on rejoin and disconnect). Reasons: `unsupported`, `not ready`, `bad argument`, `too many` (32 per resource, 48 in all; the game allows 64 shared with its races), `refused`. A marker cannot be moved: delete it and make a new one. Wraps unnamed native `0x3EE3A8EDB00C611A`; the object layout is from another mod's comment and not yet confirmed. |
+| `DeleteWorldMarker(handle)` | `handle` from `CreateWorldMarker` | `boolean` | **VI:MP extension:** removes one of this resource's markers (`0xAD5DE3C4D6CD6A2C`). |
 | `SetPlayerModel(player, model)` | `player`, `model` (**64-bit hex key** `'0x...'` or int) | `started: boolean` | **On foot only.** Spawns target ped and transfers control over several frames. Poll with `GetPlayerModelChangeState()`. |
 | `GetPlayerModelChangeState()` | — | `integer` | **VI:MP extension:** `0` idle, `1` in progress, `2` done, `-1` failed (check `vimp.log`). |
 | `SetPlayerOutfitPiece(hash, variant?, remove?)` | nonzero uint32 item, uint32 variant (default 0), boolean remove (default false) | `ok, reason?` | Local player only. Loads one piece and puts it on; the rest of the outfit is left alone. On by default; a player turns it off with `outfit_edit=0` or `outfit_piece=0` in vimp.ini (it also needs `outfit_sync` and `outfit_body`, on by default): then `disabled`. True means accepted. Check GetPlayerOutfit after streaming. A second request can return busy. Removal requires one worn match by hash. |
@@ -469,3 +471,28 @@ Located in `<game-layer>\mods\vimp.ini` beside `vimp.asi` (see `client/vimp.ini.
 | `pause_block` / `pause_keep_running` / `pause_world_runs` | `1` / `1` / `1` | bool | Keep multiplayer world & sync running while Escape pause menu is open. |
 | `world_sync` | `1` | `0` \| `1` | Accept server-synced clock and weather (`vimp_world`). |
 | `sync_log` / `sync_stats` | `1` / `0` | bool | Periodic sync telemetry lines in `vimp.log`. |
+
+## Local player bone preview (Lua)
+
+Use this for a temporary fitting or character editor. It affects only the local human player, with no network
+messages or persistence. Check that GetPlayerBoneRig exists on older clients. On an unsupported game build,
+a conflicting pose hook or a busy rig the scan returns no values. Only one resource holds a scan at a time.
+
+    local token, bones, ids = GetPlayerBoneRig({0x34c53e77}) -- skel_head
+    if token and bones[ids[1]] then
+        local frames = PreviewPlayerBones(token, {{ids[1], 0,0,0, 1.02,1.02,1.02, 0,0,0,1}})
+        -- Pass an empty array to clear the preview while keeping the scan.
+        -- Call ClearPlayerBonePreview() on close.
+    end
+
+GetPlayerBoneRig takes up to 128 numeric tag hashes. The second result is a sparse table keyed by bone
+index, including zero where present. Each row holds parent index, slot, object-space x/y/z in metres and
+object-space quaternion x/y/z/w. The third result maps input positions to indices (-1 for missing).
+Rescan after a model change. Bone indices and animation slots vary between skeletons.
+
+PreviewPlayerBones replaces the previous set. Each of up to 64 distinct slots takes a row with the bone
+index, three parent-space offsets (each within +/-0.12 metres), three local scale factors (0.2 to 3.2),
+and a unit local delta quaternion x/y/z/w, post-multiplied. Root and invalid slots are rejected.
+The return is the number of pose passes processed so far for this scan, or no value on failure.
+Renew within 3.5 seconds to hold a preview. An idle scan expires after 60 seconds. Resource stop,
+ClearPlayerBonePreview(), or losing the local rig invalidates the token. The game supplies the next pose.
