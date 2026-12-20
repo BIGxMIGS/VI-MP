@@ -267,9 +267,11 @@ Lua functions from game natives. The overlap by group gives a first indication o
 
 **Possible and clear: emulate with other natives or with VI:MP's own data.**
 
-- Network: `NetworkGetNetworkIdFromEntity`, `NetworkGetEntityFromNetworkId`, `NetworkDoesNetworkIdExist`,
-  `NetworkHasControlOfEntity`, `NetworkGetEntityOwner`, `NetworkIsSessionStarted`. They come from VI:MP's entity
-  registry, not from the game.
+- Network (done, docs/CLIENT-API.md): `NetworkGetNetworkIdFromEntity`, `NetworkGetEntityFromNetworkId`,
+  `NetworkDoesNetworkIdExist`, `NetworkHasControlOfEntity`, `NetworkRequestControlOfEntity`, `NetworkGetEntityOwner`,
+  `NetworkIsSessionStarted`. They come from VI:MP's entity registry, not from the game.
+- Entity lists (done, docs/CLIENT-API.md): `GetGamePool` and `FindFirstPed`, `FindFirstVehicle` and `FindFirstObject`, from
+  the game's own pools. Pickups are not read yet.
 - Maths: `GetDistanceBetweenCoords`, and `GetEntityVelocity` if there is another way to read it.
 - The "disabled" variants of the controls (`IsDisabledControlPressed`): the game has the normal ones.
 - Creation: GTA VI creates asynchronously (`VI_CREATE_PED_ASYNC`, `VI_CREATE_VEHICLE_ASYNC`,
@@ -317,7 +319,7 @@ can find on each side. Some are stubs. For example, the server's `GetPlayerToken
 | HTTP (`PerformHttpRequest`, `SetHttpHandler`) | `PerformHttpRequest` and `PerformHttpRequestAwait`: done (the system's `curl`, off the server's loop). `SetHttpHandler`: possible |
 | Entities on the server | `GetEntityHealth`, `GetVehiclePedIsIn` and `GetAllVehicles` already work with the server's synchronized entities. Other functions depend on which data VI:MP syncs. |
 | Buckets and culling | Server scripts can get and set a player or entity's routing bucket. There is no per-player `SetPlayerCullingRadius` API. |
-| Colshapes | Possible: pure geometry on the server |
+| Colshapes | Done, on the server and in the game: players, NPCs and vehicles, not objects |
 | Raw keys (`IsRawKeyDown`...) | Possible in `vimp.asi` |
 | Client session (`GetCurrentServerEndpoint`, `GetGameBuildNumber`) | Implemented. `IsNuiFocused` also works on the client. |
 | NUI and DUI | Section 7 |

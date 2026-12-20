@@ -338,6 +338,42 @@ int outfitReadTest() {
     return passed && !g_errors ? 0 : 1;
 }
 
+int outfitRefsTest() {
+    scripts::Env env;
+    env.log = [](const char* line) {
+        std::printf("%s\n", line);
+        if (std::strstr(line, "script error")) ++g_errors;
+    };
+    scripts::init(env, ".");
+    startTestResource("outfit_refs_no_provider", R"lua(
+        local value, err = GetPlayerOutfitRefs()
+        assert(value == nil and err == "not available")
+        assert(SetPlayerOutfitRefs == nil)
+    )lua");
+    scripts::reset();
+
+    static int readings = 0;
+    env.captureOutfitRefs = [](std::string& token) -> const char* {
+        ++readings;
+        if (readings == 1) { token = "v1:sample"; return nullptr; }
+        if (readings == 2) return "busy";
+        return nullptr;  // an invalid provider response is not a successful capture
+    };
+    scripts::init(env, ".");
+    startTestResource("outfit_refs", R"lua(
+        local value, err = GetPlayerOutfitRefs()
+        assert(value == "v1:sample" and err == nil)
+        value, err = GetPlayerOutfitRefs()
+        assert(value == nil and err == "busy")
+        value, err = GetPlayerOutfitRefs()
+        assert(value == nil and err == "capture failed")
+        assert(#GetPlayerOutfit() == 0)
+    )lua");
+    scripts::reset();
+    std::printf(g_errors ? "outfit refs API test failed: %d\n" : "outfit refs API test passed\n", g_errors);
+    return g_errors ? 1 : 0;
+}
+
 int drawingTest() {
     scripts::Env env;
     env.log = [](const char* line) {
@@ -606,6 +642,95 @@ void expectLines(const std::vector<std::string>& lines, const char* text, int n)
     ++g_errors;
 }
 
+std::vector<scripts::Env::Shared> g_around;
+
+Entity fakeEntity(uint64_t n) {
+    Entity e;
+    e.a = n;
+    e.b = 1;
+    return e;
+}
+
+void nextColshapeCheck() {
+    g_shownLines.clear();
+    Sleep(70);
+    scripts::tick();
+}
+
+int colshapeTest() {
+    scripts::Env env;
+    env.log = [](const char* line) {
+        std::printf("%s\n", line);
+        g_shownLines.push_back(line);
+    };
+    env.shared = []() { return g_around; };
+    env.modelNameHash = [](Entity e) { return e.a == 0x22 ? 0x7777u : 0x5555u; };
+    scripts::init(env, ".");
+    g_around = {{fakeEntity(0x11), 1, {1, 2, 3}}, {fakeEntity(0x22), 2, {100, 0, 0}}, {fakeEntity(0x33), 3, {1, 2, 4}}};
+    startTestResource("zones", R"lua(
+        shop = CreateColshapeSphere(vector3(1.0, 2.0, 3.0), 5.0)
+        cars = CreateColshapeCircle(1.0, 2.0, 5.0, 'extra')
+        for t = 1, 13 do SetColshapeEntityType(cars, t, false) end
+        yard = CreateColshapePolygon(0.0, 10.0, { 0, 0, 10, 0, 10, 10 })
+        assert(shop == 1 and cars == 2 and yard == 3)
+        assert(IsColshapeSphere(shop) and not IsColshapeCircle(shop) and DoesColshapeExist(yard))
+        local ok, x, y, z, r = GetColshapeSphereData(shop)
+        assert(ok == true and x == 1.0 and y == 2.0 and z == 3.0 and r == 5.0)
+        assert(GetColshapeSphereData(cars) == false and select('#', GetColshapePolygonData(yard)) == 3)
+        assert(IsPointInsideColshape(yard, 8.0, 2.0, 5.0) and not IsPointInsideColshape(yard, vector3(2.0, 8.0, 5.0)))
+        assert(not IsColshapeEntityTypeSet(cars, 11) and IsColshapeEntityTypeSet(cars, 0))
+        for _, v in ipairs({ 70000, -1, 1.5, 1e300, -1 / 0, 0 / 0, 'abc', {}, math.mininteger, true }) do
+            DeleteColshape(v)
+            SetColshapeEntityType(v, v, v)
+            assert(not DoesColshapeExist(v) and not IsColshapeCircle(v) and not GetColshapeCircleData(v))
+            assert(not IsPointInsideColshape(v, 1.0, 2.0, 3.0) and not IsPointInsideColshape(yard, v, 9.0, 5.0) and not IsColshapeEntityTypeSet(v, v))
+            assert(#GetEntitiesInRadius(v, v, v, v, v, v, v) == 0 and CreateColshapePolygon(v, v, v) == -1)
+        end
+        assert(CreateColshapeCuboid() == -1 and CreateColshapeSphere(1.0, 2.0, 3.0, 0.0 / 0.0) == -1 and CreateColshapeCircle(1.0, 2.0, -1.0) == -1)
+        AddEventHandler('onColshapeEnter', function(entity, shape) print(('enter %d %d'):format(entity, shape)) end)
+        AddEventHandler('onColshapeExit', function(entity, shape) print(('exit %d %d'):format(entity, shape)) end)
+        RegisterCommand('near', function()
+            local people, cars = GetEntitiesInRadius(1.0, 2.0, 3.0, 5.0, 1, true), GetEntitiesInRadius(1.0, 2.0, 3.0, 500.0, 2, true)
+            print(('near %s | %s | %d %d'):format(table.concat(people, ','), table.concat(cars, ','),
+                #GetEntitiesInRadius(1.0, 2.0, 3.0, 500.0, 2, true, { 0x7777 }), #GetEntitiesInRadius(1.0, 2.0, 3.0, 500.0, 2, true, { 0x1234 })))
+        end, false)
+        RegisterCommand('close', function() DeleteColshape(shop) end, false)
+    )lua");
+    startTestResource("other", "assert(CreateColshapeSphere(1.0, 2.0, 3.0, 2.0) == 4 and DoesColshapeExist(1))");
+    nextColshapeCheck();
+    expectLines(g_shownLines, "enter 1 1", 1);
+    expectLines(g_shownLines, "enter 1 4", 1);
+    expectLines(g_shownLines, "enter 3 1", 1);
+    expectLines(g_shownLines, "enter", 4);
+    nextColshapeCheck();
+    expectLines(g_shownLines, "[zones]", 0);
+    scripts::command("near");
+    expectLines(g_shownLines, "near 1,3 | 2 | 1 0", 1);
+    g_around[0].pos[0] = 50;
+    g_around[1].pos[0] = 1;
+    g_around.pop_back();
+    nextColshapeCheck();
+    expectLines(g_shownLines, "exit 1 1", 1);
+    expectLines(g_shownLines, "exit 1 4", 1);
+    expectLines(g_shownLines, "enter 2 1", 1);
+    expectLines(g_shownLines, "enter 2 2", 1);
+    expectLines(g_shownLines, "enter 2 3", 1);
+    expectLines(g_shownLines, "exit 3 1", 1);
+    scripts::onBlob(5, std::vector<uint8_t>{'o', 't', 'h', 'e', 'r'});
+    scripts::command("close");
+    g_around.clear();
+    nextColshapeCheck();
+    expectLines(g_shownLines, "exit 2 2", 1);
+    expectLines(g_shownLines, "exit", 2);
+    scripts::reset();
+    g_shownLines.clear();
+    startTestResource("again", "assert(not DoesColshapeExist(1) and not DoesColshapeExist(3))");
+    expectLines(g_shownLines, "script error", 0);
+    scripts::reset();
+    std::printf(g_errors ? "colshape test failed: %d\n" : "colshape test passed\n", g_errors);
+    return g_errors ? 1 : 0;
+}
+
 int errorTest() {
     scripts::Env env;
     env.log = [](const char* line) {
@@ -727,6 +852,100 @@ int profilerTest() {
     return g_errors ? 1 : 0;
 }
 
+std::vector<scripts::Env::Networked> g_net;
+std::vector<Entity> g_pools[5];
+std::vector<int> g_asked;
+int g_netReads = 0, g_poolReads = 0;
+
+int networkTest() {
+    const auto thing = [](uint64_t n) {
+        Entity e;
+        e.a = n;
+        e.b = 1;
+        return e;
+    };
+    scripts::Env env;
+    env.log = [](const char* line) {
+        std::printf("%s\n", line);
+        g_shownLines.push_back(line);
+        if (std::strstr(line, "script error")) ++g_errors;
+    };
+    env.myServerId = []() { return 5; };
+    env.myName = []() { return std::string("me"); };
+    env.remotes = []() { return std::vector<scripts::Env::Remote>{{9, "Other", Entity{}}}; };
+    env.networked = []() { ++g_netReads; return g_net; };
+    env.pool = [](int type) { ++g_poolReads; return g_pools[type]; };
+    env.askControl = [](int net) { g_asked.push_back(net); };
+    scripts::init(env, ".");
+    g_net = {{thing(0x10), 5, 5, false}, {thing(0x20), 9, 9, false}, {thing(0x30), 300, 5, true}, {thing(0x40), 301, 9, true},
+             {thing(0x50), 302, 0, true}, {thing(0x70), 303, 77, true}};
+    g_pools[2] = {thing(0x30), thing(0x40), thing(0x50), thing(0x60)};
+    g_pools[3] = {thing(0x10), thing(0x20)};
+    startTestResource("net", R"lua(
+        local mine, theirs, kept = NetToVeh(300), NetworkGetEntityFromNetworkId(301), NetworkGetEntityFromNetworkId('302')
+        local cars = GetGamePool('CVehicle')
+        local alone = cars[4]
+        print('ids', VehToNet(mine), NetworkGetNetworkIdFromEntity(theirs), PedToNet(NetToPed(5)), PedToNet(NetToPed(9)), VehToNet(alone))
+        print('exist', NetworkDoesNetworkIdExist(300), NetworkDoesEntityExistWithNetworkId(400), NetworkGetEntityIsNetworked(kept),
+            NetworkGetEntityIsNetworked(alone))
+        print('owners', GetPlayerServerId(NetworkGetEntityOwner(mine)), GetPlayerServerId(NetworkGetEntityOwner(theirs)), NetworkGetEntityOwner(kept),
+            GetPlayerServerId(NetworkGetEntityOwner(alone)), NetworkGetEntityOwner(0), GetPlayerServerId(NetworkGetEntityOwner(NetToVeh(303))))
+        print('control', NetworkHasControlOfEntity(mine), NetworkHasControlOfEntity(theirs), NetworkHasControlOfEntity(kept),
+            NetworkHasControlOfEntity(alone), NetworkHasControlOfNetworkId(300), NetworkHasControlOfNetworkId(301), NetworkHasControlOfNetworkId(400))
+        print('request', NetworkRequestControlOfEntity(mine), NetworkRequestControlOfEntity(theirs), NetworkRequestControlOfNetworkId(302),
+            NetworkRequestControlOfEntity(alone), NetworkRequestControlOfNetworkId(400))
+        print('pools', #cars, #GetGamePool('CPed'), #GetGamePool('CObject'), #GetGamePool('CPickup'), #GetGamePool('nothing'), #GetGamePool())
+        for _, bad in ipairs({ 0, -1, 1.5, 70000, 2 ^ 40, 0 / 0, 'x', {}, false }) do
+            assert(NetworkGetEntityFromNetworkId(bad) == 0 and NetworkGetNetworkIdFromEntity(bad) == 0)
+            assert(not NetworkDoesNetworkIdExist(bad) and not FindNextPed(bad))
+            EndFindPed(bad)
+        end
+        assert(NetworkGetEntityFromNetworkId() == 0 and VehToNet() == 0 and not NetworkHasControlOfEntity())
+        local seen = {}
+        local find, car = FindFirstVehicle()
+        repeat
+            seen[#seen + 1] = car == cars[#seen + 1]
+            local more
+            more, car = FindNextVehicle(find)
+        until not more
+        EndFindVehicle(find)
+        print('find', table.concat({ tostring(seen[1]), tostring(seen[4]), #seen }, ' '), FindNextVehicle(find))
+        local none, object = FindFirstObject()
+        print('empty', object, FindNextObject(none))
+        for i = 1, 40 do FindFirstPed() end
+        print('old find', (FindNextObject(none)))
+        CreateThread(function()
+            while true do
+                Wait(0)
+                if NetworkHasControlOfEntity(theirs) and #GetGamePool('CVehicle') == 1 then return print('handed over', VehToNet(theirs)) end
+            end
+        end)
+    )lua");
+    expectLines(g_shownLines, "ids 300 301 5 9 0", 1);
+    expectLines(g_shownLines, "exist true false true false", 1);
+    expectLines(g_shownLines, "owners 5 9 -1 5 -1 77", 1);
+    expectLines(g_shownLines, "control true false false true true false false", 1);
+    expectLines(g_shownLines, "request true false false true false", 1);
+    expectLines(g_shownLines, "pools 4 2 0 0 0 0", 1);
+    expectLines(g_shownLines, "find true true 4 false 0", 1);
+    expectLines(g_shownLines, "empty 0 false 0", 1);
+    expectLines(g_shownLines, "old find false", 1);
+    if (g_asked != std::vector<int>{301, 302} || g_netReads != 1 || g_poolReads != 3) {
+        std::printf("asked %zu, read the ids %d times and the pools %d times\n", g_asked.size(), g_netReads, g_poolReads);
+        ++g_errors;
+    }
+    scripts::tick();
+    expectLines(g_shownLines, "handed over", 0);
+    g_net[3].owner = 5;
+    g_pools[2].resize(1);
+    Sleep(2);
+    scripts::tick();
+    expectLines(g_shownLines, "handed over 301", 1);
+    scripts::reset();
+    std::printf(g_errors ? "network test failed: %d\n" : "network test passed\n", g_errors);
+    return g_errors ? 1 : 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -736,7 +955,10 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "--profiler-test") == 0) return profilerTest();
     if (argc > 1 && std::strcmp(argv[1], "--language-test") == 0) return languageTest();
     if (argc > 1 && std::strcmp(argv[1], "--quit-test") == 0) return quitTest();
+    if (argc > 1 && std::strcmp(argv[1], "--network-test") == 0) return networkTest();
     if (argc > 1 && std::strcmp(argv[1], "--draw-test") == 0) return drawingTest();
+    if (argc > 1 && std::strcmp(argv[1], "--outfit-refs-test") == 0) return outfitRefsTest();
+    if (argc > 1 && std::strcmp(argv[1], "--colshape-test") == 0) return colshapeTest();
     if (argc > 1 && std::strcmp(argv[1], "--pause-test") == 0) return pauseTest();
     if (argc > 1 && std::strcmp(argv[1], "--outfit-test") == 0) return outfitReadTest();
     if (argc > 1 && std::strcmp(argv[1], "--error-test") == 0) return errorTest();
@@ -781,6 +1003,15 @@ int main(int argc, char** argv) {
         }
         return out;
     };
+    static Entity ownPed;
+    ownPed.a = 0x1111;
+    ownPed.b = 0x2222;
+    env.networked = []() {
+        std::vector<scripts::Env::Networked> out;
+        if (g_id >= 0) out.push_back({ownPed, g_id, g_id, false});
+        return out;
+    };
+    env.pool = [](int type) { return type == 3 ? std::vector<Entity>{ownPed} : std::vector<Entity>{}; };
     char tmp[MAX_PATH];
     GetTempPathA(MAX_PATH, tmp);
     if (getenv("VIMP_TEST_JS")) {

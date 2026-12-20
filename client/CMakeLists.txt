@@ -222,6 +222,9 @@ target_compile_options(integrity_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(roster_test roster_test.cpp)
 target_compile_options(roster_test PRIVATE /W4 /EHsc /utf-8)
 
+add_executable(colshape_test colshape_test.cpp)
+target_compile_options(colshape_test PRIVATE /W4 /EHsc /utf-8)
+
 # globalblips.h: atomic, bounded global position snapshots and map-blip transitions, no game.
 add_executable(globalblips_test globalblips_test.cpp)
 target_compile_options(globalblips_test PRIVATE /W4 /EHsc /utf-8)
@@ -336,6 +339,8 @@ target_compile_options(pausecalc_test PRIVATE /W4 /EHsc /utf-8)
 # back buffer formats, finding the game's queue, falling back frame -> overlay -> window), no game, no helper.
 add_executable(nui_surface_test nui_surface_test.cpp)
 target_compile_options(nui_surface_test PRIVATE /W4 /EHsc /utf-8)
+add_executable(nui_surface_generation_test nui_surface_generation_test.cpp)
+target_compile_options(nui_surface_generation_test PRIVATE /W4 /EHsc /utf-8)
 
 # mouseblock_test: the mouse kept from the game under a page (mouseblock.h: a raw report emptied, GetRawInputBuffer's
 # array walked within its bounds, the buttons polled, the log line), no game.
@@ -350,6 +355,9 @@ target_compile_options(syscursor_test PRIVATE /W4 /EHsc /utf-8)
 # screenproj_test: when the game's own screen projection is trusted for the name tags (screenproj.h), no game.
 add_executable(screenproj_test screenproj_test.cpp)
 target_compile_options(screenproj_test PRIVATE /W4 /EHsc /utf-8)
+
+add_executable(freeroam_handoff_test freeroam_handoff_test.cpp)
+target_compile_options(freeroam_handoff_test PRIVATE /W4 /EHsc /utf-8)
 
 add_executable(gamehud_test gamehud_test.cpp)
 target_compile_options(gamehud_test PRIVATE /W4 /EHsc /utf-8)
@@ -418,6 +426,11 @@ add_executable(voice_test voice_test.cpp voice.cpp)
 target_link_libraries(voice_test PRIVATE ws2_32 opus winmm)
 target_compile_options(voice_test PRIVATE /W4 /EHsc /utf-8)
 target_compile_definitions(voice_test PRIVATE VIMP_VERSION_STR="${VIMP_VERSION}")
+
+# Local privacy and playback controls: real Opus, no game, server or audio devices.
+add_executable(voice_local_test voice_local_test.cpp voice.cpp)
+target_link_libraries(voice_local_test PRIVATE opus winmm)
+target_compile_options(voice_local_test PRIVATE /W4 /EHsc /utf-8)
 
 # script_guard_test: the checks on resource names, file paths and script blobs (script_guard.h) and
 # the client scripts' Lua libraries (script_sandbox.cpp), no game, no server.

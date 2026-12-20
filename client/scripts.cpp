@@ -38,6 +38,7 @@
 #include <memory>
 #include <set>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 
 #include <math.h>
@@ -56,6 +57,7 @@ extern "C" {
 #include "profiler_html.h"  // kProfilerHtml: server/src/profiler.html
 #include "latent.h"
 #include "bodynames.h"
+#include "colshape.h"
 #include "mapper.h"
 #include "keyheld.h"
 
@@ -228,8 +230,17 @@ Entity entityOf(lua_Integer h) {
     return g_ents[static_cast<size_t>(h)];
 }
 
+Vm* findVm(const std::string& name);
+
+concore::Level levelOf(const std::string& s) {
+    const size_t end = s.find("] ");
+    if (s.empty() || s[0] != '[' || end == std::string::npos || !findVm(s.substr(1, end - 1))) return concore::levelOf(s);
+    return concore::saidLevel(s.substr(end + 2));
+}
+
 void logLine(const std::string& s) {
-    if (g_env.log) g_env.log(s.c_str());
+    if (g_env.say) g_env.say(s, levelOf(s));
+    else if (g_env.log) g_env.log(s.c_str());
 }
 
 void putStr(std::vector<uint8_t>& out, const std::string& s) {
@@ -1605,6 +1616,109 @@ int h_players(lua_State* L) {
     return 1;
 }
 
+colshape::Set g_colshapes;
+uint64_t g_colshapesAt = 0;
+constexpr uint64_t kColshapeEveryMs = 50;
+
+std::vector<colshape::Place> sharedPlaces() {
+    std::vector<colshape::Place> out;
+    if (!g_env.shared) return out;
+    for (const auto& s : g_env.shared())
+        out.push_back({handleOf(s.entity), s.kind == 1 ? 11 : s.kind == 2 ? 0 : 6, {s.pos[0], s.pos[1], s.pos[2]}});
+    return out;
+}
+
+int colshapeArg(lua_State* L) { return static_cast<int>(luaL_checkinteger(L, 1)); }
+
+int h_colshape_create(lua_State* L) {
+    const uint8_t kind = static_cast<uint8_t>(luaL_checkinteger(L, 1));
+    luaL_checktype(L, 2, LUA_TTABLE);
+    std::vector<double> data(static_cast<size_t>(lua_rawlen(L, 2)));
+    for (size_t i = 0; i < data.size(); ++i) {
+        lua_rawgeti(L, 2, static_cast<lua_Integer>(i + 1));
+        data[i] = lua_tonumber(L, -1);
+        lua_pop(L, 1);
+    }
+    lua_pushinteger(L, g_colshapes.create(vmOf(L)->name, kind, std::move(data)));
+    return 1;
+}
+
+int h_colshape_delete(lua_State* L) {
+    g_colshapes.erase(colshapeArg(L));
+    return 0;
+}
+
+int h_colshape_kind(lua_State* L) {
+    const colshape::Shape* s = g_colshapes.find(colshapeArg(L));
+    lua_pushinteger(L, s ? s->kind : 0);
+    return 1;
+}
+
+int h_colshape_data(lua_State* L) {
+    const colshape::Shape* s = g_colshapes.find(colshapeArg(L));
+    if (!s || s->kind != luaL_checkinteger(L, 2)) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_createtable(L, static_cast<int>(s->data.size()), 0);
+    for (size_t i = 0; i < s->data.size(); ++i) {
+        lua_pushnumber(L, s->data[i]);
+        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    return 1;
+}
+
+int h_colshape_contains(lua_State* L) {
+    const double at[3] = {luaL_checknumber(L, 2), luaL_checknumber(L, 3), luaL_checknumber(L, 4)};
+    const colshape::Shape* s = g_colshapes.find(colshapeArg(L));
+    lua_pushboolean(L, s && s->contains(at));
+    return 1;
+}
+
+int h_colshape_detect(lua_State* L) {
+    g_colshapes.detect(colshapeArg(L), static_cast<int>(luaL_checkinteger(L, 2)), lua_toboolean(L, 3) != 0);
+    return 0;
+}
+
+int h_colshape_detects(lua_State* L) {
+    lua_pushboolean(L, g_colshapes.detects(colshapeArg(L), static_cast<int>(luaL_checkinteger(L, 2))));
+    return 1;
+}
+
+int h_entities_near(lua_State* L) {
+    const double at[3] = {luaL_checknumber(L, 1), luaL_checknumber(L, 2), luaL_checknumber(L, 3)}, radius = luaL_checknumber(L, 4);
+    const bool vehicles = lua_toboolean(L, 5) != 0;
+    std::vector<std::pair<double, int>> found;
+    for (const colshape::Place& p : sharedPlaces()) {
+        double d = 0;
+        for (int i = 0; i < 3; ++i) d += (p.pos[i] - at[i]) * (p.pos[i] - at[i]);
+        if ((p.type == 0) == vehicles && radius >= 0 && d <= radius * radius) found.emplace_back(d, p.entity);
+    }
+    std::sort(found.begin(), found.end());
+    found.erase(std::unique(found.begin(), found.end()), found.end());
+    lua_createtable(L, static_cast<int>(found.size()), 0);
+    for (size_t i = 0; i < found.size(); ++i) {
+        lua_pushinteger(L, found[i].second);
+        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    return 1;
+}
+
+void colshapeEvents() {
+    const uint64_t now = GetTickCount64();
+    if (now - g_colshapesAt < kColshapeEveryMs) return;
+    g_colshapesAt = now;
+    const auto crossings = g_colshapes.step(g_colshapes.empty() ? std::vector<colshape::Place>{} : sharedPlaces());
+    for (const colshape::Crossing& c : crossings) {
+        if (!g_colshapes.find(c.shape)) continue;
+        std::string args = "\x92\xce";
+        be(args, static_cast<uint32_t>(c.entity), 4);
+        args.push_back('\xce');
+        be(args, static_cast<uint32_t>(c.shape), 4);
+        dispatch(c.enter ? "onColshapeEnter" : "onColshapeExit", args, 0, false, nullptr);
+    }
+}
+
 int h_player_name(lua_State* L) {
     lua_Integer id = luaL_checkinteger(L, 1);
     if (g_env.myServerId && id == g_env.myServerId()) {
@@ -1814,7 +1928,7 @@ int h_voice_state(lua_State* L) {
     if (!s.on) { lua_pushnil(L); return 1; }
     lua_createtable(L, 0, 10);
     lua_pushboolean(L, s.talking); lua_setfield(L, -2, "talking");
-    lua_pushstring(L, s.open ? "open" : "ptt"); lua_setfield(L, -2, "mode");
+    lua_pushstring(L, voice::modeName(s.mode)); lua_setfield(L, -2, "mode");
     lua_pushstring(L, s.key.c_str()); lua_setfield(L, -2, "key");
     lua_pushnumber(L, s.level); lua_setfield(L, -2, "micLevel");
     lua_pushboolean(L, s.monitor); lua_setfield(L, -2, "monitor");
@@ -2149,6 +2263,18 @@ int readOutfit(lua_State* L) {
     lua_pushstring(L, why);
     return 2;
 }
+
+int h_get_player_outfit_refs(lua_State* L) {
+    std::string token;
+    const char* why = g_env.captureOutfitRefs ? g_env.captureOutfitRefs(token) : "not available";
+    if (why || token.empty()) {
+        lua_pushnil(L);
+        lua_pushstring(L, why ? why : "capture failed");
+        return 2;
+    }
+    lua_pushlstring(L, token.data(), token.size());
+    return 1;
+}
 // true, or false and why.
 int bodyResult(lua_State* L, const char* reason) {
     lua_pushboolean(L, !reason);
@@ -2309,6 +2435,45 @@ int h_set_ped_body_scale(lua_State* L) {
     return bodyResult(L, g_env.setBodyScale ? g_env.setBodyScale(bodyPed(L), scale, vmOf(L)->name) : "unsupported");
 }
 int h_reset_ped_body(lua_State* L) { return bodyResult(L, g_env.resetBody ? g_env.resetBody(bodyPed(L)) : "unsupported"); }
+struct EntityLists {
+    bool known = false;
+    std::vector<Env::Networked> list;
+    std::unordered_map<int, size_t> byHandle, byNet;
+    std::unordered_map<int, std::vector<int>> pools;
+} g_lists;
+
+void forgetLists() {
+    if (g_lists.known || !g_lists.pools.empty()) g_lists = {};
+}
+
+const EntityLists& networked() {
+    if (!g_lists.known) {
+        g_lists.known = true;
+        if (g_env.networked) g_lists.list = g_env.networked();
+        for (size_t i = 0; i < g_lists.list.size(); ++i) {
+            g_lists.byHandle.emplace(handleOf(g_lists.list[i].entity), i);
+            g_lists.byNet.emplace(g_lists.list[i].net, i);
+        }
+    }
+    return g_lists;
+}
+
+const Env::Networked* networkedBy(const std::unordered_map<int, size_t>& by, lua_Integer key) {
+    if (key <= 0 || key > INT32_MAX) return nullptr;
+    auto f = by.find(static_cast<int>(key));
+    return f == by.end() ? nullptr : &g_lists.list[f->second];
+}
+
+const std::vector<int>& poolHandles(int type) {
+    auto f = g_lists.pools.find(type);
+    if (f != g_lists.pools.end()) return f->second;
+    std::vector<int> out;
+    if (g_env.pool)
+        for (const Entity& e : g_env.pool(type))
+            if (int h = handleOf(e)) out.push_back(h);
+    return g_lists.pools.emplace(type, std::move(out)).first->second;
+}
+
 // DELETE_ENTITY takes the reference by pointer (FiveM's Lua hides that).
 int h_delete_entity(lua_State* L) {
     Entity e = entityOf(luaL_checkinteger(L, 1));
@@ -2328,7 +2493,39 @@ int h_delete_entity(lua_State* L) {
     nativeInit(0x42E65B68B32C7387ull);  // DELETE_ENTITY
     nativePush64(reinterpret_cast<uint64_t>(&e));
     nativeCall();
+    forgetLists();
     return 0;
+}
+int h_net_of(lua_State* L) {
+    const auto* n = networkedBy(networked().byHandle, luaL_checkinteger(L, 1));
+    lua_pushinteger(L, n ? n->net : 0);
+    return 1;
+}
+int h_net_entity(lua_State* L) {
+    const auto* n = networkedBy(networked().byNet, luaL_checkinteger(L, 1));
+    lua_pushinteger(L, n ? handleOf(n->entity) : 0);
+    return 1;
+}
+int h_net_owner(lua_State* L) {
+    const auto* n = networkedBy(networked().byHandle, luaL_checkinteger(L, 1));
+    if (n) lua_pushinteger(L, n->owner);
+    else lua_pushnil(L);
+    return 1;
+}
+int h_net_ask(lua_State* L) {
+    const auto* n = networkedBy(networked().byHandle, luaL_checkinteger(L, 1));
+    if (n && g_env.askControl) g_env.askControl(n->net);
+    return 0;
+}
+int h_entity_pool(lua_State* L) {
+    const std::vector<int>& handles = poolHandles(static_cast<int>(luaL_checkinteger(L, 1)));
+    lua_createtable(L, static_cast<int>(handles.size()), 0);
+    lua_Integer i = 0;
+    for (int h : handles) {
+        lua_pushinteger(L, h);
+        lua_rawseti(L, -2, ++i);
+    }
+    return 1;
 }
 // GET_ENTITY_MODEL with the whole 64-bit key (the 'h' result keeps only 32 bits, as GTA V's hashes had).
 int h_entity_model(lua_State* L) {
@@ -2587,6 +2784,8 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"execute", h_execute}, {"get_convar", h_get_convar}, {"set_convar", h_set_convar},
         {"state_get", h_state_get}, {"state_set", h_state_set}, {"players", h_players},
         {"player_name", h_player_name}, {"player_ped", h_player_ped}, {"native", h_native},
+        {"net_of", h_net_of}, {"net_entity", h_net_entity}, {"net_owner", h_net_owner}, {"net_ask", h_net_ask},
+        {"entity_pool", h_entity_pool},
         {"load_file", h_load_file}, {"resource_state", h_resource_state}, {"resource_path", h_resource_path},
         {"resources", h_resources}, {"joaat", h_joaat}, {"my_server_id", h_my_server_id},
         {"server_endpoint", h_server_endpoint}, {"game_build", h_game_build},
@@ -2598,7 +2797,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"nui_is_focused", h_nui_is_focused}, {"nui_is_keeping_input", h_nui_is_keeping_input},
         {"nui_cursor_pos", h_nui_cursor_pos}, {"nui_set_cursor", h_nui_set_cursor}, {"nui_reply", h_nui_reply},
         {"set_outfit_piece", h_set_outfit_piece},
-        {"replace_outfit_item", h_replace_outfit_item},
+        {"replace_outfit_item", h_replace_outfit_item}, {"get_player_outfit_refs", h_get_player_outfit_refs},
         {"scan_player_bones", h_scan_bones}, {"preview_player_bones", h_preview_bones}, {"clear_player_bones", h_clear_bones},
         {"set_ped_body_shape", h_set_ped_body_shape}, {"get_ped_body_shape", h_get_ped_body_shape},
         {"get_ped_body_controls", h_get_ped_body_controls}, {"set_ped_body_scale", h_set_ped_body_scale},
@@ -2607,6 +2806,9 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"get_player_outfit_now", readOutfit<false>}, {"get_player_outfit_components", readOutfit<true>}, {"spawn_result", h_spawn_result}, {"spawn_object", h_spawn_object}, {"object_result", h_object_result}, {"model_key", h_model_key},
         {"delete_entity", h_delete_entity}, {"pause_menu", h_pause_menu}, {"press_phone", h_press_phone}, {"block_pause", h_block_pause}, {"open_frontend", h_open_frontend}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model}, {"entity_model_name_hash", h_entity_model_name_hash},
         {"loaded_vehicle_models", h_loaded_vehicle_models},
+        {"colshape_create", h_colshape_create}, {"colshape_delete", h_colshape_delete}, {"colshape_kind", h_colshape_kind},
+        {"colshape_data", h_colshape_data}, {"colshape_contains", h_colshape_contains}, {"colshape_detect", h_colshape_detect},
+        {"colshape_detects", h_colshape_detects}, {"entities_near", h_entities_near},
         {"set_player_model", h_set_player_model}, {"player_model_state", h_player_model_state}, {"rt_ref", h_rt_ref},
         {"prof_on", h_prof_on}, {"prof_enter", h_prof_enter}, {"prof_leave", h_prof_leave}, {"prof_exit", h_prof_exit},
         {"fn_where", h_fn_where},
@@ -2797,6 +2999,7 @@ void stopResource(const std::string& nameIn) {
     if (g_env.clearBones) g_env.clearBones(name);
     if (g_env.bodyResourceStopped) g_env.bodyResourceStopped(name);
     if (g_env.pedsResourceStopped) g_env.pedsResourceStopped(name);  // last: nothing of it holds them any more
+    g_colshapes.resourceStopped(name);
     if (name == g_voiceOwner) {  // its voice goes with it: no resource drives voice, the microphone closes
         voice::scripted() = voice::Scripted{};
         g_voiceOwner.clear();
@@ -2894,6 +3097,11 @@ void init(const Env& env, const std::string& dataDir) {
     g_dataDir = dataDir;
     g_enabled = env.enabled;
     nui::init(env.nuiHost, env.log, env.nuiIngame, env.nuiCursor, env.nuiFrame, env.devtoolsOff);
+    nui::onConsole([](const std::string& res, int level, const std::string& text) {
+        const std::string line = "nui: [" + res + "] " + text;
+        if (g_env.say) g_env.say(line, level == 2 ? concore::ERR : level == 1 ? concore::WARN : concore::INFO);
+        else if (g_env.log) g_env.log(line.c_str());
+    });
     if (g_enabled && env.js) {
         js::Env je;
         je.lua = runtimeLua;
@@ -2937,6 +3145,7 @@ bool csharp() { return g_enabled && cs::ready(); }
 
 void onBlob(uint8_t kind, const std::vector<uint8_t>& body) {
     if (!script_guard::acceptBlob(kind, g_enabled)) return;
+    forgetLists();
     const uint8_t* p = body.data();
     size_t n = body.size();
     switch (kind) {
@@ -3098,6 +3307,7 @@ void rollUsage(uint64_t now) {
 
 void tick() {
     g_tellingError = false;
+    forgetLists();
     if (g_prof.on() && g_prof.frame(profNow()))
         g_profSaid.push_back("Stopped the recording after " + std::to_string(g_prof.frames()) + " frames" +
                              (g_prof.full() ? " (it is full)" : "") + ": profiler view, or profiler save <name>");
@@ -3165,6 +3375,7 @@ void tick() {
             runCommand(k.cmd);
         }
     }
+    colshapeEvents();
     std::vector<Vm*> vms;
     for (auto& v : g_vms) vms.push_back(v.get());
     for (Vm* vm : vms) callIn(vm, "tick", "", "__vimp_tick", [](lua_State*) { return 0; });
@@ -3321,6 +3532,7 @@ bool command(const std::string& line) {
     std::string cmd = l.substr(0, l.find(' '));
     std::transform(cmd.begin(), cmd.end(), cmd.begin(), [](unsigned char c) { return static_cast<char>(tolower(c)); });
     if (cmd.empty() || !g_commands.count(cmd)) return false;
+    forgetLists();
     runCommand(l);
     return true;
 }
