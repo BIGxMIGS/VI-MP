@@ -273,8 +273,9 @@ Lua functions from game natives. The overlap by group gives a first indication o
 - Maths: `GetDistanceBetweenCoords`, and `GetEntityVelocity` if there is another way to read it.
 - The "disabled" variants of the controls (`IsDisabledControlPressed`): the game has the normal ones.
 - Creation: GTA VI creates asynchronously (`VI_CREATE_PED_ASYNC`, `VI_CREATE_VEHICLE_ASYNC`,
-  `VI_CREATE_OBJECT_ASYNC`). `CreateVehicle` and `CreateObject` are offered with FiveM's signature by waiting inside
-  the script's thread (docs/CLIENT-API.md); `CreatePed` is not yet. `map` files and `stream/` folders: docs/MAPS.md.
+  `VI_CREATE_OBJECT_ASYNC`). `CreateVehicle`, `CreateObject` and `CreatePed` are offered with FiveM's signature by waiting
+  inside the script's thread (docs/CLIENT-API.md). A ped is on that client only, its heading is in radians and it goes
+  with its resource. `map` files and `stream/` folders: docs/MAPS.md.
 
 **Needs research, one by one.**
 
@@ -287,8 +288,9 @@ Lua functions from game natives. The overlap by group gives a first indication o
 - Clothing: there is no `SetPedComponentVariation`. There are `_GET_PERSCHAR_OUTFIT` and `_SET_PERSCHAR_OUTFIT` and
   an inventory system (ITEMDATABASE, INVENTORY). FiveM clothing resources will not work as they are: the component
   numbers belong to GTA Online's models.
-- Weapons (`GiveWeaponToPed`, ammo), animations (`TaskPlayAnim`: VI has `PLAY_ENTITY_SCRIPTED_ANIM`), vehicle mods,
-  plates, fuel, weather, sounds, screen fades (`DoScreenFadeOut`), notifications and on-screen help.
+- Weapons (`GiveWeaponToPed`, ammo), animations (`TaskPlayAnim` plays on peds made by `CreatePed`, whole body, through
+  `PLAY_ENTITY_SCRIPTED_ANIM`; the flags, and the player's own ped, are missing), vehicle mods, plates, fuel, weather,
+  sounds, screen fades (`DoScreenFadeOut`), notifications and on-screen help.
 - The 552 natives with a guide name (they start with `_`) are not exposed to scripts. They can be, with an
   "unreviewed" warning.
 
@@ -583,7 +585,7 @@ Tested with `cargo test`, the pma-voice server with a bot joining radio 5, and t
 
 7. **The game's natives as they are.** GTA VI's names in CamelCase and GTA VI's arguments, with no GTA V or RedM
    aliases, at least for now; see "As in the game" in section 4. What the engine needs on top is done by
-   `vimp.asi` underneath. The GTA V-named functions proposed above (`CreatePed`, `AddBlipForCoord`...) wait.
+   `vimp.asi` underneath. The GTA V-named functions proposed above (`AddBlipForCoord`...) wait.
 
 ## Resource API parity checks (2026-12-19)
 
