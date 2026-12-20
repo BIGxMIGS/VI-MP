@@ -183,6 +183,7 @@ jobs:
           path: |
             ${{ runner.temp }}/vicehook/sdk
             ${{ runner.temp }}/vicehook/build/Release
+            ${{ runner.temp }}/vicehook/build/_deps/minhook-src/include
           key: vicehook-tests-${{ env.VICEHOOK_COMMIT }}-${{ hashFiles('third_party/vicehook-patches/*.patch') }}
 
       - name: Build the pinned ViceHook SDK
@@ -216,6 +217,7 @@ jobs:
           path: |
             ${{ runner.temp }}/vicehook/sdk
             ${{ runner.temp }}/vicehook/build/Release
+            ${{ runner.temp }}/vicehook/build/_deps/minhook-src/include
           key: ${{ steps.vicehook-cache.outputs.cache-primary-key }}
 
       - name: Compile the client and run portable sync tests
