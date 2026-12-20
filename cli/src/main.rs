@@ -1324,7 +1324,14 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     );
     if dry {
         for (k, v) in &env {
-            println!("  {k}={}", if k == "VIMP_PASSWORD" && !v.is_empty() { "***" } else { v });
+            // The password, and the Discord pass (good for a day at that server), stay out of what may be pasted
+            // into a bug report: the pass shows only which server it is for.
+            let shown = match k.as_str() {
+                "VIMP_PASSWORD" if !v.is_empty() => "***".to_string(),
+                "VIMP_DISCORD_PASS" => format!("{}|***", v.rsplit_once('|').map_or("", |(s, _)| s)),
+                _ => v.clone(),
+            };
+            println!("  {k}={shown}");
         }
         println!("{} {args} > {}", quote(&larp_exe.display().to_string()), quote(&log.display().to_string()));
         return ExitCode::SUCCESS;
