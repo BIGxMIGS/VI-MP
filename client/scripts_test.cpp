@@ -338,6 +338,42 @@ int outfitReadTest() {
     return passed && !g_errors ? 0 : 1;
 }
 
+int outfitRefsTest() {
+    scripts::Env env;
+    env.log = [](const char* line) {
+        std::printf("%s\n", line);
+        if (std::strstr(line, "script error")) ++g_errors;
+    };
+    scripts::init(env, ".");
+    startTestResource("outfit_refs_no_provider", R"lua(
+        local value, err = GetPlayerOutfitRefs()
+        assert(value == nil and err == "not available")
+        assert(SetPlayerOutfitRefs == nil)
+    )lua");
+    scripts::reset();
+
+    static int readings = 0;
+    env.captureOutfitRefs = [](std::string& token) -> const char* {
+        ++readings;
+        if (readings == 1) { token = "v1:sample"; return nullptr; }
+        if (readings == 2) return "busy";
+        return nullptr;  // an invalid provider response is not a successful capture
+    };
+    scripts::init(env, ".");
+    startTestResource("outfit_refs", R"lua(
+        local value, err = GetPlayerOutfitRefs()
+        assert(value == "v1:sample" and err == nil)
+        value, err = GetPlayerOutfitRefs()
+        assert(value == nil and err == "busy")
+        value, err = GetPlayerOutfitRefs()
+        assert(value == nil and err == "capture failed")
+        assert(#GetPlayerOutfit() == 0)
+    )lua");
+    scripts::reset();
+    std::printf(g_errors ? "outfit refs API test failed: %d\n" : "outfit refs API test passed\n", g_errors);
+    return g_errors ? 1 : 0;
+}
+
 int drawingTest() {
     scripts::Env env;
     env.log = [](const char* line) {
@@ -737,6 +773,7 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "--language-test") == 0) return languageTest();
     if (argc > 1 && std::strcmp(argv[1], "--quit-test") == 0) return quitTest();
     if (argc > 1 && std::strcmp(argv[1], "--draw-test") == 0) return drawingTest();
+    if (argc > 1 && std::strcmp(argv[1], "--outfit-refs-test") == 0) return outfitRefsTest();
     if (argc > 1 && std::strcmp(argv[1], "--pause-test") == 0) return pauseTest();
     if (argc > 1 && std::strcmp(argv[1], "--outfit-test") == 0) return outfitReadTest();
     if (argc > 1 && std::strcmp(argv[1], "--error-test") == 0) return errorTest();
