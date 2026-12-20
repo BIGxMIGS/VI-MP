@@ -319,7 +319,7 @@ can find on each side. Some are stubs. For example, the server's `GetPlayerToken
 | HTTP (`PerformHttpRequest`, `SetHttpHandler`) | `PerformHttpRequest` and `PerformHttpRequestAwait`: done (the system's `curl`, off the server's loop). `SetHttpHandler`: possible |
 | Entities on the server | `GetEntityHealth`, `GetVehiclePedIsIn` and `GetAllVehicles` already work with the server's synchronized entities. Other functions depend on which data VI:MP syncs. |
 | Buckets and culling | Server scripts can get and set a player or entity's routing bucket. There is no per-player `SetPlayerCullingRadius` API. |
-| Colshapes | Possible: pure geometry on the server |
+| Colshapes | Done, on the server and in the game: players, NPCs and vehicles, not objects |
 | Raw keys (`IsRawKeyDown`...) | Possible in `vimp.asi` |
 | Client session (`GetCurrentServerEndpoint`, `GetGameBuildNumber`) | Implemented. `IsNuiFocused` also works on the client. |
 | NUI and DUI | Section 7 |

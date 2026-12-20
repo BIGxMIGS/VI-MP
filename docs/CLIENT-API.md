@@ -156,6 +156,12 @@ end)
 - `TaskPlayAnim` with `-1` lasts until `ClearPedTasks` or `StopAnimTask(ped, dict, name, blend)`: a clip made to loop
   goes on, another one holds its last frame. FiveM's flags (loop, upper body, hold) have no known counterpart here.
 
+### Zones (colshapes)
+
+`CreateColshapeSphere` and the other `...Colshape...` functions, `GetEntitiesInRadius`, and the events
+`onColshapeEnter` and `onColshapeExit` are the server's, with the entities this game knows: see
+[Zones in SERVER-API.md](SERVER-API.md#zones-colshapes-shared).
+
 ### Body shape
 
 `SetPedBodyShape` and `SetPedBodyScale` change the body of any ped this client has: the player's own or another
