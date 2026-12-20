@@ -39,6 +39,14 @@ struct Env {
         Entity ped;
     };
     std::vector<Remote> (*remotes)() = nullptr;
+    struct Npc {
+        uint16_t net;
+        Entity ped;
+    };
+    std::vector<Npc> (*sharedNpcs)() = nullptr;
+    // Zero hash reads the owner's current outfit. A nonzero hash requests one exact removal.
+    const char* (*npcOutfit)(uint16_t net, uint32_t hash, uint32_t variant, uint32_t category,
+                             std::vector<std::array<uint32_t, 3>>& rows) = nullptr;
     bool (*keysTaken)() = nullptr;
     // CreateVehicle: asks the game for a vehicle (made over a few frames, off the script's pass); a ticket, 0
     // refused. Its result: 0 still being made, 1 made (in `out`), -1 the game would not make it.

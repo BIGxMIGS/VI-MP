@@ -36,6 +36,16 @@ bool roundTrip(const outfit::List& l, size_t parts, const char* what) {
 }  // namespace
 
 int main() {
+    {
+        const outfit::Item piece{1, 2, 3};
+        check(outfit::exactWornPiece({{4, 5, 6}, piece}, piece), "unique NPC garment");
+        check(!outfit::exactWornPiece({}, piece), "missing garment");
+        check(!outfit::exactWornPiece({piece}, {1, 9, 3}), "changed variant");
+        check(!outfit::exactWornPiece({piece}, {1, 2, 9}), "changed category");
+        check(!outfit::exactWornPiece({piece, {4, 5, 3}}, piece), "layered category");
+        check(!outfit::exactWornPiece({piece, {1, 2, 6}}, piece), "ambiguous hash");
+        check(!outfit::exactWornPiece({piece, piece}, piece), "duplicate item");
+    }
     check(outfit::piecePack(0x44E21C90u) == 0 && outfit::piecePack(0) == 0, "piece default pack");
     check(outfit::piecePack(0xCF0F312Fu) == 0xCF0F312Fu, "piece preserves explicit pack");
     check(!outfit::pieceExpired(100, 99) && !outfit::pieceExpired(100, 8099) &&
