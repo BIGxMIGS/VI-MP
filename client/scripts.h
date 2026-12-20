@@ -122,6 +122,15 @@ struct Env {
     bool (*previewBones)(const std::string&, unsigned, const bonepreview::Batch&, unsigned&) = nullptr;
     void (*clearBones)(const std::string&) = nullptr;
     void (*bodyResourceStopped)(const std::string& resource) = nullptr;
+    struct Networked {
+        Entity entity;
+        int net = 0;
+        int owner = 0;
+        bool vehicle = false;
+    };
+    std::vector<Networked> (*networked)() = nullptr;
+    std::vector<Entity> (*pool)(int type) = nullptr;
+    void (*askControl)(int net) = nullptr;
     // The vimp.exe that shows resource pages (nui.h); empty: none.
     std::string nuiHost;
     // In-game pages: drawn in the game's window (nui_surface.h). On; false only in tests.
