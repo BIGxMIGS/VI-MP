@@ -12,6 +12,7 @@
 #include "types.h"
 #include "bodyshape.h"
 #include "bonepreview.h"
+#include "concore.h"
 #include "resource_draw.h"
 
 namespace scripts {
@@ -33,6 +34,7 @@ struct Env {
     std::string (*serverEndpoint)() = nullptr;
     // The loaded game's PE build stamp, or 0 if unknown.
     uint32_t (*gameBuild)() = nullptr;
+    void (*say)(const std::string& line, concore::Level level) = nullptr;
     // The other players as the client knows them: server id, name and ped (none: not in range).
     struct Remote {
         int id;
