@@ -53,6 +53,7 @@
 #include "chatedit.h"
 #include "chatcmd.h"
 #include "anim.h"
+#include "activity_choice.h"
 #include "jitter.h"
 #include "gamewindow.h"
 #include "ui_kit.h"
