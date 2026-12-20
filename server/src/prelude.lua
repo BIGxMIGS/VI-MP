@@ -953,6 +953,38 @@ if not IS_SERVER then
 		end
 	end
 	CreateObject = CreateObjectNoOffset
+	-- A person who stands where they are made until given a task (a shop's clerk), on this client only: isNetwork and
+	-- scriptHost are ignored, and so is pedType (the model decides). The model is a 64-bit key or a name, as a prop's.
+	-- Heading in radians, as GetEntityHeading gives it. Waits as CreateVehicle does; 0 if the game would not make it or
+	-- the resource has 32 already. The ped is this resource's: deleted when it stops or the player leaves the server.
+	function CreatePed(pedType, model, x, y, z, heading, isNetwork, scriptHost)
+		if type(x) == 'table' or type(x) == 'vector3' then x, y, z, heading = x.x, x.y, x.z, y end
+		if not host.spawn_ped then return 0 end
+		Wait(0) -- outside a thread this is the error, before a ped is asked for that nobody would get
+		local ticket = host.spawn_ped(propKey(model), x + 0.0, y + 0.0, z + 0.0, (heading or 0.0) + 0.0)
+		if not ticket then return 0 end
+		while true do
+			local r = host.spawn_result(ticket)
+			if r ~= nil then return r or 0 end
+			Wait(0)
+		end
+	end
+	-- An animation on a ped CreatePed made (no other), on its whole body, once RequestAnimDict has loaded the dictionary.
+	-- duration in ms; -1: until ClearPedTasks or StopAnimTask, a clip that does not loop then holding its last frame.
+	-- Blends, flag, rate and locks are not used. True, or false and why.
+	if host.play_ped_anim then
+		function TaskPlayAnim(ped, dict, name, blendIn, blendOut, duration)
+			return host.play_ped_anim(ped, dict, name, math.floor(tonumber(duration) or -1))
+		end
+	end
+	-- FiveM gives the entity as a second result; the game writes it through a pointer, which a script may still pass
+	-- itself (Citizen.PointerValueEntity()).
+	local freeAimingAt
+	function GetEntityPlayerIsFreeAimingAt(player, out)
+		freeAimingAt = freeAimingAt or nat('GetEntityPlayerIsFreeAimingAt')
+		if not freeAimingAt then return false, 0 end
+		return freeAimingAt(player, type(out) == 'userdata' and out or Citizen.PointerValueEntity())
+	end
 	-- GTA VI keeps weapons as inventory items: `weapon` is the item's hash (joaat of its WEAPONSPEC_* name, or
 	-- that name), not a GTA V weapon hash. Only the player's own ped can be given one; the others see it once
 	-- it is in the hand, as any weapon. Returns true, or false and why ("unknown weapon", "refused", "not allowed").

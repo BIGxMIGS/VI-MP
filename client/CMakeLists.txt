@@ -253,6 +253,10 @@ target_compile_options(crouch_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(throwsync_test throwsync_test.cpp)
 target_compile_options(throwsync_test PRIVATE /W4 /EHsc /utf-8)
 
+# scriptpeds_test: whose the peds of CreatePed are, how many, and their animation's parameters (scriptpeds.h), no game.
+add_executable(scriptpeds_test scriptpeds_test.cpp)
+target_compile_options(scriptpeds_test PRIVATE /W4 /EHsc /utf-8)
+
 # npcowner_test: whose game makes the people where two players meet (npcowner.h), no game.
 add_executable(npcowner_test npcowner_test.cpp)
 target_compile_options(npcowner_test PRIVATE /W4 /EHsc /utf-8)

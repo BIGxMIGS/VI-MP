@@ -51,6 +51,7 @@ changed.
 | sixm, https://github.com/traidy2222/sixm, commit 5f40c54. Copyright (c) the sixm contributors | GPL-3.0-or-later | in `proto/src/lib.rs`, `RelSend`: a waiting item is replaced by a newer one of the same thing (the idea and the shape of `Waiting::put` in `crates/larp-net/src/outbox.rs`), here for NODE items of the reliable queue |
 | GotTwoApples, https://github.com/TideOPL/GotTwoApples, commit 4328d45. Copyright (c) TideOPL and the GotTwoApples contributors. Based on GotTwoApples by TideOPL and contributors: https://github.com/TideOPL/GotTwoApples | GPL-3.0-or-later with additional credit terms (section 7, `LICENSE-ATTRIBUTION.md`) | `client/aim.h` and `client/aimsync.h`: the movement classes and re-order thresholds of an aiming, moving copy, ported from `crates/gottwoapples-game/src/ped/state.rs` (`AimStateMachine`) |
 | sixm (traidy2222), https://github.com/traidy2222/sixm, commit 5f40c54. Copyright (c) the sixm contributors | GPL-3.0 | `client/taskgate.h`, ported from `mods/sixm/src/ped_task_gate.rs`; `client/follow.h` (`standConverge`), after `soft_converge` in `mods/sixm/src/walk.rs`; `client/follow.h` (`OrderBudget`), after the per-frame order cap in `mods/sixm/src/walk.rs`; `client/anim.h` (`jump_vz_air`), after the take-off rule of `mods/sixm/src/takeoff.rs` |
+| FasterMP (traidy2222; sixm before), https://github.com/traidy2222/FasterMP, commit d2d5ca6. Copyright (c) the sixm contributors | GPL-3.0 | `client/scriptpeds.h` (`animParams`), after `play_block` in `mods/sixm/src/anim.rs` |
 
 ## Reference only, no code taken
 

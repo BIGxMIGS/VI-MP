@@ -44,6 +44,17 @@ struct Env {
     // refused. Its result: 0 still being made, 1 made (in `out`), -1 the game would not make it.
     int (*askVehicle)(uint64_t model, float x, float y, float z, float heading) = nullptr;
     int (*vehicleResult)(int ticket, Entity* out) = nullptr;
+    // CreatePed: the same for a ped (vehicleResult answers its ticket too), which belongs to `resource`: deleted when
+    // that stops (pedsResourceStopped, also when the player leaves the server). Heading in radians.
+    int (*askPed)(const std::string& resource, uint64_t model, float x, float y, float z, float heading) = nullptr;
+    void (*pedsResourceStopped)(const std::string& resource) = nullptr;
+    // DeleteEntity of a ped CreatePed made: true when it was one (and is gone), false for any other entity.
+    bool (*deletePed)(Entity ped) = nullptr;
+    // TaskPlayAnim on such a ped: null when the game was asked to play it, otherwise why not.
+    const char* (*playPedAnim)(Entity ped, uint32_t dict, uint32_t clip, int durationMs) = nullptr;
+    // Whether a ped may be given a task now. False only for a ped CreatePed made that the game keeps simplified (far
+    // away): its task natives would close the game.
+    bool (*pedTakesOrders)(Entity ped) = nullptr;
     // CreateObject: the same for a prop (made frozen where it is asked; `dynamic` false keeps it frozen).
     int (*askObject)(uint64_t model, float x, float y, float z, bool dynamic) = nullptr;
     int (*objectResult)(int ticket, Entity* out) = nullptr;
