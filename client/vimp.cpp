@@ -59,6 +59,7 @@
 #include "concore.h"
 #include "native_prompts.h"
 #include "scripts.h"
+#include <MinHook.h>
 #include "mapper.h"
 #include "scriptpeds.h"
 #include "nui.h"
@@ -5338,6 +5339,7 @@ namespace {
 
 #include "pendingguard.h"
 #include "pedbody.h"
+#include "playerbones.h"
 #include "boom.h"
 #include "worldsync.h"
 #include "vehsync.h"
@@ -9488,6 +9490,7 @@ void tickBody() {
     g_carMe = me;  // spawnWorker makes the car
     g_step = "scripts";
     scripts::tick();
+    playerbones::tick();
     pedbody::g_peds.step(now);
     native_prompts::tick();
     g_step = "voice";
@@ -9990,6 +9993,9 @@ void scriptMain() {
             logf("outfit: a resource dressed us in %zu items%s: %s", l.size(), variants.empty() ? "" : ", each in its style", ok ? "asked" : why);
             return ok ? 1 : 0;
         };
+        env.scanBones = playerbones::scan;
+        env.previewBones = playerbones::preview;
+        env.clearBones = playerbones::clear;
         env.setBodyShape = [](Entity ped, const std::vector<bodyshape::Control>& offsets, const std::string& resource) {
             return pedbody::g_peds.setShape(ped.a, ped.b, offsets, resource, nowMs());
         };
@@ -10148,6 +10154,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         scriptUnregister(module);
         if (g_sock != INVALID_SOCKET) closesocket(g_sock);
         if (!reserved) gameHudRestore();
+        if (!reserved) playerbones::shutdown();
         if (!reserved) pedbody::leave();  // the peds' own body values go back
         if (!reserved) pads::restore();  // unloaded while the game goes on: its imports point back at XInput
         if (!reserved) keyfilter::restore();  // and GetAsyncKeyState's at user32 (phone_key)
