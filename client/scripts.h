@@ -12,6 +12,7 @@
 #include "types.h"
 #include "bodyshape.h"
 #include "bonepreview.h"
+#include "concore.h"
 #include "resource_draw.h"
 
 namespace scripts {
@@ -33,6 +34,7 @@ struct Env {
     std::string (*serverEndpoint)() = nullptr;
     // The loaded game's PE build stamp, or 0 if unknown.
     uint32_t (*gameBuild)() = nullptr;
+    void (*say)(const std::string& line, concore::Level level) = nullptr;
     // The other players as the client knows them: server id, name and ped (none: not in range).
     struct Remote {
         int id;
@@ -48,6 +50,12 @@ struct Env {
     // Zero hash reads the owner's current outfit. A nonzero hash requests one exact removal.
     const char* (*npcOutfit)(uint16_t net, uint32_t hash, uint32_t variant, uint32_t category,
                              std::vector<std::array<uint32_t, 3>>& rows) = nullptr;
+    struct Shared {
+        Entity entity;
+        uint8_t kind = 0;
+        float pos[3] = {};
+    };
+    std::vector<Shared> (*shared)() = nullptr;
     bool (*keysTaken)() = nullptr;
     // CreateVehicle: asks the game for a vehicle (made over a few frames, off the script's pass); a ticket, 0
     // refused. Its result: 0 still being made, 1 made (in `out`), -1 the game would not make it.
@@ -116,6 +124,8 @@ struct Env {
     // GetPlayerOutfit: what the player's own ped wears as last read (outfitsync.h, once a second): the item's hash,
     // its variant and its category, each.
     std::vector<std::array<uint32_t, 3>> (*myOutfit)() = nullptr;
+    // Opaque local snapshot. A null reason means the snapshot is ready.
+    const char* (*captureOutfitRefs)(std::string& token) = nullptr;
     void (*quit)() = nullptr;
     // SetPedBodyShape and the others (bodyshape.h, pedbody.h), on any ped: null when done, otherwise a reason. What a
     // resource holds is put back when it stops (bodyResourceStopped).
@@ -128,6 +138,15 @@ struct Env {
     bool (*previewBones)(const std::string&, unsigned, const bonepreview::Batch&, unsigned&) = nullptr;
     void (*clearBones)(const std::string&) = nullptr;
     void (*bodyResourceStopped)(const std::string& resource) = nullptr;
+    struct Networked {
+        Entity entity;
+        int net = 0;
+        int owner = 0;
+        bool vehicle = false;
+    };
+    std::vector<Networked> (*networked)() = nullptr;
+    std::vector<Entity> (*pool)(int type) = nullptr;
+    void (*askControl)(int net) = nullptr;
     // The vimp.exe that shows resource pages (nui.h); empty: none.
     std::string nuiHost;
     // In-game pages: drawn in the game's window (nui_surface.h). On; false only in tests.

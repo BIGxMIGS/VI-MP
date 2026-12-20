@@ -159,6 +159,12 @@ end)
 - `TaskPlayAnim` with `-1` lasts until `ClearPedTasks` or `StopAnimTask(ped, dict, name, blend)`: a clip made to loop
   goes on, another one holds its last frame. FiveM's flags (loop, upper body, hold) have no known counterpart here.
 
+### Zones (colshapes)
+
+`CreateColshapeSphere` and the other `...Colshape...` functions, `GetEntitiesInRadius`, and the events
+`onColshapeEnter` and `onColshapeExit` are the server's, with the entities this game knows: see
+[Zones in SERVER-API.md](SERVER-API.md#zones-colshapes-shared).
+
 ### Body shape
 
 `SetPedBodyShape` and `SetPedBodyScale` change the body of any ped this client has: the player's own or another
@@ -188,6 +194,46 @@ end
 - Reasons: `no ped`, `not ready` (the ped's body is not there yet: try again), `none of the controls is on this ped`,
   `bad value`, `bad control id`, `too many controls`, `too many peds` (128 held at once), `unsupported` (not the game
   build VI:MP knows: nothing is read or written).
+
+### Network ids and entity lists
+
+An entity's handle is this game's own number: another player's game has another one for the same car. Its **network id** is
+the same in every game and on the server, so that is what goes in an event. In Lua, JavaScript and C#:
+
+```lua
+-- client
+TriggerServerEvent('garage:lock', NetworkGetNetworkIdFromEntity(car))
+
+-- server
+RegisterNetEvent('garage:lock', function(net)
+    local car = NetworkGetEntityFromNetworkId(net)
+    if GetEntityType(car) ~= 2 then return end
+    print(GetPlayerName(source) .. ' locks vehicle ' .. car)
+end)
+```
+
+| Function | Arguments & units | Returns | Notes |
+|---|---|---|---|
+| `NetworkGetNetworkIdFromEntity(entity)`, `VehToNet`, `PedToNet`, `ObjToNet` | `entity` | `integer` | `0` when VI:MP does not share the entity. A player's ped has its player's server id. |
+| `NetworkGetEntityFromNetworkId(net)`, `NetToVeh`, `NetToPed`, `NetToObj`, `NetToEnt` | `net: integer` | `entity` | `0` when this game does not have it: out of range, not made yet, or no such id. |
+| `NetworkDoesNetworkIdExist(net)`, `NetworkDoesEntityExistWithNetworkId(net)` | `net: integer` | `boolean` | Whether this game has the entity now. |
+| `NetworkGetEntityIsNetworked(entity)` | `entity` | `boolean` | Whether it has a network id. |
+| `NetworkGetEntityOwner(entity)` | `entity` | `integer` (player index) | Whose game moves it: give it to `GetPlayerServerId`. This player for what is only in this game, `-1` when the server keeps it or there is no such entity. |
+| `NetworkHasControlOfEntity(entity)`, `NetworkHasControlOfNetworkId(net)` | `entity` or `net` | `boolean` | Whether this game moves it. Also `true` for what is only in this game. |
+| `NetworkRequestControlOfEntity(entity)`, `NetworkRequestControlOfNetworkId(net)` | `entity` or `net` | `boolean` | `true` when it is ours already. Else `false`, and for a vehicle no one drives within 10 m the server is asked for it (once a second at most): look at `NetworkHasControlOfEntity` in the next frames. The server may say no, and players and NPCs are never handed over this way, so give up after a while. |
+| `GetGamePool(name)` | `'CPed'`, `'CVehicle'` or `'CObject'` | `entity[]` | Everything of that kind in this game now, shared or not: people (players and this player too), vehicles, objects. `'CPickup'`, `'CNetObject'` and any other name give an empty list. |
+| `FindFirstPed()`, `FindFirstVehicle()`, `FindFirstObject()`, `FindFirstPickup()` | — | `find, entity` | The same lists, one entity at a time. `entity` is `0` when the list is empty. |
+| `FindNextPed(find)`, `...Vehicle`, `...Object`, `...Pickup` | `find: integer` | `found: boolean, entity` | |
+| `EndFindPed(find)`, `...Vehicle`, `...Object`, `...Pickup` | `find: integer` | — | A resource has 32 open at most: the oldest one ends. |
+
+- Shared entities are the players, the vehicles someone drives or drove, and the traffic, parked cars and NPCs that VI:MP
+  shares. A vehicle from `CreateVehicle` has no id until someone drives it. Objects never have one.
+- The lists are read once for each frame and kept for every resource. Reading one is cheap, going through it 60 times a
+  second is not: ask when it is needed, or a few times a second.
+- On a game build other than 1.0.2.1 `GetGamePool` gives only the shared entities.
+- An id in an event is what that player's game says. On the server, check it before acting: that it is a vehicle, and that
+  the player is near it.
+- `Entity(id).state` takes the network id on both sides, not the handle.
 
 ### Resource drawing
 
@@ -280,6 +326,7 @@ Declare `ui_page 'web/index.html'` and `files { 'web/**/*' }` in `fxmanifest.lua
 - `window.invokeNative('openUrl', url)` / `window.open(url)` → opens `https:`, `http:`, or `discord:` links in Windows (rate-limited to 1/s, max 2048 chars).
 - Runtime JS errors are forwarded (rate-limited) to `vimp.log` and the F8 console. The uncaught ones also trigger [`onClientScriptError`](#script-errors).
 - Type `nui_devtools` in the **F8 console** to inspect your live NUI DOM, network callbacks, and console in WebView2 DevTools.
+- The page's `console.log`, `console.warn`, `console.error` and the like also go to `vimp.log` and the F8 console, as `nui: [resource] ...` (rate-limited).
 
 ---
 
@@ -356,7 +403,7 @@ VI:MP carries 48 kHz Opus voice over UDP; the voice chat itself is a resource th
 - The same error triggers the event at most once every 10 seconds, and all errors together at most 10 times every 2 seconds, so one that happens every frame stays cheap. The errors in between are written to the log as usual, or hidden too if the last one was canceled.
 - An error inside a handler of this event is logged and does not trigger it again.
 - A listener only hears what fails after it started: `ensure` the resource that listens before the others.
-- `console.error` in a page is not an uncaught error: it goes to the log only.
+- `console.error` in a page is not an uncaught error: it goes to the F8 console and the log only.
 
 To gather the errors of all players on the server:
 
@@ -379,7 +426,7 @@ end)
 
 ## Developer tools: F8 console, `resmon` & chat commands
 
-Press **F8** (configurable via `console_key` in `vimp.ini`) to open the live log & command console (`Tab` completes commands, `Up`/`Down` recalls history, `PgUp`/`PgDn` scrolls, `Ctrl+L` clears, `F8`/`Esc` closes).
+Press **F8** (configurable via `console_key` in `vimp.ini`) to open the live log & command console (`Tab` completes commands, `Up`/`Down` recalls history, `PgUp`/`PgDn` scrolls, `Ctrl+F` filters, `Ctrl+E` keeps the errors, `Ctrl+Up`/`Ctrl+Down` picks a line, `Enter` opens its object and `Ctrl+C` copies it, `Ctrl+L` clears, `F8`/`Esc` closes).
 
 ### F8 console built-in commands
 
@@ -387,6 +434,7 @@ Press **F8** (configurable via `console_key` in `vimp.ini`) to open the live log
 |---|---|---|
 | `help [command]` | optional command | Lists all console commands or shows detailed usage for one. |
 | `clear` | — | Clears the console log view. |
+| `filter [errors \| warnings] [text]` | optional level and words | Shows only the lines with these words; alone, every line. |
 | `profiler` | `record <frames>` \| `record start` \| `record stop` \| `view` \| `save <name>` | Records what each client resource's scripts run, frame by frame ([profiler](CONSOLE.md#profiler)). |
 | `resmon [0 \| 1]` | optional toggle | Toggles the live resource profiler overlay (**ms/frame**, peak **ms**, memory for client resources; **ms/s** & memory for server resources if you hold ACE `command.resmon`). |
 | `nui_devtools` | — | Opens WebView2 DevTools for active NUI pages. |
@@ -459,7 +507,7 @@ Located in `<game-layer>\mods\vimp.ini` beside `vimp.asi` (see `client/vimp.ini.
 |---|---|---|---|
 | `voice` | `1` | `0` \| `1` | The player's own voice switch. Voice runs only on a server with the `voice` resource (docs/VOICE.md). |
 | `voice_key` | `N` | key / VK code | Push-to-talk key. |
-| `voice_mode` | `ptt` | `ptt` \| `open` | Push-to-talk or voice-activity detection. |
+| `voice_mode` | `ptt` | `ptt` \| `open` \| `listen` | Push-to-talk, voice-activity detection, or playback without a microphone. |
 | `voice_vad` | `0.02` | RMS (`0..1`) | Activation threshold in `open` mode. |
 | `voice_volume` / `mic_gain` | `1` / `1` | multiplier | Playback and microphone gain. |
 

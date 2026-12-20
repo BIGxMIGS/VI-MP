@@ -53,6 +53,7 @@
 #include "chatedit.h"
 #include "chatcmd.h"
 #include "anim.h"
+#include "activity_choice.h"
 #include "jitter.h"
 #include "gamewindow.h"
 #include "ui_kit.h"
@@ -146,7 +147,7 @@ struct Settings {
     // through the Mumble natives; without one the microphone stays closed.
     bool voice = true;                       // voice=0: no microphone, no speakers, no voice (the player's own switch)
     int voiceKey = 'N';                      // voice_key: push to talk (a letter, F1..F12, or a VK number)
-    bool voiceOpen = false;                  // voice_mode=open: talk whenever the microphone is loud enough
+    voice::Mode voiceMode = voice::Mode::Ptt;
     float voiceVolume = 1.f, micGain = 1.f;  // voice_volume, mic_gain
     float vadLevel = 0.02f;                  // voice_vad: the loudness that opens the microphone (RMS 0..1)
     std::string voiceIn, voiceOut;           // voice_input_device, voice_output_device: Windows endpoint ids ("": default)
@@ -847,6 +848,7 @@ std::string g_prevLog;         // the kept log's name, beside ours ("" when ther
 bool g_prevUnclean = false;    // the last session left a marker
 std::string g_sessionMark;     // vimp-<name>-sesion.txt, full path
 std::string g_prevLogOrigin;
+std::string g_prevSwitchIntent;
 std::string g_crashLogScope;
 bool g_ownLogMarker = false;
 
@@ -883,6 +885,38 @@ void writeLogOriginMarker(FILE* log) {
     }
 }
 
+// Only the game that wrote this marker and log may add a switch intent. Do not replace the origin.
+void markServerSwitchIntent() {
+    if (!g_log || !g_ownLogMarker) return;
+    const auto line = crashlog::switchIntentLine(logIdentity(g_log));
+    if (line.empty()) return;
+    if (FILE* f = _fsopen(g_sessionMark.c_str(), "ab", _SH_DENYWR)) {
+        std::fwrite(line.data(), 1, line.size(), f);
+        std::fclose(f);
+    }
+}
+
+std::string readLogTail(FILE* f, size_t limit) {
+    if (_fseeki64(f, 0, SEEK_END) != 0) return {};
+    const int64_t size = _ftelli64(f);
+    const int64_t bytes = std::min(size, static_cast<int64_t>(limit));
+    if (bytes <= 0 || _fseeki64(f, size - bytes, SEEK_SET) != 0) return {};
+    std::string text(static_cast<size_t>(bytes), '\0');
+    if (std::fread(text.data(), 1, text.size(), f) != text.size()) return {};
+    return text;
+}
+
+bool previousLogEndedWithSwitchRequest() {
+    if (!g_prevUnclean || g_prevLog.empty() || g_prevSwitchIntent.empty()) return false;
+    FILE* f = _fsopen((g_dir + g_prevLog).c_str(), "rb", _SH_DENYWR);
+    if (!f) return false;
+    const bool yes = crashlog::switchWasLast(g_prevSwitchIntent, logIdentity(f), [&](size_t limit) {
+        return readLogTail(f, limit);
+    });
+    std::fclose(f);
+    return yes;
+}
+
 void keepPreviousLog() {
     static bool done = false;  // once a game: the log in use is never moved
     if (done) return;
@@ -896,6 +930,7 @@ void keepPreviousLog() {
         if (FILE* f = _fsopen(g_sessionMark.c_str(), "rb", _SH_DENYNO)) {
             char line[192];
             if (std::fgets(line, static_cast<int>(sizeof line), f)) g_prevLogOrigin = line;
+            if (std::fgets(line, static_cast<int>(sizeof line), f)) g_prevSwitchIntent = line;
             std::fclose(f);
         }
     }
@@ -970,7 +1005,7 @@ void loadSettings() {
     g_cfg.serverKeys = iniString("server_keys", "1") != "0";
     g_cfg.voice = iniString("voice", "1") != "0";
     if (int vk = keyByName(iniString("voice_key", "N"))) g_cfg.voiceKey = vk;
-    g_cfg.voiceOpen = iniString("voice_mode", "ptt") == "open";
+    g_cfg.voiceMode = voice::parseMode(iniString("voice_mode", "ptt"));
     g_cfg.voiceVolume = static_cast<float>(atof(iniString("voice_volume", "1").c_str()));
     g_cfg.micGain = static_cast<float>(atof(iniString("mic_gain", "1").c_str()));
     g_cfg.vadLevel = static_cast<float>(atof(iniString("voice_vad", "0.02").c_str()));
@@ -2153,6 +2188,7 @@ struct VehInfo {
     std::map<int8_t, uint16_t> seats;  // seat -> player
 };
 std::map<uint16_t, VehInfo> g_vehInfo;
+std::unordered_map<uint16_t, uint16_t> g_netOwner;
 struct SeatAsk {
     uint16_t net = 0;
     int8_t seat = 0;
@@ -2490,6 +2526,7 @@ bool vehicleBlob(uint8_t kind, const std::vector<uint8_t>& b, uint64_t now) {
     if (kind == 11) {
         if (b.size() >= 7) {
             uint16_t net = rd16(b, 0), owner = rd16(b, 2), epoch = rd16(b, 4);
+            g_netOwner[net] = owner;
             // S10 / S16: check NPC and shared-traffic ownership handover first.
             if (npcsync::onOwner(net, owner)) return true;
             if (trafficsync::onOwner(net, owner)) return true;
@@ -2727,6 +2764,7 @@ void seatStep(Ped me, uint64_t now) {
 void onItem(const Item& it, uint64_t now) {
     switch (it.kind) {
     case ITEM_ENTITY: {
+        g_netOwner[it.net] = it.owner;
         vsync::forget(it.net);
         pedactivity::forget(it.net);
         trafficsync::forget(it.net);
@@ -2787,6 +2825,7 @@ void onItem(const Item& it, uint64_t now) {
     case ITEM_GONE: {
         // On re-entry the server sends occupied seats only; an old occupant may have left while out of scope.
         g_vehInfo.erase(it.net);
+        g_netOwner.erase(it.net);
         pedactivity::forget(it.net);
         trafficsync::forget(it.net);
         polishsync::forget(it.net);
@@ -3034,7 +3073,8 @@ void voiceStart() {
         sendto(g_sock, reinterpret_cast<const char*>(d.data()), static_cast<int>(d.size()), 0,
                reinterpret_cast<const sockaddr*>(&g_server), g_serverLen);
     };
-    g_voice.openMic = g_cfg.voiceOpen;
+    g_voice.openMic = g_cfg.voiceMode == voice::Mode::Open;
+    g_voice.setListenOnly(g_cfg.voiceMode == voice::Mode::Listen);
     g_voice.vadLevel = g_cfg.vadLevel;
     g_voice.volume = g_cfg.voiceVolume;
     g_voice.micGain = g_cfg.micGain;
@@ -3051,7 +3091,7 @@ void voiceStart() {
         voice::Core::Ack a = g_voice.ack();
         s.on = g_voiceOn;
         s.talking = g_voiceOn && !g_voice.muted.load() && (g_voice.selfTalking(now) || g_voice.transmitting(now));
-        s.open = g_cfg.voiceOpen;
+        s.mode = g_cfg.voiceMode;
         s.key = settings::keyName(g_cfg.voiceKey);
         s.level = g_voice.micLevel.load();
         s.monitor = g_voice.monitor.load();
@@ -3063,7 +3103,7 @@ void voiceStart() {
     };
     g_voiceOn = voice::startDevices(g_voice, [](const char* line) { logf("%s", line); });
     logf("voice: on for a resource of this server (%s, key 0x%02X)",
-         g_cfg.voiceOpen ? "open microphone" : "push to talk", g_cfg.voiceKey);
+         voice::modeName(g_cfg.voiceMode), g_cfg.voiceKey);
 }
 
 // The microphone and the speakers off: no resource uses voice, or the player turned it off.
@@ -3099,7 +3139,7 @@ void voiceFrame(Ped me, uint64_t now, bool focused) {
     if (g_cfg.voiceTestTone && g_cfg.voice && now % 5000 < 3000) g_voice.transmitFor(now, 60);  // tests: talk 3 s of 5
     // The settings menu changes these while playing; voice=0 there mutes both ways.
     g_voice.muted = (sc.active && sc.muted) || !g_cfg.voice;
-    g_voice.openMic = g_cfg.voiceOpen;
+    g_voice.openMic = g_cfg.voiceMode == voice::Mode::Open;
     g_voice.volume = g_cfg.voice ? g_cfg.voiceVolume : 0.f;
     g_voice.micGain = g_cfg.micGain;
 
@@ -3372,6 +3412,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             g_srvParks = false;
             g_srvPushes = false;
             g_vehInfo.clear();
+            g_netOwner.clear();
             sendBlob(10, {});                    // KIND_HELLO_VEHICLES: we take vehicles handed over
             csync::hello();                      // KIND_HELLO_COMBAT: we report hits and take hurts
             drops::hello();                      // KIND_HELLO_DROPS: weapons on the ground
@@ -4142,6 +4183,19 @@ Vehicle vehicleFor(uint16_t net) {
     return Vehicle{};
 }
 
+pushask::In pushRead(uint16_t net, const Remote& rm, const Vector3& at) {
+    pushask::In in;
+    in.serverTakes = g_srvPushes;
+    const Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
+    in.dist = std::sqrt((c.x - at.x) * (c.x - at.x) + (c.y - at.y) * (c.y - at.y) + (c.z - at.z) * (c.z - at.z));
+    auto vi = g_vehInfo.find(net);
+    if (vi != g_vehInfo.end()) {
+        in.ours = vi->second.owner == static_cast<uint16_t>(g_myId);
+        in.driven = vi->second.seats.count(-1) != 0;
+    }
+    return in;
+}
+
 // V14: our ped, or the car we drive, pushes the copy of a vehicle no one drives that is someone else's (or the
 // server's): we ask the server for it, so our game moves it (pushask.h). Ten times a second.
 void pushStep(Ped me, uint64_t now) {
@@ -4161,16 +4215,8 @@ void pushStep(Ped me, uint64_t now) {
     const Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
     for (auto& [net, rm] : g_remotes) {
         if (rm.kind != ENTITY_VEHICLE || !rm.spawned || net >= 0xFF00 || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) continue;
-        pushask::In in;
-        in.serverTakes = true;
+        pushask::In in = pushRead(net, rm, at);
         in.weSit = weSit;
-        const Vector3 c = ENTITY::GET_ENTITY_COORDS(rm.ped, FALSE);
-        in.dist = std::sqrt((c.x - at.x) * (c.x - at.x) + (c.y - at.y) * (c.y - at.y) + (c.z - at.z) * (c.z - at.z));
-        auto vi = g_vehInfo.find(net);
-        if (vi != g_vehInfo.end()) {
-            in.ours = vi->second.owner == static_cast<uint16_t>(g_myId);
-            in.driven = vi->second.seats.count(-1) != 0;
-        }
         if (!pushask::worthTouch(k, in)) continue;
         if (pedInSeat(rm.ped, -1).valid()) continue;  // someone at its wheel here
         in.touching = vh::invoke<BOOL>(0xB3C37BDC65DCFB59ull, pusher, rm.ped) != 0;  // IS_ENTITY_TOUCHING_ENTITY
@@ -4180,6 +4226,22 @@ void pushStep(Ped me, uint64_t now) {
             logf("push: %s touches vehicle %u (%s), no one at its wheel: asked the server for it (%d so far)",
                  pusher == me ? "our ped" : "our car", net, vehInfoText(net).c_str(), asker.asks);
     }
+}
+
+void askControl(int net) {
+    static const pushask::Params k;
+    static pushask::Asker asker;
+    const uint64_t now = nowMs();
+    asker.forget(now);
+    auto f = g_remotes.find(static_cast<uint16_t>(net));
+    if (!g_srvPushes || g_myId < 0 || net <= 0 || net >= 0xFF00 || f == g_remotes.end()) return;
+    const Remote& rm = f->second;
+    if (rm.kind != ENTITY_VEHICLE || !rm.spawned || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) return;
+    pushask::In in = pushRead(f->first, rm, ENTITY::GET_ENTITY_COORDS(PLAYER::PLAYER_PED_ID(), FALSE));
+    in.touching = true;
+    if (!pushask::worthTouch(k, in) || pedInSeat(rm.ped, -1).valid() || !asker.step(k, f->first, in, now)) return;
+    sendBlob(60, {static_cast<uint8_t>(net & 0xFF), static_cast<uint8_t>(net >> 8)});
+    if (asker.asks <= 30) logf("push: a script asked for vehicle %d (%s): asked the server for it (%d so far)", net, vehInfoText(f->first).c_str(), asker.asks);
 }
 
 // CLEAR_AREA (VI: position, radius, flags), guarded: the flags are a guess.
@@ -6436,14 +6498,8 @@ std::string previous() {
     if (!f) return {};
     const size_t cap = static_cast<size_t>(g_cfg.logPreviousKb) * 1024;
     auto cut = crashlog::readAttributedTail(g_prevLogOrigin, g_crashLogScope, logIdentity(f), cap, [&](size_t limit) {
-        if (_fseeki64(f, 0, SEEK_END) != 0) return std::string();
-        const int64_t size = _ftelli64(f);
-        // Read one byte before the limit too, so previousExcerpt can tell whether the first line is cut.
-        const int64_t bytes = std::min(size, static_cast<int64_t>(limit) + 1);
-        if (bytes <= 0 || _fseeki64(f, size - bytes, SEEK_SET) != 0) return std::string();
-        std::string text(static_cast<size_t>(bytes), '\0');
-        if (std::fread(text.data(), 1, text.size(), f) != text.size()) return std::string();
-        return text;
+        // One lookback byte lets previousExcerpt tell whether the first line is cut.
+        return readLogTail(f, limit + 1);
     });
     std::fclose(f);
     if (cut.empty()) return {};
@@ -9031,6 +9087,37 @@ uint16_t sharedVehicleNet(Vehicle v, bool& shared) {
         }
     return 0;
 }
+std::vector<scripts::Env::Networked> networkedEntities() {
+    std::vector<scripts::Env::Networked> out;
+    if (g_myId < 0) return out;
+    const auto add = [&](Entity e, uint16_t net, uint8_t kind) {
+        if (!net || net >= 0xFF00 || !e.valid() || !ENTITY::DOES_ENTITY_EXIST(e)) return;
+        auto owner = g_netOwner.find(net);
+        out.push_back({e, net, kind == ENTITY_PLAYER ? net : owner == g_netOwner.end() ? 0 : owner->second, kind == ENTITY_VEHICLE});
+    };
+    add(PLAYER::PLAYER_PED_ID(), static_cast<uint16_t>(g_myId), ENTITY_PLAYER);
+    for (auto& [net, rm] : g_remotes)
+        if (rm.spawned && !rm.left) add(rm.ped, net, rm.kind);
+    for (auto& [local, mv] : g_myVehicles) add(mv.veh, mv.net, ENTITY_VEHICLE);
+    for (auto& [local, car] : trafficsync::g.mine) add(car.ref, car.net, ENTITY_VEHICLE);
+    for (auto& [local, person] : npcsync::g.mine) add(person.ref, person.net, ENTITY_PED);
+    return out;
+}
+
+std::vector<Entity> entityPool(int type) {
+    std::vector<Entity> out;
+    if (getGameVersion() != 1794606036u || clearworld::g_refBroken) {
+        for (const auto& n : networkedEntities())
+            if (type == (n.vehicle ? 2 : 3)) out.push_back(n.entity);
+        return out;
+    }
+    for (uintptr_t p : poolEntries(type, 8192)) {
+        Entity e;
+        if (clearworld::refOf(p, e)) out.push_back(e);
+    }
+    return out;
+}
+
 #include "crimesync.h"
 #include "polishsync.h"
 #include "passenger.h"
@@ -9181,7 +9268,7 @@ void personalStep(Ped me, uint64_t now) {
     st.weatherHash = MISC::GET_PREV_WEATHER_TYPE_HASH_NAME();
     st.voiceOn = g_voiceOn;
     st.talking = g_voiceOn && voice::talkingFn && voice::talkingFn(g_myId);
-    st.voiceOpen = g_cfg.voiceOpen;
+    st.voiceMode = voice::modeName(g_cfg.voiceMode);
     st.voiceRange = voice::scripted().proximity;
     st.paused = pausekeep::menuUp();
     std::string json = personal::stateJson(st);
@@ -10026,6 +10113,10 @@ void scriptMain() {
         env.log = [](const char* line) { logf("%s", line); };
         env.logFile = [](const char* line) { logToFile(std::string(line).substr(0, 1023).c_str()); };
         env.myServerId = []() { return g_myId; };
+        env.say = [](const std::string& line, concore::Level level) {
+            g_conLog.push(concore::cutTo(line, 16384), level);
+            logToFile(concore::cutTo(line, 4096).c_str());
+        };
         env.myName = []() { return g_cfg.name; };
         env.serverEndpoint = []() -> std::string {
             if (g_myId < 0 || g_sock == INVALID_SOCKET) return {};
@@ -10037,6 +10128,21 @@ void scriptMain() {
             for (auto& [net, rm] : g_remotes)
                 if (net != kMirrorId && rm.kind == ENTITY_PLAYER && !rm.left)
                     v.push_back({net, rm.name, rm.spawned ? rm.ped : Ped{}});
+            return v;
+        };
+        env.shared = []() {
+            std::vector<scripts::Env::Shared> v;
+            const auto add = [&](Entity e, uint8_t kind) {
+                if (!e.valid() || !ENTITY::DOES_ENTITY_EXIST(e)) return;
+                const Vector3 at = ENTITY::GET_ENTITY_COORDS(e, FALSE);
+                v.push_back({e, kind, {at.x, at.y, at.z}});
+            };
+            add(PLAYER::PLAYER_PED_ID(), ENTITY_PLAYER);
+            for (auto& [net, rm] : g_remotes)
+                if (net < 0xFF00 && rm.spawned && !rm.left) add(rm.ped, rm.kind);
+            for (auto& [local, mv] : g_myVehicles) add(mv.veh, ENTITY_VEHICLE);
+            for (auto& [local, car] : trafficsync::g.mine) add(car.ref, ENTITY_VEHICLE);
+            for (auto& [local, person] : npcsync::g.mine) add(person.ref, ENTITY_PED);
             return v;
         };
         env.askVehicle = askScriptCar;
@@ -10051,6 +10157,9 @@ void scriptMain() {
         env.mapLoad = loadMap;
         env.mapUnload = [](const std::string& res) { g_maps.unload(res); };
         env.modelNameHash = [](Entity e) { return modelNameHashOf(e); };
+        env.networked = networkedEntities;
+        env.pool = entityPool;
+        env.askControl = askControl;
         env.loadedVehicleModels = []() {
             int used = 0, valid = 0;
             std::vector<scripts::Env::LoadedModel> v;
@@ -10104,6 +10213,25 @@ void scriptMain() {
         };
         env.resetBody = [](Entity ped) { return pedbody::g_peds.reset(ped.a, ped.b); };
         env.bodyResourceStopped = [](const std::string& resource) { pedbody::g_peds.resourceStopped(resource); };
+        env.captureOutfitRefs = [](std::string& token) -> const char* {
+            const uint32_t build = getGameVersion();
+            if (!g_cfg.outfitSync) return "outfit sync disabled";
+            if (build != 1794606036u || !osync::on()) return "unsupported build";
+            if (playerModelState() == 1 || osync::g_localPiece.active) return "busy";
+            static uint64_t nextCapture = 0;  // shared across all resources
+            const uint64_t now = GetTickCount64();
+            if (now < nextCapture) return "busy";
+            nextCapture = now + 100;
+            const Ped me = PLAYER::PLAYER_PED_ID();
+            if (!me.valid() || !osync::hasClothes(me)) return "no clothing component";
+            const uint64_t model = modelKeyOf(me);
+            if (!model) return "model not ready";
+            outfit::Refs refs;
+            if (!osync::captureRefs(me, refs)) return "capture failed";
+            if (refs.empty()) return "no outfit refs";
+            token = outfit::refsToken(build, model, refs);
+            return token.empty() ? "invalid outfit refs" : nullptr;
+        };
         env.setOutfitPiece = [](uint32_t hash, uint32_t variant, bool remove) -> const char* {
             if (!g_cfg.outfitEdit || !g_cfg.outfitPiece) return "disabled";
             if (!remove) osync::allow("us", {{hash, variant, 0}}, GetTickCount64());  // as SetPlayerOutfit
@@ -10241,7 +10369,9 @@ void scriptMain() {
     }
     // Voice starts when a resource uses it (voiceFollowResources).
     crashwatch::start(g_cfg.crashLog, g_cfg.hangLogMs);
-    if (!g_prevLog.empty()) {
+    if (previousLogEndedWithSwitchRequest()) {
+        logf("log: the last recorded action was a server-switch close request; see vimp-switch.log for the next launch");
+    } else if (!g_prevLog.empty()) {
         logf("log: the last session's log is kept locally as %s; it %s", g_prevLog.c_str(),
              g_prevUnclean ? "did not close cleanly" : "closed cleanly");
     } else if (g_prevUnclean) {
