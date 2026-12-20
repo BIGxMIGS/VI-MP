@@ -661,6 +661,18 @@
       <select id="g-${k}" data-game>${list.map(([val, l]) => `<option value="${esc(val)}" ${cur === val ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select><span></span>
       ${hint ? `<div class="hint">${hint}</div>` : ''}</div>`;
   };
+  // The Discord account row of Settings. Drawn on its own: the rest of the page is not redrawn while it is open (the
+  // player may be typing), but this row changes when the browser comes back from linking. The button says what it does
+  // (data-act), so a click never does the other thing than what it shows.
+  function drawDiscordLink() {
+    const note = $('#s-dlink-note'), btn = $('#s-dlink');
+    if (!note || !btn) return;
+    const d = (st.info.settings || {}).discordLink;
+    note.textContent = d == null ? t('set.discord_link.none') : d ? t('set.discord_link.as', { name: d }) : t('set.discord_link.yes');
+    btn.dataset.act = d == null ? 'discord_link' : 'discord_unlink';
+    btn.textContent = t(d == null ? 'set.discord_link.link' : 'set.discord_link.unlink');
+  }
+
   function drawSettings() {
     const v = st.info.settings || {};
     const text = (k, label, hint, browse) => `<div class="row"><label for="s-${k}">${label}</label>
@@ -715,7 +727,7 @@
       <h2>${esc(t('set.h.language'))}</h2>${pick('language', ...lh('language'))}
       <h2>${esc(t('set.h.profile'))}</h2>${text('name', ...lh('name'))}
       ${pick('discord', ...lh('discord'))}
-      <div class="row"><label>${esc(t('set.discord_link'))}</label><span class="note">${esc(v.discordLink == null ? t('set.discord_link.none') : v.discordLink ? t('set.discord_link.as', { name: v.discordLink }) : t('set.discord_link.yes'))}</span><div class="btn2" id="s-dlink">${esc(t(v.discordLink == null ? 'set.discord_link.link' : 'set.discord_link.unlink'))}</div>
+      <div class="row"><label>${esc(t('set.discord_link'))}</label><span class="note" id="s-dlink-note"></span><div class="btn2" id="s-dlink"></div>
         <div class="hint">${esc(t('set.discord_link.hint'))}</div></div>
       <h2>${esc(t('set.h.game'))}</h2>${text('larp', ...lh('larp'), true)}
       ${pick('runtime', ...lh('runtime'))}
@@ -731,6 +743,7 @@
         + `<h2>${esc(t('set.h.keys'))}</h2><div class="hint">${esc(t('set.h.keys.hint'))}</div>` + KEYS().map((r) => gamePick(v.ingame, r)).join('')
         + `<h2>${esc(t('set.h.advanced'))}</h2><div class="hint">${esc(t('set.h.advanced.hint'))}</div>` + ADVANCED().map((r) => gamePick(v.ingame, r)).join('') :`<div class="hint">${esc(t('set.h.ingame.none'))}</div>`}
       <div class="save"><div class="connect" id="s-save"><span>${esc(t('common.save'))}</span></div></div>`;
+    drawDiscordLink();
   }
   // ---- microphone and speakers ----
   // Device ids are Windows' (the game's vimp.ini keeps the same ones); '' follows Windows' default.
@@ -1675,7 +1688,7 @@
       return;
     }
     if (tg.closest('#s-setup') || tg.closest('#f-setup')) return openSetup(true);
-    if (tg.closest('#s-dlink')) return send({ cmd: (st.info.settings || {}).discordLink == null ? 'discord_link' : 'discord_unlink' });
+    if (tg.closest('#s-dlink')) { const act = tg.closest('#s-dlink').dataset.act; return act && send({ cmd: act }); }
     // A server's resources window: ✕ or a click outside it closes it.
     if (!$('#resbox').hidden) { if (tg.closest('[data-resclose]') || !tg.closest('.modal-card')) closeServerResources(); return; }
     // "+N" (or the heading) under a server's resources: all of them.
@@ -1904,7 +1917,8 @@
         const btn = document.querySelector('#h-start span'); if (btn) btn.textContent = t(e.hosting && e.hosting.running ? 'host.restart' : 'host.start');
         drawHostStatus();
       } else if (st.view === 'settings' && mac) drawSettings();
-      else if (st.view !== 'settings') drawList();
+      else if (st.view === 'settings') drawDiscordLink();
+      else drawList();
       findLink();
     },
     link(l) {
